@@ -169,7 +169,8 @@ use super::types::*;
 use crate::state::{
     health_check_config_problem, health_check_config_with_defaults, health_check_member_given,
     health_check_source, health_check_status, monitored_alarm, no_such_health_check,
-    repeats_a_child_health_check, StoredHealthCheck, DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE,
+    public_endpoint_address, repeats_a_child_health_check, StoredHealthCheck,
+    DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE,
 };
 
 /// The refusal text this operation answers a `HealthCheckVersion` that is not
@@ -474,6 +475,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
                     message: Some(format!("Invalid request: {problem}")),
+                })
+                .into());
+            }
+            // The address the update would leave behind goes through the same
+            // gate the create applies, so an update cannot repoint a health check
+            // at an address the create would have refused. The refusal states the
+            // whole sentence for its class, so it is not prefixed here.
+            if let Some(refusal) = public_endpoint_address::refusal(&config) {
+                return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(refusal),
                 })
                 .into());
             }

@@ -135,7 +135,11 @@ fn missing_authorization_message(bare_zone: &str, vpc_id: &str, region: &str) ->
 
 #[tokio::test]
 async fn a_missing_authorization_names_the_zone_the_vpc_and_the_requested_region() {
-    let router = router();
+    // Both zones' creation VPCs are ones the account HOLDS, in the Region they
+    // are named under: a private-zone create resolves the pair it names against
+    // the account's own Amazon EC2 inventory.
+    let other_vpc = "vpc-1111222233334444a";
+    let router = router_holding_vpcs(&[(CREATION_VPC, HOME_REGION), (other_vpc, HOME_REGION)]);
     let zone = create_private_zone(
         &router,
         "ledger-text.example.com",
@@ -147,7 +151,7 @@ async fn a_missing_authorization_names_the_zone_the_vpc_and_the_requested_region
         &router,
         "ledger-text-other.example.com",
         "msg-ledger-other",
-        "vpc-1111222233334444a",
+        other_vpc,
     )
     .await;
 

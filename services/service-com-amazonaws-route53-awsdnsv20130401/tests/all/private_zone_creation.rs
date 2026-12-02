@@ -133,7 +133,11 @@ async fn naming_a_vpc_is_what_makes_a_new_hosted_zone_private() {
         },
     ];
 
-    let router = router();
+    // Every row's VPC is one the account HOLDS, in the Region the row names: the
+    // create resolves the pair against the account's own Amazon EC2 inventory
+    // before associating it.
+    let held: Vec<(&str, &str)> = rows.iter().map(|row| (row.vpc_id, row.region)).collect();
+    let router = router_holding_vpcs(&held);
     let mut private_ids = Vec::new();
 
     for (index, row) in rows.iter().enumerate() {
@@ -471,7 +475,11 @@ async fn a_vpc_only_private_zone_takes_further_associations() {
 // ---------------------------------------------------------------------------
 
 /// The VPC the private zones of the naming table are created with.
-const NAMING_VPC: &str = "vpc-0a1b2c3d4e5f60718";
+/// The VPC each row's private zone is created with, as a stem: one VPC PER row,
+/// because a VPC resolves one DNS name through one hosted zone — two rows of this
+/// table spell the SAME name (letter case and the root dot are not part of it), so
+/// one VPC could not carry both.
+const NAMING_VPC_STEM: &str = "vpc-0a1b2c3d4e5f600";
 
 /// The FIXED text of the refusal a name in the reserved (top-level) part of the
 /// public namespace earns, appended to the requested name
@@ -546,14 +554,24 @@ fn canonical_name(name: &str) -> String {
 
 #[tokio::test]
 async fn a_private_hosted_zone_takes_a_name_of_any_label_count() {
-    let router = router();
-    let config = format!(
-        "<HostedZoneConfig><PrivateZone>true</PrivateZone></HostedZoneConfig>{}",
-        vpc_block(Some(NAMING_VPC), Some(HOME_REGION))
-    );
+    // One held VPC per row, each in [`HOME_REGION`]: the create resolves the pair
+    // it names against the account's own Amazon EC2 inventory.
+    let vpc_ids: Vec<String> = (0..NAME_ROWS.len())
+        .map(|at| format!("{NAMING_VPC_STEM}{at:02}"))
+        .collect();
+    let held: Vec<(&str, &str)> = vpc_ids
+        .iter()
+        .map(|vpc_id| (vpc_id.as_str(), HOME_REGION))
+        .collect();
+    let router = router_holding_vpcs(&held);
 
     for (index, row) in NAME_ROWS.iter().enumerate() {
         let case = row.case;
+        let vpc_id = vpc_ids[index].as_str();
+        let config = format!(
+            "<HostedZoneConfig><PrivateZone>true</PrivateZone></HostedZoneConfig>{}",
+            vpc_block(Some(vpc_id), Some(HOME_REGION))
+        );
         let reply = create_zone(&router, row.name, &format!("private-name-{index}"), &config).await;
         assert_eq!(
             reply.status, 201,
@@ -584,7 +602,7 @@ async fn a_private_hosted_zone_takes_a_name_of_any_label_count() {
         );
         assert_eq!(
             read.first("VPCId").map(str::to_string),
-            Some(NAMING_VPC.to_string()),
+            Some(vpc_id.to_string()),
             "case {case:?}: the zone must carry the VPC it was created with; body {}",
             read.body
         );

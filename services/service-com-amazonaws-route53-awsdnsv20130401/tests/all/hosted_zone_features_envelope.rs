@@ -1406,6 +1406,10 @@ async fn every_selection_of_the_zone_listing_pairs_each_zone_with_its_feature_st
 /// sibling suites seed another service's inventory.
 fn router_with_store() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    // The account holds the VPCs the private rows name, exactly as the plain
+    // harness does: Route 53 resolves the VPC a private-zone create names
+    // against the account's own Amazon EC2 inventory.
+    crate::hosted_zone_records::hold_vpcs(&engine, crate::hosted_zone_records::FIXTURE_VPCS);
     let mut router = MultiServiceRouter::new();
     router.register_service(
         service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(Arc::clone(&engine)),

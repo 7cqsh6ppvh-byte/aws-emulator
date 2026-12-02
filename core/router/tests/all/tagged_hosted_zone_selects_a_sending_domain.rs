@@ -35,6 +35,13 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::route53_zone_discovery::hold_vpc;
+
+/// The VPC the account holds in its Amazon EC2 inventory, which is what the private row's
+/// zone is created with: Route 53 resolves the `(VPCId, VPCRegion)` pair a private-zone
+/// create names against that inventory before associating it.
+const HELD_VPC: &str = "vpc-0123456789abcdef0";
+
 /// The Region every request here is signed for.
 const REGION: &str = "us-east-1";
 
@@ -119,7 +126,7 @@ fn zone_rows() -> Vec<ZoneRow> {
         ZoneRow {
             case: "a private zone tagged the same way",
             name: "internal.fourth-zone.example",
-            vpc: Some(("vpc-0123456789abcdef0", REGION)),
+            vpc: Some((HELD_VPC, REGION)),
             first_batch: (&[(SELECTOR_KEY, SELECTOR_VALUE), ("Scope", "vpc")], &[]),
             second_batch: (&[], &[]),
             expected_tags: &[("Scope", "vpc"), (SELECTOR_KEY, SELECTOR_VALUE)],
@@ -143,6 +150,8 @@ const PAGE_SIZES: &[i32] = &[1, 2, 5, 100];
 /// `core/router/src/lib.rs` mounts them.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    // The account holds the VPC the private row names.
+    hold_vpc(&engine, HELD_VPC, REGION);
     let mut router = MultiServiceRouter::new();
     // These rows exercise routing and handler behaviour, not SigV4.
     router.set_request_authentication(false);

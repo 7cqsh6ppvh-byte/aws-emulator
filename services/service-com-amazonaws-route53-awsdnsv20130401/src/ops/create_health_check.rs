@@ -104,7 +104,7 @@ use super::types::*;
 use crate::state::{
     health_check_config_eq, health_check_config_problem, health_check_config_with_defaults,
     health_check_source, health_check_status, monitored_alarm, now_millis,
-    repeats_a_child_health_check, resource_location, StoredHealthCheck,
+    public_endpoint_address, repeats_a_child_health_check, resource_location, StoredHealthCheck,
     DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE, FIRST_HEALTH_CHECK_VERSION, MAX_HEALTH_CHECKS,
 };
 use std::collections::BTreeMap;
@@ -226,6 +226,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store holds what a read reports and a repeated request is compared
         // against the same thing.
         let config = health_check_config_with_defaults(&input.health_check_config);
+
+        // A health check with a public endpoint is probed from checkers out on
+        // the internet, so the address it names has to be one they can route to:
+        // an address reserved for private use, for the local host, for a link or
+        // for anything else that is not globally routable unicast names an
+        // endpoint no checker could ever reach. The refusal states the whole
+        // sentence for its class, so it is not prefixed here.
+        if let Some(refusal) = public_endpoint_address::refusal(&config) {
+            return Err(CreateHealthCheckErrorModeled::InvalidInput(InvalidInput {
+                message: Some(refusal),
+            })
+            .into());
+        }
 
         // The write, under the store guard, in a scope of its own: the guard is
         // gone by the time the assessment below AWAITS, because a probe of this

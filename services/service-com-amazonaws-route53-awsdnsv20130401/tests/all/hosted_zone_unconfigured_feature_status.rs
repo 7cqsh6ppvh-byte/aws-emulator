@@ -43,8 +43,10 @@ use crate::vpc_associations::{bare_zone_id, create_zone, get_zone, vpc_block, HO
 const ALREADY_DISABLED_REFUSAL: &str = "Accelerated recovery is already disabled for this hosted zone";
 
 /// The VPC the private row's zone is visible in. Which VPC it is is immaterial to the
-/// rule: a private zone names one, and the feature does not apply to it either way.
-const PRIVATE_ZONE_VPC: &str = "vpc-00000000000000011";
+/// rule: a private zone names one, and the feature does not apply to it either way — but
+/// it has to be one the account HOLDS, because Route 53 resolves the VPC a private-zone
+/// create names against the account's own Amazon EC2 inventory.
+const PRIVATE_ZONE_VPC: &str = "vpc-1a2b3c4d";
 
 /// One zone of the table: how it is created, and whether it is private.
 struct ZoneRow {

@@ -41,6 +41,11 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{blocks_of, elements, form_encode, opt_element};
+use crate::route53_zone_discovery::hold_vpc;
+
+/// The VPC the account holds in its Amazon EC2 inventory, which is the one the private
+/// row's zone is created with.
+const HELD_VPC: &str = "vpc-0123456789abcdef0";
 
 /// The Region every request here signs for, which is also the Region the SES host names.
 const REGION: &str = "us-east-1";
@@ -144,7 +149,7 @@ fn zone_rows() -> Vec<ZoneRow> {
         ZoneRow {
             case: "a private zone carrying the selector",
             name: "internal.fourth-sender.example",
-            vpc: Some(("vpc-0123456789abcdef0", REGION)),
+            vpc: Some((HELD_VPC, REGION)),
             tags: &[(SELECTOR_KEY, SELECTOR_VALUE), ("Scope", "vpc")],
             selected: false,
         },
@@ -163,6 +168,10 @@ fn zone_rows() -> Vec<ZoneRow> {
 /// the claim that resolves each request to one service is exercised too.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    // The account holds the VPC the private row names: Route 53 resolves the
+    // `(VPCId, VPCRegion)` pair a private-zone create names against the account's own
+    // Amazon EC2 inventory before associating it.
+    hold_vpc(&engine, HELD_VPC, REGION);
     let mut router = MultiServiceRouter::new();
     // These rows exercise routing and handler behaviour, not SigV4.
     router.set_request_authentication(false);

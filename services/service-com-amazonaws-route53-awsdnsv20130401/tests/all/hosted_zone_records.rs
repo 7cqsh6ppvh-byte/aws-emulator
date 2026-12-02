@@ -32,13 +32,33 @@ use crate::refusal_message_rules::assert_identity_only_at;
 /// host the request was sent to.
 pub(crate) const ENDPOINT: &str = "route53.amazonaws.com";
 
-/// A router with just this service mounted on a fresh shared engine.
+/// A router with just this service mounted on a fresh shared engine whose
+/// account holds [`FIXTURE_VPCS`].
 ///
 /// `pub(crate)` so a sibling suite in this test target drives the service
 /// through the SAME harness rather than growing a second copy of it.
 pub(crate) fn router() -> MultiServiceRouter {
-    router_holding_vpcs(&[])
+    router_holding_vpcs(FIXTURE_VPCS)
 }
+
+/// Every `(VPCId, VPCRegion)` the account holds under the plain [`router`].
+///
+/// Creating a PRIVATE hosted zone names a VPC, and Route 53 resolves that pair
+/// against the account's own Amazon EC2 inventory before associating it — a VPC
+/// nothing created, or a real VPC named under another Region, is no VPC of the
+/// account — so the VPCs the suites of this target name in a private-zone create
+/// are registered here, each in the ONE Region it was created in. A suite whose
+/// subject is the resolution itself names its own VPCs through
+/// [`router_holding_vpcs`] instead.
+pub(crate) const FIXTURE_VPCS: &[(&str, &str)] = &[
+    ("vpc-1a2b3c4d", "us-east-1"),
+    ("vpc-9f8e7d6c", "eu-west-1"),
+    ("vpc-0a1b2c3d", "us-west-2"),
+    ("vpc-abcdef01", "us-west-2"),
+    ("vpc-4c3b2a19", "us-east-1"),
+    ("vpc-0a1b2c3d4e5f60718", "us-east-1"),
+    (crate::vpc_associations::CREATION_VPC, "us-east-1"),
+];
 
 /// The IPv4 block every VPC [`router_holding_vpcs`] registers carries. The block
 /// itself is immaterial to Route 53 — nothing here reads it — but a VPC of the
@@ -59,30 +79,38 @@ const HELD_VPC_CIDR_BLOCK: &str = "10.0.0.0/16";
 /// `pub(crate)` for the same reason [`router`] is.
 pub(crate) fn router_holding_vpcs(vpcs: &[(&str, &str)]) -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    {
-        let state = ec2::state::service_state(&*engine)
-            .expect("the shared engine must carry the Amazon EC2 store");
-        let mut store = state.lock();
-        for (vpc_id, vpc_region) in vpcs {
-            store.vpcs.insert(
-                (*vpc_id).to_string(),
-                ec2::ops::types::Vpc {
-                    vpc_id: Some((*vpc_id).to_string()),
-                    cidr_block: Some(HELD_VPC_CIDR_BLOCK.to_string()),
-                    state: Some(ec2::state::VPC_STATE_AVAILABLE.to_string()),
-                    ..Default::default()
-                },
-            );
-            store
-                .vpc_regions
-                .insert((*vpc_id).to_string(), (*vpc_region).to_string());
-        }
-    }
+    hold_vpcs(&engine, vpcs);
     let mut router = MultiServiceRouter::new();
     router.register_service(
         service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(engine),
     );
     router
+}
+
+/// Register each `(VPCId, VPCRegion)` of `vpcs` in `engine`'s Amazon EC2 VPC
+/// inventory, so the account HOLDS them.
+///
+/// The body of [`router_holding_vpcs`], reachable on its own for a suite that
+/// builds its own engine (because it mounts more than this service) and still
+/// needs the account to hold the VPC its private zone names.
+pub(crate) fn hold_vpcs(engine: &engine::InMemoryEngine, vpcs: &[(&str, &str)]) {
+    let state = ec2::state::service_state(engine)
+        .expect("the shared engine must carry the Amazon EC2 store");
+    let mut store = state.lock();
+    for (vpc_id, vpc_region) in vpcs {
+        store.vpcs.insert(
+            (*vpc_id).to_string(),
+            ec2::ops::types::Vpc {
+                vpc_id: Some((*vpc_id).to_string()),
+                cidr_block: Some(HELD_VPC_CIDR_BLOCK.to_string()),
+                state: Some(ec2::state::VPC_STATE_AVAILABLE.to_string()),
+                ..Default::default()
+            },
+        );
+        store
+            .vpc_regions
+            .insert((*vpc_id).to_string(), (*vpc_region).to_string());
+    }
 }
 
 /// One HTTP exchange against the router.
@@ -2057,7 +2085,7 @@ async fn a_private_zone_keeps_the_vpc_it_was_created_with() {
         ("vpc-ffffffff", "ap-southeast-1"),
     ];
 
-    let router = router();
+    let router = router_holding_vpcs(&cases);
     for (index, (vpc_id, vpc_region)) in cases.iter().enumerate() {
         let body = create_zone_body(
             &format!("private{index}.example.com"),

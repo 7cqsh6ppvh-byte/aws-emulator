@@ -396,7 +396,10 @@ async fn each_zone_reports_its_own_population_for_the_kind_that_was_asked_about(
     // Two private zones holding DIFFERENT populations, so a count read off the
     // account rather than off the named zone, or off the wrong entity kind,
     // fails here.
-    let router = router_holding_vpcs(&held_vpc_rows());
+    let mut held = held_vpc_rows();
+    held.push(("vpc-11112222333344445", HOME_REGION));
+    held.push(("vpc-55556666777788889", HOME_REGION));
+    let router = router_holding_vpcs(&held);
     let busy = create_private_zone(
         &router,
         RECORD_ZONE,
@@ -545,7 +548,7 @@ async fn the_vpc_limit_belongs_to_a_private_zone_only() {
         &router,
         "private-control.example.com",
         "zone-limit-private-control",
-        "vpc-1234abcd",
+        "vpc-1a2b3c4d",
     )
     .await;
     let reply = get_zone_limit(&router, &private, HOSTED_ZONE_LIMIT_MAX_VPCS_ASSOCIATED).await;
@@ -626,7 +629,9 @@ async fn reading_a_limit_leaves_the_zone_exactly_as_it_was() {
     // The rule is a report, so repeating it answers the same thing and consumes
     // nothing: the record sets and the associations after any number of reads
     // are still the ones the zone held.
-    let router = router_holding_vpcs(&held_vpc_rows());
+    let mut held = held_vpc_rows();
+    held.push(("vpc-abcd1234", HOME_REGION));
+    let router = router_holding_vpcs(&held);
     let zone = create_private_zone(
         &router,
         RECORD_ZONE,

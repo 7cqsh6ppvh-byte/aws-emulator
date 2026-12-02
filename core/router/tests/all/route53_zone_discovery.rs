@@ -25,6 +25,7 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
+use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::query_wire::{blocks_of, form_encode, opt_element};
@@ -35,6 +36,50 @@ pub(crate) const ROUTE53_HOST: &str = "route53.amazonaws.com";
 
 /// The `ResourceType` a hosted zone is tagged under (`TagResourceType$hostedzone`).
 pub(crate) const HOSTED_ZONE: &str = "hostedzone";
+
+/// The VPC a PRIVATE zone created through [`create_zone`] is associated with, and the
+/// Region that VPC was created in.
+pub(crate) const PRIVATE_ZONE_VPC: &str = "vpc-0a1b2c3d";
+pub(crate) const PRIVATE_ZONE_VPC_REGION: &str = "us-west-2";
+
+/// The IPv4 block a VPC [`hold_vpc`] registers carries. Immaterial to Route 53 — nothing
+/// here reads it — but a VPC of the account has one, so the record is stored as Amazon EC2
+/// reports it.
+const HELD_VPC_CIDR_BLOCK: &str = "10.0.0.0/16";
+
+/// Give the account the VPC `vpc_id` in `region` in its Amazon EC2 inventory, so a private
+/// hosted zone can be created for it.
+///
+/// Route 53 resolves the `(VPCId, VPCRegion)` pair a private-zone create names against that
+/// inventory — the one `DescribeVpcs` answers from — before associating it, so a suite that
+/// creates a private zone seeds the VPC here first. Written into the Amazon EC2 store
+/// directly, both the record and the Region it belongs to, because the id has to be the one
+/// the Route 53 request names and `CreateVpc` mints its own.
+///
+/// `pub(crate)` because every suite of this target that creates a private zone needs the
+/// same two writes: the ONE copy of them lives here.
+pub(crate) fn hold_vpc(engine: &engine::InMemoryEngine, vpc_id: &str, region: &str) {
+    let state = ec2::state::service_state(engine)
+        .expect("the shared engine must carry the Amazon EC2 store");
+    let mut store = state.lock();
+    store.vpcs.insert(
+        vpc_id.to_string(),
+        ec2::ops::types::Vpc {
+            vpc_id: Some(vpc_id.to_string()),
+            cidr_block: Some(HELD_VPC_CIDR_BLOCK.to_string()),
+            state: Some(ec2::state::VPC_STATE_AVAILABLE.to_string()),
+            ..Default::default()
+        },
+    );
+    store
+        .vpc_regions
+        .insert(vpc_id.to_string(), region.to_string());
+}
+
+/// [`hold_vpc`] for the VPC a PRIVATE zone created through [`create_zone`] names.
+pub(crate) fn hold_private_zone_vpc(engine: &engine::InMemoryEngine) {
+    hold_vpc(engine, PRIVATE_ZONE_VPC, PRIVATE_ZONE_VPC_REGION);
+}
 
 /// The Region a Route 53 request is signed for. The service is global, so the value only
 /// has to be a Region: nothing of a zone or a tag depends on it.
@@ -257,11 +302,14 @@ pub(crate) async fn create_zone(
 ) -> String {
     let (vpc, config) = if private {
         (
-            "<VPC><VPCId>vpc-0a1b2c3d</VPCId><VPCRegion>us-west-2</VPCRegion></VPC>",
+            format!(
+                "<VPC><VPCId>{PRIVATE_ZONE_VPC}</VPCId>\
+                 <VPCRegion>{PRIVATE_ZONE_VPC_REGION}</VPCRegion></VPC>"
+            ),
             "<HostedZoneConfig><PrivateZone>true</PrivateZone></HostedZoneConfig>",
         )
     } else {
-        ("", "")
+        (String::new(), "")
     };
     let created = route53(
         router,

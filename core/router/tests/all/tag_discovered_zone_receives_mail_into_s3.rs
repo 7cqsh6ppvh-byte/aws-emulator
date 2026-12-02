@@ -43,6 +43,8 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::route53_zone_discovery::hold_vpc;
+
 use crate::query_wire::{blocks_of, elements, form_encode, opt_element};
 
 /// The Region every call here is signed for.
@@ -165,6 +167,10 @@ struct Emulator {
 impl Emulator {
     fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        // The account holds the VPC the private row names: Route 53 resolves the
+        // `(VPCId, VPCRegion)` pair a private-zone create names against the account's own
+        // Amazon EC2 inventory before associating it.
+        hold_vpc(&engine, HELD_VPC, REGION);
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(
@@ -434,10 +440,14 @@ const ZONE_ROWS: &[ZoneRow] = &[
     ZoneRow {
         case: "a private zone tagged the same way",
         name: "internal.third-zone.example",
-        vpc: Some("vpc-0123456789abcdef0"),
+        vpc: Some(HELD_VPC),
         tags: &[(SELECTOR_KEY, SELECTOR_VALUE), ("Scope", "vpc")],
     },
 ];
+
+/// The VPC the account holds in its Amazon EC2 inventory, which is what the private row's
+/// zone is created with.
+const HELD_VPC: &str = "vpc-0123456789abcdef0";
 
 /// The apex of [`ZONE_ROWS`]'s selected zone, as a DNS name compares: the zone is created in
 /// mixed case, and what a client resolves is the name the service canonicalised.

@@ -31,6 +31,8 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::route53_zone_discovery::hold_vpc;
+
 /// The Region every request here is signed for.
 const REGION: &str = "us-east-1";
 
@@ -57,10 +59,18 @@ const READS_WITHOUT_PUBLICATION: usize = 3;
 /// The two refusals the ROUTER itself answers, which no row here may provoke.
 const ROUTER_REFUSALS: &[&str] = &["AmbiguousService", "UnknownService"];
 
+/// The VPC the account holds in its Amazon EC2 inventory, which is the one a private row's
+/// zone is created with.
+const HELD_VPC: &str = "vpc-0123456789abcdef0";
+
 /// The two services this suite exercises, over ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them.
 fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    // The account holds the VPC the private rows name: Route 53 resolves the
+    // `(VPCId, VPCRegion)` pair a private-zone create names against the account's own
+    // Amazon EC2 inventory before associating it.
+    hold_vpc(&engine, HELD_VPC, REGION);
     let mut router = MultiServiceRouter::new();
     // These rows exercise handler behaviour, not SigV4.
     router.set_request_authentication(false);
@@ -185,9 +195,7 @@ async fn given_hosted_zone(
     private: bool,
 ) -> String {
     let vpc = if private {
-        format!(
-            "<VPC><VPCId>vpc-0123456789abcdef0</VPCId><VPCRegion>{REGION}</VPCRegion></VPC>"
-        )
+        format!("<VPC><VPCId>{HELD_VPC}</VPCId><VPCRegion>{REGION}</VPCRegion></VPC>")
     } else {
         String::new()
     };

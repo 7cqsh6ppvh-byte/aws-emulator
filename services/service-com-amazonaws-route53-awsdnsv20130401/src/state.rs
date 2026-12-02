@@ -118,6 +118,14 @@ pub mod dnssec_answers;
 /// endpoints the policy document's own graph routes a query to.
 pub mod traffic_policy_endpoints;
 
+/// Which IP addresses a health check with a PUBLIC endpoint may be pointed at, and the
+/// sentence an address Route 53's checkers cannot reach is refused with.
+pub mod public_endpoint_address;
+
+/// Which hosted zone names can share one reusable delegation set, and the sentence a name
+/// that would collide with a zone already in the set is refused with.
+pub mod delegation_set_zone_names;
+
 pub use alias_target_planes::alias_target_served_by;
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
 

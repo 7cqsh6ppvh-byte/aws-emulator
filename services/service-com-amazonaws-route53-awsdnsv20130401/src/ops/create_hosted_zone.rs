@@ -160,9 +160,10 @@ use super::types::*;
 
 use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{
-    canonical_dns_name, change_guardrails, change_history, change_ledger,
-    invalid_domain_name_message, no_such_delegation_set, normalize_delegation_set_id, now_millis,
-    resource_location, vpc_id_is_well_formed, vpc_region_is_modelled, RecordKey, StoredZone,
+    account_vpcs, canonical_dns_name, change_guardrails, change_history, change_ledger,
+    conflicting_domain_exists, delegation_set_zone_names, invalid_domain_name_message,
+    no_such_delegation_set, normalize_delegation_set_id, now_millis, resource_location,
+    vpc_id_is_well_formed, vpc_region_is_modelled, RecordKey, StoredZone,
     HOSTED_ZONE_ALREADY_EXISTS_MESSAGE, HOSTED_ZONE_TIER_STANDARD, MAX_HOSTED_ZONES,
     MAX_HOSTED_ZONES_PER_DELEGATION_SET,
 };
@@ -389,7 +390,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A private hosted zone exists to serve a VPC, so its first association
         // is made at creation and a private zone asked for with no complete VPC
-        // has nothing to answer for.
+        // has nothing to answer for. The pair the create associates, kept for the
+        // conflict check this zone's name is held to under the store lock below.
+        let mut associated_vpc: Option<(String, String)> = None;
         if private_zone {
             let named = vpc
                 .filter(|vpc| !absent(vpc.vpc_id.as_ref()) && !absent(vpc.vpc_region.as_ref()))
@@ -440,6 +443,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into());
             }
+            // The VPC has to be one the account HOLDS: "The CreateHostedZone
+            // request requires the caller to have an ec2:DescribeVpcs
+            // permission", because the zone is resolved inside that VPC and
+            // nowhere else. Which VPCs the account has is a fact of its Amazon
+            // EC2 inventory, and a VPC belongs to the Region it was created in,
+            // so the id and the Region are resolved together — an id nothing
+            // created, and a real id named under another Region, name no VPC at
+            // all. Read BEFORE this service's store is locked, because no handler
+            // holds two services' locks at once.
+            if !account_vpcs::account_holds_vpc(&*self.engine, vpc_id, vpc_region) {
+                return Err(CreateHostedZoneErrorModeled::InvalidVPCId(InvalidVPCId {
+                    // REQUEST-DERIVED: both values echo the request, because that
+                    // pair is what resolved to no VPC of this account.
+                    message: Some(format!(
+                        "The VPC: {vpc_id} in region {vpc_region} that you provided is not \
+                         authorized to make the association."
+                    )),
+                })
+                .into());
+            }
+            associated_vpc = Some((vpc_id.to_string(), vpc_region.to_string()));
         }
 
         // The guardrail statuses the create asks for, applied to the set a new zone starts
@@ -491,6 +515,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // One VPC resolving one DNS name through two private hosted zones has no
+        // answer, which is what `ConflictingDomainExists` refuses for the case
+        // "Create a private hosted zone: A hosted zone with the specified name
+        // already exists and is already associated with the Amazon VPC that you
+        // specified." The SAME rule the association path holds to, worded by the
+        // same sentence: a name is one zone's per VPC, whether the association
+        // was made by this create or by `AssociateVPCWithHostedZone` afterwards.
+        // The same name on a DIFFERENT VPC is no collision at all and is served.
+        if let Some((vpc_id, vpc_region)) = associated_vpc.as_ref() {
+            // Nothing to exclude: the zone this request would create has no id
+            // yet, so every zone in the store is a candidate conflict.
+            if let Some(other) = store.zone_with_name_associated_to_vpc(&name, "", vpc_id) {
+                return Err(CreateHostedZoneErrorModeled::ConflictingDomainExists(
+                    conflicting_domain_exists(vpc_id, vpc_region, &other.id),
+                )
+                .into());
+            }
+        }
+
         // A zone created in a reusable delegation set delegates to THAT set's
         // four name servers rather than to four of its own, which is what makes
         // the set reusable; a zone created in none gets four minted for it.
@@ -510,6 +553,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             requested,
                         ))
                     })?;
+                // Every zone in a reusable delegation set shares its four name
+                // servers, so two zones whose namespaces overlap — the same name,
+                // or one inside the other — would leave those four hosts
+                // authoritative for both with nothing to tell the answers apart.
+                if delegation_set_zone_names::conflicting_zone(&store, &set_id, &name).is_some() {
+                    return Err(CreateHostedZoneErrorModeled::ConflictingDomainExists(
+                        ConflictingDomainExists {
+                            message: Some(delegation_set_zone_names::conflict_message(
+                                requested, &input.name,
+                            )),
+                        },
+                    )
+                    .into());
+                }
                 // The per-set quota the operation's own `TooManyHostedZones`
                 // names ("you've reached the limit on the number of hosted
                 // zones that can be associated with a reusable delegation

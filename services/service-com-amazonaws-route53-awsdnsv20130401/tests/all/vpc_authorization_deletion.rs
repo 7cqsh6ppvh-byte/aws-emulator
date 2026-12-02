@@ -32,7 +32,7 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::hosted_zone_records::{call, create_zone_ok, router, Reply};
+use crate::hosted_zone_records::{call, create_zone_ok, router, router_holding_vpcs, Reply};
 use crate::vpc_association_authorizations::{
     authorize, authorize_ok, generated_vpc_id, list_authorizations, page_of,
 };
@@ -331,7 +331,10 @@ async fn removing_an_authorization_leaves_the_association_list_alone() {
 
 #[tokio::test]
 async fn removing_an_authorization_the_zone_does_not_hold_is_refused() {
-    let router = router();
+    // Both creation VPCs are ones the account HOLDS: a private-zone create
+    // resolves the VPC it names against the account's Amazon EC2 inventory.
+    let other_vpc = "vpc-2222333344445555a";
+    let router = router_holding_vpcs(&[(CREATION_VPC, HOME_REGION), (other_vpc, HOME_REGION)]);
     let zone_id = create_private_zone(
         &router,
         "missing-authorize.example.com",
@@ -343,7 +346,7 @@ async fn removing_an_authorization_the_zone_does_not_hold_is_refused() {
         &router,
         "missing-other.example.com",
         "deauthorize-missing-other",
-        "vpc-2222333344445555a",
+        other_vpc,
     )
     .await;
 

@@ -47,7 +47,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // (`tests/all/route53_zone_discovery.rs`): "Nothing new should write another one — call
 // this module."
 use super::route53_zone_discovery::{
-    self, create_zone, publish_record, tag_selected_public_zones, tag_zone, zone_tags, ListedZone,
+    self, create_zone, hold_private_zone_vpc, publish_record, tag_selected_public_zones, tag_zone,
+    zone_tags, ListedZone,
 };
 
 /// The Region the AppSync calls are signed for, and the one a custom domain's ARN is
@@ -241,6 +242,8 @@ fn certificate_name(row: &DomainRow) -> String {
 /// exactly as `core/router/src/lib.rs` mounts them.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    // The private row's zone is created for a VPC the account holds.
+    hold_private_zone_vpc(&engine);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(

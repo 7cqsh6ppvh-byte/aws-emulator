@@ -99,6 +99,10 @@ const PUBLISHED: &[RecordRow] = &[
 /// the register of the name servers it answers for lives.
 fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    // The account holds the VPC the private zone below names: Route 53 resolves
+    // the VPC a private-zone create names against the account's own Amazon EC2
+    // inventory before associating it.
+    crate::hosted_zone_records::hold_vpcs(&engine, &[(PRIVATE_ZONE_VPC, PRIVATE_ZONE_REGION)]);
     let mut router = MultiServiceRouter::new();
     router.register_service(
         service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(Arc::clone(&engine)),

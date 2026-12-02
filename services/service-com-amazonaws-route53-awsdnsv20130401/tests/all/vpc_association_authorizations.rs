@@ -32,7 +32,7 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::hosted_zone_records::{call, create_zone_ok, router, Reply};
+use crate::hosted_zone_records::{call, create_zone_ok, router, router_holding_vpcs, Reply};
 use crate::vpc_associations::{
     associate, associations, create_private_zone, get_zone, vpc_block, CREATION_VPC, HOME_REGION,
 };
@@ -740,7 +740,10 @@ async fn both_authorization_operations_report_an_unknown_zone() {
 
 #[tokio::test]
 async fn a_next_token_naming_no_authorization_of_the_zone_is_refused() {
-    let router = router();
+    // Both creation VPCs are ones the account HOLDS: a private-zone create
+    // resolves the VPC it names against the account's Amazon EC2 inventory.
+    let other_vpc = "vpc-2222333344445555a";
+    let router = router_holding_vpcs(&[(CREATION_VPC, HOME_REGION), (other_vpc, HOME_REGION)]);
     let zone_id = create_private_zone(
         &router,
         "token-authorize.example.com",
@@ -752,7 +755,7 @@ async fn a_next_token_naming_no_authorization_of_the_zone_is_refused() {
         &router,
         "token-other.example.com",
         "authorize-token-other",
-        "vpc-2222333344445555a",
+        other_vpc,
     )
     .await;
     authorize_ok(&router, &zone_id, "vpc-1a2b3c4d", HOME_REGION).await;

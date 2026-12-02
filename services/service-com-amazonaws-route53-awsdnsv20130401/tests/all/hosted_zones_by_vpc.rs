@@ -50,8 +50,8 @@ struct ZoneFixture {
 }
 
 /// The zones every test in this file works from. The VPC ids and regions span
-/// the axes rule 1 generalises over: a VPC with several zones, a VPC with one,
-/// the same VPC id in two regions, and zones with no VPC at all. Each region is
+/// the axes rule 1 generalises over: a VPC with several zones, a VPC with one, a
+/// VPC in another region, and zones with no VPC at all. Each region is
 /// a member of the modelled `VPCRegion` enum
 /// (smithy_query(query="shape",shape="VPCRegion")).
 const ZONES: &[ZoneFixture] = &[
@@ -76,14 +76,11 @@ const ZONES: &[ZoneFixture] = &[
         vpc: Some(("vpc-00000000000000003", "us-west-2")),
     },
     ZoneFixture {
-        // The SAME VPC id as the row above, with the association naming another
-        // region: an association names a PAIR, so this zone is not one the
-        // listing for that id in its own region reports. The account holds the
-        // VPC in one region only ([`HELD_VPCS`]) — a VPC belongs to the region it
-        // was created in — so the listing for this pair is refused, which rule 1
-        // covers.
+        // Another VPC entirely, in another region: an association names a PAIR,
+        // so this zone is not one the listing for the row above reports, even
+        // though the two zones share a parent name.
         name: "south.shared.example.com",
-        vpc: Some(("vpc-00000000000000003", "ap-south-1")),
+        vpc: Some(("vpc-00000000000000004", "ap-south-1")),
     },
     ZoneFixture {
         name: "public.example.com",
@@ -102,12 +99,13 @@ const UNHELD_VPC: (&str, &str) = ("vpc-00000000000000000", "us-west-2");
 
 /// Every `(VPCId, VPCRegion)` the account HOLDS for these tests — each VPC in
 /// the ONE region it was created in, which is what its own Amazon EC2 inventory
-/// records: the three VPCs the fixture zones are associated with, plus a VPC no
+/// records: the four VPCs the fixture zones are associated with, plus a VPC no
 /// zone names.
 const HELD_VPCS: &[(&str, &str)] = &[
     ("vpc-00000000000000001", "us-east-1"),
     ("vpc-00000000000000002", "eu-west-1"),
     ("vpc-00000000000000003", "us-west-2"),
+    ("vpc-00000000000000004", "ap-south-1"),
     HELD_VPC_WITHOUT_ZONES,
 ];
 
@@ -232,8 +230,8 @@ async fn a_vpc_the_account_does_not_hold_is_refused() {
             vpc_region: "eu-central-1",
         },
         OwnershipRow {
-            case: "a VPC the account holds, asked about in the region one of its own \
-                   associations names",
+            case: "a VPC the account holds, asked about in the region another VPC of the \
+                   account was created in",
             vpc_id: "vpc-00000000000000003",
             vpc_region: "ap-south-1",
         },

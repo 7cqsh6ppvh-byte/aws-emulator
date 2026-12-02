@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_ec2_amazonec2 as ec2;
 use service_com_amazonaws_servicediscovery_route53autonaming_v20170314 as cloudmap;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -38,6 +39,7 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 /// to reach a boundary condition without thousands of round trips.
 pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    hold_vpcs(&engine);
     let mut router = MultiServiceRouter::new();
     // These tests drive the router directly rather than signing requests.
     router.set_request_authentication(false);
@@ -49,6 +51,48 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
         service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(Arc::clone(&engine)),
     );
     (router, engine)
+}
+
+/// Every VPC id the suites of this target name in a private DNS namespace's `Vpc` and
+/// expect the namespace to be created for.
+///
+/// A private DNS namespace IS a private Route 53 hosted zone associated with that VPC, and
+/// Route 53 resolves the VPC a private-zone create names against the account's own Amazon
+/// EC2 inventory — the one `DescribeVpcs` answers from — so the account has to HOLD it. A
+/// suite whose subject is a VPC that resolves to nothing names an id outside this list.
+pub(crate) const HELD_VPCS: &[&str] = &[
+    "vpc-0a1b2c3d",
+    "vpc-0123456789abcdef0",
+    "vpc-0a1b2c3d4e5f60718",
+];
+
+/// The IPv4 block each held VPC carries. Immaterial here — nothing reads it — but a VPC of
+/// the account has one, so the record is stored as Amazon EC2 reports it.
+const HELD_VPC_CIDR_BLOCK: &str = "10.0.0.0/16";
+
+/// Give the account [`HELD_VPCS`] in `engine`'s Amazon EC2 inventory, each in [`REGION`].
+///
+/// Written into the Amazon EC2 store directly, both the record and the Region it belongs
+/// to, because the id has to be the one the namespace's create names and `CreateVpc` mints
+/// its own.
+fn hold_vpcs(engine: &engine::InMemoryEngine) {
+    let state = ec2::state::service_state(engine)
+        .expect("the shared engine must carry the Amazon EC2 store");
+    let mut store = state.lock();
+    for vpc_id in HELD_VPCS {
+        store.vpcs.insert(
+            (*vpc_id).to_string(),
+            ec2::ops::types::Vpc {
+                vpc_id: Some((*vpc_id).to_string()),
+                cidr_block: Some(HELD_VPC_CIDR_BLOCK.to_string()),
+                state: Some(ec2::state::VPC_STATE_AVAILABLE.to_string()),
+                ..Default::default()
+            },
+        );
+        store
+            .vpc_regions
+            .insert((*vpc_id).to_string(), REGION.to_string());
+    }
 }
 
 /// Dispatch one operation and return its HTTP status and JSON body.

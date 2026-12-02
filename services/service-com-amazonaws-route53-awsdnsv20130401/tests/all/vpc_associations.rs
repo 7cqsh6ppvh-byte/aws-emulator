@@ -56,7 +56,11 @@ const PROPAGATION_DEADLINE: Duration = Duration::from_secs(30);
 const PROPAGATION_POLL: Duration = Duration::from_millis(25);
 
 /// The VPC every private zone in this suite is created with.
-pub(crate) const CREATION_VPC: &str = "vpc-9f8e7d6c";
+///
+/// An id of its own, distinct from every other VPC the suites of this target
+/// name: a VPC belongs to the ONE Region it was created in, so two suites that
+/// hold one id in two Regions cannot share an account.
+pub(crate) const CREATION_VPC: &str = "vpc-0c1d2e3f";
 
 /// A `<VPC>` block, with each member present only when it is given — so a row
 /// can leave `VPCId` or `VPCRegion` out entirely.
@@ -719,15 +723,6 @@ async fn associating_a_vpc_with_an_unknown_zone_is_a_not_found() {
 #[tokio::test]
 async fn a_vpc_cannot_be_associated_with_two_zones_of_the_same_name() {
     let shared_vpc = "vpc-0abcdef012345678a";
-    // Every VPC here is one the account created, so each association is refused (or
-    // accepted) on the domain conflict alone.
-    let router = router_holding_vpcs(&[
-        (shared_vpc, HOME_REGION),
-        ("vpc-1111222233334444a", HOME_REGION),
-    ]);
-    // The zone that already serves `shared.example.com` for the VPC.
-    let first = create_private_zone(&router, "shared.example.com", "conflict-first", shared_vpc)
-        .await;
     // The rows differ along how the OTHER zone's name relates to the first's:
     // identical, identical but for the trailing dot, identical but for case —
     // all the SAME DNS name — and then a different name, which is accepted.
@@ -737,13 +732,28 @@ async fn a_vpc_cannot_be_associated_with_two_zones_of_the_same_name() {
         ("the same name in another case", "SHARED.example.com", 400),
         ("a different name", "other.example.com", 200),
     ];
+    // One VPC per row to create that row's zone in, beside the shared VPC the
+    // association under test is of: a VPC resolves one DNS name through ONE
+    // hosted zone, so the rows that spell the same name cannot be created in one
+    // VPC either.
+    let row_vpcs: Vec<String> = (0..rows.len())
+        .map(|at| format!("vpc-111122223333444{at:02}"))
+        .collect();
+    // Every VPC here is one the account created, so each create and each
+    // association is refused (or accepted) on the domain conflict alone.
+    let mut held = vec![(shared_vpc, HOME_REGION)];
+    held.extend(row_vpcs.iter().map(|vpc| (vpc.as_str(), HOME_REGION)));
+    let router = router_holding_vpcs(&held);
+    // The zone that already serves `shared.example.com` for the VPC.
+    let first = create_private_zone(&router, "shared.example.com", "conflict-first", shared_vpc)
+        .await;
 
     for (index, (case, name, expected_status)) in rows.iter().enumerate() {
         let other = create_private_zone(
             &router,
             name,
             &format!("conflict-other-{index}"),
-            "vpc-1111222233334444a",
+            row_vpcs[index].as_str(),
         )
         .await;
         let reply = associate(

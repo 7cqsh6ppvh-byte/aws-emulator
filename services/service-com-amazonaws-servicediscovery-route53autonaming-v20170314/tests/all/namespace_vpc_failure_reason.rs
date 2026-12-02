@@ -163,17 +163,18 @@ async fn created(
 async fn an_absent_vpc_fails_the_create_with_the_invalid_vpc_sentence_of_that_request() {
     let (router, engine) = emulator_with_ec2();
 
-    // (case, the Region the call is signed for, the `Vpc` it names)
+    // (case, the Region the call is signed for, the `Vpc` it names). No row names a VPC the
+    // harness holds (`cloud_map_core::HELD_VPCS`): every one of them must resolve to nothing.
     let cases: Vec<(&str, &str, String)> = vec![
         (
             "the legacy short form, in the Region the suite signs for",
             REGION,
-            "vpc-0a1b2c3d".to_string(),
+            "vpc-0f1e2d3c".to_string(),
         ),
         (
             "the long form Amazon EC2 issues today, in another Region",
             OTHER_REGION,
-            "vpc-0123456789abcdef0".to_string(),
+            "vpc-0fedcba987654321f".to_string(),
         ),
         ("the longest a Vpc may be", REGION, longest_vpc_id()),
         (

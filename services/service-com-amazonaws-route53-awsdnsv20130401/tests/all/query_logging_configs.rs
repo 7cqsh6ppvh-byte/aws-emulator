@@ -36,8 +36,6 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_ec2_amazonec2 as ec2;
-
 use crate::hosted_zone_records::{call, create_zone_body, escape_xml, Reply};
 
 /// The Region the CloudWatch Logs calls below are addressed to, which is also the
@@ -47,11 +45,6 @@ const REGION: &str = "us-east-1";
 /// The CloudWatch Logs operation prefix the `x-amz-target` header names, from that
 /// service's own model (`Logs_20140328`).
 const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
-
-/// The IPv4 block the VPC this suite registers carries. Immaterial to query logging —
-/// nothing here reads it — but a VPC of the account has one, so the record is stored as
-/// Amazon EC2 would report it.
-const VPC_CIDR_BLOCK: &str = "10.0.0.0/16";
 
 /// The VPC the one PRIVATE hosted zone in the refusal table is created with.
 const PRIVATE_ZONE_VPC: &str = "vpc-0a1b2c3d4e5f60718";
@@ -73,23 +66,7 @@ const NO_SUCH_CONFIG_MESSAGE: &str = "The query logging configuration does not e
 /// which VPCs the account holds is a fact of its Amazon EC2 inventory.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    {
-        let state = ec2::state::service_state(&*engine)
-            .expect("the shared engine must carry the Amazon EC2 store");
-        let mut store = state.lock();
-        store.vpcs.insert(
-            PRIVATE_ZONE_VPC.to_string(),
-            ec2::ops::types::Vpc {
-                vpc_id: Some(PRIVATE_ZONE_VPC.to_string()),
-                cidr_block: Some(VPC_CIDR_BLOCK.to_string()),
-                state: Some(ec2::state::VPC_STATE_AVAILABLE.to_string()),
-                ..Default::default()
-            },
-        );
-        store
-            .vpc_regions
-            .insert(PRIVATE_ZONE_VPC.to_string(), REGION.to_string());
-    }
+    crate::hosted_zone_records::hold_vpcs(&engine, &[(PRIVATE_ZONE_VPC, REGION)]);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(

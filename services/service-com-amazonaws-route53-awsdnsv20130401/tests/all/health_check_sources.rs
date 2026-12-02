@@ -324,6 +324,16 @@ async fn create_health_check(
     let source = source
         .map(|id| format!("<HealthCheckSourceId>{id}</HealthCheckSourceId>"))
         .unwrap_or_default();
+    // The address belongs to the endpoint type: a PRIVATE check reaches "a
+    // private endpoint in your virtual private cloud", and "if you specify
+    // IPAddress, it must be a private IPv4 or IPv6 address", while a PUBLIC one
+    // reaches "an endpoint that is reachable over the internet", which a private
+    // address is not (`HealthCheckConfig$IPAddress`).
+    let address = if endpoint_type == Some("PRIVATE") {
+        "10.0.1.4"
+    } else {
+        "192.0.2.4"
+    };
     call(
         router,
         "POST",
@@ -331,7 +341,7 @@ async fn create_health_check(
         &format!(
             "<CreateHealthCheckRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
              <CallerReference>{reference}</CallerReference><HealthCheckConfig>\
-             <IPAddress>10.0.1.4</IPAddress><Port>80</Port><Type>HTTP</Type>\
+             <IPAddress>{address}</IPAddress><Port>80</Port><Type>HTTP</Type>\
              <ResourcePath>/health</ResourcePath>{endpoint}{source}</HealthCheckConfig>\
              </CreateHealthCheckRequest>"
         ),

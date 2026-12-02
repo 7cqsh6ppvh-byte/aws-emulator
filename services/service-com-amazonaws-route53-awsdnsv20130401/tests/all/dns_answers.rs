@@ -28,7 +28,9 @@ use std::collections::BTreeSet;
 use service_com_amazonaws_route53_awsdnsv20130401::state::authoritative_dns::name_server_address;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::hosted_zone_records::{call, create_zone_body, create_zone_ok, router, Reply};
+use crate::hosted_zone_records::{
+    call, create_zone_body, create_zone_ok, router, router_holding_vpcs, Reply,
+};
 use crate::record_set_validation::{change, message, submit, Rrset};
 use crate::reusable_delegation_sets::{create_set, delegation_set_element};
 use crate::vpc_associations::{bare_zone_id, create_zone, get_zone};
@@ -1124,7 +1126,12 @@ async fn a_private_hosted_zone_cannot_be_queried() {
     // label count, the VPC and region it is associated with, the name and type
     // asked about, and whether the zone holds a record at that name at all) and
     // the sentence has to be the same for every one of them.
-    let router = router();
+    let router = router_holding_vpcs(&[
+        ("vpc-1a2b3c4d", "us-east-1"),
+        ("vpc-1b2c3d4e", "us-east-1"),
+        ("vpc-0a1b2c3d4e5f60718", "eu-west-1"),
+        ("vpc-feedface", "ap-southeast-2"),
+    ]);
     let rows: [(&str, &str, &str, &str, &str, &str); 4] = [
         (
             "the zone apex, asked for SOA",
@@ -1135,10 +1142,12 @@ async fn a_private_hosted_zone_cannot_be_queried() {
             "SOA",
         ),
         (
+            // The same name on ANOTHER VPC, which is a namespace of its own: one
+            // VPC resolves one name through one zone.
             "a name below the apex, asked for A",
             "internal.example.com",
             "us-east-1",
-            "vpc-1a2b3c4d",
+            "vpc-1b2c3d4e",
             "www.internal.example.com",
             "A",
         ),

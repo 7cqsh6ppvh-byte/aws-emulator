@@ -324,12 +324,13 @@ async fn a_private_namespace_fails_its_operation_when_its_vpc_does_not_exist() {
     };
 
     // Rows differ along the `Vpc` the create names: one the account holds, and ids of the
-    // documented form that name no VPC at all.
+    // documented form that name no VPC at all — neither of them one the harness holds
+    // (`cloud_map_core::HELD_VPCS`).
     let cases: Vec<(&str, String, bool)> = vec![
         ("a VPC the account holds", held_vpc.clone(), true),
         (
             "a VPC id of the documented form that names nothing",
-            "vpc-0123456789abcdef0".to_string(),
+            "vpc-0fedcba987654321f".to_string(),
             false,
         ),
         (

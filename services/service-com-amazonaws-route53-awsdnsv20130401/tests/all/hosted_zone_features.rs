@@ -375,8 +375,12 @@ async fn accelerated_recovery_cannot_be_enabled_for_a_private_hosted_zone() {
     // axis the rule is about — the zone's private flag — over several zones.
     let router = router();
     let private_rows = [
-        ("private, one VPC", "private.example.com", "vpc-00000000000000001"),
-        ("private, other VPC", "private.example.net", "vpc-00000000000000002"),
+        ("private, one VPC", "private.example.com", "vpc-1a2b3c4d"),
+        (
+            "private, other VPC",
+            "private.example.net",
+            "vpc-0a1b2c3d4e5f60718",
+        ),
     ];
     for (case, name, vpc) in private_rows {
         let id = create_private_zone(&router, name, case, vpc).await;
