@@ -476,9 +476,8 @@ async fn an_accepted_subject_is_published_exactly_as_it_was_sent() {
     }
 
     // The same rule holds for a BATCH entry's Subject, which is the same member of the
-    // same message: the padded one is published, and the blank one refuses the whole
-    // request, since a batch publish validates every entry's parameters before it
-    // publishes any of them.
+    // same message: the padded one is published, and the blank one fails that entry alone,
+    // since what SNS makes of the message an entry carries is that entry's own result.
     let batch = sns
         .call(
             "PublishBatch",
@@ -518,8 +517,8 @@ async fn an_accepted_subject_is_published_exactly_as_it_was_sent() {
         )
         .await;
     assert_eq!(
-        blank_batch.status, 400,
-        "a batched blank subject: expected the request refused, got {} / {}",
+        blank_batch.status, 200,
+        "a batched blank subject: expected a batch result, got {} / {}",
         blank_batch.status, blank_batch.body
     );
     assert_eq!(
@@ -534,12 +533,18 @@ async fn an_accepted_subject_is_published_exactly_as_it_was_sent() {
         "a batched blank subject: expected the InvalidParameter code, got {}",
         blank_batch.body
     );
-    // Nothing of that request was published: the sibling carrying an accepted subject is
-    // withheld with the entry that broke the rule.
+    // The entry whose own subject broke the rule is the only one withheld: its sibling,
+    // carrying a subject SNS accepts, is published with the subject it was sent.
     let after_blank = delivered_subjects(&sns, &subscription);
     assert_eq!(
         after_blank.len(),
-        batched.len(),
-        "a refused request must deliver nothing at all, got {after_blank:?}"
+        batched.len() + 1,
+        "only the entry that broke the rule may be withheld, got {after_blank:?}"
+    );
+    assert_eq!(
+        after_blank.last().and_then(Option::as_deref),
+        Some(padded),
+        "the sibling of the refused entry must keep its own subject, got {:?}",
+        after_blank.last()
     );
 }

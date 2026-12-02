@@ -7,15 +7,17 @@
 //! The rule under test: `PublishBatch` publishes each entry of the batch to the topic
 //! its `TopicArn` names, in request order, reporting EVERY entry's own result
 //! individually — a `Successful` member carrying that entry's `Id`, a freshly minted
-//! `MessageId` and (for a FIFO topic only) an increasing `SequenceNumber` — and VALIDATING
-//! the whole request before it publishes any of it: a batch-level condition the model names
+//! `MessageId` and (for a FIFO topic only) an increasing `SequenceNumber`, or a `Failed`
+//! member carrying that entry's `Id` and the refusal its own MESSAGE earns — and VALIDATING
+//! before it publishes anything both the batch-level conditions the model names
 //! (no entries, `EmptyBatchRequestException`; more than ten,
 //! `TooManyEntriesInBatchRequestException`; an `Id` outside its documented form,
 //! `InvalidBatchEntryIdException`; two entries sharing an `Id`,
 //! `BatchEntryIdsNotDistinctException`; a combined size over the topic's ceiling,
-//! `BatchRequestTooLongException`; a topic that is not stored, `NotFoundException`) and a
-//! PARAMETER of any one entry that SNS would refuse a single `Publish` for alike refuse the
-//! CALL, under the error and in the sentence that single `Publish` answers, leaving the
+//! `BatchRequestTooLongException`; a topic that is not stored, `NotFoundException`) and the
+//! parameters of the CALL — the message attributes of every entry, and the ordering
+//! parameters a FIFO topic sequences and deduplicates by — which refuse the whole request
+//! under the error and in the sentence a single `Publish` of that entry answers, leaving the
 //! batch published nowhere.
 //!
 //! The rows differ in entry count, body size and form, which members an entry carries,
@@ -33,19 +35,24 @@ use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
 use super::topics_subscriptions_publish::{xml_unescape, Answer, Sns};
 
 /// One entry of a batch request, as a caller supplies it.
+///
+/// `pub(crate)` so a sibling suite of this target spells a batch entry the same way rather
+/// than building a second serialiser (`publish_batch_fault_levels.rs`).
 #[derive(Debug, Clone, Default)]
-struct Entry {
+pub(crate) struct Entry {
     id: String,
     message: String,
     subject: Option<String>,
     structure: Option<String>,
     group_id: Option<String>,
     deduplication_id: Option<String>,
+    /// `(name, data type, string value)` of the single message attribute the entry carries.
+    attribute: Option<(String, String, String)>,
 }
 
 impl Entry {
     /// The plainest entry: an id and a body.
-    fn new(id: &str, message: &str) -> Self {
+    pub(crate) fn new(id: &str, message: &str) -> Self {
         Self {
             id: id.to_string(),
             message: message.to_string(),
@@ -53,23 +60,43 @@ impl Entry {
         }
     }
 
-    fn subject(mut self, subject: &str) -> Self {
+    /// The `Id` this entry is reported under.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The body this entry publishes.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub(crate) fn subject(mut self, subject: &str) -> Self {
         self.subject = Some(subject.to_string());
         self
     }
 
-    fn structure(mut self, structure: &str) -> Self {
+    pub(crate) fn structure(mut self, structure: &str) -> Self {
         self.structure = Some(structure.to_string());
         self
     }
 
-    fn group(mut self, group_id: &str) -> Self {
+    pub(crate) fn group(mut self, group_id: &str) -> Self {
         self.group_id = Some(group_id.to_string());
         self
     }
 
-    fn deduplication(mut self, deduplication_id: &str) -> Self {
+    pub(crate) fn deduplication(mut self, deduplication_id: &str) -> Self {
         self.deduplication_id = Some(deduplication_id.to_string());
+        self
+    }
+
+    /// The one message attribute this entry carries.
+    pub(crate) fn attribute(mut self, name: &str, data_type: &str, value: &str) -> Self {
+        self.attribute = Some((
+            name.to_string(),
+            data_type.to_string(),
+            value.to_string(),
+        ));
         self
     }
 }
@@ -92,12 +119,28 @@ fn batch_params(topic: &str, entries: &[Entry]) -> Vec<(String, String)> {
                 params.push((format!("{prefix}.{member}"), value.clone()));
             }
         }
+        if let Some((name, data_type, value)) = &entry.attribute {
+            params.push((
+                format!("{prefix}.MessageAttributes.entry.1.Name"),
+                name.clone(),
+            ));
+            params.push((
+                format!("{prefix}.MessageAttributes.entry.1.Value.DataType"),
+                data_type.clone(),
+            ));
+            params.push((
+                format!("{prefix}.MessageAttributes.entry.1.Value.StringValue"),
+                value.clone(),
+            ));
+        }
     }
     params
 }
 
 /// Call `PublishBatch` with `entries` against `topic`.
-async fn publish_batch(sns: &Sns, topic: &str, entries: &[Entry]) -> Answer {
+///
+/// `pub(crate)` for the same reason [`Entry`] is.
+pub(crate) async fn publish_batch(sns: &Sns, topic: &str, entries: &[Entry]) -> Answer {
     let owned = batch_params(topic, entries);
     let borrowed: Vec<(&str, &str)> = owned
         .iter()
@@ -110,8 +153,10 @@ async fn publish_batch(sns: &Sns, topic: &str, entries: &[Entry]) -> Answer {
 /// document order, each as its leaf elements.
 ///
 /// [`Answer::elements`] cannot be used here: both lists carry an `Id`, so the two have
-/// to be read list by list.
-fn result_entries(answer: &Answer, list: &str) -> Vec<HashMap<String, String>> {
+/// to be read list by list. `pub(crate)` so a sibling suite of this target reads the two
+/// lists the same way rather than building a second reader
+/// (`publish_batch_fault_levels.rs`).
+pub(crate) fn result_entries(answer: &Answer, list: &str) -> Vec<HashMap<String, String>> {
     let open = format!("<{list}>");
     let close = format!("</{list}>");
     let Some(start) = answer.body.find(&open) else {
@@ -151,7 +196,7 @@ fn result_entries(answer: &Answer, list: &str) -> Vec<HashMap<String, String>> {
 }
 
 /// The `Id` of every member of one result list, in document order.
-fn ids(answer: &Answer, list: &str) -> Vec<String> {
+pub(crate) fn ids(answer: &Answer, list: &str) -> Vec<String> {
     result_entries(answer, list)
         .into_iter()
         .map(|fields| fields.get("Id").cloned().unwrap_or_default())
@@ -481,11 +526,12 @@ async fn publish_batch_refuses_the_batch_level_failures_the_model_names() {
     );
 }
 
-/// An entry SNS would refuse a single `Publish` for refuses THE WHOLE REQUEST: the call is
-/// answered with the code and the sentence that single `Publish` answers, no entry of the
-/// batch is published, and nothing reaches the topic's subscriptions.
+/// An entry whose own MESSAGE SNS will not publish is reported in `Failed` under that
+/// entry's id — with the code and the sentence a single `Publish` of it answers, and
+/// `SenderFault` — while every well-formed sibling of the batch is published and delivered.
 #[tokio::test]
-async fn publish_batch_refuses_the_whole_request_for_an_entry_publish_would_refuse() {
+async fn publish_batch_fails_the_entry_whose_message_it_cannot_publish_and_delivers_its_siblings()
+{
     let sns = Sns::new();
     let topic = sns.topic("batch-mixed-topic").await;
     let subscription = sns
@@ -505,7 +551,7 @@ async fn publish_batch_refuses_the_whole_request_for_an_entry_publish_would_refu
     let long_ordering_id = "d".repeat(129);
     let ordering_id_refusal = ordering_id_refusal("MessageGroupId");
     // The two entries every row below is batched with, so the refused entry is never the
-    // whole batch: what the rows show is that a sibling is NOT published either.
+    // whole batch: what the rows show is that a sibling IS published all the same.
     let siblings: Vec<Entry> = vec![
         Entry::new("ok-first", "first body"),
         Entry::new("ok-last", "last body"),
@@ -542,79 +588,112 @@ async fn publish_batch_refuses_the_whole_request_for_an_entry_publish_would_refu
         ),
     ];
     for (case, entry, expected) in &cases {
-        // The faulty entry in the MIDDLE of the batch, so the refusal is about the request
-        // and not about where the entry sits.
+        // The faulty entry in the MIDDLE of the batch, so what is reported is that entry's
+        // own result rather than an outcome of where it sits.
         let mut batch = siblings.clone();
         batch.insert(1, entry.clone());
+        let before = delivered_bodies(&sns, &subscription);
         let answer = publish_batch(&sns, &topic, &batch).await;
         assert_eq!(
-            (answer.status, answer.code().as_str()),
-            (400, "InvalidParameter"),
-            "case {case:?}: expected the request to be refused as a single publish is, got {} / {}",
-            answer.status,
-            answer.body
+            answer.status, 200,
+            "case {case:?}: an entry's own message fault is a batch RESULT, got {} / {}",
+            answer.status, answer.body
         );
         assert_eq!(
-            answer.element("Message").as_deref(),
-            Some(*expected),
-            "case {case:?}: expected the sentence a single publish answers, got {}",
+            ids(&answer, "Successful"),
+            vec!["ok-first".to_string(), "ok-last".to_string()],
+            "case {case:?}: every well-formed sibling must be published, got {}",
             answer.body
         );
-        assert!(
-            ids(&answer, "Successful").is_empty() && ids(&answer, "Failed").is_empty(),
-            "case {case:?}: a refused request reports no entry result at all, got {}",
-            answer.body
-        );
-        // The siblings are publishable on their own: the refusal above is the faulty
-        // entry's, not the batch's shape.
-        let served = publish_batch(&sns, &topic, &siblings).await;
+        let rows = result_entries(&answer, "Failed");
         assert_eq!(
-            served.status, 200,
-            "case {case:?}: the siblings alone must be published, got {} / {}",
-            served.status, served.body
+            rows.len(),
+            1,
+            "case {case:?}: exactly the faulty entry must be reported failed, got {}",
+            answer.body
+        );
+        let row = &rows[0];
+        let reported = (
+            row.get("Id").map(String::as_str),
+            row.get("Code").map(String::as_str),
+            row.get("Message").map(String::as_str),
+            row.get("SenderFault").map(String::as_str),
+        );
+        assert_eq!(
+            reported,
+            (
+                Some(entry.id.as_str()),
+                Some("InvalidParameter"),
+                Some(*expected),
+                Some("true"),
+            ),
+            "case {case:?}: expected the row to state the refusal a single publish answers, \
+             got {reported:?} in {}",
+            answer.body
+        );
+        let after = delivered_bodies(&sns, &subscription);
+        assert_eq!(
+            after.len(),
+            before.len() + siblings.len(),
+            "case {case:?}: the siblings must be delivered and the failed entry must not, got \
+             {after:?}"
         );
     }
 
-    // Every entry unpublishable: the same refusal, earned by the FIRST faulty entry of the
-    // batch, since the request is judged in entry order before anything is published.
+    // Every entry unpublishable: still a batch result, with one row per entry in request
+    // order and nothing published at all.
     let all_bad: Vec<Entry> = cases
         .iter()
         .map(|(_, entry, _)| entry.clone())
         .collect();
+    let before = delivered_bodies(&sns, &subscription);
     let answer = publish_batch(&sns, &topic, &all_bad).await;
     assert_eq!(
-        (answer.status, answer.code().as_str()),
-        (400, "InvalidParameter"),
-        "a batch of none but unpublishable entries is refused whole, got {} / {}",
-        answer.status,
+        answer.status, 200,
+        "a batch of none but unpublishable entries is still answered 200, got {} / {}",
+        answer.status, answer.body
+    );
+    assert!(
+        ids(&answer, "Successful").is_empty(),
+        "no entry of that batch is publishable, got {}",
         answer.body
     );
     assert_eq!(
-        answer.element("Message").as_deref(),
-        Some(cases[0].2),
-        "the refusal is the first faulty entry's, got {}",
+        ids(&answer, "Failed"),
+        all_bad
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>(),
+        "every entry must be reported failed, in request order, got {}",
         answer.body
+    );
+    assert_eq!(
+        delivered_bodies(&sns, &subscription),
+        before,
+        "a batch nothing of which is publishable delivers nothing"
     );
 
-    let stored = sns.state();
-    let stored = stored.lock();
-    let delivered = stored
-        .delivered
-        .get(&subscription)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    assert_eq!(
-        delivered.len(),
-        cases.len() * siblings.len(),
-        "only the batches of publishable entries must have been delivered, got {}",
-        delivered.len()
-    );
+    let delivered = delivered_bodies(&sns, &subscription);
     assert!(
         delivered
             .iter()
-            .all(|message| ["first body", "last body"].contains(&&*message.message)),
-        "an entry of a refused request must be delivered nowhere"
+            .all(|body| ["first body", "last body"].contains(&body.as_str())),
+        "the message of a failed entry must be delivered nowhere, got {delivered:?}"
     );
+}
+
+/// The published messages the subscription `subscription` has been delivered, in order.
+pub(crate) fn delivered_bodies(sns: &Sns, subscription: &str) -> Vec<String> {
+    let stored = sns.state();
+    let stored = stored.lock();
+    stored
+        .delivered
+        .get(subscription)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|message| message.message.to_string())
+        .collect()
 }
 
 /// A FIFO topic sequences the entries of a batch in request order, "multiple messages
@@ -723,10 +802,9 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
         }
     }
 
-    // An entry whose MESSAGE breaks a rule refuses the whole request on a FIFO topic too,
-    // so no sibling of it is sequenced: the batch below publishes nothing, which is why the
-    // sequence numbers collected above are all there are.
-    let refused = publish_batch(
+    // An entry whose MESSAGE breaks a rule fails that entry alone on a FIFO topic too: its
+    // well-formed sibling is published and sequenced, in the order it was sent.
+    let partial = publish_batch(
         &sns,
         &plain_fifo,
         &[
@@ -736,17 +814,31 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
     )
     .await;
     assert_eq!(
-        (refused.status, refused.code().as_str()),
-        (400, "InvalidParameter"),
-        "case \"an entry with an empty body\": expected the request refused, got {} / {}",
-        refused.status,
-        refused.body
+        partial.status, 200,
+        "case \"an entry with an empty body\": expected a batch result, got {} / {}",
+        partial.status, partial.body
     );
-    assert!(
-        ids(&refused, "Successful").is_empty(),
-        "case \"an entry with an empty body\": no sibling is published, got {}",
-        refused.body
+    assert_eq!(
+        ids(&partial, "Successful"),
+        vec!["sound".to_string()],
+        "case \"an entry with an empty body\": the sound sibling must be published, got {}",
+        partial.body
     );
+    assert_eq!(
+        ids(&partial, "Failed"),
+        vec!["empty".to_string()],
+        "case \"an entry with an empty body\": the empty entry must be reported failed, got {}",
+        partial.body
+    );
+    for fields in result_entries(&partial, "Successful") {
+        let sequence = fields.get("SequenceNumber").cloned().unwrap_or_default();
+        assert!(
+            !sequence.is_empty(),
+            "case \"an entry with an empty body\": the published sibling must carry a \
+             SequenceNumber, got {fields:?}"
+        );
+        sequence_numbers.push(sequence);
+    }
 
     let mut sorted = sequence_numbers.clone();
     sorted.sort();

@@ -218,38 +218,75 @@ fn invalid_parameter_value(message: String) -> PublishBatchError {
     .into()
 }
 
-/// What this batch makes of ONE entry: the `MessageDeduplicationId` it is published
-/// under (`None` where the topic deduplicates nothing), or the modelled error the whole
-/// REQUEST is refused with.
+/// One entry's message as the shared per-message rules judge it: the members
+/// `PublishBatchRequestEntry` has in common with `PublishInput`, borrowed from the entry so
+/// judging it costs no clone.
+fn message_request(entry: &PublishBatchRequestEntry) -> MessageRequest<'_> {
+    MessageRequest {
+        message: &entry.message,
+        subject: entry.subject.as_deref(),
+        message_structure: entry.message_structure.as_deref(),
+        message_group_id: entry.message_group_id.as_deref(),
+        message_deduplication_id: entry.message_deduplication_id.as_deref(),
+        message_attributes: entry.message_attributes.as_ref(),
+    }
+}
+
+/// The modelled error a message ATTRIBUTE SNS will not take refuses the whole REQUEST with,
+/// or `None` when every attribute this entry carries is one the service accepts.
 ///
-/// The rules are the ones a single `Publish` holds its message to, judged in the same
-/// order and stated in the same sentences under the same errors — a batch publish VALIDATES
-/// the parameters of every entry before it publishes any of them, so an entry carrying a
-/// parameter SNS will not take is a defect of the request rather than an outcome reportable
-/// under one entry's id, and the call is refused exactly as a single `Publish` of that entry
-/// would be. The ordering parameters of a publish to a FIFO topic are judged ahead of this
-/// for the same reason ([`state::fifo_ordering_refusal`]).
+/// The attributes a message carries are parameters of the CALL that carries them, validated
+/// before the batch is split: a batch carrying one SNS will not take publishes nothing at all
+/// and is refused with the status, the error and the sentence a single `Publish` of that entry
+/// answers ([`crate::ops::publish`]), so the two operations answer such an attribute
+/// identically. Judged on the message's own members, as argument validation, before any record
+/// is read — where a single `Publish` judges it too.
+///
+/// The CALL level dominates the entry level, which is the one place the two operations order
+/// their rules differently: a single `Publish` judges its message body before its attributes
+/// ([`state::message_refusal`] then [`state::message_attributes_refusal`]), while a batch has
+/// to settle whether the REQUEST stands at all before any entry's own message can be reported
+/// on — so an entry whose body and whose attribute are both faulty earns the attribute's
+/// call-level refusal here and the body's `Failed` row only when no attribute is at fault.
+fn attributes_refusal(request: MessageRequest<'_>) -> Option<PublishBatchError> {
+    state::message_attributes_refusal(request).map(|refusal| match refusal {
+        state::message_attributes::MessageAttributeRefusal::ParameterValue(message) => {
+            invalid_parameter_value(message)
+        }
+        state::message_attributes::MessageAttributeRefusal::InvalidParameter(message) => {
+            invalid_parameter(message)
+        }
+    })
+}
+
+/// What this batch makes of ONE entry: the `MessageDeduplicationId` it is published
+/// under (`None` where the topic deduplicates nothing), or the sentence that entry's own
+/// `Failed` row states.
+///
+/// These are the rules about the MESSAGE an entry carries — its body, its declared structure,
+/// its subject, and an ordering id the topic does not order by — and "the result of publishing
+/// each message is reported individually in the response" (the `PublishBatch` doc): a message
+/// SNS will not publish is that entry's own outcome, so it fails that entry ALONE and every
+/// well-formed sibling of the batch is published. The sentence is the one a single `Publish` of
+/// the entry answers, stated under that error's own code ([`ENTRY_FAULT_CODE`]).
+///
+/// The parameters judged for the whole REQUEST instead are decided before any of this runs:
+/// the message attributes ([`attributes_refusal`]) and, on a FIFO topic, the ordering
+/// parameters that topic sequences and deduplicates by ([`state::fifo_ordering_refusal`]).
 fn entry_judgement(
     topic: &state::TopicRecord,
     request: MessageRequest<'_>,
-) -> Result<Option<String>, PublishBatchError> {
+) -> Result<Option<String>, String> {
     if let Some(message) = state::message_refusal(request) {
-        return Err(invalid_parameter(message));
+        return Err(message);
     }
-    // A message ATTRIBUTE SNS will not take carries the error the service names for that
-    // condition — the same one a single `Publish` of this entry answers.
-    if let Some(refusal) = state::message_attributes_refusal(request) {
-        return Err(match refusal {
-            state::message_attributes::MessageAttributeRefusal::ParameterValue(message) => {
-                invalid_parameter_value(message)
-            }
-            state::message_attributes::MessageAttributeRefusal::InvalidParameter(message) => {
-                invalid_parameter(message)
-            }
-        });
-    }
-    state::topic_message_refusal(topic, request).map_err(invalid_parameter)
+    state::topic_message_refusal(topic, request)
 }
+
+/// The awsQuery error code one entry's `Failed` row states its fault under: the code of
+/// `InvalidParameterException`, which is the error a single `Publish` of that entry answers
+/// the same fault with.
+const ENTRY_FAULT_CODE: &str = "InvalidParameter";
 
 /// The modelled error a refusal of the topic's own encryption key is answered in, for the
 /// reason the single publish gives ([`crate::ops::publish`]): the data key every message of
@@ -459,6 +496,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A message ATTRIBUTE SNS will not take is a parameter of the REQUEST, judged before
+        // the batch is split and before any record is read: such a call publishes nothing and
+        // is refused exactly as a single `Publish` of that entry would be
+        // ([`attributes_refusal`]). Entries are judged in request order, so the refusal is the
+        // one the FIRST faulty entry earns.
+        if let Some(refusal) = entries
+            .iter()
+            .find_map(|entry| attributes_refusal(message_request(entry)))
+        {
+            return Err(refusal);
+        }
+
         let Some(store) = state::service_state(&*self.engine) else {
             return Err(PublishBatchErrorModeled::InternalErrorException(
                 InternalErrorException {
@@ -492,7 +541,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store's lock is held for the publish only, and released before the queues
         // subscribed to the topic are delivered to: a delivery is an in-process call into
         // another service, which must not run under this store's lock.
-        let (successful, deliveries) = {
+        let (successful, failed, deliveries) = {
             let mut store = store.lock();
 
             let Some(topic) = store.topics.get(&input.topic_arn).cloned() else {
@@ -512,19 +561,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // refused with the sentence a single `Publish` of that entry answers
             // ([`state::fifo_ordering_refusal`]). An entry's MESSAGE — its body, structure,
             // subject and attributes — is that entry's own `Failed` row below.
-            if let Some(message) = entries.iter().find_map(|entry| {
-                state::fifo_ordering_refusal(
-                    &topic,
-                    MessageRequest {
-                        message: &entry.message,
-                        subject: entry.subject.as_deref(),
-                        message_structure: entry.message_structure.as_deref(),
-                        message_group_id: entry.message_group_id.as_deref(),
-                        message_deduplication_id: entry.message_deduplication_id.as_deref(),
-                        message_attributes: entry.message_attributes.as_ref(),
-                    },
-                )
-            }) {
+            if let Some(message) = entries
+                .iter()
+                .find_map(|entry| state::fifo_ordering_refusal(&topic, message_request(entry)))
+            {
                 return Err(invalid_parameter(message));
             }
 
@@ -542,28 +582,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             // "The result of publishing each message is reported individually in the
-            // response" (the `PublishBatch` doc) — but a PARAMETER of an entry that SNS will
-            // not take is a defect of the REQUEST and not an outcome of one message: the
-            // whole batch is validated before any of its entries is published, so such a
-            // call publishes nothing at all and is refused with the sentence, and under the
-            // error, a single `Publish` of that entry answers ([`entry_judgement`]). Entries
-            // are judged in request order, so the refusal is the one the FIRST faulty entry
-            // earns. `Failed` is what SNS reports for an outcome of a message it accepted,
-            // which nothing judged here is.
-            let mut deduplication_ids: Vec<Option<String>> = Vec::with_capacity(entries.len());
-            for entry in &entries {
-                deduplication_ids.push(entry_judgement(
-                    &topic,
-                    MessageRequest {
-                        message: &entry.message,
-                        subject: entry.subject.as_deref(),
-                        message_structure: entry.message_structure.as_deref(),
-                        message_group_id: entry.message_group_id.as_deref(),
-                        message_deduplication_id: entry.message_deduplication_id.as_deref(),
-                        message_attributes: entry.message_attributes.as_ref(),
-                    },
-                )?);
-            }
+            // response" (the `PublishBatch` doc): what SNS makes of the MESSAGE each entry
+            // carries is that entry's own result, so every entry is judged here and the ones
+            // it refuses become `Failed` rows below while their siblings are published
+            // ([`entry_judgement`]). The parameters of the REQUEST — the message attributes
+            // and a FIFO topic's ordering parameters — were judged above, before anything
+            // was published.
+            let judgements: Vec<Result<Option<String>, String>> = entries
+                .iter()
+                .map(|entry| entry_judgement(&topic, message_request(entry)))
+                .collect();
 
             // SNS "delivers the message to each endpoint that is subscribed to the topic"
             // (Publish doc) — an unconfirmed subscription has no confirmed endpoint yet, so
@@ -580,6 +608,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // within a single batch are published in" for a FIFO topic.
             let mut successful: Vec<PublishBatchResultEntry> =
                 Vec::with_capacity(entries.len());
+            // What the batch could not publish: one row per entry whose own message SNS
+            // refuses, carrying that entry's id so a batch publisher can repair and retry it.
+            let mut failed: Vec<BatchResultErrorEntry> = Vec::new();
             let mut deliveries = Deliveries::default();
             // ONE delivery budget for the whole batch, so the (entries x subscriptions x body
             // bytes) product one request can fan out to is capped rather than each factor on
@@ -587,7 +618,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // conditions x values) product the filter evaluation costs the same way.
             let mut budget = DeliveryBudget::new();
             let mut matching = state::filter_policy::MatchBudget::new();
-            for (entry, message_deduplication_id) in entries.into_iter().zip(deduplication_ids) {
+            for (entry, judgement) in entries.into_iter().zip(judgements) {
+                // An entry whose message SNS refuses is reported under its own id and
+                // published nowhere, while the entries around it are published: "SenderFault"
+                // because the fault is in what the caller sent.
+                let message_deduplication_id = match judgement {
+                    Ok(deduplication_id) => deduplication_id,
+                    Err(message) => {
+                        failed.push(BatchResultErrorEntry {
+                            id: entry.id,
+                            code: ENTRY_FAULT_CODE.to_string(),
+                            message: Some(message),
+                            sender_fault: true,
+                        });
+                        continue;
+                    }
+                };
                 // The size this entry is SAMPLED at, measured before the entry's members are
                 // moved into the record: the bytes of its body beside the bytes of the
                 // attributes published with it, the size SNS measures a message at.
@@ -708,19 +754,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     sequence_number,
                 });
             }
-            (successful, deliveries)
+            (successful, failed, deliveries)
         };
         deliver_to_endpoints(ctx, &*self.engine, &deliveries).await;
 
         Ok(PublishBatchOutput {
             successful: Some(successful),
-            // Every rule this operation judges is a rule about what the caller SENT, and a
-            // request breaking one of them is refused whole above, so a served call reports
-            // no failed entry: "Because the batch request can result in a combination of
-            // successful and unsuccessful actions, you should check for batch errors even
-            // when the call returns an HTTP status code of 200" (the `PublishBatch` doc)
-            // speaks of outcomes of messages SNS accepted, which this service has none of.
-            failed: Some(Vec::new()),
+            // "Because the batch request can result in a combination of successful and
+            // unsuccessful actions, you should check for batch errors even when the call
+            // returns an HTTP status code of 200" (the `PublishBatch` doc): the combination is
+            // what these two lists report — one row per entry whose own message SNS refused,
+            // beside the entries it published.
+            failed: Some(failed),
         })
     }
 }

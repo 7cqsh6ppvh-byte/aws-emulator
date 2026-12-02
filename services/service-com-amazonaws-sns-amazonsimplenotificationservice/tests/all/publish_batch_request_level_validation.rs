@@ -1,31 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That `PublishBatch` validates the WHOLE REQUEST before it publishes any of it, driven
-//! end to end over the awsQuery wire.
+//! That `PublishBatch` validates the MESSAGE ATTRIBUTES of every entry before it publishes
+//! any of the batch, driven end to end over the awsQuery wire.
 //!
-//! RULE under test: a parameter of a batch ENTRY that Amazon SNS would refuse a single
-//! `Publish` for is a defect of the REQUEST — the call is refused with the status, the error
-//! code and the sentence that single `Publish` answers, and no entry of the batch is
-//! published or delivered. `Failed` reports an outcome of a message SNS accepted, which a
-//! parameter the service will not take never becomes.
+//! RULE under test: the attributes a published message carries are parameters of the CALL
+//! that carries them, validated before the batch is split — a batch carrying an attribute
+//! Amazon SNS will not take is refused with the status, the error code and the sentence a
+//! single `Publish` of that entry answers, and no entry of the batch is published or
+//! delivered. A `Failed` row reports what became of a MESSAGE the service read, which an
+//! attribute it refuses never gets to be.
 //!
-//! The rows differ along what the rule generalises over: WHICH parameter of the entry is at
-//! fault (its message attribute's type prefix, its attribute's reserved name prefix, a
-//! `Number` attribute's value, the body, the subject, and a deduplication id the topic does
-//! not take), WHICH modelled error that fault carries (`InvalidParameterValueException`,
-//! awsQuery code `ParameterValueInvalid`, and `InvalidParameterException`, code
-//! `InvalidParameter`), WHERE the offending entry sits in the batch (first, between two
-//! accepted ones, last) and HOW MANY entries the batch carries — beside the same message
-//! sent through `Publish`, which has to answer the very same refusal.
+//! The rows differ along what the rule generalises over: WHICH part of the attribute is at
+//! fault (its type prefix, its reserved name prefix — under either reserved prefix — its
+//! `Number` value, and a character its value may not carry), WHICH modelled error that fault
+//! carries (`InvalidParameterValueException`, awsQuery code `ParameterValueInvalid`, and
+//! `InvalidParameterException`, code `InvalidParameter`), WHERE the offending entry sits in
+//! the batch (first, between two accepted ones, last) and HOW MANY entries the batch carries
+//! — beside the same message sent through `Publish`, which has to answer the very same
+//! refusal.
 //!
-//! Sources for the sentences: the two the service builds for an attribute's type and name
-//! (`state::message_attributes`) and the three the crate publishes as constants
-//! (`state::EMPTY_MESSAGE_REFUSAL`, `state::INVALID_SUBJECT_REFUSAL`,
-//! `state::DEDUPLICATION_ID_WRONG_TOPIC_TYPE_REFUSAL`).
-
-use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
-    DEDUPLICATION_ID_WRONG_TOPIC_TYPE_REFUSAL, EMPTY_MESSAGE_REFUSAL, INVALID_SUBJECT_REFUSAL,
-};
+//! Source for the sentences: the ones the service builds for an attribute's type, name and
+//! value (`state::message_attributes`).
 
 use super::topics_subscriptions_publish::{Answer, Sns};
 
@@ -38,8 +33,6 @@ const INVALID_PARAMETER: &str = "InvalidParameter";
 #[derive(Debug, Clone, Default)]
 struct Message {
     body: String,
-    subject: Option<String>,
-    deduplication_id: Option<String>,
     /// `(name, data type, string value)` of the single attribute the message carries.
     attribute: Option<(String, String, String)>,
 }
@@ -51,16 +44,6 @@ impl Message {
             body: body.to_string(),
             ..Self::default()
         }
-    }
-
-    fn subject(mut self, subject: &str) -> Self {
-        self.subject = Some(subject.to_string());
-        self
-    }
-
-    fn deduplication(mut self, id: &str) -> Self {
-        self.deduplication_id = Some(id.to_string());
-        self
     }
 
     fn attribute(mut self, name: &str, data_type: &str, value: &str) -> Self {
@@ -78,12 +61,6 @@ impl Message {
             ("TopicArn".to_string(), topic.to_string()),
             ("Message".to_string(), self.body.clone()),
         ];
-        if let Some(subject) = &self.subject {
-            params.push(("Subject".to_string(), subject.clone()));
-        }
-        if let Some(id) = &self.deduplication_id {
-            params.push(("MessageDeduplicationId".to_string(), id.clone()));
-        }
         if let Some((name, data_type, value)) = &self.attribute {
             params.push(("MessageAttributes.entry.1.Name".to_string(), name.clone()));
             params.push((
@@ -103,12 +80,6 @@ impl Message {
         let prefix = format!("PublishBatchRequestEntries.member.{}", at + 1);
         params.push((format!("{prefix}.Id"), format!("e{at}")));
         params.push((format!("{prefix}.Message"), self.body.clone()));
-        if let Some(subject) = &self.subject {
-            params.push((format!("{prefix}.Subject"), subject.clone()));
-        }
-        if let Some(id) = &self.deduplication_id {
-            params.push((format!("{prefix}.MessageDeduplicationId"), id.clone()));
-        }
         if let Some((name, data_type, value)) = &self.attribute {
             params.push((
                 format!("{prefix}.MessageAttributes.entry.1.Name"),
@@ -162,7 +133,7 @@ struct Row {
     sentence: String,
 }
 
-/// The rows: one per parameter class a single `Publish` refuses, over both modelled errors.
+/// The rows: one per attribute fault a single `Publish` refuses, over both modelled errors.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -183,6 +154,14 @@ fn rows() -> Vec<Row> {
                 .to_string(),
         },
         Row {
+            case: "an attribute name on the other reserved prefix",
+            message: Message::sound("m").attribute("Amazon.sqs", "String", "v"),
+            code: PARAMETER_VALUE_INVALID,
+            sentence: "Message attribute names starting with 'AWS.' or 'Amazon.' are \
+                       reserved for use by Amazon."
+                .to_string(),
+        },
+        Row {
             case: "a Number attribute whose value is no number",
             message: Message::sound("m").attribute("count", "Number", "not-a-number"),
             code: PARAMETER_VALUE_INVALID,
@@ -197,29 +176,11 @@ fn rows() -> Vec<Row> {
                        is #x9 | #xA | #xD | [#x20 to #xD7FF] | [#xE000 to #xFFFD]"
                 .to_string(),
         },
-        Row {
-            case: "an empty body",
-            message: Message::sound(""),
-            code: INVALID_PARAMETER,
-            sentence: EMPTY_MESSAGE_REFUSAL.to_string(),
-        },
-        Row {
-            case: "a subject one character past the bound",
-            message: Message::sound("m").subject(&"s".repeat(101)),
-            code: INVALID_PARAMETER,
-            sentence: INVALID_SUBJECT_REFUSAL.to_string(),
-        },
-        Row {
-            case: "a deduplication id a standard topic does not take",
-            message: Message::sound("m").deduplication("d1"),
-            code: INVALID_PARAMETER,
-            sentence: DEDUPLICATION_ID_WRONG_TOPIC_TYPE_REFUSAL.to_string(),
-        },
     ]
 }
 
 #[tokio::test]
-async fn one_entrys_parameter_refuses_the_whole_batch_whatever_the_fault_or_its_position() {
+async fn one_entrys_attribute_refuses_the_whole_batch_whatever_the_fault_or_its_position() {
     let sns = Sns::new();
     let topic = sns.topic("request-level-validation").await;
     let subscription = sns

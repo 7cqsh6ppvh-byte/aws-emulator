@@ -524,8 +524,8 @@ async fn a_batched_publish_reaches_the_subscribed_queue_once_per_entry() {
         }
     }
 
-    // A batch holding an entry a single `Publish` would be refused for refuses the WHOLE
-    // request: the call is answered with that refusal and no entry of it reaches the queue.
+    // A batch holding an entry whose own message a single `Publish` would be refused for
+    // reports that entry in `Failed` and delivers its well-formed sibling to the queue.
     let (status, body) = sns_call(
         &emulator,
         "PublishBatch",
@@ -539,13 +539,13 @@ async fn a_batched_publish_reaches_the_subscribed_queue_once_per_entry() {
     )
     .await;
     assert_eq!(
-        status, 400,
-        "a batch with an entry carrying no message must be refused, got {status} / {body}"
+        status, 200,
+        "a batch with an entry carrying no message is a batch result, got {status} / {body}"
     );
     assert_eq!(
         element(&body, "Code"),
         "InvalidParameter",
-        "the entry carrying no message must refuse the request, got {body}"
+        "the entry carrying no message must be reported failed, got {body}"
     );
     let delivered = drain(&emulator, &url).await;
     let published: Vec<String> = delivered
@@ -556,9 +556,10 @@ async fn a_batched_publish_reaches_the_subscribed_queue_once_per_entry() {
             envelope["Message"].as_str().unwrap_or_default().to_string()
         })
         .collect();
-    assert!(
-        published.is_empty(),
-        "a refused batch must deliver nothing at all, got {published:?}"
+    assert_eq!(
+        published,
+        vec!["kept".to_string()],
+        "the sibling of the failed entry must reach the queue, got {published:?}"
     );
 }
 

@@ -45,3 +45,30 @@ Cause 2: sns__sqs.a-message-filtered-out-at-publish-time-is-never-redelivered-wh
 2. Cause 1b: PublishBatch two entries where one carries a message attribute named 'AWS.Something'. Expect 400 ParameterValueInvalid "Message attribute names starting with 'AWS.' or 'Amazon.' are reserved for use by Amazon." and no delivery; observe 200 with the clean entry delivered.
 3. Cause 1c: create a FIFO topic with ContentBasedDeduplication=false and a FIFO queue subscriber; PublishBatch with an entry that omits MessageDeduplicationId (alone, and beside a well-formed entry). Expect 400 InvalidParameter 'Invalid parameter: The topic should either have ContentBasedDeduplication enabled or MessageDeduplicationId provided explicitly'; observe 200 with a Failed row. Then enable ContentBasedDeduplication and confirm the same call succeeds.
 4. Cause 2: create a topic, two queue subscriptions (subject with FilterPolicy {"kind":["wanted"]}, unfiltered twin); publish kind=wanted (must arrive at the subject), publish kind=unwanted (must arrive only at the twin), then SetSubscriptionAttributes FilterPolicy={"kind":["wanted","unwanted"]} on the subject and publish a fresh kind=unwanted message — it must be admitted, while the earlier withheld message must never appear. Observe the run producing no verdict inside the replay bound; check whether the subject subscription ever admits kind=unwanted after the update.
+
+## Resolution note
+
+Cause 1 is FIXED: `PublishBatch` now judges a batch at two levels — the parameters of the CALL
+(every entry's message attributes, and on a FIFO topic the ordering parameters that topic
+sequences and deduplicates by) refuse the whole request with the status, the code and the
+sentence a single `Publish` of that entry answers, while what the service makes of the MESSAGE an
+entry carries (its body, its declared structure, its subject, and an ordering id the topic does
+not order by) is that entry's own `Failed` row at HTTP 200 beside its published siblings. Pinned
+by `tests/all/publish_batch_fault_levels.rs`, `tests/all/publish_batch.rs`,
+`tests/all/publish_batch_request_level_validation.rs` and
+`tests/all/fifo_message_deduplication.rs`. Its four replay keys pass.
+
+Cause 2 is DECLINED as not a defect, and its replay key still reaches no verdict ("Check timed
+out after 60.0s"). Every beat of that scenario is SERVED with the recorded outcomes — the narrow
+policy admits the one class and withholds the other, the withheld publish reaches the unfiltered
+twin alone while the filtered queue reports zero for all three depth members, the widening is
+stored and reported, it releases no backlog, and the next publish of the withheld class is
+admitted while nothing already published arrives again. Nothing on that path is refused or
+unimplemented. The check reaches no verdict because its own negative observations are loops of
+five-second long polls (a warm-up drain, an absence hold, a probe drain), and `WaitTimeSeconds`
+is a wait the caller asked for, which the emulator may not cut short: driven end to end on the
+started binary the same walk takes about 31 s for two rows, of which 30 s is six empty five-second
+receives, every other call being answered in milliseconds. The rule is pinned by
+`tests/all/publish_time_filtering_long_poll_walk.rs`, `tests/all/filter_policy_relaxation.rs`,
+`core/router/tests/all/sns_widened_filter_policy_admits_the_publishes_that_follow.rs` and
+`core/router/tests/all/sns_filtered_sqs_fan_out_on_a_started_emulator.rs`.

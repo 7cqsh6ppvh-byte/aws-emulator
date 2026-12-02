@@ -678,8 +678,9 @@ async fn either_way_out_the_refusal_names_makes_the_same_publish_succeed() {
         ("PublishBatchRequestEntries.member.2.MessageGroupId", "g1"),
     ];
 
-    // Neither way out taken: both paths refuse with the one sentence — the single publish
-    // as the call's own refusal, the batch as the entry's own `Failed` row.
+    // Neither way out taken: both paths refuse with the one sentence — the ordering
+    // parameters a FIFO topic deduplicates by are parameters of the CALL, so the batch is
+    // refused whole exactly as the single publish is.
     for (case, action, params) in [
         (
             "the single path before either way out",
@@ -758,11 +759,11 @@ async fn either_way_out_the_refusal_names_makes_the_same_publish_succeed() {
         "every entry of the accepted batch must be reported, got {}",
         batched.body
     );
-    // Four distinct messages were published: the entry of the first batch that carried the
-    // supplied id, the publish carrying an explicit id, the one the topic derived an id
-    // for, and the second batch's second entry. The second batch's FIRST entry carries the
-    // id the first batch already published under, so it is deduplicated: it is reported
-    // with that message's id and delivered no second time.
+    // Four distinct messages were published: the publish carrying an explicit id, the one the
+    // topic derived an id for, and both entries of the batch above. The batch before the
+    // setting was enabled was refused whole — the ordering parameters a FIFO topic
+    // deduplicates by are the call's own — so it published nothing and left nothing for the
+    // batch above to be deduplicated against.
     let fanned_out = delivered(&sns, &subscription);
     assert_eq!(
         fanned_out, 4,
