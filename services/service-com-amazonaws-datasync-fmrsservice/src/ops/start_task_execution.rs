@@ -350,6 +350,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 end_time: None,
                 schedule: (!queued)
                     .then(|| crate::state::ExecutionSchedule::starting_at(started)),
+                // Nothing has asked for this run to be stopped.
+                cancellation: None,
+                // A report is settled when the run ends; this one has not ended.
+                report_outcome: None,
                 counters: crate::state::ExecutionCounters::default(),
                 progress: crate::state::ExecutionProgress::default(),
             },

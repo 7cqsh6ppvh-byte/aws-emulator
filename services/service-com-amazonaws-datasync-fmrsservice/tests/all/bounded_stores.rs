@@ -384,6 +384,8 @@ fn filler_execution(arn: &str, task_arn: &str) -> state::TaskExecution {
         launch_time: None,
         end_time: None,
         schedule: Some(state::ExecutionSchedule::starting_at(started)),
+        cancellation: None,
+        report_outcome: None,
         counters: state::ExecutionCounters::default(),
         progress: state::ExecutionProgress::default(),
     }}

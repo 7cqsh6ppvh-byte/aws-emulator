@@ -332,9 +332,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             files_deleted: counters.files_deleted,
             files_skipped: counters.files_skipped,
             files_verified: counters.files_verified,
-            // `ReportResult` describes a task report DataSync wrote to S3; nothing
-            // writes one, so there is no result to report.
-            report_result: None,
+            // Whether DataSync could write the task report this run was configured with,
+            // which is a fact about the run's own outcome.
+            report_result: report_result(execution),
             estimated_files_to_delete: counters.estimated_files_to_delete,
             task_mode: Some(execution.task_mode.clone()),
             files_prepared: counters.files_prepared,
@@ -355,6 +355,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             end_time: execution.end_time.map(crate::state::as_timestamp),
         })
     }
+}
+
+/// `ReportResult`: whether DataSync could write the task report this run was configured
+/// with.
+///
+/// A run no task report was configured for has no report to describe at all, so the member
+/// is absent for it. For a run that was configured with one, this is what the report of
+/// that run came to ([`crate::state::task_report`]): DataSync is still working on it while
+/// the run has not ended (`PENDING`), the report is complete once it has been written
+/// (`SUCCESS`), and no complete report could be made (`ERROR`) for a run with no finished
+/// transfer to describe — one a caller stopped part way through.
+fn report_result(execution: &crate::state::TaskExecution) -> Option<ReportResult> {
+    execution.task_report_config.as_ref()?;
+    let status = execution
+        .report_outcome
+        .unwrap_or(crate::state::PhaseStatus::Pending);
+    Some(ReportResult {
+        status: Some(status.as_str().to_string()),
+        // `ErrorCode` and `ErrorDetail` describe an error DataSync hit while CREATING a
+        // report. Nothing failed in the report of a run that was stopped: there is no
+        // finished transfer for it to describe, which the status is the whole of.
+        error_code: None,
+        error_detail: None,
+    })
 }
 
 /// `Result`: each phase's status and, once the phase is behind the execution, how long

@@ -18,6 +18,8 @@
 //! * the WORK each phase of a task execution does, and what it established
 //!   ([`transfer`]): the objects the two locations hold, the bytes moved between them
 //!   and the per-phase outcome every observer of an execution reads.
+//! * the task report a run writes when it ENDS ([`task_report`]), which is the object every
+//!   observer of that run's `ReportResult` is told about.
 //! * whether this service can assume a bucket access role a request names
 //!   ([`bucket_access_role`]), which every operation that takes one resolves before it
 //!   writes anything.
@@ -45,6 +47,7 @@ pub mod bucket_access_role;
 pub mod efs_file_system;
 pub mod listing;
 pub mod tagging;
+pub mod task_report;
 pub mod transfer;
 
 use std::collections::HashMap;
@@ -64,6 +67,9 @@ use crate::ops::types::{
 /// zero, so a caller acting immediately after a start still observes the transient
 /// phase, and nothing sleeps: the instants are stored and every phase is a function of
 /// the clock.
+///
+/// One span is also what a run a caller STOPS spends being stopped ([`Cancellation`]), so a
+/// caller that acts straight after the stop still sees the run being stopped.
 ///
 /// A transfer TASK owes no such transition. `CreateTask` does the whole of this
 /// service's task validation before it answers — it resolves both locations, assumes
@@ -697,14 +703,14 @@ pub fn schedule_details(task: &Task) -> Option<TaskScheduleDetails> {
 }
 
 /// A task execution's status, as the modelled `TaskExecutionStatus` enum spells it.
-///
-/// `CANCELLING` belongs to `CancelTaskExecution`, which no implemented operation drives
-/// yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskExecutionStatus {
     /// This execution is waiting for an earlier execution of the same task to finish
     /// before it starts; none of its phases has begun. See [`TaskExecution::schedule`].
     Queued,
+    /// A caller asked for this execution to be stopped while a transfer of its own was
+    /// under way, and the transfer is being stopped. See [`Cancellation`].
+    Cancelling,
     Launching,
     Preparing,
     Transferring,
@@ -720,6 +726,7 @@ impl TaskExecutionStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "QUEUED",
+            Self::Cancelling => "CANCELLING",
             Self::Launching => "LAUNCHING",
             Self::Preparing => "PREPARING",
             Self::Transferring => "TRANSFERRING",
@@ -744,7 +751,10 @@ impl TaskExecutionStatus {
             Self::Preparing => 1,
             Self::Transferring => 2,
             Self::Verifying => 3,
-            Self::Success | Self::Error => 4,
+            // A run that is being stopped runs no further phase, so nothing is still
+            // ahead of it either: what the phases behind it established is all there is
+            // to report, the same as for a run that has ended.
+            Self::Cancelling | Self::Success | Self::Error => 4,
         }
     }
 
@@ -872,6 +882,38 @@ impl ExecutionSchedule {
     }
 }
 
+/// The stop a caller asked for on one task execution, and when that stop takes effect.
+///
+/// A stop is recorded once and never re-recorded: asking again for a run that is already
+/// being stopped does not move the instant it stops at, so the run ends where the first
+/// request put it.
+#[derive(Debug, Clone, Copy)]
+pub struct Cancellation {
+    /// The moment the stop was asked for.
+    pub requested_at: Moment,
+    /// The moment this run is STOPPED, which is where it ends.
+    ///
+    /// A run with a transfer of its own under way takes one [`TRANSITION_SPAN`] to stop —
+    /// it reports `CANCELLING` until then, because DataSync is interrupting work that is
+    /// actually happening. A run still waiting in its task's queue has no transfer to
+    /// interrupt, so it stops the moment it is asked for and never runs at all.
+    pub stopped_at: Moment,
+}
+
+impl Cancellation {
+    /// The stop asked for at `at` of a run that `had_launched`.
+    pub fn requested_at(at: Moment, had_launched: bool) -> Self {
+        Self {
+            requested_at: at,
+            stopped_at: if had_launched {
+                at.after(TRANSITION_SPAN)
+            } else {
+                at
+            },
+        }
+    }
+}
+
 /// The file and byte counters `DescribeTaskExecution` reports.
 ///
 /// Every one of them is what the phases of this execution actually DID — the objects
@@ -924,6 +966,19 @@ pub struct TaskExecution {
     /// task: a task runs one execution at a time, so this one's instants are stored when
     /// the execution ahead of it ends, because that is when this one starts.
     pub schedule: Option<ExecutionSchedule>,
+    /// The stop a caller asked for on this run, once one has ([`Cancellation`]).
+    ///
+    /// `None` for a run nobody asked to stop. A recorded stop is what ends the run:
+    /// no further phase of it ever runs, whatever its schedule says.
+    pub cancellation: Option<Cancellation>,
+    /// What this run's task report established, once the run has ended and the report has
+    /// been settled ([`task_report`]).
+    ///
+    /// `None` while there is nothing settled to report: a run that has not ended, and one
+    /// whose report the clock has made due but no pass has written yet. `Some(Success)` is
+    /// a report this emulator's object store holds; `Some(Error)` is a run no complete
+    /// report could be made for.
+    pub report_outcome: Option<PhaseStatus>,
     pub counters: ExecutionCounters,
     /// What the phases that have already run established. See [`ExecutionProgress`].
     pub progress: ExecutionProgress,
@@ -939,6 +994,16 @@ impl TaskExecution {
     /// until that phase's work is recorded, and it ends in `ERROR` once the clock passes
     /// the end of a phase that failed.
     pub fn status_at(&self, now: Instant) -> TaskExecutionStatus {
+        // A run a caller asked to stop ends at the instant that stop takes effect, and
+        // reports the stop under way until then. Nothing it owed before is owed any
+        // more: the phases it had not reached never run.
+        if let Some(cancellation) = self.cancellation {
+            return if now >= cancellation.stopped_at.instant {
+                TaskExecutionStatus::Error
+            } else {
+                TaskExecutionStatus::Cancelling
+            };
+        }
         if self.schedule.is_none() {
             return TaskExecutionStatus::Queued;
         }
@@ -983,8 +1048,12 @@ impl TaskExecution {
 
     /// When this execution ended, if it has: the end of its last phase, or the end of
     /// the phase that failed. An execution still waiting in its task's queue has no
-    /// phase instants at all, so it has not ended.
+    /// phase instants at all, so it has not ended — unless a caller asked for it to be
+    /// stopped, which ends it where that stop takes effect whether it had launched or not.
     pub fn ended_at(&self) -> Option<Moment> {
+        if let Some(cancellation) = self.cancellation {
+            return Some(cancellation.stopped_at);
+        }
         let schedule = self.schedule?;
         match self.progress.failed_phase() {
             Some(0) => Some(schedule.transfer_at),
@@ -1054,6 +1123,56 @@ impl ComAmazonawsDatasyncFmrsserviceState {
         )
     }
 
+    /// Stop the run `arn` names, as `CancelTaskExecution` does, at the moment `at`.
+    ///
+    /// A run can be stopped for as long as it has not ENDED: one with a transfer under way
+    /// is interrupted where it stands, and one still waiting in its task's queue never
+    /// runs at all. Either way the run ends — in the terminal failure status a run that
+    /// did not finish its work reports — which frees its task for the run queued behind
+    /// it. Nothing else about the run changes: what its phases had already established is
+    /// what it keeps reporting, and the phases it had not reached never run.
+    ///
+    /// TWO refusals, each of them changing nothing:
+    ///
+    /// * an ARN naming no run this account holds ([`execution_not_found`]);
+    /// * a run that has already ended ([`execution_not_cancellable`]) — there is no
+    ///   transfer left to interrupt and the outcome it reported stands.
+    ///
+    /// Asking again for a run that is already being stopped is not a refusal and moves
+    /// nothing: the stop the first request recorded is the one that ends it.
+    ///
+    /// The caller materialises the transitions the clock owes at `at`
+    /// ([`Self::advance_clock`]) first, so the status this decides against is the one the
+    /// run is really in.
+    pub fn cancel_execution(
+        &mut self,
+        arn: &str,
+        at: Moment,
+    ) -> Result<(), InvalidRequestException> {
+        let Some(execution) = self.task_executions.get_mut(arn) else {
+            return Err(execution_not_found(arn));
+        };
+        if execution.status.is_terminal() {
+            return Err(execution_not_cancellable(arn, execution.status));
+        }
+        if execution.cancellation.is_none() {
+            let had_launched = execution.schedule.is_some();
+            execution.cancellation = Some(Cancellation::requested_at(at, had_launched));
+            // What the run reports having gone wrong. A run that had launched was part way
+            // through an operation of its own when it was stopped, and that is what its
+            // error describes; a run still waiting its turn was doing nothing, so its error
+            // is the cancellation itself.
+            let (code, detail) = if had_launched {
+                (INTERRUPTED_ERROR_CODE, INTERRUPTED_ERROR_DETAIL)
+            } else {
+                (CANCELLED_ERROR_CODE, CANCELLED_ERROR_DETAIL)
+            };
+            execution.progress.error_code = Some(code.to_string());
+            execution.progress.error_detail = Some(detail.to_string());
+        }
+        Ok(())
+    }
+
     /// Materialise every transition the clock has already made due at `now`.
     ///
     /// This is the ONLY write a reporting operation performs: each change here was
@@ -1089,20 +1208,23 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             }
         }
 
-        // A task is busy exactly as long as the last execution started on it is: that
-        // execution is the one `CurrentTaskExecutionArn` names, so the task reports the
-        // status that execution is in (`QUEUED` behind an earlier run, `RUNNING` while it
-        // runs) and is free again once it has ended.
+        // A task is busy for as long as a run of it has not ended: the run that decides
+        // its status is the most recent one still open — `QUEUED` while that run is
+        // waiting for an earlier one, `RUNNING` while it is under way or being stopped —
+        // and the task is free again once every run of it has ended. A run that ended
+        // early (one a caller stopped) therefore releases the task only if no run of it
+        // is still open, however recently that run was started.
         for task in self.tasks.values_mut() {
-            let latest = task
+            let open = task
                 .execution_arns
                 .iter()
                 .rev()
-                .find_map(|arn| self.task_executions.get(arn));
-            task.status = match latest.map(|execution| execution.status) {
+                .filter_map(|arn| self.task_executions.get(arn))
+                .find(|execution| !execution.status.is_terminal());
+            task.status = match open.map(|execution| execution.status) {
                 Some(TaskExecutionStatus::Queued) => TaskStatus::Queued,
-                Some(status) if !status.is_terminal() => TaskStatus::Running,
-                _ => TaskStatus::Available,
+                Some(_) => TaskStatus::Running,
+                None => TaskStatus::Available,
             };
         }
     }
@@ -1129,7 +1251,11 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             }
             let Some(head) = executions
                 .iter()
-                .filter(|execution| execution.schedule.is_none())
+                .filter(|execution| {
+                    // A run a caller asked to stop never launches: the stop ended it where
+                    // it stood, so it is not waiting for its turn any more.
+                    execution.schedule.is_none() && execution.cancellation.is_none()
+                })
                 .min_by_key(|execution| execution.seq)
             else {
                 continue;
@@ -1617,6 +1743,48 @@ pub fn execution_not_found(task_execution_arn: &str) -> InvalidRequestException 
         )),
         error_code: code.clone(),
         datasync_error_code: code,
+    }
+}
+
+/// The `ErrorCode` a run that was STOPPED while it was under way reports.
+///
+/// A run that had launched was part way through an operation of its own when it was
+/// stopped, so what it reports is that operation being made invalid by the cancellation.
+/// Reported through `Result.ErrorCode` with [`INTERRUPTED_ERROR_DETAIL`] beside it, like
+/// the code any other run that did not finish its work reports.
+pub const INTERRUPTED_ERROR_CODE: &str = "InvalidOpOnCancelledTask";
+
+/// The `ErrorDetail` reported beside [`INTERRUPTED_ERROR_CODE`].
+pub const INTERRUPTED_ERROR_DETAIL: &str = "Invalid operation on a cancelled task";
+
+/// The `ErrorCode` a run that was stopped before it ever launched reports.
+///
+/// Nothing of this run had begun, so there was no operation of its own to interrupt: the
+/// cancellation itself is the whole of what it reports.
+pub const CANCELLED_ERROR_CODE: &str = "SyncCancelled";
+
+/// The `ErrorDetail` reported beside [`CANCELLED_ERROR_CODE`].
+pub const CANCELLED_ERROR_DETAIL: &str = "This task execution was cancelled";
+
+/// The refusal a request to stop a run that has already ENDED earns.
+///
+/// A run that has ended has no transfer left to interrupt, so what the refusal states is
+/// the status the run is in: the same sentence shape this service's task surface refuses a
+/// task it cannot start from, with the run identified by its bare resource id
+/// ([`resource_id`]) as every refusal of the run surface identifies one.
+pub fn execution_not_cancellable(
+    task_execution_arn: &str,
+    status: TaskExecutionStatus,
+) -> InvalidRequestException {
+    let message = format!(
+        "Task execution {execution} is in status {status} and cannot be cancelled.",
+        execution = resource_id(task_execution_arn),
+        status = status.as_str()
+    );
+    InvalidRequestException {
+        message: Some(message),
+        error_code: None,
+        datasync_error_code: None,
     }
 }
 

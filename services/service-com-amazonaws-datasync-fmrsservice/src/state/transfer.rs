@@ -124,13 +124,15 @@ const TASK_MODE_ENHANCED: &str = "ENHANCED";
 /// patterns are read under.
 const SIMPLE_PATTERN: &str = "SIMPLE_PATTERN";
 
-/// Run every phase of every execution the clock has already made due.
+/// Run every phase of every execution the clock has already made due, and settle the task
+/// report of every run that has ENDED.
 ///
 /// Called by each operation that reports or acts on a task or an execution, with that
 /// handler's own engine handle and the in-process callback the phases reach the object
 /// store and IAM through. One phase runs per pass of the loop, and the phase that runs
 /// is always the first one of its execution that has not been recorded yet, so the
-/// steps of an execution happen in order whoever drives them.
+/// steps of an execution happen in order whoever drives them. A run's report is the last
+/// of those steps ([`super::task_report`]), owed at the instant the run ended.
 pub async fn advance_transfers<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,
@@ -145,12 +147,13 @@ pub async fn advance_transfers<Eng: Send + Sync + 'static>(
             store.advance_clock(now);
             store.next_due_phase(now)
         };
-        let Some(due) = next else { return };
+        let Some(due) = next else { break };
         let outcome = run_phase(callback, &due).await;
         let mut store = state.lock();
         store.record_phase(&due, outcome);
         store.advance_clock(now);
     }
+    super::task_report::settle_task_reports(engine, callback, now).await;
 }
 
 /// Whether IAM ANSWERED that the role `role_arn` names may not list the bucket
@@ -344,7 +347,10 @@ impl ComAmazonawsDatasyncFmrsserviceState {
     /// never leave its task's `RUNNING` status.
     fn next_due_phase(&self, now: Instant) -> Option<DuePhase> {
         let execution = self.task_executions.values().find(|execution| {
-            execution.progress.failed_phase().is_none()
+            // A run a caller asked to stop does no more work: the phases it had not
+            // reached when the stop was recorded never run.
+            execution.cancellation.is_none()
+                && execution.progress.failed_phase().is_none()
                 && execution.progress.settled() < execution.phases_due(now)
         })?;
         let task = self.tasks.get(&execution.task_arn);
