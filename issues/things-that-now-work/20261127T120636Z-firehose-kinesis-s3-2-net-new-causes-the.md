@@ -62,3 +62,43 @@ Cause 2 (no verdict):
 6. PutRecord two distinct markers into the Kinesis stream.
 7. Poll the bucket and both log streams. On AWS the good stream's marker lands and the bad stream logs errorCode 'Kinesis.AccessDenied'; observe that the check never reaches these assertions and exhausts its 60 s budget.
 8. Re-replay both checks in trace_ids to confirm the fix.
+
+## Resolution
+
+Cause 1 is served. A Firehose stream reading a Kinesis data stream is a CONSUMER of it, so a
+retrieved record whose producer packed several user records into it is now ingested as those
+user records — one Firehose record each, in the order they were packed — and the frame around
+them (its magic prefix, its protobuf envelope and its trailing digest) never reaches the
+destination; a retrieved record that does not carry that framing is still buffered exactly as
+the source held it. The framing is read in
+`services/service-com-amazonaws-firehose-firehose-20150804/src/state/kinesis_source/kpl_aggregation.rs`
+and applied where the retrieval buffers what it took
+(`state::kinesis_source::buffer_records`), so it happens before the buffer, the destination's
+own processing and the delivery window. Pinned by
+`services/service-com-amazonaws-firehose-firehose-20150804/tests/all/kpl_aggregated_source_records.rs`,
+which writes the frame field number by field number and tables what one record packs, and by
+the module's own unit tables. The recorded check replays green. The cross-service half of the
+same rule — a record that only LOOKS packed, delivered byte for byte by a
+CloudFormation-deployed Kinesis-sourced estate — is pinned by
+`core/router/tests/all/cfn_declared_firehose_source_role_short_of_the_records_read.rs`.
+
+Cause 2 is NOT fixed by this change, and nothing here claims to fix it: it is blocked on the
+replay harness rather than on the emulator. The behaviour the cause names is implemented and
+pinned already — a stack that DECLARES a source role one Kinesis call short of the retrieval
+reaches `CREATE_COMPLETE`, its sibling delivers the records the producer put, the short-of-one
+stream delivers nothing and reports `Kinesis.AccessDenied` naming the call it may not make, and
+a grant stated in place on that same role delivers the records it never took, which
+`core/router/tests/all/cfn_firehose_declared_source_grant_decides_the_retrieval.rs` drives end
+to end (with `cfn_deployed_firehose_under_permissioned_source_stack.rs` and
+`cfn_deployed_firehose_source_permission_repair.rs` for the roles narrowed once their streams
+are live). The emulator answers that whole scenario in about 7 seconds.
+
+What the recorded check cannot do is observe it: it looks again only after a fixed
+`time.sleep(10)`, so each of its waits costs ten seconds however fast the emulator answered, and
+its four waits plus the deploy wait exceed the harness's 60 s wall clock on their own. That is
+the same finding the earlier record of this cause
+(`20261120T082455Z-firehose-kinesis-s3-the-cfn-deployed-kinesis-firehose.md`) landed with. The
+spans the scenario is made of — a Kinesis activation, a Firehose `CREATING`→`ACTIVE` span, a
+source poll, the authorization span and a zero-second buffer window — are each a span this tree
+states for its own reasons, and none can be compressed without making a clock-owed transition
+unobservable, so there is no emulator change that would make this check reach a verdict.

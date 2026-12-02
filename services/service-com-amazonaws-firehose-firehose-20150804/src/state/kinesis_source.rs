@@ -37,7 +37,10 @@
 //!   (`crate::state::push_record`), so from the buffer on a source-fed stream and a
 //!   `DirectPut` stream are one path: the destination, the `BufferingHints` window and the
 //!   error output of [`crate::state::delivery`] apply to both without knowing where the
-//!   records came from.
+//!   records came from. What is appended are the user records a retrieved record CARRIES where
+//!   its producer packed several events into one record of the source ([`kpl_aggregation`]),
+//!   and the retrieved bytes themselves where it did not — a consumer of the destination reads
+//!   the payloads that were published, never the frame that carried them.
 //!
 //! A record the buffer has no room for leaves its shard position where it was, so the next
 //! poll takes it again rather than losing it — the buffer budget delays a record, it never
@@ -72,6 +75,10 @@ use crate::state::{
     push_record, service_state, ComAmazonawsFirehoseFirehose20150804State, DeliveryStream,
     StreamStatus,
 };
+
+/// The user records one record of the source carries, where its producer packed several of
+/// them into that one record.
+mod kpl_aggregation;
 
 /// Whether the role a stream's source names may make the read at all, and what a read it may
 /// not make reports.
@@ -515,9 +522,18 @@ const SOURCE_STREAM_ARN_RESOURCE_TYPE: &str = "stream";
 /// Append `records` to the buffer of the stream `name`, advancing its shard positions as each
 /// one is stored.
 ///
+/// Each retrieved record is appended as the USER RECORDS its producer packed into it, where it
+/// carries the framing that says so ([`kpl_aggregation`]), and as the bytes the source held
+/// where it does not: a Firehose stream consuming a Kinesis data stream delivers the payloads
+/// that were published, one record each, so neither the frame nor the keys it carries ever
+/// reach the destination.
+///
 /// A record the buffer has no room for stops the poll with its shard position unchanged, so
 /// that record and everything after it is taken again by a later poll: the budget delays a
-/// record rather than dropping one, exactly as a refused put leaves nothing stored.
+/// record rather than dropping one, exactly as a refused put leaves nothing stored. The room
+/// for a retrieved record is asked for ALL of its user records at once, so a frame is never
+/// half-buffered — the position would otherwise stay on a record whose first payloads are
+/// already stored, and the next poll would deliver those twice.
 fn buffer_records(
     store: &mut ComAmazonawsFirehoseFirehose20150804State,
     name: &str,
@@ -538,11 +554,31 @@ fn buffer_records(
         return;
     }
     for record in records {
-        if push_record(stream, counter, buffered_bytes, record.data, now).is_none() {
+        let payloads = ingested_payloads(record.data);
+        let bytes: usize = payloads.iter().map(Vec::len).sum();
+        if !crate::state::room_for(stream, *buffered_bytes, payloads.len(), bytes) {
             break;
+        }
+        for payload in payloads {
+            if push_record(stream, counter, buffered_bytes, payload, now).is_none() {
+                // Unreachable: the room for the WHOLE group was asked for above. Handled all
+                // the same, so a later change to either budget stops the append with this
+                // record's position where it was — the next poll takes it again — rather than
+                // dropping a payload of a record whose position had already advanced.
+                return;
+            }
         }
         stream
             .source_positions
             .insert(record.shard_id, record.sequence_number);
+    }
+}
+
+/// What one retrieved record is ingested as: the user records it carries where it is an
+/// aggregated record, and the record's own bytes where it is not.
+fn ingested_payloads(data: Vec<u8>) -> Vec<Vec<u8>> {
+    match kpl_aggregation::user_records(&data) {
+        Some(payloads) => payloads,
+        None => vec![data],
     }
 }

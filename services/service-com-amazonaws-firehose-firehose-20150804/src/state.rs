@@ -999,6 +999,26 @@ pub enum StreamRefusal {
     SourceNotDirectPut(String),
 }
 
+/// Whether the buffer budget leaves room for `count` more records carrying `bytes` of data
+/// between them.
+///
+/// The ONE reading of those budgets ([`MAX_BUFFERED_RECORDS_PER_STREAM`],
+/// [`MAX_BUFFERED_BYTES_PER_STREAM`], [`MAX_BUFFERED_BYTES`]), so a caller that stores SEVERAL
+/// records at once — the user records one retrieved record carried
+/// ([`kinesis_source`]) — can ask for the whole group before it stores any of it, and
+/// [`push_record`] asks for the one record it stores. Each record is at most the modelled
+/// 1,024,000 bytes and each budget is far below `usize::MAX`, so these sums cannot overflow.
+pub(crate) fn room_for(
+    stream: &DeliveryStream,
+    buffered_bytes: usize,
+    count: usize,
+    bytes: usize,
+) -> bool {
+    stream.records.len() + count <= MAX_BUFFERED_RECORDS_PER_STREAM
+        && stream.buffered_bytes + bytes <= MAX_BUFFERED_BYTES_PER_STREAM
+        && buffered_bytes + bytes <= MAX_BUFFERED_BYTES
+}
+
 /// Buffer `data` under a freshly minted `RecordId` and answer that id, or `None` when the
 /// buffer budget leaves no room for it (in which case nothing is stored and no id is
 /// minted).
@@ -1012,12 +1032,7 @@ fn push_record(
     data: Vec<u8>,
     now: SystemTime,
 ) -> Option<String> {
-    // Each record is at most the modelled 1,024,000 bytes and each budget is far below
-    // `usize::MAX`, so these sums cannot overflow.
-    if stream.records.len() >= MAX_BUFFERED_RECORDS_PER_STREAM
-        || stream.buffered_bytes + data.len() > MAX_BUFFERED_BYTES_PER_STREAM
-        || *buffered_bytes + data.len() > MAX_BUFFERED_BYTES
-    {
+    if !room_for(stream, *buffered_bytes, 1, data.len()) {
         return None;
     }
 

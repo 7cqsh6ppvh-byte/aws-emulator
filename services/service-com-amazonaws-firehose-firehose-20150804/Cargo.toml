@@ -112,6 +112,15 @@ jaq-json = { version = "1", features = ["serde_json"] }
 # in a record's bytes. Linear in the record, so the scan of one flush costs the bytes the
 # producer put rather than those bytes times the length of the delimiter a caller configured.
 memchr = "2"
+# `prost`: a record a producer packed several user records into carries them as a protobuf
+# message (`state::kinesis_source::kpl_aggregation`), so the field numbers of that framing are
+# declared as messages and this crate decodes them rather than reading the wire by hand. Pure
+# Rust, and the derive is a proc macro, so nothing is generated at run time.
+prost = "0.14"
+# `md-5`: the framing above ends with the MD5 digest of its protobuf bytes, which is how a
+# consumer tells an aggregated record from a record that merely starts with the same four
+# bytes.
+md-5 = "0.10"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
