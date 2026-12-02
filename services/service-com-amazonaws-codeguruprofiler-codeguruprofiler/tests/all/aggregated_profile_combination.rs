@@ -775,7 +775,7 @@ async fn the_served_combination_records_the_counts_a_frame_metric_reports() {
         let (_, values) = datum(&answer, 0);
         assert_eq!(
             values.len(),
-            1,
+            2,
             "frame {frame}: expected one value per step, got {values:?}"
         );
         assert_value(
@@ -784,6 +784,8 @@ async fn the_served_combination_records_the_counts_a_frame_metric_reports() {
             Some(under / whole),
             &format!("frame {frame}"),
         );
+        // The profiles sit in the first of the two windows the period touches.
+        assert_value(&values, 1, None, &format!("frame {frame}"));
     }
 }
 

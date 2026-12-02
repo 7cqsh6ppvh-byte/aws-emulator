@@ -327,9 +327,11 @@ fn metric_window_start() -> i64 {
     RECEIPT_SECONDS - RECEIPT_SECONDS.rem_euclid(HOUR)
 }
 
-/// The values of the one-step series `name` reports for the metric on `frame_name` over
-/// `thread_states`, having checked the datum names the metric the request asked for. A
-/// position carrying no value — a step with no metric data — reads back as `None`.
+/// The values of the series `name` reports for the metric on `frame_name` over
+/// `thread_states`, having checked the datum names the metric the request asked for. The
+/// period is the one hourly window the profiles sit in, so the series reports on that
+/// window and on the one its end boundary falls in. A position carrying no value — a step
+/// with no metric data — reads back as `None`.
 async fn reported_series(
     harness: &Harness,
     name: &str,
@@ -369,9 +371,9 @@ async fn reported_series(
 /// whatever media type it was announced under.
 ///
 /// `AggregatedRelativeTotalTime` is "Metric value aggregated for all instances of a frame
-/// name in a profile relative to the root frame", so the value of the step is the counts
-/// recorded under the named frame over the counts of the whole profile, both only in the
-/// thread states the metric asks about. That ratio is the one table
+/// name in a profile relative to the root frame", so the value of the step is the count
+/// recorded for the named frame over the count recorded for the profile's root frame, both
+/// only in the thread states the metric asks about. That ratio is the one table
 /// [`crate::frame_metric_data::callgraph_cases`] states; here every one of its rows is
 /// stored under every announced media type of [`cases`] and must answer the one ratio its
 /// own counts state. A reader that judged the bytes by their announced media type instead
@@ -414,10 +416,13 @@ async fn a_frame_metric_reads_a_stored_profile_by_the_same_rule() {
             .await;
             assert_eq!(
                 values.len(),
-                1,
+                2,
                 "case {label:?}: expected one value per reported step, got {values:?}"
             );
             assert_value(&values, 0, metric.expected, &label);
+            // The profiles sit in the first of the two windows the period touches, so the
+            // second holds no metric data.
+            assert_value(&values, 1, None, &label);
         }
     }
 }
@@ -473,14 +478,20 @@ async fn a_step_counts_every_stored_profile_whatever_it_was_announced_under() {
         &[metric_window_start() + 60, metric_window_start() + 120],
     );
 
-    for (frame_name, expected) in [("A", 0.25), ("B", 0.75), ("NotInTheProfile", 0.0)] {
+    for (frame_name, expected) in [
+        ("A", Some(0.25)),
+        ("B", Some(0.75)),
+        // A frame neither profile sampled has no metric data in that step at all.
+        ("NotInTheProfile", None),
+    ] {
         let label = format!("two profiles of one step, metric on {frame_name}");
         let values = reported_series(&harness, name, frame_name, &["RUNNABLE"], &label).await;
         assert_eq!(
             values.len(),
-            1,
+            2,
             "case {label:?}: expected one value per reported step, got {values:?}"
         );
-        assert_value(&values, 0, Some(expected), &label);
+        assert_value(&values, 0, expected, &label);
+        assert_value(&values, 1, None, &label);
     }
 }

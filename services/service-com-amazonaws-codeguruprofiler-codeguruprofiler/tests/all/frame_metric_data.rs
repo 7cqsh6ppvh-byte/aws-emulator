@@ -10,15 +10,21 @@
 //!   naming any other number of them, a period that is no interval, or a period longer
 //!   than the one day `period`'s doc fixes as the maximum, is refused.
 //! * The time steps are the aggregation windows of the reported resolution, aligned to
-//!   UTC, and a period holds exactly as many of them as its own length holds whole: one
-//!   day at five-minute resolution is the 288 steps the `endTimes` doc names, and a step
-//!   whose window holds a profile the service has not aggregated yet is reported as
-//!   an unprocessed instance instead, leaving a missing time step.
+//!   UTC, and the series covers every window the period TOUCHES: from the one holding its
+//!   start through the one holding its end, so both boundary instants are reported on and
+//!   a period that sits inside one window still holds that window. Each step is reported
+//!   as the instant it begins. A step whose window holds a profile the service has not
+//!   aggregated yet is reported as an unprocessed instance instead, leaving a missing time
+//!   step.
 //! * A frame metric's value for a step is the metric's own definition over the profiles
 //!   stored for that step: for `AggregatedRelativeTotalTime` ("Metric value aggregated for
 //!   all instances of a frame name in a profile relative to the root frame"), the sample
-//!   counts recorded for every frame of that name, including the frames it calls, over the
-//!   counts of the whole profile — both only in the thread states the metric asks about.
+//!   count recorded for every frame of that name over the count recorded for the profile's
+//!   ROOT frame — both only in the thread states the metric asks about, and neither side
+//!   adding a frame's count to the counts of the frames it calls, which that count already
+//!   covers. A step whose profiles hold no frame of that name carries no value at all,
+//!   while one that holds the frame and recorded nothing for it in those states scores
+//!   zero.
 //!
 //! The emulator, the HTTP plumbing and the response reducer are the shared
 //! [`crate::profiling_group_lifecycle`] harness, and a profile is placed at a chosen
@@ -347,9 +353,9 @@ pub(crate) struct CallgraphCase {
     pub(crate) callgraph: serde_json::Value,
     pub(crate) frame_name: &'static str,
     pub(crate) thread_states: &'static [&'static str],
-    /// The ratio the step must report, or `None` where the profile records no count at all
-    /// in the thread states the metric asks about: the metric is a ratio relative to those
-    /// counts, so there is no metric data for that step and the series reports no value.
+    /// The ratio the step must report, or `None` where the profile holds no frame of the
+    /// name the metric asks about: there is no metric data for that step, so the series
+    /// reports its position with no value.
     pub(crate) expected: Option<f64>,
 }
 
@@ -376,13 +382,20 @@ fn document(callgraph: serde_json::Value) -> Vec<u8> {
 
 /// The ratio table. Rows differ along what the rule generalises over: how many frames the
 /// profile holds, how deeply they nest, how many instances share a frame name, whether
-/// the frames are keyed or listed, how many thread states the metric asks about, whether
-/// the profile records a count in them at all, and whether the counts are whole,
-/// fractional or no count at all.
+/// the frames are keyed or listed, whether the profile states a frame's counts in the
+/// `counts` map an agent profile records them in or straight under the frame, how many
+/// thread states the metric asks about, whether the profile records a count in them at
+/// all, and whether the counts are whole, fractional or no count at all.
 ///
-/// A row whose profile records NO count in the thread states the metric asks about expects
-/// no value: the metric is the frame's counts relative to those counts, so such a step
-/// holds no metric data at all and is reported with its position but no number.
+/// The count a frame records already covers the frames it calls, so a frame is credited
+/// the count it records and the quotient's denominator is the ROOT frame's own count; a
+/// frame that records no count in the states asked about is credited the counts of the
+/// frames it calls, which is where such a profile states its time.
+///
+/// A row whose profile holds NO frame of the name the metric asks about expects no value:
+/// there is no metric data for that step at all, so it is reported with its position but no
+/// number. A row whose profile DOES hold the frame but recorded nothing for it in the
+/// states asked about is metric data all the same, and scores zero.
 pub(crate) fn callgraph_cases() -> Vec<CallgraphCase> {
     vec![
         CallgraphCase {
@@ -393,14 +406,14 @@ pub(crate) fn callgraph_cases() -> Vec<CallgraphCase> {
             expected: Some(0.8),
         },
         CallgraphCase {
-            label: "a frame's time includes the frames it calls",
+            label: "a frame's own count already covers the frames it calls",
             callgraph: serde_json::json!({
                 "A": { "RUNNABLE": 4, "B": { "RUNNABLE": 2 } },
                 "C": { "RUNNABLE": 3 }
             }),
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: Some(6.0 / 9.0),
+            expected: Some(4.0 / 7.0),
         },
         CallgraphCase {
             label: "the called frame of the same profile carries its own time",
@@ -410,7 +423,7 @@ pub(crate) fn callgraph_cases() -> Vec<CallgraphCase> {
             }),
             frame_name: "B",
             thread_states: &["RUNNABLE"],
-            expected: Some(2.0 / 9.0),
+            expected: Some(2.0 / 7.0),
         },
         CallgraphCase {
             label: "two thread states count together",
@@ -423,21 +436,21 @@ pub(crate) fn callgraph_cases() -> Vec<CallgraphCase> {
             expected: Some(5.0 / 8.0),
         },
         CallgraphCase {
-            label: "a thread state the profile never recorded has no counts to be relative to",
+            label: "a thread state the profile never recorded scores the frame it holds zero",
             callgraph: serde_json::json!({
                 "A": { "RUNNABLE": 4, "BLOCKED": 1 },
                 "C": { "RUNNABLE": 3 }
             }),
             frame_name: "A",
             thread_states: &["TERMINATED"],
-            expected: None,
+            expected: Some(0.0),
         },
         CallgraphCase {
-            label: "a metric that asks about no thread state has no counts to be relative to",
+            label: "a metric that asks about no thread state scores the frame it holds zero",
             callgraph: serde_json::json!({ "A": { "RUNNABLE": 4 }, "B": { "RUNNABLE": 1 } }),
             frame_name: "A",
             thread_states: &[],
-            expected: None,
+            expected: Some(0.0),
         },
         CallgraphCase {
             label: "every instance of the frame name is aggregated",
@@ -458,17 +471,17 @@ pub(crate) fn callgraph_cases() -> Vec<CallgraphCase> {
             }),
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: Some(0.5),
+            expected: Some(2.0 / 7.0),
         },
         CallgraphCase {
             label: "a frame name the profile does not hold",
             callgraph: serde_json::json!({ "A": { "RUNNABLE": 4 }, "B": { "RUNNABLE": 1 } }),
             frame_name: "NotInTheProfile",
             thread_states: &["RUNNABLE"],
-            // The profile DOES record counts in the state the metric asks about, so the
-            // step holds metric data: none of it is under that frame name, which is the
-            // ratio zero rather than no value at all.
-            expected: Some(0.0),
+            // The profile records counts in the state the metric asks about, but none of
+            // them for a frame of that name, so the step holds no metric data for this
+            // metric and carries no value.
+            expected: None,
         },
         CallgraphCase {
             label: "fractional counts",
@@ -512,7 +525,151 @@ pub(crate) fn callgraph_cases() -> Vec<CallgraphCase> {
             callgraph: serde_json::json!({ "A": {}, "B": {} }),
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: None,
+            // The document holds the frame, so the step has metric data for it; it
+            // recorded no count in the state asked about, which is the share zero.
+            expected: Some(0.0),
+        },
+        // The shape an agent profile records a call graph in: a frame states its own
+        // counts in a `counts` map keyed by thread state, and the frames it calls under
+        // `children` keyed by frame name. The root frame's `counts` is then the time the
+        // whole profile recorded, which is what every value is relative to.
+        CallgraphCase {
+            label: "a child of the root frame scores against the root's own count",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 50 },
+                "children": { "media.Transcoder.encode": { "counts": { "RUNNABLE": 20 } } }
+            }),
+            frame_name: "media.Transcoder.encode",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.4),
+        },
+        CallgraphCase {
+            label: "two children of one root frame score against that one count",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 60 },
+                "children": {
+                    "ledger.Posting.apply": { "counts": { "RUNNABLE": 45 } },
+                    "ledger.Posting.audit": { "counts": { "RUNNABLE": 15 } }
+                }
+            }),
+            frame_name: "ledger.Posting.apply",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.75),
+        },
+        CallgraphCase {
+            label: "the other child of that root frame scores the rest of it",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 60 },
+                "children": {
+                    "ledger.Posting.apply": { "counts": { "RUNNABLE": 45 } },
+                    "ledger.Posting.audit": { "counts": { "RUNNABLE": 15 } }
+                }
+            }),
+            frame_name: "ledger.Posting.audit",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.25),
+        },
+        CallgraphCase {
+            label: "a frame two levels down is not added to the frame that calls it",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 100 },
+                "children": {
+                    "api.Handler.serve": {
+                        "counts": { "RUNNABLE": 40 },
+                        "children": { "db.Client.query": { "counts": { "RUNNABLE": 30 } } }
+                    }
+                }
+            }),
+            frame_name: "api.Handler.serve",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.4),
+        },
+        CallgraphCase {
+            label: "the frame it calls scores against the same root count",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 100 },
+                "children": {
+                    "api.Handler.serve": {
+                        "counts": { "RUNNABLE": 40 },
+                        "children": { "db.Client.query": { "counts": { "RUNNABLE": 30 } } }
+                    }
+                }
+            }),
+            frame_name: "db.Client.query",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.3),
+        },
+        CallgraphCase {
+            label: "two thread states of a recorded count map count together",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 8, "BLOCKED": 2 },
+                "children": { "cache.Loader.load": { "counts": { "RUNNABLE": 3, "BLOCKED": 1 } } }
+            }),
+            frame_name: "cache.Loader.load",
+            thread_states: &["RUNNABLE", "BLOCKED"],
+            expected: Some(0.4),
+        },
+        CallgraphCase {
+            label: "a state only the root frame recorded scores the child zero",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 8, "BLOCKED": 2 },
+                "children": { "cache.Loader.load": { "counts": { "RUNNABLE": 3 } } }
+            }),
+            frame_name: "cache.Loader.load",
+            thread_states: &["BLOCKED"],
+            expected: Some(0.0),
+        },
+        CallgraphCase {
+            label: "a frame that records no count of its own carries what it calls",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 10 },
+                "children": {
+                    "worker.Task.run": {
+                        "children": { "worker.Task.step": { "counts": { "RUNNABLE": 6 } } }
+                    }
+                }
+            }),
+            frame_name: "worker.Task.run",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.6),
+        },
+        CallgraphCase {
+            label: "a frame that states a zero count recorded zero, whatever it calls",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 10 },
+                "children": {
+                    "queue.Poller.poll": {
+                        "counts": { "RUNNABLE": 0 },
+                        "children": { "queue.Poller.wait": { "counts": { "RUNNABLE": 4 } } }
+                    }
+                }
+            }),
+            frame_name: "queue.Poller.poll",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.0),
+        },
+        // A frame NAME is whatever a profile keys a frame under, so one that happens to
+        // carry the name of the count map or of the child-frame map is still the frame it
+        // is: what tells a count map apart is that its members are numbers.
+        CallgraphCase {
+            label: "a frame carrying the count map's name is still read as a frame",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 10 },
+                "children": { "counts": { "counts": { "RUNNABLE": 4 } } }
+            }),
+            frame_name: "counts",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.4),
+        },
+        CallgraphCase {
+            label: "a frame carrying the child-frame map's name is still read as a frame",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 10 },
+                "children": { "children": { "counts": { "RUNNABLE": 5 } } }
+            }),
+            frame_name: "children",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.5),
         },
     ]
 }
@@ -590,8 +747,8 @@ async fn a_frame_metric_is_the_frames_counts_over_the_profiles_counts() {
         );
         assert_eq!(
             end_times(&answer),
-            vec![DAY_START + HOUR],
-            "case {label:?}: expected the one hourly step of the period, got {:?}",
+            vec![DAY_START, DAY_START + HOUR],
+            "case {label:?}: expected the hourly windows holding the period's bounds, got {:?}",
             end_times(&answer)
         );
         let (metric, values) = datum(&answer, 0);
@@ -601,10 +758,13 @@ async fn a_frame_metric_is_the_frames_counts_over_the_profiles_counts() {
         );
         assert_eq!(
             values.len(),
-            1,
+            2,
             "case {label:?}: expected one value per reported step, got {values:?}"
         );
         assert_value(&values, 0, case.expected, label);
+        // The profile sits in the first of the two windows, so the second holds no profile
+        // and no metric data at all.
+        assert_value(&values, 1, None, label);
     }
 }
 
@@ -620,9 +780,9 @@ struct ResolutionCase {
 }
 
 /// The three resolutions the model's `AggregationPeriod` declares, and the request that
-/// names none. The step counts are the ones the `endTimes` doc states for a one-day
-/// period: "if the period is one day (PT24H), and the resolution is five minutes (PT5M),
-/// then there are 288 endTimes in the list".
+/// names none. The step count is the windows of that resolution the period touches: the
+/// whole windows a one-day period holds (the 288 the `endTimes` doc names for five-minute
+/// steps) plus the window its end boundary falls in, which is reported on too.
 fn resolution_cases() -> Vec<ResolutionCase> {
     vec![
         ResolutionCase {
@@ -630,28 +790,28 @@ fn resolution_cases() -> Vec<ResolutionCase> {
             requested: Some("PT5M"),
             reported: "PT5M",
             step_seconds: FIVE_MINUTES,
-            steps: 288,
+            steps: 289,
         },
         ResolutionCase {
             label: "one hour",
             requested: Some("PT1H"),
             reported: "PT1H",
             step_seconds: HOUR,
-            steps: 24,
+            steps: 25,
         },
         ResolutionCase {
             label: "one day",
             requested: Some("P1D"),
             reported: "P1D",
             step_seconds: DAY,
-            steps: 1,
+            steps: 2,
         },
         ResolutionCase {
             label: "no resolution asked for",
             requested: None,
             reported: "PT5M",
             step_seconds: FIVE_MINUTES,
-            steps: 288,
+            steps: 289,
         },
     ]
 }
@@ -708,14 +868,12 @@ async fn the_steps_are_the_aligned_windows_of_the_reported_resolution() {
         assert_eq!(
             times.len(),
             case.steps,
-            "case {label:?}: expected {} steps of one day, got {}",
+            "case {label:?}: expected {} steps over one day, got {}",
             case.steps,
             times.len()
         );
         let expected: Vec<i64> = (0..case.steps)
-            .map(|step| {
-                DAY_START + case.step_seconds * (i64::try_from(step).unwrap_or_default() + 1)
-            })
+            .map(|step| DAY_START + case.step_seconds * i64::try_from(step).unwrap_or_default())
             .collect();
         assert_eq!(
             times, expected,
@@ -786,18 +944,19 @@ async fn a_step_whose_aggregation_is_not_due_is_an_unprocessed_instance() {
         String::from_utf8_lossy(&answer.body)
     );
 
-    // The steps of the series: the aligned five-minute windows from the one holding the
-    // period's start, as many of them as the period itself holds whole — period ÷
-    // resolution, the count the `endTimes` doc states.
+    // The steps of the series: the aligned five-minute windows the period touches, from
+    // the one holding its start through the one holding its end, both boundary windows
+    // reported on.
     let first = period_start.div_euclid(FIVE_MINUTES) * FIVE_MINUTES;
-    let all_steps: Vec<i64> = (1..=(period_end - period_start) / FIVE_MINUTES)
+    let last = period_end.div_euclid(FIVE_MINUTES) * FIVE_MINUTES;
+    let all_steps: Vec<i64> = (0..=(last - first) / FIVE_MINUTES)
         .map(|step| first + step * FIVE_MINUTES)
         .collect();
     // The data covers an instant in the window the service is still collecting into, so
     // the step holding it is that window.
     let pending_candidates: Vec<i64> = [data_millis.div_euclid(1_000)]
         .iter()
-        .map(|at| at.div_euclid(FIVE_MINUTES) * FIVE_MINUTES + FIVE_MINUTES)
+        .map(|at| at.div_euclid(FIVE_MINUTES) * FIVE_MINUTES)
         .collect();
 
     let unprocessed = unprocessed_end_times(&answer);
@@ -946,7 +1105,7 @@ async fn a_request_that_names_no_metric_still_reports_the_period_and_its_steps()
         );
         assert_eq!(
             end_times(&answer),
-            vec![DAY_START + HOUR],
+            vec![DAY_START, DAY_START + HOUR],
             "case {label:?}: the steps of the period are reported all the same, got {:?}",
             end_times(&answer)
         );
@@ -1086,9 +1245,9 @@ async fn a_period_far_from_the_epoch_is_still_a_bounded_series() {
     .await;
 
     // Instants far from the epoch, in both directions, are stepped like any others: the
-    // series is a one-day period at the finest resolution, so it holds the same 288 steps
-    // and holds no profile data. Each row names two of the three period members, as every
-    // request must.
+    // series is a one-day period at the finest resolution, so it holds the same steps as
+    // any other one-day period and holds no profile data. Each row names two of the three
+    // period members, as every request must.
     for (label, query) in [
         (
             "a start in the year 9999",
@@ -1121,8 +1280,9 @@ async fn a_period_far_from_the_epoch_is_still_a_bounded_series() {
         let times = end_times(&answer);
         assert_eq!(
             times.len(),
-            (DAY / FIVE_MINUTES) as usize,
-            "case {label:?}: expected one day of five-minute steps, got {}",
+            (DAY / FIVE_MINUTES) as usize + 1,
+            "case {label:?}: expected one day of five-minute steps and the window its end \
+             falls in, got {}",
             times.len()
         );
         let (_, values) = datum(&answer, 0);
@@ -1526,5 +1686,406 @@ async fn a_request_the_operation_cannot_report_on_is_refused() {
         values[1..].iter().all(|value| value.is_none()),
         "case \"as many thread states as a frame metric may name\": a step holding no profile \
          has no metric data, got {values:?}"
+    );
+}
+
+/// One row of the share table: the call graph an agent profile records, the count its ROOT
+/// frame records in the states asked about, and the frames a metric names with the count
+/// each of them records in those same states.
+struct ShareCase {
+    label: &'static str,
+    /// The root frame node: its own counts in the `counts` map an agent profile records a
+    /// frame's counts in, and the frames it calls under `children`.
+    callgraph: serde_json::Value,
+    /// The root frame's own count in the thread states asked about — the denominator of
+    /// every share of the row.
+    root_count: f64,
+    /// Each frame a metric names, with the count IT records in those states.
+    frames: &'static [(&'static str, f64)],
+    thread_states: &'static [&'static str],
+}
+
+/// The share table. Every row records its counts the way an agent profile does — a frame
+/// states its own counts in `counts` and the frames it calls in `children` — and rows
+/// differ along what the rule generalises over: how large the root's count is, how many
+/// frames it calls, whether they partition it or leave time unattributed, how deep the
+/// named frame sits, how many thread states the metric asks about, and whether the counts
+/// are whole or fractional.
+fn share_cases() -> Vec<ShareCase> {
+    vec![
+        ShareCase {
+            label: "one frame of a sampled root",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 50 },
+                "children": { "media.Transcoder.encode": { "counts": { "RUNNABLE": 20 } } }
+            }),
+            root_count: 50.0,
+            frames: &[("media.Transcoder.encode", 20.0)],
+            thread_states: &["RUNNABLE"],
+        },
+        ShareCase {
+            label: "two frames that partition the root's count",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 60 },
+                "children": {
+                    "ledger.Posting.apply": { "counts": { "RUNNABLE": 45 } },
+                    "ledger.Posting.audit": { "counts": { "RUNNABLE": 15 } }
+                }
+            }),
+            root_count: 60.0,
+            frames: &[("ledger.Posting.apply", 45.0), ("ledger.Posting.audit", 15.0)],
+            thread_states: &["RUNNABLE"],
+        },
+        ShareCase {
+            label: "a frame and the frame it calls are each relative to the root",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 100 },
+                "children": {
+                    "api.Handler.serve": {
+                        "counts": { "RUNNABLE": 40 },
+                        "children": { "db.Client.query": { "counts": { "RUNNABLE": 30 } } }
+                    }
+                }
+            }),
+            root_count: 100.0,
+            frames: &[("api.Handler.serve", 40.0), ("db.Client.query", 30.0)],
+            thread_states: &["RUNNABLE"],
+        },
+        ShareCase {
+            label: "fractional counts",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 10 },
+                "children": {
+                    "report.Render.page": { "counts": { "RUNNABLE": 2.5 } },
+                    "report.Render.chart": { "counts": { "RUNNABLE": 7.5 } }
+                }
+            }),
+            root_count: 10.0,
+            frames: &[("report.Render.page", 2.5), ("report.Render.chart", 7.5)],
+            thread_states: &["RUNNABLE"],
+        },
+        ShareCase {
+            label: "two thread states count on both sides of the share",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 8, "BLOCKED": 2 },
+                "children": {
+                    "cache.Loader.load": { "counts": { "RUNNABLE": 3, "BLOCKED": 1 } }
+                }
+            }),
+            root_count: 10.0,
+            frames: &[("cache.Loader.load", 4.0)],
+            thread_states: &["RUNNABLE", "BLOCKED"],
+        },
+        ShareCase {
+            label: "a root frame with time of its own beside the frames it calls",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 10 },
+                "children": {
+                    "net.Server.accept": { "counts": { "RUNNABLE": 3 } },
+                    "net.Server.close": { "counts": { "RUNNABLE": 2 } }
+                }
+            }),
+            root_count: 10.0,
+            frames: &[("net.Server.accept", 3.0), ("net.Server.close", 2.0)],
+            thread_states: &["RUNNABLE"],
+        },
+        ShareCase {
+            label: "a large root and a frame that is a thousandth of it",
+            callgraph: serde_json::json!({
+                "counts": { "RUNNABLE": 1000 },
+                "children": { "boot.Startup.init": { "counts": { "RUNNABLE": 1 } } }
+            }),
+            root_count: 1000.0,
+            frames: &[("boot.Startup.init", 1.0)],
+            thread_states: &["RUNNABLE"],
+        },
+    ]
+}
+
+/// `AggregatedRelativeTotalTime` is the named frame's own recorded count over the count
+/// the profile's ROOT frame records, in the thread states the metric asks about — so no
+/// frame's share exceeds the whole and the shares of the frames the root calls never
+/// oversubscribe it.
+#[tokio::test]
+async fn a_frames_share_is_relative_to_the_root_frames_own_count() {
+    let harness = Harness::new();
+
+    for (index, case) in share_cases().into_iter().enumerate() {
+        let label = case.label;
+        let name = format!("frame-share-{index}");
+        group_with_profile(
+            &harness,
+            &name,
+            document(case.callgraph.clone()),
+            DAY_START + 60,
+            true,
+        )
+        .await;
+
+        // One batch naming every frame of the row, so the shares are read off ONE series.
+        let metrics: Vec<serde_json::Value> = case
+            .frames
+            .iter()
+            .map(|(frame_name, _)| frame_metric(frame_name, case.thread_states))
+            .collect();
+        let answer = frame_metric_data(
+            &harness,
+            &name,
+            &format!(
+                "?startTime={}&endTime={}&targetResolution=PT1H",
+                iso(DAY_START),
+                iso(DAY_START + HOUR)
+            ),
+            &metrics,
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {label:?}: expected 200, got {} {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+
+        let mut shares = 0.0f64;
+        for (position, (frame_name, count)) in case.frames.iter().enumerate() {
+            let (metric, values) = datum(&answer, position);
+            assert_eq!(
+                metric, metrics[position],
+                "case {label:?}: the datum must name the metric it was asked for, got {metric:?}"
+            );
+            let expected = count / case.root_count;
+            assert_value(
+                &values,
+                0,
+                Some(expected),
+                &format!("{label}: {frame_name}"),
+            );
+            let share = values[0].unwrap_or_else(|| {
+                panic!("case {label:?}: {frame_name} must carry a share, got {values:?}")
+            });
+            assert!(
+                share <= 1.0 + TOLERANCE,
+                "case {label:?}: {frame_name} cannot exceed the root frame it is relative to, \
+                 got {share}"
+            );
+            shares += share;
+        }
+        assert!(
+            shares <= 1.0 + TOLERANCE,
+            "case {label:?}: the shares of the frames the root calls cannot oversubscribe it, \
+             got {shares}"
+        );
+    }
+}
+
+/// The window of `step` seconds, aligned to UTC, that holds `at`.
+fn window_start(at: i64, step: i64) -> i64 {
+    at.div_euclid(step) * step
+}
+
+/// One row of the step-span table: the resolution asked for and how long the period is.
+struct SpanCase {
+    label: &'static str,
+    resolution: &'static str,
+    /// The reported resolution's length in seconds.
+    step: i64,
+    /// The period's length in seconds.
+    length: i64,
+}
+
+/// The step-span table. Rows differ along the resolution (each of the three the model's
+/// `AggregationPeriod` declares), the period's length in steps (one, a handful, the
+/// longest the operation reports over, a length that is not a whole number of steps, and a
+/// length shorter than one step) and whether its end sits on a window boundary.
+fn span_cases() -> Vec<SpanCase> {
+    vec![
+        SpanCase {
+            label: "four five-minute steps apart",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            length: 20 * 60,
+        },
+        SpanCase {
+            label: "an hour of five-minute steps",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            length: HOUR,
+        },
+        SpanCase {
+            label: "the longest period of five-minute steps",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            length: DAY,
+        },
+        SpanCase {
+            label: "one five-minute step",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            length: FIVE_MINUTES,
+        },
+        SpanCase {
+            label: "a period shorter than one step",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            length: 1,
+        },
+        SpanCase {
+            label: "a period that is not a whole number of steps",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            length: 17 * 60,
+        },
+        SpanCase {
+            label: "one hourly step",
+            resolution: "PT1H",
+            step: HOUR,
+            length: HOUR,
+        },
+        SpanCase {
+            label: "a day of hourly steps",
+            resolution: "PT1H",
+            step: HOUR,
+            length: DAY,
+        },
+        SpanCase {
+            label: "one daily step",
+            resolution: "P1D",
+            step: DAY,
+            length: DAY,
+        },
+    ]
+}
+
+/// The series reports on every aggregation window the period TOUCHES: from the one holding
+/// `startTime` through the one holding `endTime`, each one step past the one before it, so
+/// a period whose bounds are a whole number of steps apart holds one step more than that
+/// number and the last step is never dropped.
+#[tokio::test]
+async fn the_series_steps_through_the_windows_the_period_touches() {
+    let harness = Harness::new();
+    let name = "frame-span";
+    group_with_profile(
+        &harness,
+        name,
+        document(serde_json::json!({ "A": { "RUNNABLE": 1 } })),
+        DAY_START + 60,
+        true,
+    )
+    .await;
+
+    for case in span_cases() {
+        let label = case.label;
+        let end = DAY_START + case.length;
+        let answer = frame_metric_data(
+            &harness,
+            name,
+            &format!(
+                "?startTime={}&endTime={}&targetResolution={}",
+                iso(DAY_START),
+                iso(end),
+                case.resolution
+            ),
+            &[frame_metric("A", &["RUNNABLE"])],
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {label:?}: expected 200, got {} {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+
+        let times = end_times(&answer);
+        // The windows from the one holding the start through the one holding the end, each
+        // reported as the instant it begins.
+        let expected: Vec<i64> = (window_start(DAY_START, case.step)
+            ..=window_start(end, case.step))
+            .step_by(usize::try_from(case.step).expect("a step length"))
+            .collect();
+        assert_eq!(
+            times, expected,
+            "case {label:?}: expected the windows {expected:?}, got {times:?}"
+        );
+        assert_eq!(
+            times.len(),
+            usize::try_from(case.length / case.step).expect("a step count") + 1,
+            "case {label:?}: expected the whole steps of the period and the window its end \
+             falls in, got {times:?}"
+        );
+        let gaps: Vec<i64> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(
+            gaps.iter().all(|gap| *gap == case.step),
+            "case {label:?}: every step must be {} seconds past the one before it, got \
+             {gaps:?}",
+            case.step
+        );
+        let (_, values) = datum(&answer, 0);
+        assert_eq!(
+            values.len(),
+            times.len(),
+            "case {label:?}: expected one position per step, got {} for {}: {values:?}",
+            values.len(),
+            times.len()
+        );
+    }
+}
+
+/// The step the period's END falls in is reported WITH its data: it is the most recent
+/// window a caller polling a group asks about, so its value is the one that must not be
+/// dropped.
+#[tokio::test]
+async fn the_step_holding_the_periods_end_carries_its_data() {
+    let harness = Harness::new();
+    let name = "frame-last-step";
+    // A period whose end sits part-way through a five-minute window, with the group's one
+    // profile received inside that window and inside the period.
+    let start = DAY_START + 100;
+    let end = start + HOUR;
+    let last_window = window_start(end, FIVE_MINUTES);
+    assert!(
+        last_window < end,
+        "the case needs an end part-way through its window, got {last_window} and {end}"
+    );
+    group_with_profile(
+        &harness,
+        name,
+        document(serde_json::json!({ "A": { "RUNNABLE": 4 }, "B": { "RUNNABLE": 1 } })),
+        last_window + 30,
+        true,
+    )
+    .await;
+
+    let answer = frame_metric_data(
+        &harness,
+        name,
+        &format!(
+            "?startTime={}&endTime={}&targetResolution=PT5M",
+            iso(start),
+            iso(end)
+        ),
+        &[frame_metric("A", &["RUNNABLE"])],
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        200,
+        "expected 200, got {} {}",
+        answer.status,
+        String::from_utf8_lossy(&answer.body)
+    );
+    let times = end_times(&answer);
+    assert_eq!(
+        times.last().copied(),
+        Some(last_window),
+        "the last step must be the window holding the period's end, got {times:?}"
+    );
+    let (_, values) = datum(&answer, 0);
+    let last = values.len() - 1;
+    assert_value(&values, last, Some(0.8), "the window holding the end");
+    assert!(
+        values[..last].iter().all(|value| value.is_none()),
+        "no other step holds a profile, got {values:?}"
     );
 }

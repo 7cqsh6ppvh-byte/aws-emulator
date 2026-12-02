@@ -76,14 +76,15 @@ fn ion_profile(callgraph: &str) -> Vec<u8> {
 }
 
 /// One row of the magnitude table: the call graph a stored profile records, written in Ion
-/// text notation, the metric asked about it and the ratio the one step of the series must
-/// report.
+/// text notation, the metric asked about it and the ratio the sampled step of the series
+/// must report — or no value, where the profile records no count for the named frame in
+/// the states the metric asks about.
 struct Case {
     label: &'static str,
     callgraph: &'static str,
     frame_name: &'static str,
     thread_states: &'static [&'static str],
-    expected: f64,
+    expected: Option<f64>,
 }
 
 /// The magnitudes and notations a count can be stated in.
@@ -104,7 +105,7 @@ fn cases() -> Vec<Case> {
             callgraph: "{ A: { RUNNABLE: 4 }, B: { RUNNABLE: 1 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 4.0 / 5.0,
+            expected: Some(4.0 / 5.0),
         },
         Case {
             label: "counts at the largest signed 64-bit integer",
@@ -112,7 +113,7 @@ fn cases() -> Vec<Case> {
                           B: { RUNNABLE: 9223372036854775807 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 1.0 / 2.0,
+            expected: Some(1.0 / 2.0),
         },
         Case {
             label: "counts one past the largest signed 64-bit integer",
@@ -120,7 +121,7 @@ fn cases() -> Vec<Case> {
                           B: { RUNNABLE: 9223372036854775808 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 1.0 / 2.0,
+            expected: Some(1.0 / 2.0),
         },
         Case {
             label: "a count past an unsigned 64-bit integer over a smaller one",
@@ -128,7 +129,7 @@ fn cases() -> Vec<Case> {
                           B: { RUNNABLE: 9223372036854775808 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 2.0 / 3.0,
+            expected: Some(2.0 / 3.0),
         },
         Case {
             label: "the same magnitudes spelled as hexadecimal integers",
@@ -136,7 +137,7 @@ fn cases() -> Vec<Case> {
                           B: { RUNNABLE: 0x8000000000000000 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 2.0 / 3.0,
+            expected: Some(2.0 / 3.0),
         },
         Case {
             label: "the same magnitudes spelled as Ion decimals",
@@ -144,7 +145,7 @@ fn cases() -> Vec<Case> {
                           B: { RUNNABLE: 9.223372036854775808d18 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 2.0 / 3.0,
+            expected: Some(2.0 / 3.0),
         },
         Case {
             label: "the same magnitudes spelled as floats",
@@ -152,7 +153,7 @@ fn cases() -> Vec<Case> {
                           B: { RUNNABLE: 9.223372036854775808e18 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 2.0 / 3.0,
+            expected: Some(2.0 / 3.0),
         },
         Case {
             label: "a count past a machine integer beside a count a machine integer holds",
@@ -162,7 +163,7 @@ fn cases() -> Vec<Case> {
             // One sample beside 2^64 of them moves the ratio by less than the tolerance,
             // which is what makes the row an assertion that BOTH counts were read: a
             // dropped 2^64 would report the one sample's own share of nothing else.
-            expected: 1.0,
+            expected: Some(1.0),
         },
         Case {
             label: "a count past a machine integer nested below the named frame",
@@ -171,7 +172,9 @@ fn cases() -> Vec<Case> {
                           C: { RUNNABLE: 9223372036854775808 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 2.0 / 3.0,
+            // The count `A` records already covers the frame it calls, so the nested count
+            // is not added to it: `A` records one of the two counts the root frame states.
+            expected: Some(1.0 / 2.0),
         },
         Case {
             label: "counts past a machine integer in frames listed rather than keyed",
@@ -180,7 +183,7 @@ fn cases() -> Vec<Case> {
                           B: { RUNNABLE: 9223372036854775808 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 2.0 / 3.0,
+            expected: Some(2.0 / 3.0),
         },
         Case {
             label: "counts past a machine integer in two thread states",
@@ -190,7 +193,7 @@ fn cases() -> Vec<Case> {
                                WAITING: 9223372036854775808 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE", "BLOCKED"],
-            expected: 2.0 / 3.0,
+            expected: Some(2.0 / 3.0),
         },
         Case {
             label: "a negative number past a machine integer is no sample count",
@@ -198,7 +201,7 @@ fn cases() -> Vec<Case> {
                           C: { RUNNABLE: 2 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 1.0 / 2.0,
+            expected: Some(1.0 / 2.0),
         },
         Case {
             label: "a magnitude past any finite number is no sample count",
@@ -208,7 +211,7 @@ fn cases() -> Vec<Case> {
             thread_states: &["RUNNABLE"],
             // No finite number states that magnitude, so it is no count a profile can
             // record and the frame's own ratio is the counts that remain.
-            expected: 1.0 / 2.0,
+            expected: Some(1.0 / 2.0),
         },
         Case {
             label: "a float magnitude past any finite number is no sample count",
@@ -216,21 +219,23 @@ fn cases() -> Vec<Case> {
                           C: { RUNNABLE: 2 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 1.0 / 2.0,
+            expected: Some(1.0 / 2.0),
         },
         Case {
             label: "a count past a machine integer in a thread state the metric does not ask about",
             callgraph: "{ A: { WAITING: 18446744073709551616 }, B: { RUNNABLE: 2 } }",
             frame_name: "A",
             thread_states: &["RUNNABLE"],
-            expected: 0.0,
+            // The profile holds the frame, so the step has metric data for it; it recorded
+            // no `RUNNABLE` count under it, which is the share zero.
+            expected: Some(0.0),
         },
         Case {
             label: "a count past a machine integer under a frame name the profile does not hold",
             callgraph: "{ A: { RUNNABLE: 18446744073709551616 } }",
             frame_name: "NotInTheProfile",
             thread_states: &["RUNNABLE"],
-            expected: 0.0,
+            expected: None,
         },
     ]
 }
@@ -252,9 +257,11 @@ async fn group_holding(harness: &Harness, name: &str, callgraph: &str, label: &s
     place_receipts(harness, name, &[RECEIPT_SECONDS]);
 }
 
-/// The one-step series `name` reports for the metric on `frame_name` over
-/// `thread_states`, having checked the datum names the metric the request asked for. A
-/// position carrying no value — a step with no metric data — reads back as `None`.
+/// The series `name` reports for the metric on `frame_name` over `thread_states`, having
+/// checked the datum names the metric the request asked for. The period is the one hourly
+/// window the profiles sit in, so the series reports on that window and on the one its end
+/// boundary falls in. A position carrying no value — a step with no metric data — reads
+/// back as `None`.
 async fn reported_series(
     harness: &Harness,
     name: &str,
@@ -310,10 +317,11 @@ async fn a_sample_count_is_counted_at_the_magnitude_its_notation_states() {
         .await;
         assert_eq!(
             values.len(),
-            1,
+            2,
             "case {label:?}: expected one value per reported step, got {values:?}"
         );
-        assert_value(&values, 0, Some(case.expected), label);
+        assert_value(&values, 0, case.expected, label);
+        assert_value(&values, 1, None, label);
     }
 }
 
@@ -417,9 +425,10 @@ async fn counts_of_one_frame_add_up_at_any_magnitude() {
         let values = reported_series(&harness, &name, "A", &["RUNNABLE"], label).await;
         assert_eq!(
             values.len(),
-            1,
+            2,
             "case {label:?}: expected one value per reported step, got {values:?}"
         );
         assert_value(&values, 0, Some(1.0), label);
+        assert_value(&values, 1, None, label);
     }
 }

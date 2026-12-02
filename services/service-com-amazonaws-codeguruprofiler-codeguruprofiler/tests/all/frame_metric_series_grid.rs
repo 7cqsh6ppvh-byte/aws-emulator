@@ -6,20 +6,21 @@
 //!
 //! The two rules every case here asserts:
 //!
-//! * A series holds exactly as many time steps as the requested period holds WHOLE steps
-//!   of the reported resolution — period ÷ resolution, the count `endTimes`' own doc
-//!   fixes: "if the period is one day (PT24H), and the resolution is five minutes (PT5M),
-//!   then there are 288 endTimes in the list that are each five minutes apart". The steps
-//!   are the aggregation windows of that resolution aligned to UTC, from the one holding
-//!   the period's start, so a period whose bounds are not themselves window-aligned
-//!   carries no extra partial step at the tail, and a period shorter than one step holds
-//!   no whole step at all.
+//! * A series holds one time step per aggregation window the requested period TOUCHES:
+//!   from the window holding its start through the window holding its end, so both
+//!   boundary instants are reported on and a period whose bounds are a whole number of
+//!   steps apart holds one step more than that number. The steps are the aggregation
+//!   windows of the reported resolution aligned to UTC, each reported as the instant it
+//!   begins, so a period whose bounds are not themselves window-aligned still reports on
+//!   whole windows, and a period shorter than one step reports on the one window it sits
+//!   in.
 //! * A step the group holds no metric data for keeps its position in
 //!   `frameMetricData[].values` — the list is read index by index against `endTimes` — and
-//!   carries NO value there. `AggregatedRelativeTotalTime` is a ratio "relative to the
-//!   root frame", so a step whose profiles record no count at all in the thread states the
-//!   metric asks about has nothing to be relative to; a step that DOES record counts
-//!   reports the ratio, which is zero when none of them sit under the named frame.
+//!   carries NO value there. `AggregatedRelativeTotalTime` is the named frame's count
+//!   "relative to the root frame", so a step whose profiles hold no frame of that name — a
+//!   frame they never sampled, or no profile at all — has no value to report, while a step
+//!   that holds the frame and recorded nothing for it in the states asked about scores
+//!   zero.
 //!
 //! The emulator, the HTTP plumbing and the response reducers are the shared
 //! [`crate::profiling_group_lifecycle`] and [`crate::frame_metric_data`] harnesses, not a
@@ -160,7 +161,7 @@ fn grid_cases() -> Vec<GridCase> {
             naming: Naming::Bounds,
         },
         GridCase {
-            label: "a period shorter than one step holds no whole step",
+            label: "a period shorter than one step reports on the window it sits in",
             requested: Some("PT1H"),
             step: HOUR,
             offset: 0,
@@ -249,10 +250,11 @@ async fn a_series_holds_the_whole_steps_the_period_holds() {
             String::from_utf8_lossy(&answer.body)
         );
 
-        // period ÷ resolution steps, each one resolution long, from the window holding the
-        // period's start — which is the one beginning at `DAY_START`, every row's offset
-        // being shorter than its step.
-        let expected: Vec<i64> = (1..=case.length / case.step)
+        // The windows the period touches, from the one holding its start — which is the one
+        // beginning at `DAY_START`, every row's offset being shorter than its step —
+        // through the one holding its end, each reported as the instant it begins.
+        let last = (case.offset + case.length) / case.step;
+        let expected: Vec<i64> = (0..=last)
             .map(|step| DAY_START + step * case.step)
             .collect();
         let reported = end_times(&answer);
@@ -298,9 +300,10 @@ struct AlignmentCase {
 }
 
 /// The alignment table. Rows differ along which step of the series holds the profile (the
-/// first, one in the middle, the last) and along whether the metric has metric data there
-/// at all: a frame the profile does not hold is still a step WITH data (the ratio is
-/// zero), while a thread state the profile never recorded leaves the step with none.
+/// first, one in the middle, the last whole one, the boundary one the period's end falls
+/// in) and along what metric data that step has: a frame the profile does not hold leaves
+/// every step without data, while a thread state it never recorded is still data for the
+/// frame it does hold — the share zero.
 fn alignment_cases() -> Vec<AlignmentCase> {
     vec![
         AlignmentCase {
@@ -318,25 +321,32 @@ fn alignment_cases() -> Vec<AlignmentCase> {
             expected: Some(0.8),
         },
         AlignmentCase {
-            label: "the profile sits in the last step",
+            label: "the profile sits in the last whole step",
             step_index: 11,
             frame_name: "A",
             thread_states: &["RUNNABLE"],
             expected: Some(0.8),
         },
         AlignmentCase {
-            label: "a frame the profile does not hold is a counted step with a zero ratio",
+            label: "the profile sits in the step the period's end falls in",
+            step_index: 12,
+            frame_name: "A",
+            thread_states: &["RUNNABLE"],
+            expected: Some(0.8),
+        },
+        AlignmentCase {
+            label: "a frame the profile does not hold leaves every step without data",
             step_index: 5,
             frame_name: "NotInTheProfile",
             thread_states: &["RUNNABLE"],
-            expected: Some(0.0),
+            expected: None,
         },
         AlignmentCase {
-            label: "a thread state the profile never recorded leaves every step without data",
+            label: "a thread state the profile never recorded scores its step zero",
             step_index: 5,
             frame_name: "A",
             thread_states: &["TERMINATED"],
-            expected: None,
+            expected: Some(0.0),
         },
     ]
 }
@@ -344,10 +354,11 @@ fn alignment_cases() -> Vec<AlignmentCase> {
 #[tokio::test]
 async fn only_a_step_with_metric_data_carries_a_value() {
     let harness = Harness::new();
-    // An hour at the finest resolution, starting part-way through a window: twelve steps,
-    // the first of them the window `DAY_START` begins.
+    // An hour at the finest resolution, starting part-way through a window: the hour's
+    // twelve whole windows, the first of them the window `DAY_START` begins, and the
+    // window the period's end falls in.
     let start = DAY_START + 100;
-    let steps = usize::try_from(HOUR / FIVE_MINUTES).expect("twelve steps");
+    let steps = usize::try_from(HOUR / FIVE_MINUTES).expect("twelve steps") + 1;
 
     for (index, case) in alignment_cases().into_iter().enumerate() {
         let label = case.label;
@@ -394,7 +405,7 @@ async fn only_a_step_with_metric_data_carries_a_value() {
         // profile at all, so it keeps its position and carries no value.
         assert_eq!(
             reported.get(case.step_index).copied(),
-            Some(DAY_START + i64::try_from(case.step_index + 1).expect("a step index") * FIVE_MINUTES),
+            Some(DAY_START + i64::try_from(case.step_index).expect("a step index") * FIVE_MINUTES),
             "case {label:?}: the profile's step must be the window holding its receipt, \
              got {reported:?}"
         );

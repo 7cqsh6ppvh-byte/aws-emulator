@@ -15,19 +15,24 @@
 //!   [`MAX_PERIOD`], which `period`'s own doc fixes at one day.
 //! * The time steps are the aggregation windows of the reported resolution, aligned to
 //!   UTC the way every aggregated profile of this service is, so each step is exactly one
-//!   aggregated profile's window, and the series holds as many of them as the period
-//!   itself holds whole — period ÷ resolution, the count `endTimes`' own doc fixes
-//!   ([`time_steps`]). A step whose window holds a posted profile the service has not
-//!   collected into an aggregated profile yet cannot be reported on, so it is reported as
-//!   an UNPROCESSED instance instead and leaves "a missing time step in the list of end
-//!   times", as `unprocessedEndTimes` documents.
+//!   aggregated profile's window, and the series covers every window the requested period
+//!   TOUCHES — from the one holding the period's start through the one holding its end, so
+//!   both boundary instants are reported on ([`time_steps`]). Each step is reported as the
+//!   instant it BEGINS, so the series' first instant is the one the period starts in. A
+//!   step whose window holds a posted profile the service has not collected into an
+//!   aggregated profile yet cannot be reported on, so it is reported as an UNPROCESSED
+//!   instance instead and leaves "a missing time step in the list of end times", as
+//!   `unprocessedEndTimes` documents.
 //! * A frame metric's value for a step is the metric's own definition applied to the
 //!   stored profiles of that step: for `AggregatedRelativeTotalTime`, whose model doc
 //!   reads "Metric value aggregated for all instances of a frame name in a profile
-//!   relative to the root frame", the sample counts recorded for every frame of that name
-//!   divided by the counts of the whole profile, both taken over the thread states the
-//!   metric asks about ([`tally`]). A step those counts are zero for is a step with no
-//!   metric data: it keeps its position in the series and carries no value at all.
+//!   relative to the root frame", the sample count recorded for every frame of that name
+//!   divided by the count recorded for the profile's ROOT frame, both taken over the
+//!   thread states the metric asks about ([`tally`]). A step whose profiles hold NO frame
+//!   of that name — one holding no profile at all included — has no metric data for the
+//!   metric: it keeps its position in the series and carries no value. A step that holds
+//!   the frame but recorded nothing for it in those states is metric data all the same,
+//!   and scores zero.
 //!
 //! ## Shape of an operation
 //!
@@ -309,15 +314,19 @@ fn reported_resolution(
 }
 
 /// The time steps of the series, as (step start, step END), ascending: the
-/// `resolution_seconds`-long aggregation windows, aligned to UTC, from the one holding the
-/// period's start — as many of them as the period's own LENGTH holds whole, and no more.
+/// `resolution_seconds`-long aggregation windows, aligned to UTC, that the requested
+/// period TOUCHES — from the one holding its start through the one holding its end.
 ///
-/// The count is what `endTimes`' own doc fixes: "List of instances, or time steps, in the
-/// time series. For example, if the period is one day (PT24H), and the resolution is five
-/// minutes (PT5M), then there are 288 endTimes in the list that are each five minutes
-/// apart" — period ÷ resolution (86400/300 = 288), so a period whose bounds are not
-/// themselves window-aligned carries no extra partial step at the tail, and a period
-/// shorter than one step holds no whole step at all.
+/// Both boundary instants are reported on, so a period whose bounds are a whole number of
+/// steps apart carries one step more than that number (a twenty-minute period at
+/// five-minute resolution is five steps, each five minutes past the one before it), and
+/// the shortest period of all still holds the one window its bounds sit in. The step the
+/// period's END falls in is what a caller polling for the most recent window reads its
+/// value from, so dropping it would hide exactly the bucket such a caller asks for.
+///
+/// A step is REPORTED as the instant it begins, so the series' first instant is the one
+/// the period starts in and a step's value is the data of the window that instant opens
+/// (see the `end_times` of the output below).
 ///
 /// Alignment is what makes a step an aggregated profile's window — "Aggregated profiles
 /// are available with aggregation periods of 5 minutes, 1 hour, and 1 day, aligned to
@@ -336,20 +345,27 @@ fn time_steps(start: DateTime, end: DateTime, resolution_seconds: i64) -> Vec<(D
     let resolution_seconds = resolution_seconds.max(1);
     let step_seconds = u64::try_from(resolution_seconds).unwrap_or(1);
     let step_nanos = crate::state::span_nanos(Duration::from_secs(step_seconds));
-    // The whole steps the period holds: its length over the step length, measured in the
-    // one unit this service does instant arithmetic in, so a period carrying a sub-second
-    // part is divided exactly rather than rounded first.
-    let whole_steps = (crate::state::epoch_nanos(end) - crate::state::epoch_nanos(start))
+    // How many steps separate the window holding the period's start from the window
+    // holding its end, measured in the one unit this service does instant arithmetic in,
+    // so a bound carrying a sub-second part is aligned and divided exactly rather than
+    // rounded first.
+    let first_start = crate::state::aggregation_window_start(start, resolution_seconds);
+    let last_start = crate::state::aggregation_window_start(end, resolution_seconds);
+    let spanned_steps = (crate::state::epoch_nanos(last_start)
+        - crate::state::epoch_nanos(first_start))
         .div_euclid(step_nanos)
         .max(0);
-    let step_count = usize::try_from(whole_steps)
+    let step_count = usize::try_from(spanned_steps)
         .unwrap_or(usize::MAX)
-        // The whole steps the longest period this operation reports over holds, which
-        // every period it reports over fits inside.
-        .min(usize::try_from(MAX_PERIOD.as_secs() / step_seconds).unwrap_or(usize::MAX));
+        // The steps the longest period this operation reports over spans, which every
+        // period it reports over fits inside.
+        .min(usize::try_from(MAX_PERIOD.as_secs() / step_seconds).unwrap_or(usize::MAX))
+        // Both the window holding the start and the window holding the end are reported
+        // on, and they are the same window for a period that sits inside one.
+        .saturating_add(1);
 
     let mut steps: Vec<(DateTime, DateTime)> = Vec::new();
-    let mut step_start = crate::state::aggregation_window_start(start, resolution_seconds);
+    let mut step_start = first_start;
     while steps.len() < step_count {
         let Some(step_end) = step_start
             .secs()
@@ -375,11 +391,44 @@ fn step_of(steps: &[(DateTime, DateTime)], at: DateTime) -> Option<usize> {
     })
 }
 
-/// The sample counts one profile document records for a frame metric, as (the counts of
-/// the frames the metric NAMES, the counts of the WHOLE profile), each taken only over
-/// the thread states the metric asks about — or `None` when the walk spent the work
-/// budget it was given ([`MAX_TALLY_VISITS`]), which is what bounds the product of the
-/// metrics a request asks about and the values the stored documents hold.
+/// The member a frame node records its own sample counts under in an agent profile
+/// document: a map from thread state to the samples observed for THAT frame.
+///
+/// A frame node that records its counts this way states them for the frame it is, beside
+/// the frames it calls, so the two are read apart rather than added together. A document
+/// that keys its counts straight under the frame instead is read the same way — the
+/// numbers a frame carries keyed by a thread state are that frame's counts wherever they
+/// sit ([`Walk::walk_frame`]).
+///
+/// The name alone does not decide it: a member of this name is the frame's count map only
+/// where it IS one ([`is_count_map`]), so a call graph holding a frame that happens to
+/// carry this name is still read as the frame it is, and a metric asking about that name
+/// is still answered.
+const RECORDED_COUNTS_MEMBER: &str = "counts";
+
+/// Whether `node` is a MAP OF COUNTS rather than a frame: a struct whose every member is a
+/// number, which is what a frame's count map is and what a frame — holding the frames it
+/// calls — is not.
+fn is_count_map(node: &Element) -> bool {
+    match node.value() {
+        IonValue::Struct(fields) => fields
+            .fields()
+            .all(|(_, value)| crate::ops::get_profile::document_number(value).is_some()),
+        _ => false,
+    }
+}
+
+/// The sample counts one profile document records for a frame metric, as (the count of
+/// the frames the metric NAMES, the count of the profile's ROOT frame, whether the
+/// document holds a frame of that name at all), each count taken only over the thread
+/// states the metric asks about — or `None` when the walk spent the work budget it was
+/// given ([`MAX_TALLY_VISITS`]), which is what bounds the product of the metrics a request
+/// asks about and the values the stored documents hold.
+///
+/// Whether the document HOLDS the frame is what decides there is metric data to report at
+/// all, which is a separate question from what it recorded for it: a frame the profile
+/// holds but recorded nothing for in the states asked about scores zero, where a frame it
+/// does not hold has no value to report.
 ///
 /// A profile document is a tree of frames — "the call stacks of a profile are its nested
 /// frames", which is the same reading of a stored document that `GetProfile` bounds by
@@ -390,78 +439,168 @@ fn step_of(steps: &[(DateTime, DateTime)], at: DateTime) -> Option<usize> {
 /// value"). The states are looked up as a SET, so the walk costs the same however many
 /// states the metric names.
 ///
-/// The counts of the frames the metric names are TOTAL, not self: a count recorded
-/// anywhere inside a frame of that name belongs to it, which is what makes the ratio the
-/// time spent in that frame including the frames it calls. A count inside a frame of that
-/// name nested in ANOTHER frame of the same name is still one count, so a recursive frame
-/// is not counted twice.
+/// The count a frame records ALREADY COVERS the frames it calls: that is what makes the
+/// quotient the share of total time the metric is "relative to the root frame", since the
+/// root frame's own count is then the time the whole profile recorded. So neither side of
+/// the quotient adds a frame's count to the counts nested under it — a frame is credited
+/// the count it states, zero included, and one that states none in those states is
+/// credited the counts of the frames it calls, which is the only place such a profile
+/// states its time ([`Walk::recorded`]). A count inside a frame of the named frame's own
+/// name is still counted once, so a recursive frame is not counted twice.
 fn tally(
     document: &Element,
     frame_name: &str,
     thread_states: &HashSet<&str>,
     budget: &mut u64,
-) -> Option<(f64, f64)> {
-    let mut counts = (0.0, 0.0);
-    tally_into(document, frame_name, thread_states, false, &mut counts, budget)?;
-    Some(counts)
+) -> Option<(f64, f64, bool)> {
+    let mut walk = Walk {
+        frame_name,
+        thread_states,
+        named: 0.0,
+        holds_the_frame: false,
+        budget,
+    };
+    let root = walk.recorded(document, false);
+    let named = walk.named;
+    let holds_the_frame = walk.holds_the_frame;
+    Some((named, root?, holds_the_frame))
 }
 
-/// [`tally`]'s walk: adds the counts of `node` to `counts`, where `inside` says whether
-/// `node` sits in a frame the metric names. `None` once `budget` is spent, so the caller
-/// declines the series rather than reporting one computed from part of the data.
+/// One tally's walk over one stored document: what it counts, what it has counted, and
+/// what it may still visit.
+struct Walk<'a> {
+    /// The frame name the metric asks about.
+    frame_name: &'a str,
+    /// The thread states the metric's counts are taken over.
+    thread_states: &'a HashSet<&'a str>,
+    /// The counts of every OUTERMOST frame of that name, accumulated across the walk: the
+    /// numerator of the quotient the metric reports.
+    named: f64,
+    /// Whether the document holds a frame of that name at all, whatever it recorded for
+    /// it.
+    holds_the_frame: bool,
+    /// How many more document values this tally may visit, shared with every other
+    /// document and metric of the same request.
+    budget: &'a mut u64,
+}
+
+/// What one frame node records for ITSELF: the counts it states in the thread states the
+/// metric asks about, and whether it stated any of them at all.
 ///
-/// The descent is bounded by the document itself: a profile is read as a document only
-/// down to the nesting `GetProfile` reads one at (`crate::ops::get_profile`), so a
-/// document this walks is already no deeper than that. The breadth is bounded by
-/// `budget`, which every value visited spends one of.
-fn tally_into(
-    node: &Element,
-    frame_name: &str,
-    thread_states: &HashSet<&str>,
-    inside: bool,
-    counts: &mut (f64, f64),
-    budget: &mut u64,
-) -> Option<()> {
-    *budget = budget.checked_sub(1)?;
-    match node.value() {
-        IonValue::Struct(fields) => {
-            for (name, value) in fields.fields() {
-                // A member whose name has unknown text names neither a frame nor a thread
-                // state, so there is nothing it can be counted as.
-                let Some(name) = name.text() else {
-                    continue;
-                };
-                match sample_count(value) {
-                    Some(count) if thread_states.contains(name) => {
-                        counts.1 += count;
-                        if inside {
-                            counts.0 += count;
+/// The two are not the same question. A frame that states a count — zero included — has
+/// recorded the time spent in it, where a frame that states none in those states leaves
+/// that to the frames it calls ([`Walk::recorded`]).
+struct Own {
+    count: f64,
+    stated: bool,
+}
+
+impl Walk<'_> {
+    /// The count the frame `node` records in the requested thread states — the count it
+    /// states itself when it states one, and otherwise the counts of the frames it calls,
+    /// which is where a frame that states no count of its own leaves the time spent in it.
+    ///
+    /// `inside` says whether `node` already sits in a frame the metric names, so the
+    /// numerator counts the outermost instance of a name and not its nested namesakes.
+    /// `None` once the budget is spent, so the caller declines the series rather than
+    /// reporting one computed from part of the data.
+    fn recorded(&mut self, node: &Element, inside: bool) -> Option<f64> {
+        let mut own = Own {
+            count: 0.0,
+            stated: false,
+        };
+        let mut called = 0.0f64;
+        self.walk_frame(node, inside, &mut own, &mut called)?;
+        Some(if own.stated { own.count } else { called })
+    }
+
+    /// [`Walk::recorded`]'s walk over one frame's members: `own` collects what the frame
+    /// states for itself, `called` the counts of the frames it calls.
+    ///
+    /// The descent is bounded by the document itself: a profile is read as a document only
+    /// down to the nesting `GetProfile` reads one at (`crate::ops::get_profile`), so a
+    /// document this walks is already no deeper than that. The breadth is bounded by the
+    /// budget, which every value visited spends one of.
+    fn walk_frame(
+        &mut self,
+        node: &Element,
+        inside: bool,
+        own: &mut Own,
+        called: &mut f64,
+    ) -> Option<()> {
+        *self.budget = self.budget.checked_sub(1)?;
+        match node.value() {
+            IonValue::Struct(fields) => {
+                for (name, value) in fields.fields() {
+                    // A member whose name has unknown text names neither a frame nor a
+                    // thread state, so there is nothing it can be counted as.
+                    let Some(name) = name.text() else {
+                        continue;
+                    };
+                    match sample_count(value) {
+                        Some(count) if self.thread_states.contains(name) => {
+                            own.count += count;
+                            own.stated = true;
+                        }
+                        // A number keyed by anything else is a value the frame carries,
+                        // not a count in a thread state this metric asks about.
+                        Some(_) => {}
+                        // The map of counts this frame records for ITSELF, which is not one
+                        // of the frames it calls.
+                        None if name == RECORDED_COUNTS_MEMBER && is_count_map(value) => {
+                            self.counts(value, own)?;
+                        }
+                        None => {
+                            let names_the_frame = !inside && name == self.frame_name;
+                            let total = self.recorded(value, inside || names_the_frame)?;
+                            if names_the_frame {
+                                self.holds_the_frame = true;
+                                self.named += total;
+                            }
+                            *called += total;
                         }
                     }
-                    // A number keyed by anything else is a value the frame carries, not a
-                    // count in a thread state this metric asks about.
-                    Some(_) => {}
-                    None => tally_into(
-                        value,
-                        frame_name,
-                        thread_states,
-                        inside || name == frame_name,
-                        counts,
-                        budget,
-                    )?,
                 }
             }
-        }
-        // A sequence is a frame's contents listed rather than keyed, so its elements sit
-        // in the same frame as the sequence itself.
-        IonValue::List(items) | IonValue::SExp(items) => {
-            for item in items.elements() {
-                tally_into(item, frame_name, thread_states, inside, counts, budget)?;
+            // A sequence is a frame's contents listed rather than keyed, so its elements
+            // sit in the same frame as the sequence itself.
+            IonValue::List(items) | IonValue::SExp(items) => {
+                for item in items.elements() {
+                    self.walk_frame(item, inside, own, called)?;
+                }
             }
+            _ => {}
         }
-        _ => {}
+        Some(())
     }
-    Some(())
+
+    /// Adds to `own` what a frame's own count map states in the requested thread states:
+    /// the numbers it keys by one of those states, and nothing else it carries.
+    fn counts(&mut self, node: &Element, own: &mut Own) -> Option<()> {
+        *self.budget = self.budget.checked_sub(1)?;
+        match node.value() {
+            IonValue::Struct(fields) => {
+                for (name, value) in fields.fields() {
+                    let Some(name) = name.text() else {
+                        continue;
+                    };
+                    if let Some(count) = sample_count(value) {
+                        if self.thread_states.contains(name) {
+                            own.count += count;
+                            own.stated = true;
+                        }
+                    }
+                }
+            }
+            IonValue::List(items) | IonValue::SExp(items) => {
+                for item in items.elements() {
+                    self.counts(item, own)?;
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
 }
 
 /// `element` as a sample COUNT — the number a frame carries for one thread state — or
@@ -473,15 +612,18 @@ fn tally_into(
 /// of those numbers a count of samples can be.
 fn sample_count(element: &Element) -> Option<f64> {
     let count = crate::ops::get_profile::document_number(element)?;
-    (count >= 0.0).then_some(count)
+    // Finite as well as non-negative: a magnitude no finite number states is no count of
+    // samples either, and admitting one would make the quotient it feeds a non-number.
+    (count.is_finite() && count >= 0.0).then_some(count)
 }
 
 /// The datum each requested frame metric is reported with: one position per PROCESSED
 /// step, in the order `processed` names the steps, carrying the metric's value there or NO
-/// value where that step holds no metric data — or `None` when computing them would cost
-/// more than the work budget this service gives one series ([`MAX_TALLY_VISITS`]), which
-/// the whole computation shares, so the product of the metrics asked about and the values
-/// the stored documents hold is bounded rather than each factor alone.
+/// value where the step's profiles hold no frame of the name asked about — or `None` when
+/// computing them would cost more than the work budget this service gives one series
+/// ([`MAX_TALLY_VISITS`]), which the whole computation shares, so the product of the
+/// metrics asked about and the values the stored documents hold is bounded rather than
+/// each factor alone.
 ///
 /// `profiles` are the group's aggregated profiles of the series, each with the step the
 /// period it covers falls in. Every profile is read as a document ONCE, however many metrics the
@@ -514,24 +656,33 @@ fn frame_metric_data(
             .map(String::as_str)
             .collect();
         let mut named = vec![0.0f64; step_count];
-        let mut whole = vec![0.0f64; step_count];
+        let mut root = vec![0.0f64; step_count];
+        let mut holds_the_frame = vec![false; step_count];
         for (step, document) in &documents {
-            let (frame, root) = tally(document, &metric.frame_name, &thread_states, &mut budget)?;
+            let (frame, whole, holds) =
+                tally(document, &metric.frame_name, &thread_states, &mut budget)?;
             named[*step] += frame;
-            whole[*step] += root;
+            root[*step] += whole;
+            holds_the_frame[*step] |= holds;
         }
         data.push(FrameMetricDatum {
             frame_metric: metric.clone(),
             values: processed
                 .iter()
                 .map(|step| {
-                    // The metric is a quotient "relative to the root frame", so a step
-                    // whose profiles record no count at all in the requested thread
-                    // states has no metric data to report a value from: the position is
-                    // kept, so the series stays index-aligned with the end times, and it
-                    // carries NO VALUE rather than a number that would read as a genuine
-                    // zero sample.
-                    (whole[*step] > 0.0).then(|| named[*step] / whole[*step])
+                    // A step has metric data for the metric when its profiles hold a frame
+                    // of the name asked about; a step holding none of them — one holding no
+                    // profile at all included — keeps its position, so the series stays
+                    // index-aligned with the end times, and carries NO VALUE. A step that
+                    // holds the frame scores the share it recorded, which is zero when it
+                    // recorded nothing in the thread states asked about.
+                    holds_the_frame[*step].then(|| {
+                        if root[*step] > 0.0 {
+                            named[*step] / root[*step]
+                        } else {
+                            0.0
+                        }
+                    })
                 })
                 .collect(),
         });
@@ -703,8 +854,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let processed: Vec<usize> = (0..steps.len()).filter(|step| !pending[*step]).collect();
         let unprocessed: Vec<TimestampStructure> = (0..steps.len())
             .filter(|step| pending[*step])
+            // Named the way a reported step is, so the instance that leaves "a missing
+            // time step in the list of end times" names the step missing from it.
             .map(|step| TimestampStructure {
-                value: steps[step].1,
+                value: steps[step].0,
             })
             .collect();
 
@@ -760,8 +913,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resolution: resolution.to_string(),
             end_times: processed
                 .iter()
+                // A step is reported as the instant it BEGINS: the series' time axis runs
+                // from the window the period starts in, and the value at a position is
+                // the data of the window that instant opens.
                 .map(|step| TimestampStructure {
-                    value: steps[*step].1,
+                    value: steps[*step].0,
                 })
                 .collect(),
             unprocessed_end_times,
