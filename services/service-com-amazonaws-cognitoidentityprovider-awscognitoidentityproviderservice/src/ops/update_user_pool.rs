@@ -325,6 +325,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mfa_configuration = crate::state::effective_mfa_configuration(input.mfa_configuration);
         let account_recovery_setting =
             crate::state::effective_account_recovery_setting(input.account_recovery_setting);
+        // The key configuration this update would leave the pool with, computed
+        // here because the key behind it is judged before the pool is written.
+        let key_configuration = crate::state::effective_key_configuration(input.key_configuration);
         // A cross-member precondition on the configuration this update would
         // leave the pool with, asked BEFORE the pool is looked up or written —
         // the same question `CreateUserPool` asks of the same values
@@ -452,6 +455,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid_sms_role_access_policy())
             }
         }
+        // A pool whose `KeyConfiguration` names a customer managed key is sealed
+        // under that key, so an update that would leave the pool naming one has
+        // that key resolved in the key service and judged before the pool is
+        // written: an alias instead of a key, a key this Region does not hold, a
+        // key policy that does not let Amazon Cognito read it and a key of any
+        // spec other than the symmetric encryption one are each refused with their
+        // own sentence, and a refused update leaves the pool exactly as it was
+        // ([`crate::state::pool_encryption_key_refusal`], the same question
+        // `CreateUserPool` asks of the same member). Awaited with no state guard
+        // held.
+        if let Some(message) = crate::state::pool_encryption_key_refusal(
+            ctx,
+            &region,
+            &user_pool_arn,
+            &key_configuration,
+        )
+        .await
+        {
+            return Err(invalid_parameter(message));
+        }
         let mut guard = state.lock();
         let pool = guard
             .pool_mut(&input.user_pool_id)
@@ -517,7 +540,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.user_attribute_update_settings,
             );
         pool.user_pool_add_ons = crate::state::effective_user_pool_add_ons(input.user_pool_add_ons);
-        pool.key_configuration = crate::state::effective_key_configuration(input.key_configuration);
+        pool.key_configuration = key_configuration;
         pool.issuer_configuration =
             crate::state::effective_issuer_configuration(input.issuer_configuration);
         pool.acr_configuration =

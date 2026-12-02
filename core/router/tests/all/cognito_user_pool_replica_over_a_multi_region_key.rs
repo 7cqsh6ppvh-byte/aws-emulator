@@ -262,12 +262,51 @@ async fn a_pool_under_a_multi_region_key_is_replicated_end_to_end() {
     // will be replicated to. "You must use a multi-region key to enable
     // multi-region replication for a user pool"
     // (`smithy_query(query="doc",shape="KeyConfigurationType",member="KeyType")`).
+    //
+    // The key carries the key policy such a key really needs: a pool encrypted
+    // under a customer-managed key is one Amazon Cognito reads that key for, and
+    // a key policy is the whole authority over a service principal's use of a key
+    // — the document KMS writes for a key created without one delegates the key
+    // to the account alone and admits that service nothing — so the policy names
+    // this service beside the account's own statement, the shape the sibling
+    // suite `cognito_user_pool_replica_lifecycle_on_a_started_emulator.rs` gives
+    // the same key, which is also what keeps the document one KMS will attach.
     let key = ok(
         &router,
         PRIMARY_REGION,
         Service::Kms,
         "CreateKey",
-        &json!({ "MultiRegion": true, "Description": "the pool's key" }),
+        &json!({
+            "MultiRegion": true,
+            "Description": "the pool's key",
+            "Policy": json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Sid": "Enable IAM User Permissions",
+                        "Effect": "Allow",
+                        "Principal": { "AWS": engine::emulator_arn("iam", "", "root") },
+                        "Action": "kms:*",
+                        "Resource": "*"
+                    },
+                    {
+                        "Sid": "AllowCognitoUserPoolReplication",
+                        "Effect": "Allow",
+                        "Principal": { "Service": "cognito-idp.amazonaws.com" },
+                        "Action": [
+                            "kms:CreateGrant",
+                            "kms:DescribeKey",
+                            "kms:Decrypt",
+                            "kms:Encrypt",
+                            "kms:GenerateDataKey",
+                            "kms:ReplicateKey"
+                        ],
+                        "Resource": "*"
+                    }
+                ]
+            })
+            .to_string(),
+        }),
     )
     .await;
     let key_id = key["KeyMetadata"]["KeyId"]

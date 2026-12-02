@@ -34,6 +34,9 @@ mod pool_preconditions;
 /// The cross-member preconditions an app-client write has to satisfy before the
 /// client is stored.
 mod client_preconditions;
+/// The customer managed key a user pool is encrypted at rest under: whether the
+/// key a pool write names is one this service could seal the pool's data with.
+mod pool_encryption_key;
 /// The always-block address ranges a pool's threat protection evaluates an
 /// authentication request against.
 mod risk_exceptions;
@@ -137,6 +140,7 @@ pub use identity_providers::*;
 pub use mfa_challenge::*;
 pub use missing_parameter::*;
 pub use openid_discovery::*;
+pub use pool_encryption_key::*;
 pub use pool_preconditions::*;
 pub use pool_region_role::*;
 pub use pool_resources::*;

@@ -221,15 +221,16 @@ pub const SMS_ROLE_ACCESS_POLICY_MESSAGE: &str =
 /// `ExternalID`" (`SmsConfigurationType.ExternalId` in this service's model).
 const EXTERNAL_ID_CONDITION_KEY: &str = "sts:ExternalId";
 
-/// The condition key that assume names the resource it is made FOR, which for an
-/// SMS caller role is the user pool the message would leave: the key a trust
-/// policy narrowed to one pool is written over, exactly as the pool's Lambda
-/// triggers present it on the invocation they make
-/// ([`crate::state::lambda_triggers`]).
-const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
+/// The condition key that a call this service makes names the resource it is made
+/// FOR, which for a user pool's own calls is the pool itself: the key a policy
+/// narrowed to one pool is written over, presented on the assume of its SMS caller
+/// role, on the invocation of its Lambda triggers
+/// ([`crate::state::lambda_triggers`]) and on the read of the key it is encrypted
+/// under ([`crate::state::pool_encryption_key_refusal`]).
+pub const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
 
-/// The condition key that assume names the account owning that resource by.
-const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
+/// The condition key that names the account owning that resource.
+pub const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
 
 /// The IAM action a user pool performs under its SMS caller role: Amazon SNS's
 /// `Publish`, "the ARN of the IAM role in your Amazon Web Services account that

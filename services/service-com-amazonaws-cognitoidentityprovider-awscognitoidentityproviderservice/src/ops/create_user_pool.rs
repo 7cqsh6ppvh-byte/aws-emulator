@@ -517,6 +517,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid_sms_role_access_policy())
             }
         }
+        // A pool whose `KeyConfiguration` names a customer managed key is sealed
+        // under that key, so the key is resolved in the key service and judged
+        // before the pool exists: an alias instead of a key, a key this Region
+        // does not hold, a key policy that does not let Amazon Cognito read it and
+        // a key of any spec other than the symmetric encryption one are each
+        // refused with their own sentence rather than stored as a pool whose data
+        // could never be sealed ([`crate::state::pool_encryption_key_refusal`],
+        // the same question `UpdateUserPool` asks of the same member). Awaited
+        // with no state guard held, before the pool exists.
+        if let Some(message) = crate::state::pool_encryption_key_refusal(
+            ctx,
+            &region,
+            &pool.arn,
+            &pool.key_configuration,
+        )
+        .await
+        {
+            return Err(invalid_parameter(message));
+        }
 
         // A pool configuration member whose feature plan the pool is not on is
         // refused before the pool exists, so nothing is stored: the plan judged
