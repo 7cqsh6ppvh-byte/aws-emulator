@@ -14,15 +14,16 @@
 //! of what it says about an ABSENCE, so a client matching the service's one not-found
 //! sentence matches it whichever reference missed.
 //!
-//! RULE 2 — a call over a cluster's multi-VPC private connectivity surface can be granted
-//! by the document attached TO that cluster, and a cluster ARN this endpoint holds no
-//! cluster for carries no document at all: the call reaches no grant and is refused as
-//! unauthorized (HTTP 403 `AccessDeniedException`, the IAM sentence naming the calling
-//! principal, the action and the ARN as submitted, closing on the clause for a decision no
-//! resource-based policy allowed), rather than told whether the cluster is there. A call on
-//! any OTHER part of a cluster rests on the caller's own identity-based documents, which are
-//! in force whether or not the cluster exists, so it reports the absence as the absence it
-//! is — which is the contrast that makes rule 2 about the SURFACE.
+//! RULE 2 — a call that CONFIGURES a cluster's multi-VPC private connectivity surface is
+//! granted by the CALLER's own identity-based documents — it is not one of the actions a
+//! cluster's own resource-based policy governs — and those hold whether or not the cluster
+//! exists: a cluster ARN of the caller's own account that this endpoint holds no cluster
+//! for is therefore reported absent, by rule 1's one answer, exactly as a call on any
+//! other part of a cluster is. The target nothing this account holds can allow is one of
+//! ANOTHER account: that reaches no grant and is refused as unauthorized (HTTP 403
+//! `AccessDeniedException`, the IAM sentence naming the calling principal, the action and
+//! the ARN as submitted, closing on the clause for a decision no resource-based policy
+//! allowed), which is the contrast that makes rule 2 about WHAT could grant the call.
 //!
 //! The rows differ along what each rule generalises over: for rule 1, the replicator
 //! operation that resolves the ARN (its reader's own route and its delete), the HTTP method
@@ -202,11 +203,14 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
     );
 }
 
-/// RULE 2: a mutation of a cluster's CONNECTIVITY surface is refused as unauthorized for a
-/// cluster ARN this endpoint holds no cluster for, whatever the body carries, while a
-/// mutation of any other part of the same cluster reports the absence.
+/// RULE 2: a mutation of a cluster's CONNECTIVITY surface reports a cluster ARN this
+/// endpoint holds no cluster for as the absence it is, whatever the body carries — the
+/// same answer a mutation of any other part of the same cluster gives, since what grants
+/// all of them are the caller's own identity-based documents, which hold whether or not
+/// the cluster exists. The target nothing this account holds can allow is one of ANOTHER
+/// account, which reaches no grant and is refused as unauthorized.
 #[tokio::test]
-async fn an_absent_cluster_decides_the_refusal_by_the_surface_the_call_acts_on() {
+async fn an_absent_cluster_is_reported_absent_by_every_mutation_of_it() {
     let emulator = Emulator::new();
     let version = "K3AEGXETSR30VB";
 
@@ -249,36 +253,55 @@ async fn an_absent_cluster_decides_the_refusal_by_the_surface_the_call_acts_on()
                     Some(body.clone()),
                 )
                 .await;
-            let case = format!("{target_case}/{body_case}");
-            assert_eq!(
-                (reply.status, reply.error_code()),
-                (ACCESS_DENIED_STATUS, ACCESS_DENIED_CODE),
-                "case {case:?}: expected {ACCESS_DENIED_STATUS} {ACCESS_DENIED_CODE}, got {} {}",
-                reply.status,
-                reply.body
-            );
-            let expected = format!(
-                "User: {} is not authorized to perform: kafka:UpdateConnectivity on resource: \
-                 {target} because no resource-based policy allows the kafka:UpdateConnectivity \
-                 action",
-                caller_principal()
-            );
-            assert_eq!(
-                reply.error_message(),
-                expected,
-                "case {case:?}: expected {expected:?}, got {:?}",
-                reply.error_message()
-            );
-            assert_eq!(
-                reply.at("/invalidParameter"),
-                &Value::Null,
-                "case {case:?}: an authorization refusal names no parameter at fault, got {}",
-                reply.body
+            assert_reported_absent(
+                &reply,
+                &format!("{target_case}/{body_case}"),
+                CLUSTER_ARN_MEMBER,
+                target,
             );
         }
 
-        // The contrast: a mutation of any other part of the same cluster rests on the
-        // caller's own documents, so it reports the absence as the absence it is.
+        // The contrast: the same ARN in an account this emulator does not serve is
+        // allowed by nothing it holds, so THAT target reaches no grant and is refused
+        // as unauthorized over the ARN as submitted.
+        let foreign = target.replace(ACCOUNT, OTHER_ACCOUNT);
+        let reply = emulator
+            .call(
+                "PUT",
+                &format!("/v1/clusters/{}/connectivity", pct(&foreign)),
+                Some(bodies[0].1.clone()),
+            )
+            .await;
+        let case = format!("{target_case}/another-account");
+        assert_eq!(
+            (reply.status, reply.error_code()),
+            (ACCESS_DENIED_STATUS, ACCESS_DENIED_CODE),
+            "case {case:?}: expected {ACCESS_DENIED_STATUS} {ACCESS_DENIED_CODE}, got {} {}",
+            reply.status,
+            reply.body
+        );
+        let expected = format!(
+            "User: {} is not authorized to perform: kafka:UpdateConnectivity on resource: \
+             {foreign} because no resource-based policy allows the kafka:UpdateConnectivity \
+             action",
+            caller_principal()
+        );
+        assert_eq!(
+            reply.error_message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reply.error_message()
+        );
+        assert_eq!(
+            reply.at("/invalidParameter"),
+            &Value::Null,
+            "case {case:?}: an authorization refusal names no parameter at fault, got {}",
+            reply.body
+        );
+
+        // Every other part of the same cluster reports the same absence, so the rows
+        // above are answers about the TARGET rather than about which part of the
+        // cluster the call changes.
         for (operation, suffix, body) in [
             (
                 "UpdateStorage",

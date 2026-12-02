@@ -24,14 +24,19 @@
 //! on the cluster its `ClusterArn` names, and that decision is taken on the ARN as
 //! submitted, before anything is resolved ([`crate::state::authorization`]).
 //!
-//! This call CONFIGURES the surface clients reach a cluster over, which is what a
-//! cluster's own resource-based policy governs, and that document lives ON the target
-//! cluster: a `ClusterArn` this endpoint's Region holds no cluster for carries no
-//! document at all, so the call reaches no grant and the answer is the authorization
-//! refusal naming the ARN as submitted
-//! ([`crate::state::authorization::no_resource_policy_for_cluster`]) rather than a
-//! report of what this registry holds — the same answer the other operation over that
-//! surface gives (`RejectClientVpcConnection`).
+//! Which refusal a `ClusterArn` this endpoint's Region holds no cluster for draws
+//! follows WHO could grant the call. `kafka:UpdateConnectivity` is not one of the
+//! actions a cluster's own resource-based policy governs
+//! ([`crate::state::authorization::CLUSTER_POLICY_ACTIONS`]), so the documents that
+//! grant it are the CALLER's own, and those are in force whether or not the cluster
+//! exists: an ARN of the caller's own account that resolves to nothing is therefore
+//! reported ABSENT, as every other reader and writer of a cluster reports a reference
+//! it resolves nothing for — the modelled `NotFoundException` (HTTP 404) naming the
+//! member that carried the reference in `invalidParameter` and the service's one fixed
+//! not-found sentence ([`crate::state::resource_not_found`]). An ARN of ANOTHER
+//! account is the case nothing this account holds can allow, and that is the one this
+//! surface answers as a withheld grant, decided over the ARN as submitted before
+//! anything is resolved ([`crate::state::authorization`]).
 //!
 //! The authorization decision over the target still comes before any member of the
 //! BODY is read, as every authorization decision of this service does.
@@ -225,17 +230,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settling lookup every other operation uses, so the transitions the clock
         // already owed this cluster are materialised before its state and version
         // are judged. An ARN this endpoint's Region holds no cluster for — absent,
-        // or belonging to another Region — carries no resource-based policy, and
-        // that document is what can grant a call on a cluster's connectivity
-        // surface: the call reaches no grant, so it is refused as unauthorized
-        // rather than told whether the cluster is there.
+        // or belonging to another Region — resolves to nothing, and the documents
+        // that grant THIS action are the caller's own, which hold whether or not the
+        // cluster exists: there is no document on the target for the absence to be
+        // reported as a withheld grant instead, so it is reported as the absence it
+        // is ([`crate::state::resource_not_found`]). The ARN of another ACCOUNT is
+        // the case nothing this account holds can allow, and the gate above has
+        // already answered it.
         let Some(cluster) = state.settled_cluster_in_mut(&region, &input.cluster_arn, now) else {
-            return Err(crate::state::authorization::no_resource_policy_for_cluster(
-                &*self.engine,
-                ctx,
-                Self::NAME,
-                &input.cluster_arn,
-            ));
+            return Err(UpdateConnectivityErrorModeled::NotFoundException(
+                crate::state::resource_not_found(crate::state::CLUSTER_ARN_MEMBER),
+            )
+            .into());
         };
 
         // Both members the operation can change are optional in the model, so a

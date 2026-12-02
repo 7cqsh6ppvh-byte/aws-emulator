@@ -7,17 +7,18 @@
 //! Two rules, one question — what a caller is told about a resource that is not
 //! there — asserted over tables rather than over one request:
 //!
-//! 1. The refusal CLASS follows the surface the call acts on. The grant for a call
+//! 1. The refusal CLASS follows what could GRANT the call. The grant for a call
 //!    that MANAGES a client connection made over the multi-VPC private connectivity
 //!    surface — the surface a cluster's own resource-based policy is attached for —
 //!    can rest on a document that lives ON the target cluster, and a cluster this
 //!    endpoint holds no record of carries no document at all: such a call reaches no
 //!    grant and is refused by the IAM layer (HTTP 403, `AccessDeniedException`, the
 //!    sentence naming the calling principal, the action and the ARN as submitted,
-//!    closing on the clause for a decision no resource-based policy allowed) — the
-//!    connectivity CONFIGURATION among them. Every other cluster-scoped call rests on
-//!    the caller's own identity-based documents, which are in force whether or not
-//!    the cluster exists, so it reports the absence as the absence it is.
+//!    closing on the clause for a decision no resource-based policy allowed). Every
+//!    other cluster-scoped call — the connectivity CONFIGURATION among them, which no
+//!    cluster policy grants — rests on the caller's own identity-based documents,
+//!    which are in force whether or not the cluster exists, so it reports the absence
+//!    as the absence it is.
 //! 2. That report is ONE answer for every resource family of this service whose
 //!    reader models it: HTTP 404 `NotFoundException` whose message is the
 //!    service's single fixed sentence — for every family alike — with the input
@@ -159,7 +160,10 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
             })),
-            grant_can_rest_on_the_targets_own_policy: true,
+            // The CONFIGURATION of that surface is not one of the actions a cluster
+            // policy governs, so the caller's own documents are what grant it and they
+            // hold whether or not the cluster exists.
+            grant_can_rest_on_the_targets_own_policy: false,
         },
         ClusterCall {
             operation: "RejectClientVpcConnection",

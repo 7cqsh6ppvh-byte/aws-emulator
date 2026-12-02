@@ -82,20 +82,29 @@
 //! ARN names ([`TargetReading::decided_by_the_targets_account`]). The caller's own
 //! identity-based decision is taken for it exactly as for every other target.
 //!
-//! An operation that CONFIGURES the surface clients REACH a cluster over, or that
-//! MANAGES a client VPC connection made over it, is decided one step further
+//! An operation that MANAGES a client VPC connection made over the surface clients
+//! REACH a cluster over is decided one step further
 //! ([`no_resource_policy_for_cluster`]). Multi-VPC private connectivity is the
 //! surface a cluster's own resource-based policy is attached for, and the document
 //! that can grant such a call lives ON the target cluster: a cluster this endpoint
 //! holds no record of carries no document at all, so the call reaches no grant and
 //! the answer is the authorization refusal naming the ARN as submitted, rather than
 //! a report of what this registry holds. That is the recorded answer for
-//! `RejectClientVpcConnection` and for `UpdateConnectivity`, whose own recorded
-//! refusal closes on the clause naming a resource-based policy as what did not
-//! allow the action; `CreateVpcConnection`'s own target is decided the same way
-//! for a value it can hold no document on, and answered as an absence for a
+//! `RejectClientVpcConnection`; `CreateVpcConnection`'s own target is decided the
+//! same way for a value it can hold no document on, and answered as an absence for a
 //! reference this endpoint simply holds no cluster under
 //! ([`authorize_target_cluster`]).
+//!
+//! CONFIGURING that surface is not one of them. `kafka:UpdateConnectivity` is not an
+//! action a cluster policy governs ([`CLUSTER_POLICY_ACTIONS`]), so what grants it
+//! are the caller's own identity-based documents, which are in force whether or not
+//! the cluster exists: this service's recorded answer for such a call against a
+//! well-formed cluster ARN of the CALLER'S OWN account that a Region holds no cluster
+//! for is the absence itself, the modelled `NotFoundException` naming the member that
+//! carried the reference. What its recorded authorization refusal reports instead is
+//! the target nothing this account holds can allow — an ARN of ANOTHER account, which
+//! is why that refusal closes on the clause naming a resource-based policy as what
+//! did not allow the action ([`authorize_action`]).
 //!
 //! A call that CHANGES or REPORTS any other part of a cluster — its storage, its
 //! brokers, its monitoring, its security, its version, its own description — rests

@@ -23,6 +23,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
+use service_com_amazonaws_kafka_kafka::state::{CLUSTER_ARN_MEMBER, RESOURCE_NOT_FOUND_MESSAGE};
 
 use crate::cluster_lifecycle::BOOTSTRAP_MEMBERS;
 use crate::kafka_harness::{
@@ -611,16 +612,16 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
             ),
             REGION,
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            403,
-            "AccessDeniedException",
+            404,
+            "NotFoundException",
         ),
         (
             "another-region",
             arn.clone(),
             "us-east-1",
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            403,
-            "AccessDeniedException",
+            404,
+            "NotFoundException",
         ),
         (
             "stale-version",
@@ -675,10 +676,10 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
         }
     }
 
-    // A cluster this endpoint's Region holds no record of carries no resource-based
-    // policy, and that document is what can grant a call on a cluster's connectivity
-    // surface: the call reaches no grant, so it is refused as unauthorized over the
-    // ARN as submitted and told nothing about what this registry holds.
+    // A cluster this endpoint's Region holds no record of is reported ABSENT: what
+    // grants this call are the caller's own identity-based documents, which hold
+    // whether or not the cluster exists, so there is no document on the target for
+    // the absence to be reported as a withheld grant instead.
     let absent_arn = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/11111111-2222-4333-8444-555555555555-1"
     );
@@ -691,23 +692,54 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     .await;
     assert_eq!(
         absent.body["message"].as_str(),
+        Some(RESOURCE_NOT_FOUND_MESSAGE),
+        "case absent-cluster: expected the service's not-found sentence, got {}",
+        absent.body
+    );
+    assert_eq!(
+        absent.body["invalidParameter"].as_str(),
+        Some(CLUSTER_ARN_MEMBER),
+        "case absent-cluster: expected the refusal to name {CLUSTER_ARN_MEMBER} at fault, got {}",
+        absent.body
+    );
+
+    // The same ARN in an account this emulator does not serve is allowed by nothing
+    // it holds, so THAT target reaches no grant and is refused as unauthorized over
+    // the ARN as submitted, told nothing about what this registry holds.
+    let foreign_arn = absent_arn.replace(ACCOUNT, "999999999999");
+    let foreign = update_in(
+        &emulator,
+        REGION,
+        &foreign_arn,
+        json!({ "currentVersion": version, "connectivityInfo": connectivity }),
+    )
+    .await;
+    assert_eq!(
+        (foreign.status, foreign.error_code()),
+        (403, "AccessDeniedException"),
+        "case another-account: expected the authorization refusal, got {} {}",
+        foreign.status,
+        foreign.body
+    );
+    assert_eq!(
+        foreign.body["message"].as_str(),
         Some(
             format!(
                 "User: {} is not authorized to perform: kafka:UpdateConnectivity on resource: \
-                 {absent_arn} because no resource-based policy allows the \
+                 {foreign_arn} because no resource-based policy allows the \
                  kafka:UpdateConnectivity action",
                 caller_principal()
             )
             .as_str()
         ),
-        "case absent-cluster: expected the authorization refusal's wording, got {}",
-        absent.body
+        "case another-account: expected the authorization refusal's wording, got {}",
+        foreign.body
     );
     assert_eq!(
-        absent.body["invalidParameter"],
+        foreign.body["invalidParameter"],
         Value::Null,
-        "case absent-cluster: an authorization refusal names no parameter at fault, got {}",
-        absent.body
+        "case another-account: an authorization refusal names no parameter at fault, got {}",
+        foreign.body
     );
 
     // A cluster with an update already in flight is not ACTIVE, so a second
