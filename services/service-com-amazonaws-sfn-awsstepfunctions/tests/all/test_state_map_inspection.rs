@@ -1160,14 +1160,14 @@ async fn an_unresolved_path_quotes_the_document_as_the_caller_supplied_it() {
     let cases: [(&str, &str, &str, &str, &str); 4] = [
         (
             "the whitespace of the request's own input",
-            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.Item.id.S"},"End":true}"#,
+            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.Item.id.S","FunctionName":"greet"},"End":true}"#,
             r#"{"Item": "a7"}"#,
             r#"{"ok":true}"#,
             r#"{"Item": "a7"}"#,
         ),
         (
             "the number literal of the request's own input",
-            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.Item.id.S"},"End":true}"#,
+            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.Item.id.S","FunctionName":"greet"},"End":true}"#,
             r#"{"n": 1e2, "Item": 7.50}"#,
             r#"{"ok":true}"#,
             r#"{"n": 1e2, "Item": 7.50}"#,

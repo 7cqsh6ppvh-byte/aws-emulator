@@ -432,14 +432,16 @@ async fn stopping_an_execution_parked_at_a_job_stops_that_job() {
 /// and a request naming a resource it does not hold — and each must end the execution
 /// `FAILED` under the service's own error code, with the refusal recorded as the
 /// TASK's own failure (nothing was submitted, so the refusal is what the task ended
-/// as) and no submission claimed.
+/// as) and no submission claimed. A template that omits a member the invoked operation
+/// requires is refused where the definition is written rather than once per execution,
+/// so the refused request is one whose member carries a value the service rejects.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_job_that_could_not_be_started_reports_the_services_own_refusal() {
     let absent = format!("arn:aws:states:{REGION}:000000000000:stateMachine:no-such-machine");
     let rows: [(&str, Value, &str); 2] = [
         (
             "a request the service refuses",
-            json!({ "input": "{}" }),
+            json!({ "stateMachineArn": "", "input": "{}" }),
             "StepFunctions.ValidationException",
         ),
         (

@@ -111,7 +111,10 @@ fn failing_map_branch() -> Value {
                         "BadTask": {
                             "Type": "Task",
                             "Resource": "arn:aws:states:::lambda:invoke",
-                            "Arguments": { "Payload": "{% $states.input.absent %}" },
+                            "Arguments": {
+                                "FunctionName": "worker",
+                                "Payload": "{% $states.input.absent %}",
+                            },
                             "End": true,
                         }
                     }

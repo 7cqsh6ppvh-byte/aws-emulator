@@ -2846,18 +2846,20 @@ fn diagnose_task_parameters(
         return;
     };
     diagnose_unsupported_parameters(template, resource, member, here, into);
-    let Some(required) = crate::state::integration::required_parameters(resource) else {
+    let Some((required, spelling)) = crate::state::integration::required_parameters(resource)
+    else {
         return;
     };
-    for name in required.members {
-        let read = format!("{name}.$");
-        if template.contains_key(*name) || template.contains_key(&read) {
+    for owed in required.members {
+        if crate::state::integration::RequiredParameters::carried(template, owed, spelling) {
             continue;
         }
         into.push(error(
             SCHEMA_VALIDATION_FAILED,
             at(here, &format!("/{member}")),
-            missing_parameter_message(name),
+            missing_parameter_message(
+                &crate::state::integration::RequiredParameters::field(owed),
+            ),
         ));
     }
 }

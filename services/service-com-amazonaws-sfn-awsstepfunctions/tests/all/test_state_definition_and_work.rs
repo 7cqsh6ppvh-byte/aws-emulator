@@ -729,11 +729,16 @@ async fn work_answered_from_outside_this_call_is_not_run_without_a_mock() {
     ];
 
     let emulator = Emulator::new();
+    let child = format!("arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:child");
     for (case, resource) in rows {
         let definition = json!({
             "Type": "Task",
             "Resource": resource,
-            "Parameters": { "Name.$": "$.name" },
+            // The nested-execution rows name the child their start would address: a
+            // template that omitted a member the invoked operation requires is refused
+            // where the definition is written, and what is under test here is the work
+            // that is not done for it.
+            "Parameters": { "Name.$": "$.name", "StateMachineArn": &child },
             "End": true,
         })
         .to_string();

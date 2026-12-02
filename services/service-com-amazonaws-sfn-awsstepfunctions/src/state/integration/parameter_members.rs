@@ -14,7 +14,11 @@
 //! ([`super::MemberCase`]) — while the AWS SDK family's parameters are an SDK request a
 //! client wrote, which an SDK renders in its own spelling. So which spellings of a member
 //! a request may use is a fact of the FAMILY that named the call rather than of the
-//! operation it calls, and that is what [`Spelling`] states.
+//! operation it calls, and that is what [`Spelling`] states. Both halves of the
+//! member rule read it from here — which members an operation ADMITS
+//! ([`AdmittedParameters::spellings`]) and which ones its call cannot be made without
+//! ([`RequiredParameters::carried`]) — so a field cannot be admitted under one spelling
+//! and owed under another.
 
 use super::*;
 
@@ -55,11 +59,7 @@ impl AdmittedParameters {
     pub fn spellings(&self, spelling: Spelling) -> Vec<String> {
         let mut spelled: Vec<String> = Vec::new();
         for member in self.members {
-            let mut written = vec![(*member).to_string(), MemberCase::Pascal.spell(member)];
-            if spelling == Spelling::AwsSdk {
-                written.push(MemberCase::LowerCamel.spell(member));
-            }
-            for written in written {
+            for written in member_spellings(member, spelling) {
                 if !spelled.contains(&written) {
                     spelled.push(written);
                 }
@@ -67,6 +67,31 @@ impl AdmittedParameters {
         }
         spelled
     }
+}
+
+/// Every spelling of `member` the integration FAMILY that named a call writes it in, and
+/// so every field name a request of that family may carry that member under — the one
+/// reading of a spelling this module has, read for the members an operation ADMITS
+/// ([`AdmittedParameters::spellings`]) and for the members its call cannot be made
+/// without ([`RequiredParameters::carried`]) alike, so neither half of the rule can judge
+/// a field by a spelling the other half does not.
+///
+/// A spelling two conventions agree on — a model that already spells the member the way
+/// the integration renders it — is listed once, and the order is the model's own spelling
+/// first.
+#[must_use]
+pub fn member_spellings(member: &str, spelling: Spelling) -> Vec<String> {
+    let mut written = vec![member.to_string(), MemberCase::Pascal.spell(member)];
+    if spelling == Spelling::AwsSdk {
+        written.push(MemberCase::LowerCamel.spell(member));
+    }
+    let mut spelled: Vec<String> = Vec::new();
+    for written in written {
+        if !spelled.contains(&written) {
+            spelled.push(written);
+        }
+    }
+    spelled
 }
 
 /// The spellings a `Resource` of `family` writes its request's members in.

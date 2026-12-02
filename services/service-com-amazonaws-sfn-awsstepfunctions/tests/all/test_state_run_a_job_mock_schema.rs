@@ -150,7 +150,14 @@ async fn a_mocked_run_a_job_result_is_judged_by_the_reporting_operations_output(
         let definition = json!({
             "Type": "Task",
             "Resource": resource,
-            "Parameters": { "Name.$": "$.name" },
+            // The nested-execution rows name the child their start would address: a
+            // template that omits a member the invoked operation requires is refused
+            // where the definition is written, and what is under test here is the
+            // model a MOCKED result is judged by.
+            "Parameters": {
+                "Name.$": "$.name",
+                "StateMachineArn": "arn:aws:states:us-west-2:000000000000:stateMachine:child",
+            },
             "End": true,
         })
         .to_string();

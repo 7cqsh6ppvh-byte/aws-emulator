@@ -168,7 +168,7 @@ async fn a_member_written_in_another_case_is_refused_for_an_optimized_integratio
             template: || json!({ "queueUrl": QUEUE_URL, "MessageBody": "hello" }),
             field: "queueUrl",
             meant: Some("QueueUrl"),
-            sole: true,
+            sole: false,
         },
         Refused {
             // A service whose protocol carries its request as a document rather than a

@@ -576,7 +576,10 @@ async fn a_nested_express_child_is_run_to_completion() {
 /// own failure on that resource and claims no submission.
 ///
 /// The rows vary what the service refuses the start for — a child it does not hold, and
-/// a request naming no child at all — the dimensions a refused start generalises over.
+/// a request carrying no child ARN — the dimensions a refused start generalises over. A
+/// template that omitted the member altogether is refused where the definition is written
+/// rather than once per execution, so what an execution can still reach is a member the
+/// template carries with no ARN in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_start_records_the_tasks_own_failure() {
     let absent = format!("arn:aws:states:{REGION}:000000000000:stateMachine:no-such-child");
@@ -588,8 +591,8 @@ async fn a_refused_start_records_the_tasks_own_failure() {
             "StepFunctions.StateMachineDoesNotExistException",
         ),
         (
-            "a request naming no child at all",
-            json!({ "Input": {} }),
+            "a request whose child ARN is empty",
+            json!({ "StateMachineArn": "", "Input": {} }),
             "StepFunctions.ValidationException",
         ),
     ];

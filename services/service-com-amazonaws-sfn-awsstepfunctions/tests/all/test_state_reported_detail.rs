@@ -144,13 +144,13 @@ async fn every_inspection_stage_reports_the_document_as_it_was_given() {
         },
         StageCase {
             case: "a document a Parameters template built is reported as built",
-            definition: r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.n"},"End":true}"#,
+            definition: r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.n","FunctionName":"greet"},"End":true}"#,
             input: r#"{"n": 42}"#,
             mock: Some(json!({ "result": r#"{"ok":true}"# })),
             stages: &[
                 ("input", Some(r#"{"n": 42}"#)),
                 ("afterInputPath", Some(r#"{"n": 42}"#)),
-                ("afterParameters", Some(r#"{"Payload":42}"#)),
+                ("afterParameters", Some(r#"{"Payload":42,"FunctionName":"greet"}"#)),
                 ("result", Some(r#"{"ok":true}"#)),
             ],
         },
@@ -159,14 +159,17 @@ async fn every_inspection_stage_reports_the_document_as_it_was_given() {
             // state reports no `afterInputPath` and no `afterParameters`: the
             // document it hands its work is its `Arguments`.
             case: "a JSONata state reports the Arguments it built and no path stages",
-            definition: r#"{"Type":"Task","QueryLanguage":"JSONata","Resource":"arn:aws:states:::lambda:invoke","Arguments":{"Payload":"{% $states.input.n %}"},"End":true}"#,
+            definition: r#"{"Type":"Task","QueryLanguage":"JSONata","Resource":"arn:aws:states:::lambda:invoke","Arguments":{"Payload":"{% $states.input.n %}","FunctionName":"greet"},"End":true}"#,
             input: r#"{"n": 42}"#,
             mock: Some(json!({ "result": r#"{"ok":true}"# })),
             stages: &[
                 ("input", Some(r#"{"n": 42}"#)),
                 ("afterInputPath", None),
                 ("afterParameters", None),
-                ("afterArguments", Some(r#"{"Payload":42}"#)),
+                (
+                    "afterArguments",
+                    Some(r#"{"Payload":42,"FunctionName":"greet"}"#),
+                ),
             ],
         },
     ];
@@ -505,7 +508,7 @@ async fn a_jsonata_expression_that_threw_fails_the_state_with_the_languages_acco
         ),
         (
             "a member of a Task's Arguments",
-            r#"{"Type":"Task","QueryLanguage":"JSONata","Resource":"arn:aws:states:::lambda:invoke","Arguments":{"Payload":"{% $states.input.n + 1 %}"},"End":true}"#,
+            r#"{"Type":"Task","QueryLanguage":"JSONata","Resource":"arn:aws:states:::lambda:invoke","Arguments":{"Payload":"{% $states.input.n + 1 %}","FunctionName":"greet"},"End":true}"#,
             r#"{"n": "abc"}"#,
             "Arguments/Payload",
             "T2001: The left side of the \"+\" operator must evaluate to a number",
