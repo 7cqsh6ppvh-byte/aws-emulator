@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAuditSuppressions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAuditSuppressions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAuditSuppressions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the account's DEVICE DEFENDER AUDIT SUPPRESSIONS: the records
+//! `CreateAuditSuppression` persisted, one page at a time.
+//!
+//! Each entry is projected from the stored record
+//! ([`crate::state::RegisteredAuditSuppression::to_suppression`]), so a listed suppression
+//! and the one `DescribeAuditSuppression` reports cannot drift, and an account holding none
+//! is answered an EMPTY list rather than an absent member.
+//!
+//! Both halves of a suppression's identity are OPTIONAL here, so each is a FILTER over the
+//! suppressions the account holds ([`crate::state::AuditSuppressionFilter`]) rather than the
+//! pair that addresses one; a half that could address no suppression at all — a check
+//! outside the catalog, an identifier identifying no resource — is refused the way the rest
+//! of the family refuses it, never answered with an empty page.
+//!
+//! The listing's order is WHEN a suppression expires, in the direction `ascendingOrder`
+//! names ([`crate::state::audit_suppression_rows`]), and one page of it is cut by the paging
+//! every `@paginated` listing of this service shares ([`crate::state::page_of`]): the
+//! `nextToken` names a POSITION in that order, so a page resumes exactly where the last one
+//! stopped, and a token this listing did not issue is refused rather than silently resuming
+//! another listing. The direction flag is read exactly as it arrives: the model declares it
+//! `@default false`, so a request that names it not at all is handed that default by the
+//! request walk before this handler runs.
+//!
+//! Nothing here writes: a later caller sees what this one saw.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +168,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAuditSuppressions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAuditSuppressionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAuditSuppressions"))
+        // `ctx` carries request metadata only; this listing needs none of it.
+        let _ = ctx;
+
+        // WHICH suppressions the request asks for is a property of the request alone, so it
+        // is read before the store is reached: a filter half that could address no
+        // suppression at all is refused whatever the account holds, in the one wording this
+        // family states such a request in.
+        let filter = crate::state::audit_suppression_filter(
+            input.check_name.as_deref(),
+            input.resource_identifier.as_ref(),
+        )
+        .map_err(|refusal| invalid_request(refusal.message()))?;
+
+        // So is the continuation token: a `nextToken` that is not one THIS listing issued is
+        // refused whatever the store holds.
+        let scope = listing_scope(&input);
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_next_token(token, &scope)?),
+            None => None,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListAuditSuppressionsErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("the IoT emulator has no state store attached".to_string()),
+            })
+        })?;
+
+        // `maxResults` is "the maximum number of results to return at one time. The default
+        // is 25", so a request naming none gets that documented default. The clamp is
+        // defensive rather than load-bearing: a value outside the modelled range (1..250) is
+        // refused before this handler runs.
+        let page_size = input.max_results.map_or(
+            crate::state::DEFAULT_AUDIT_SUPPRESSION_PAGE_SIZE as usize,
+            |max_results| max_results.clamp(1, crate::state::MAX_LIST_PAGE_SIZE) as usize,
+        );
+
+        // A pure read: the rows are built from a borrow of the store and nothing is written,
+        // so a later caller sees what this one saw.
+        let store = state.lock();
+
+        // The rows the filter admits, in the listing's own total order — expiration date in
+        // the direction `ascendingOrder` names — which is what the page boundary is
+        // meaningful over.
+        let rows = crate::state::audit_suppression_rows(
+            &store.audit_suppressions,
+            &filter,
+            input.ascending_order,
+        );
+
+        // One page of that order, resumed after the position the caller's own token names,
+        // through the paging every `@paginated` listing of this service shares, so a token
+        // is issued and read one way.
+        let (positions, next_token) = crate::state::page_of(
+            rows.iter().map(|(position, _)| position.clone()).collect(),
+            &scope,
+            resume_after.as_deref(),
+            page_size,
+        );
+        let mut by_position: ::std::collections::BTreeMap<String, AuditSuppression> =
+            rows.into_iter().collect();
+
+        Ok(ListAuditSuppressionsOutput {
+            // `AuditSuppressionList` carries no length constraint, so an account holding no
+            // suppression the filter admits answers with an EMPTY list rather than an absent
+            // member: "none matched" is an answer, not a missing one.
+            suppressions: Some(
+                positions
+                    .iter()
+                    .filter_map(|position| by_position.remove(position))
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }
+
+/// Refuse this request as invalid, with the operation's modelled `InvalidRequestException`
+/// ("The request is not valid", HTTP 400).
+///
+/// The rules themselves live with the suppressions the request asked for
+/// ([`crate::state::AuditSuppressionRefusal`]), so a listing states what a create and a
+/// single read state.
+fn invalid_request(message: String) -> ListAuditSuppressionsError {
+    ListAuditSuppressionsErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The LISTING a continuation token belongs to: the filter it walks and the direction it
+/// walks in, so a token issued for one listing cannot resume another from a position that
+/// means something else there.
+fn listing_scope(input: &ListAuditSuppressionsInput) -> String {
+    format!(
+        "auditSuppressions/{direction}/{check_name}/{resource_identifier}",
+        direction = if input.ascending_order { "a" } else { "d" },
+        check_name = input.check_name.as_deref().unwrap_or("*"),
+        resource_identifier = input
+            .resource_identifier
+            .as_ref()
+            .map_or_else(|| "*".to_string(), crate::state::resource_identifier_json),
+    )
+}
+
+/// The position a `nextToken` resumes after, or `InvalidRequestException` (HTTP 400, "The
+/// request is not valid") when the token is not one this listing issued.
+///
+/// The decoding is the one every paginated listing of this service shares
+/// ([`crate::state::decode_page_marker`]) and every step of it is fallible on purpose: the
+/// token is caller-supplied, so nothing read out of it may panic the handler.
+fn decode_next_token(token: &str, scope: &str) -> Result<String, ListAuditSuppressionsError> {
+    crate::state::decode_page_marker(token, scope).ok_or_else(|| {
+        invalid_request("nextToken is not a continuation token of this listing".to_string())
+    })
+}
+

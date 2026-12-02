@@ -3642,11 +3642,12 @@ pub use scheduled_audits::{
 // Its names are re-exported here so a handler reaches them as `crate::state::<name>`.
 pub mod audit_suppressions;
 pub use audit_suppressions::{
-    audit_suppression_expiration, audit_suppression_expiration_change, audit_suppression_key,
-    missing_audit_suppression_message, resource_identifier_json, AuditSuppressionExpiration,
+    audit_suppression_expiration, audit_suppression_expiration_change, audit_suppression_filter,
+    audit_suppression_key, audit_suppression_rows, missing_audit_suppression_message,
+    resource_identifier_json, AuditSuppressionExpiration, AuditSuppressionFilter,
     AuditSuppressionKey, AuditSuppressionRefusal, RegisteredAuditSuppression,
     AUDIT_SUPPRESSION_CHECK_NAME_MEMBER, AUDIT_SUPPRESSION_RESOURCE_MEMBER,
-    MAX_AUDIT_SUPPRESSIONS,
+    DEFAULT_AUDIT_SUPPRESSION_PAGE_SIZE, MAX_AUDIT_SUPPRESSIONS,
 };
 
 // What a BILLING GROUP is — the record one holds, the ARN it is named by, the id a create

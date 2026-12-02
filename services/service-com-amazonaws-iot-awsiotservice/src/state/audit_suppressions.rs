@@ -54,9 +54,11 @@
 //! the pair is a name: the other is a structure, which a message states as the JSON object
 //! of the members it names ([`resource_identifier_json`]).
 
+use std::collections::BTreeMap;
+
 use crate::ops::types::{
-    DescribeAuditSuppressionOutput, IssuerCertificateIdentifier, PolicyVersionIdentifier,
-    ResourceIdentifier,
+    AuditSuppression, DescribeAuditSuppressionOutput, IssuerCertificateIdentifier,
+    PolicyVersionIdentifier, ResourceIdentifier,
 };
 
 /// How many audit suppressions this emulator keeps for the account.
@@ -370,7 +372,50 @@ impl AuditSuppressionKey {
             device_certificate_arn: self.device_certificate_arn.clone(),
         }
     }
+
+    /// This suppression's POSITION among the suppressions that expire at the same instant.
+    ///
+    /// A page marker names a position rather than a record ([`super::page_of`]), and a
+    /// position is ONE string, so the whole identifier is folded into one: the check name,
+    /// then every member of the identifier the key flattened, each hex-encoded. Hex is what
+    /// makes the fold injective — a member is an arbitrary string, which may carry the
+    /// separator — and a member the identifier does not name is written as a marker no hex
+    /// encoding produces, so a resource identified by an empty value and one that does not
+    /// name that member at all occupy different positions.
+    pub fn page_position(&self) -> String {
+        let mut position = ::hex::encode(&self.check_name);
+        for member in [
+            &self.device_certificate_id,
+            &self.ca_certificate_id,
+            &self.cognito_identity_pool_id,
+            &self.client_id,
+            &self.policy_name,
+            &self.policy_version_id,
+            &self.account,
+            &self.iam_role_arn,
+            &self.role_alias_arn,
+            &self.issuer_certificate_subject,
+            &self.issuer_id,
+            &self.issuer_certificate_serial_number,
+            &self.device_certificate_arn,
+        ] {
+            position.push(POSITION_MEMBER_SEPARATOR);
+            match member {
+                Some(value) => position.push_str(&::hex::encode(value)),
+                None => position.push(POSITION_ABSENT_MEMBER),
+            }
+        }
+        position
+    }
 }
+
+/// What separates one member of a suppression's listing position from the next. Neither a
+/// hex digit nor [`POSITION_ABSENT_MEMBER`], so a position is read as the members it folds.
+const POSITION_MEMBER_SEPARATOR: char = '/';
+
+/// What stands at a member the identifier does NOT name: not a hex encoding of anything,
+/// since every hex encoding is an even number of hex digits.
+const POSITION_ABSENT_MEMBER: char = '-';
 
 /// Why a request about an audit suppression names no suppression this service can address,
 /// mapped to the operation's modelled `InvalidRequestException` ("The request is not
@@ -522,6 +567,143 @@ impl RegisteredAuditSuppression {
             description: self.description.clone(),
         }
     }
+
+    /// The record as ONE ENTRY of a suppression listing — the modelled `AuditSuppression`,
+    /// "filters out specific findings of a Device Defender audit", whose members are the
+    /// ones the single-suppression reader reports, so a listed entry and
+    /// `DescribeAuditSuppression` cannot drift.
+    pub fn to_suppression(&self) -> AuditSuppression {
+        AuditSuppression {
+            check_name: self.key.check_name.clone(),
+            resource_identifier: self.key.resource_identifier(),
+            expiration_date: self.expiration_date,
+            suppress_indefinitely: self.suppress_indefinitely,
+            description: self.description.clone(),
+        }
+    }
+
+    /// WHERE this suppression sits in a listing ordered by WHEN it expires.
+    ///
+    /// The ordering grain is the second, which is what the member is ("the epoch timestamp
+    /// in seconds at which this suppression expires"), mapped onto the unsigned range the
+    /// shared pager orders its rows by ([`super::position_listing_row`]) so that an instant
+    /// before the epoch still sorts before a later one. A suppression that never expires
+    /// takes the LAST position of all, which no dated one can reach: no instant it could
+    /// expire at comes later.
+    fn expiration_position(&self) -> u64 {
+        match self.expiration_date {
+            Some(expiration_date) => ((expiration_date.secs() as u64) ^ (1u64 << 63))
+                .min(u64::MAX.saturating_sub(1)),
+            None => u64::MAX,
+        }
+    }
+}
+
+/// How many suppressions one page of a listing carries when the request names no page size:
+/// `ListAuditSuppressions$maxResults` is "the maximum number of results to return at one
+/// time. The default is 25"
+/// (`smithy_query(query="operation",operation="ListAuditSuppressions")`).
+pub const DEFAULT_AUDIT_SUPPRESSION_PAGE_SIZE: i32 = 25;
+
+/// WHICH of the account's suppressions a listing reports: the halves of the identity the
+/// request filters on.
+///
+/// A listing carries `checkName` and `resourceIdentifier` as OPTIONAL members — unlike the
+/// create and the single reader, where both halves are `@required`
+/// (`smithy_query(query="operation",operation="ListAuditSuppressions")`) — so each is a
+/// FILTER over the suppressions the account holds: a half the request states selects the
+/// suppressions whose identity carries it, and a half it leaves out selects them all.
+#[derive(Debug, Clone, Default)]
+pub struct AuditSuppressionFilter {
+    /// "An audit check name": the check a listing restricts itself to, when the request
+    /// named one.
+    check_name: Option<String>,
+    /// "Information that identifies the noncompliant resource": the resource a listing
+    /// restricts itself to, when the request named one.
+    resource_identifier: Option<ResourceIdentifier>,
+}
+
+impl AuditSuppressionFilter {
+    /// Does the suppression `key` identifies pass this filter — does its identity carry
+    /// every half the request named?
+    ///
+    /// The resource half is compared CANONICALISED, through the one reading of an identifier
+    /// this family has ([`AuditSuppressionKey::of`]), so a filter selects a suppression
+    /// however the client spelled the parts it does not name.
+    pub fn admits(&self, key: &AuditSuppressionKey) -> bool {
+        if self
+            .check_name
+            .as_deref()
+            .is_some_and(|check_name| check_name != key.check_name)
+        {
+            return false;
+        }
+        self.resource_identifier
+            .as_ref()
+            .is_none_or(|resource_identifier| {
+                AuditSuppressionKey::of(&key.check_name, resource_identifier) == *key
+            })
+    }
+}
+
+/// The filter a listing request states, or why it states one this service cannot read.
+///
+/// Each half is read by the same rule the rest of the family reads it by — the check names
+/// one of the audit checks, and the identifier identifies a resource — so a listing refuses
+/// what a create and a single read refuse, rather than answering an empty page that would
+/// read as "the account holds none like that".
+pub fn audit_suppression_filter(
+    check_name: Option<&str>,
+    resource_identifier: Option<&ResourceIdentifier>,
+) -> Result<AuditSuppressionFilter, AuditSuppressionRefusal> {
+    if let Some(check_name) = check_name {
+        if !super::is_audit_check(check_name) {
+            return Err(AuditSuppressionRefusal::UnknownCheck(
+                check_name.to_string(),
+            ));
+        }
+    }
+    if let Some(resource_identifier) = resource_identifier {
+        if !AuditSuppressionKey::of("", resource_identifier).identifies_a_resource() {
+            return Err(AuditSuppressionRefusal::UnidentifiedResource);
+        }
+    }
+    Ok(AuditSuppressionFilter {
+        check_name: check_name.map(str::to_string),
+        resource_identifier: resource_identifier.cloned(),
+    })
+}
+
+/// The suppressions `filter` admits, each beside the POSITION it occupies in the listing's
+/// total order, ascending.
+///
+/// The listing's order is WHEN a suppression expires — `ascendingOrder` "determines whether
+/// suppressions are listed in ascending order by expiration date or not" — and two
+/// suppressions expiring in the same second are ordered by the identity that tells them
+/// apart ([`AuditSuppressionKey::page_position`]). So the order is TOTAL in either
+/// direction, which is what makes the page boundary meaningful: a marker names one position
+/// in it ([`super::page_of`]).
+pub fn audit_suppression_rows(
+    suppressions: &BTreeMap<AuditSuppressionKey, RegisteredAuditSuppression>,
+    filter: &AuditSuppressionFilter,
+    ascending_order: bool,
+) -> Vec<(String, AuditSuppression)> {
+    let mut rows: Vec<(String, AuditSuppression)> = suppressions
+        .iter()
+        .filter(|(key, _)| filter.admits(key))
+        .map(|(key, suppression)| {
+            (
+                super::position_listing_row(
+                    suppression.expiration_position(),
+                    ascending_order,
+                    &key.page_position(),
+                ),
+                suppression.to_suppression(),
+            )
+        })
+        .collect();
+    rows.sort_by(|(left, _), (right, _)| left.cmp(right));
+    rows
 }
 
 #[cfg(test)]
@@ -808,5 +990,196 @@ mod tests {
                 "case {case}: expected JSON, got {rendered}"
             );
         }
+    }
+
+    /// RULE: a suppression's listing position is injective over the identity that identifies
+    /// it, so a page marker names exactly one suppression's place in the order.
+    #[test]
+    fn a_listing_position_identifies_one_suppression() {
+        // The identities span what the pair generalises over: the check, each half of a
+        // nested identifier, a member named with an EMPTY value against one not named at
+        // all, and a value carrying the characters a position is built from.
+        let identifiers = [
+            by_certificate("abc"),
+            by_certificate(""),
+            ResourceIdentifier {
+                ca_certificate_id: Some("abc".to_string()),
+                ..ResourceIdentifier::default()
+            },
+            ResourceIdentifier {
+                client_id: Some("a/b-c".to_string()),
+                ..ResourceIdentifier::default()
+            },
+            ResourceIdentifier {
+                policy_version_identifier: Some(PolicyVersionIdentifier {
+                    policy_name: Some("a-policy".to_string()),
+                    ..PolicyVersionIdentifier::default()
+                }),
+                ..ResourceIdentifier::default()
+            },
+            ResourceIdentifier {
+                policy_version_identifier: Some(PolicyVersionIdentifier {
+                    policy_name: Some("a-policy".to_string()),
+                    policy_version_id: Some("2".to_string()),
+                }),
+                ..ResourceIdentifier::default()
+            },
+        ];
+        let mut keys = Vec::new();
+        for check_name in [a_check(), crate::state::AUDIT_CHECK_NAMES[1]] {
+            for identifier in &identifiers {
+                keys.push(AuditSuppressionKey::of(check_name, identifier));
+            }
+        }
+
+        let positions: Vec<String> = keys.iter().map(AuditSuppressionKey::page_position).collect();
+        for (left, left_position) in keys.iter().zip(&positions) {
+            for (right, right_position) in keys.iter().zip(&positions) {
+                assert_eq!(
+                    left_position == right_position,
+                    left == right,
+                    "case {left:?} vs {right:?}: expected equal positions only for one \
+                     suppression, got {left_position:?} and {right_position:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a listing is ordered by WHEN a suppression expires, in the direction the
+    /// request names, and one that never expires comes after every dated one ascending.
+    #[test]
+    fn the_listing_orders_suppressions_by_when_they_expire() {
+        // The rows span what the order generalises over: instants either side of the epoch,
+        // two suppressions sharing an instant, and suppressions that never expire.
+        let instants: [Option<i64>; 6] = [
+            Some(2_000_000_000),
+            None,
+            Some(-1_000_000),
+            Some(0),
+            Some(1_000_000_000),
+            None,
+        ];
+        let mut suppressions = BTreeMap::new();
+        for (index, expiration) in instants.iter().enumerate() {
+            let key = AuditSuppressionKey::of(a_check(), &by_certificate(&format!("cert-{index}")));
+            suppressions.insert(
+                key.clone(),
+                RegisteredAuditSuppression::new(
+                    key,
+                    expiration.map(::aws_smithy_types::DateTime::from_secs),
+                    expiration.is_none().then_some(true),
+                    None,
+                    format!("token-{index}"),
+                ),
+            );
+        }
+
+        let filter = audit_suppression_filter(None, None).expect("no filter is a filter");
+        for ascending_order in [true, false] {
+            let rows = audit_suppression_rows(&suppressions, &filter, ascending_order);
+            assert_eq!(
+                rows.len(),
+                instants.len(),
+                "case ascending={ascending_order}: expected every suppression, got {rows:?}"
+            );
+            let ordered: Vec<Option<i64>> = rows
+                .iter()
+                .map(|(_, suppression)| suppression.expiration_date.map(|date| date.secs()))
+                .collect();
+            let expected: Vec<Option<i64>> = {
+                let mut sorted = instants.to_vec();
+                // Never expiring is the LAST position of all, so it sorts above every dated
+                // instant rather than below them.
+                sorted.sort_by_key(|instant| instant.map_or((1, 0), |secs| (0, secs)));
+                if !ascending_order {
+                    sorted.reverse();
+                }
+                sorted
+            };
+            assert_eq!(
+                ordered, expected,
+                "case ascending={ascending_order}: expected {expected:?}, got {ordered:?}"
+            );
+        }
+    }
+
+    /// RULE: a filter half selects the suppressions whose identity carries it, canonically,
+    /// and a half the request leaves out selects them all.
+    #[test]
+    fn a_filter_admits_the_suppressions_whose_identity_carries_it() {
+        let other_check = crate::state::AUDIT_CHECK_NAMES[1];
+        let key = AuditSuppressionKey::of(a_check(), &by_certificate("abc"));
+
+        let cases: Vec<(&str, Option<&str>, Option<ResourceIdentifier>, bool)> = vec![
+            ("no half at all", None, None, true),
+            ("the check it carries", Some(a_check()), None, true),
+            ("another check", Some(other_check), None, false),
+            (
+                "the resource it is about",
+                None,
+                Some(by_certificate("abc")),
+                true,
+            ),
+            (
+                // The identifier canonicalised: an empty nested identifier names nothing, so
+                // it selects the suppression stored without one.
+                "that resource spelled another way",
+                None,
+                Some(ResourceIdentifier {
+                    policy_version_identifier: Some(PolicyVersionIdentifier::default()),
+                    ..by_certificate("abc")
+                }),
+                true,
+            ),
+            (
+                "another resource",
+                None,
+                Some(by_certificate("def")),
+                false,
+            ),
+            (
+                "both halves",
+                Some(a_check()),
+                Some(by_certificate("abc")),
+                true,
+            ),
+            (
+                "halves of two suppressions",
+                Some(other_check),
+                Some(by_certificate("abc")),
+                false,
+            ),
+        ];
+
+        for (case, check_name, resource_identifier, admitted) in cases {
+            let filter = audit_suppression_filter(check_name, resource_identifier.as_ref())
+                .unwrap_or_else(|refusal| panic!("case {case}: expected a filter, got {refusal:?}"));
+            assert_eq!(
+                filter.admits(&key),
+                admitted,
+                "case {case}: expected admitted={admitted} for {key:?}"
+            );
+        }
+    }
+
+    /// RULE: a filter half that could address no suppression at all is refused, by the rule
+    /// the rest of the family reads that half by.
+    #[test]
+    fn a_filter_half_naming_nothing_is_refused() {
+        let unknown_check = audit_suppression_filter(Some("NOT_AN_AUDIT_CHECK"), None);
+        assert_eq!(
+            unknown_check.err(),
+            Some(AuditSuppressionRefusal::UnknownCheck(
+                "NOT_AN_AUDIT_CHECK".to_string()
+            )),
+            "case unknown check: expected the family's unknown-check refusal"
+        );
+        let unidentified =
+            audit_suppression_filter(None, Some(&ResourceIdentifier::default())).err();
+        assert_eq!(
+            unidentified,
+            Some(AuditSuppressionRefusal::UnidentifiedResource),
+            "case empty identifier: expected the family's unidentified-resource refusal"
+        );
     }
 }
