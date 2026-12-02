@@ -9,14 +9,18 @@
 //! `GetPolicy` reports its identity, `GetPolicyVersion` serves the version that read names as
 //! the default, and `AttachRolePolicy` puts it on a role, which then reports it. The document
 //! that version carries is the grant itself, so it allows the interface calls the role is
-//! published to make. A member the catalog is missing is not merely unreadable: the client
-//! cannot build the role at all, because the attachment is refused as an entity that does not
-//! exist — and a role whose grant could not be attached carries no permissions for the service
-//! that assumes it to read.
+//! published to make — which is what the catalog has to be right about: a grant the catalog is
+//! missing is one no read can report and no role can be built to carry the permissions of, even
+//! though the attachment of its ARN is served.
 //!
-//! The same resolution decides the negatives: a friendly name the catalog carries names ONE
-//! policy, so that name under any other published path names nothing, and a name the catalog
-//! carries no entry for names nothing at any path.
+//! The same resolution decides what can be READ: a friendly name the catalog carries names ONE
+//! policy, so that name under any other published path, and a name the catalog carries no entry
+//! for, is a read this emulator answers as an entity that does not exist. The ATTACHMENT is
+//! decided one layer out, by the NAMESPACE: AWS publishes `arn:aws:iam::aws:policy/...`
+//! continually and the catalog this crate carries is a SAMPLE of it rather than its membership,
+//! so such an ARN names a policy AWS owns and the attach is served whatever the catalog holds —
+//! the one refusal left being the path AWS RESERVES for service-linked roles, whose policies may
+//! not be put on an identity at all (`unpublished_aws_managed_policy_arn.rs` spans that rule).
 //!
 //! The table spans what the rule generalises over: the ROLE each grant is published for (the
 //! operator role of a Lambda network connector, a VPC-attached function's execution role, the
@@ -43,6 +47,12 @@ const ROLE_PATH: &str = "/";
 /// The paths AWS publishes managed policies under, as the catalog carries them. SOURCE: the
 /// `path` of the entries of `state::AWS_MANAGED_POLICIES`.
 const PUBLISHED_PATHS: &[&str] = &["/", "/service-role/", "/aws-service-role/", "/job-function/"];
+
+/// The one path among them whose policies may not be put on an identity at all: the path AWS
+/// reserves for the policies only a service-linked role carries. SOURCE: the `path` of the
+/// entries of `state::AWS_MANAGED_POLICIES` published there, and
+/// `state::is_service_linked_role_path`.
+const SERVICE_LINKED_ROLE_PATH: &str = "/aws-service-role/";
 
 /// The two interface calls a role that manages a caller's elastic network interfaces makes.
 ///
@@ -103,13 +113,6 @@ fn published_grants() -> Vec<PublishedGrant> {
             policy_name: "AWSLambdaMSKExecutionRole",
         },
     ]
-}
-
-/// IAM's `NoSuchEntityException` message for a policy ARN an attachment resolves nothing
-/// under: fixed text `Policy ` and ` does not exist or is not attachable.` around the ARN the
-/// request supplied.
-fn not_attachable(policy_arn: &str) -> String {
-    format!("Policy {policy_arn} does not exist or is not attachable.")
 }
 
 /// IAM's `NoSuchEntityException` message for a READ of a policy it holds nothing under.
@@ -320,10 +323,13 @@ async fn a_published_interface_grant_goes_onto_the_role_it_provisions() {
 #[tokio::test]
 async fn a_name_outside_its_published_arn_names_no_interface_grant() {
     let router = router();
-    let role_name = "interface-operator-unresolved";
-    create_role(&router, role_name, ROLE_PATH).await;
 
-    for grant in published_grants() {
+    for (ordinal, grant) in published_grants().into_iter().enumerate() {
+        // One role per grant, so the attachments the rows below earn stay inside the
+        // quota a role's managed policies are bounded by.
+        let role_name = format!("interface-operator-unresolved-{ordinal}");
+        create_role(&router, &role_name, ROLE_PATH).await;
+
         // Every path AWS publishes policies at EXCEPT the one this grant is published at,
         // plus two spellings of its name the catalog carries no entry for at its own path.
         let mut unresolved: Vec<(String, String)> = PUBLISHED_PATHS
@@ -344,6 +350,10 @@ async fn a_name_outside_its_published_arn_names_no_interface_grant() {
             format!("{} without its last character", grant.case()),
             grant.arn()[..grant.arn().len() - 1].to_string(),
         ));
+
+        // The ARNs the attachments below put on the role, in the order they were put
+        // there: every row but the one AWS reserves for a service-linked role.
+        let mut attached_by_the_rows: Vec<String> = Vec::new();
 
         for (case, arn) in unresolved {
             assert!(
@@ -370,36 +380,52 @@ async fn a_name_outside_its_published_arn_names_no_interface_grant() {
                 element(&body, "Message")
             );
 
+            // The ATTACHMENT is decided by the namespace rather than by the catalog: an
+            // ARN of AWS's own namespace names a policy AWS owns whatever this emulator
+            // carries of that namespace, so the attach is served — the one refusal left
+            // being the path AWS RESERVES for service-linked roles, whose policies may not
+            // be put on an identity at all (`unpublished_aws_managed_policy_arn.rs` is the
+            // suite that spans that rule).
+            let reserved = arn.contains(SERVICE_LINKED_ROLE_PATH);
             let (status, body) = call(
                 &router,
                 "AttachRolePolicy",
-                &[("RoleName", role_name), ("PolicyArn", arn.as_str())],
+                &[("RoleName", role_name.as_str()), ("PolicyArn", arn.as_str())],
             )
             .await;
+            if reserved {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: a policy of the path AWS reserves may not be put on an \
+                     identity, got {status}: {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "PolicyNotAttachable",
+                    "case {case:?}: expected PolicyNotAttachable, got {:?}: {body}",
+                    error_code(&body)
+                );
+                continue;
+            }
             assert_eq!(
-                status, 404,
-                "case {case:?}: an attachment of an unpublished ARN must answer 404, got \
-                 {status}: {body}"
+                status, 200,
+                "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the \
+                 attach is served, got {status}: {body}"
             );
-            assert_eq!(
-                error_code(&body),
-                "NoSuchEntity",
-                "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
-                error_code(&body)
-            );
-            assert_eq!(
-                element(&body, "Message"),
-                not_attachable(&arn),
-                "case {case:?}: expected the attachment's own sentence, got {:?}",
-                element(&body, "Message")
-            );
+            attached_by_the_rows.push(arn);
         }
-    }
 
-    // Every call above was refused, so the role carries nothing.
-    let attached = attached_arns(&router, role_name).await;
-    assert!(
-        attached.is_empty(),
-        "a refused attach must record nothing on the role, got {attached:?}"
-    );
+        // What the served attachments recorded is what the role reports, and the refused
+        // one recorded nothing.
+        let mut attached = attached_arns(&router, &role_name).await;
+        attached.sort();
+        let mut expected = attached_by_the_rows.clone();
+        expected.sort();
+        assert_eq!(
+            attached, expected,
+            "case {:?}: the role must report exactly the attachments the served calls \
+             recorded, got {attached:?}",
+            grant.case()
+        );
+    }
 }

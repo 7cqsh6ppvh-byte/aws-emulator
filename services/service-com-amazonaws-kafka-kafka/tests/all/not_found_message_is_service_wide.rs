@@ -9,10 +9,9 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it. The REPLICATOR surface additionally INTRODUCES that sentence with the
-//! `Invalid parameter <member>: ` framing it states every parameter fault with (its
-//! stale-version refusal carries the same framing), naming the same member it reports in
-//! `invalidParameter` and no part of the request's own value.
+//! the model puts it. The REPLICATOR surface is no exception: the framing it states a
+//! parameter it READ and could not act on with (a stale version) is no part of what it says
+//! about an absence.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -30,13 +29,9 @@ use crate::kafka_harness::{pct, Emulator, Reply, ACCOUNT, REGION};
 /// agree with a constant that is wrong.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
-/// The whole message a call that resolved nothing for `member` answers: that sentence, behind
-/// the `Invalid parameter <member>: ` framing the REPLICATOR surface states a parameter at
-/// fault with and every other family states nothing in front of.
-fn expected_message(member: &str) -> String {
-    if member == REPLICATOR_ARN_MEMBER {
-        return format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}");
-    }
+/// The whole message a call that resolved nothing for `member` answers: that sentence alone,
+/// whatever family the reference named.
+fn expected_message(_member: &str) -> String {
     RESOURCE_NOT_FOUND.to_string()
 }
 

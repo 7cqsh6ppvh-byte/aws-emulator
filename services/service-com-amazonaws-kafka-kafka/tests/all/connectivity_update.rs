@@ -22,6 +22,7 @@
 //! which endpoints the new configuration exposes.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 
 use crate::cluster_lifecycle::BOOTSTRAP_MEMBERS;
 use crate::kafka_harness::{
@@ -510,8 +511,8 @@ async fn an_absent_cluster_gets_one_wording_from_every_operation() {
 
 /// RULE: a connectivity update is refused — changing nothing — for a `ClusterArn`
 /// this endpoint cannot parse (`BadRequestException`), for a well-formed one its
-/// region holds no cluster for (`NotFoundException`: the reference resolves to
-/// nothing), for a cluster that is not
+/// region holds no cluster for (`AccessDeniedException`: the document that could
+/// grant the call lives on the target), for a cluster that is not
 /// `ACTIVE`, for a `CurrentVersion` that is not the one the cluster is at, and for
 /// a request that names neither thing the operation can change.
 #[tokio::test]
@@ -610,16 +611,16 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
             ),
             REGION,
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            404,
-            "NotFoundException",
+            403,
+            "AccessDeniedException",
         ),
         (
             "another-region",
             arn.clone(),
             "us-east-1",
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            404,
-            "NotFoundException",
+            403,
+            "AccessDeniedException",
         ),
         (
             "stale-version",
@@ -674,9 +675,10 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
         }
     }
 
-    // A cluster this endpoint's Region holds no record of resolves to nothing, which is
-    // the service's one not-found refusal: the modelled `NotFoundException` naming the
-    // member that carried the reference and carrying no part of the request in its text.
+    // A cluster this endpoint's Region holds no record of carries no resource-based
+    // policy, and that document is what can grant a call on a cluster's connectivity
+    // surface: the call reaches no grant, so it is refused as unauthorized over the
+    // ARN as submitted and told nothing about what this registry holds.
     let absent_arn = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/11111111-2222-4333-8444-555555555555-1"
     );
@@ -689,14 +691,22 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     .await;
     assert_eq!(
         absent.body["message"].as_str(),
-        Some("The requested resource doesn\u{2019}t exist."),
-        "case absent-cluster: expected the service's not-found wording, got {}",
+        Some(
+            format!(
+                "User: {} is not authorized to perform: kafka:UpdateConnectivity on resource: \
+                 {absent_arn} because no resource-based policy allows the \
+                 kafka:UpdateConnectivity action",
+                caller_principal()
+            )
+            .as_str()
+        ),
+        "case absent-cluster: expected the authorization refusal's wording, got {}",
         absent.body
     );
     assert_eq!(
-        absent.body["invalidParameter"].as_str(),
-        Some("clusterArn"),
-        "case absent-cluster: expected the refusal to name clusterArn at fault, got {}",
+        absent.body["invalidParameter"],
+        Value::Null,
+        "case absent-cluster: an authorization refusal names no parameter at fault, got {}",
         absent.body
     );
 

@@ -131,10 +131,9 @@ impl Operation {
     }
 
     /// Whether a target this endpoint resolves NO cluster for reaches no grant for
-    /// this operation — which is so for none of the operations this suite drives: the
-    /// calls that manage a client VPC connection made over the multi-VPC surface, the
-    /// ones whose grant can only come from a document ON the target cluster, carry
-    /// their target in a BODY member and are driven by their own suites.
+    /// this operation — which is so for the calls over the multi-VPC private
+    /// connectivity surface, whose grant can rest only on a document attached to the
+    /// target cluster.
     ///
     /// Read from the published set below, so a drift in it fails this suite.
     fn an_absent_target_reaches_no_grant(&self) -> bool {
@@ -178,15 +177,16 @@ const CLUSTER_POLICY_ACTIONS: [&str; 4] = [
 ];
 
 /// The operations of this service for which a target that resolves to no cluster of
-/// this endpoint reaches no grant: the calls that MANAGE a client VPC connection made
-/// over the multi-VPC private connectivity surface, whose grant can rest only on a
-/// document attached to the target cluster. None of them carries its target in the
-/// cluster path label this suite drives — they are driven by their own suites — so
-/// every operation here passes the gate and is answered by the operation itself.
+/// this endpoint reaches no grant: the calls over the multi-VPC private connectivity
+/// surface — the one that CONFIGURES it, and the ones that MANAGE a client VPC
+/// connection made over it — whose grant can rest only on a document attached to the
+/// target cluster. The connection-management calls carry their target in a BODY member
+/// and are driven by their own suites, so the one named here is the one this suite
+/// drives.
 ///
 /// Written out here rather than read from the service, so a drift in its own constant
 /// fails this suite.
-const CONNECTIVITY_SURFACE_ACTIONS: [&str; 0] = [];
+const CONNECTIVITY_SURFACE_ACTIONS: [&str; 1] = ["UpdateConnectivity"];
 
 /// Every operation of this service that resolves a cluster, or one cluster
 /// operation, by ARN — with the route the model binds it to

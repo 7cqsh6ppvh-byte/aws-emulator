@@ -1067,27 +1067,23 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
 }
 
 /// The same refusal for a REPLICATOR reference: the same CONDITION as every other
-/// resource family's ([`resource_not_found`]) and the same fixed sentence about the
-/// resource, stated the way the REPLICATOR surface states a parameter at fault.
+/// resource family's ([`resource_not_found`]), named for this surface's own member.
 ///
-/// RECORDED behaviour: that surface prefixes its refusals with
-/// `Invalid parameter <member>: ` ([`parameter_fault_sentence`], which the stale
-/// version of a replicator is reported through too), so a replicator reference this
-/// endpoint resolves nothing for names the member in the SENTENCE as well as in the
-/// modelled `invalidParameter` member. No part of the submitted value reaches the
-/// text; only the member's wire name and the service's one not-found sentence do.
+/// RECORDED behaviour: a reference that resolved to NOTHING is the one condition
+/// this service states without that framing — the message is
+/// [`RESOURCE_NOT_FOUND_MESSAGE`] whole, for a replicator exactly as for a cluster,
+/// a configuration, a channel or a VPC connection, and the member that carried the
+/// reference travels where the model puts that attribution
+/// (`NotFoundException$InvalidParameter`). The `Invalid parameter <member>: `
+/// framing ([`parameter_fault_sentence`]) belongs to a parameter the service READ
+/// and could not act on — a stale version, a replicator in the wrong state — not to
+/// an absence.
 ///
 /// Kept as the replicator surface's own name for that condition so the three
 /// operations that resolve a replicator by ARN cannot word it three ways, and so
 /// the member they name is spelled once.
 pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    crate::ops::types::NotFoundException {
-        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
-        message: Some(parameter_fault_sentence(
-            REPLICATOR_ARN_MEMBER,
-            RESOURCE_NOT_FOUND_MESSAGE,
-        )),
-    }
+    resource_not_found(REPLICATOR_ARN_MEMBER)
 }
 
 /// `sentence` behind the `Invalid parameter <member>: ` framing the REPLICATOR

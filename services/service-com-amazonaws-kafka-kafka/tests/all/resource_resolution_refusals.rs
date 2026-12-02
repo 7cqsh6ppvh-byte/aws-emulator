@@ -51,14 +51,10 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The WHOLE message a refusal that resolved nothing for `member` carries: the service's one
-/// fixed sentence about the resource, which the REPLICATOR surface introduces with the
-/// `Invalid parameter <member>: ` framing it states every parameter fault with while every
-/// other family states the sentence alone — the member at fault being reported in
-/// `invalidParameter` either way. Stated here rather than read from the code under test.
-fn not_found_message(member: &str) -> String {
-    if member == REPLICATOR_ARN_MEMBER {
-        return format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}");
-    }
+/// fixed sentence about the resource, for EVERY resource family of this service alike — the
+/// member at fault being reported in `invalidParameter` rather than in the sentence. Stated
+/// here rather than read from the code under test.
+fn not_found_message(_member: &str) -> String {
     RESOURCE_NOT_FOUND.to_string()
 }
 

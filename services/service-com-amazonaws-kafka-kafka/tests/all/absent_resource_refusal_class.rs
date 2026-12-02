@@ -14,16 +14,14 @@
 //!    endpoint holds no record of carries no document at all: such a call reaches no
 //!    grant and is refused by the IAM layer (HTTP 403, `AccessDeniedException`, the
 //!    sentence naming the calling principal, the action and the ARN as submitted,
-//!    closing on the clause for a decision no resource-based policy allowed). Every
-//!    other cluster-scoped call — the connectivity CONFIGURATION among them, which no
-//!    cluster policy grants — rests on the caller's own identity-based documents,
-//!    which are in force whether or not the cluster exists, so it reports the
-//!    absence as the absence it is.
+//!    closing on the clause for a decision no resource-based policy allowed) — the
+//!    connectivity CONFIGURATION among them. Every other cluster-scoped call rests on
+//!    the caller's own identity-based documents, which are in force whether or not
+//!    the cluster exists, so it reports the absence as the absence it is.
 //! 2. That report is ONE answer for every resource family of this service whose
 //!    reader models it: HTTP 404 `NotFoundException` whose message is the
-//!    service's single fixed sentence — introduced, on the REPLICATOR surface, by
-//!    the `Invalid parameter <member>: ` framing that surface states every
-//!    parameter fault with — with the input member that carried the
+//!    service's single fixed sentence — for every family alike — with the input
+//!    member that carried the
 //!    reference named in `invalidParameter`, the member the model declares for that
 //!    attribution ("The parameter that caused the error"), and no part of the
 //!    request's own value in the text. No family states the attribution twice. (The
@@ -93,12 +91,8 @@ fn kafka_arn(region: &str, account: &str, resource_type: &str, name: &str, ident
 }
 
 /// The whole message a call that resolved nothing for `member` answers: the one fixed
-/// sentence, behind the `Invalid parameter <member>: ` framing the REPLICATOR surface
-/// states a parameter at fault with and every other family states nothing in front of.
-fn absence_message(member: &str) -> String {
-    if member == "replicatorArn" {
-        return format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}");
-    }
+/// sentence, for every resource family of this service alike.
+fn absence_message(_member: &str) -> String {
     RESOURCE_NOT_FOUND.to_string()
 }
 
@@ -152,9 +146,9 @@ struct ClusterCall {
     grant_can_rest_on_the_targets_own_policy: bool,
 }
 
-/// The calls rule 1 is driven over: the one that manages a client connection made
-/// over the multi-VPC connectivity surface, against the configuration of that
-/// surface and the mutations and reads of every other part of a cluster.
+/// The calls rule 1 is driven over: the ones over the multi-VPC connectivity surface
+/// — its CONFIGURATION, and the management of a client connection made over it —
+/// against the mutations and reads of every other part of a cluster.
 fn cluster_calls() -> Vec<ClusterCall> {
     vec![
         ClusterCall {
@@ -165,7 +159,7 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
             })),
-            grant_can_rest_on_the_targets_own_policy: false,
+            grant_can_rest_on_the_targets_own_policy: true,
         },
         ClusterCall {
             operation: "RejectClientVpcConnection",

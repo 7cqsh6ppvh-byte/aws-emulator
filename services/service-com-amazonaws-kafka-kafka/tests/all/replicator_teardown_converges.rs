@@ -9,17 +9,16 @@
 //! clusters to `ACTIVE`, the replicator to `RUNNING`, a source topic onto the
 //! target cluster's `ListTopics` — and a DELETE converges the same way: once its
 //! own span is out, every later reader is answered the service's not-found refusal,
-//! `NotFoundException` whose Message is the service's one fixed sentence, carrying
-//! the member at fault where the operation's reference is a parameter of its own
-//! (`Invalid parameter <member>: <sentence>`) and that sentence alone where the
-//! resource is the call's subject. So the FIRST read a client makes after each span
+//! `NotFoundException` whose Message is the service's one fixed sentence, with the
+//! member at fault reported where the model declares that attribution. So the FIRST
+//! read a client makes after each span
 //! reports the terminal answer, whatever cadence it polls at, and a client that
 //! waits for absence to confirm a teardown converges instead of running to its own
 //! deadline.
 //!
 //! The rows differ along what the rule generalises over: which resource the delete
-//! removes (a topic of a cluster, the replicator over two of them) and therefore
-//! which of the two refusal shapes marks it gone, and — for the propagation and the
+//! removes (a topic of a cluster, the replicator over two of them), and — for the
+//! propagation and the
 //! topic teardown — the topic's own name and partition count, so the sequence is
 //! asserted over a set of topics rather than for one recorded request.
 
@@ -287,7 +286,7 @@ async fn the_cross_cluster_topic_sync_and_teardown_converges_at_every_step() {
     assert_absent(
         &describe_replicator(&emulator, &replicator).await,
         "the deleted replicator",
-        &format!("Invalid parameter replicatorArn: {NOT_FOUND_SENTENCE}"),
+        NOT_FOUND_SENTENCE,
     );
     let listed = emulator
         .call("GET", "/replication/v1/replicators", None)
