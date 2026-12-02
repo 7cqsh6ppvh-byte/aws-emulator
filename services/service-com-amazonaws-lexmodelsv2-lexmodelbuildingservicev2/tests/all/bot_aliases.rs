@@ -1329,3 +1329,114 @@ async fn an_update_naming_something_unresolvable_changes_nothing() {
         "expected the other alias to keep its name, got {other:?}"
     );
 }
+
+/// The same replacement rule over the two blocks of the configuration the suite above does
+/// not vary — `conversationLogSettings` and `sentimentAnalysisSettings` — and over what an
+/// update must NOT touch: the alias keeps the id it was minted with and the instant it was
+/// created at, and stays in the status it had reached.
+///
+/// The rows differ along which of the two blocks the update carries, so each block is
+/// asserted both as a value the update supplied and as one it left out, whatever the create
+/// had set — which is what tells a replacement apart from a merge.
+#[tokio::test]
+async fn an_update_replaces_the_logging_and_sentiment_settings_of_an_alias() {
+    /// A CloudWatch Logs text-log destination, as `conversationLogSettings` carries it.
+    fn text_logs(log_group: &str, prefix: &str) -> Value {
+        json!({
+            "textLogSettings": [{
+                "enabled": true,
+                "destination": {
+                    "cloudWatch": {
+                        "cloudWatchLogGroupArn":
+                            format!("arn:aws:logs:us-east-1:000000000000:log-group:{log_group}"),
+                        "logPrefix": prefix,
+                    },
+                },
+            }],
+        })
+    }
+
+    let router = emulator();
+    let (bot_id, bot_version) = bot_with_a_version(&router, "AliasUpdateSettingsBot").await;
+    let (status, created) = create_alias(
+        &router,
+        &bot_id,
+        json!({
+            "botAliasName": "Prod",
+            "botVersion": bot_version,
+            "conversationLogSettings": text_logs("/lex/created", "created/"),
+            "sentimentAnalysisSettings": { "detectSentiment": true },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup: expected CreateBotAlias to answer 202, got {status} {created:?}"
+    );
+    let bot_alias_id = text(&created, "botAliasId");
+    let settled = settled_alias(&router, &bot_id, &bot_alias_id).await;
+
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "logging and sentiment both supplied",
+            json!({
+                "conversationLogSettings": text_logs("/lex/updated", "updated/"),
+                "sentimentAnalysisSettings": { "detectSentiment": true },
+            }),
+        ),
+        (
+            "logging supplied, sentiment left out",
+            json!({ "conversationLogSettings": text_logs("/lex/logs-only", "logs/") }),
+        ),
+        (
+            "sentiment supplied, logging left out",
+            json!({ "sentimentAnalysisSettings": { "detectSentiment": false } }),
+        ),
+        ("neither supplied", json!({})),
+    ];
+
+    for (case, extra) in &rows {
+        let mut body = json!({ "botAliasName": "Prod", "botVersion": bot_version });
+        let object = body.as_object_mut().expect("the body is a JSON object");
+        for (key, value) in extra.as_object().expect("extras are a JSON object") {
+            object.insert(key.clone(), value.clone());
+        }
+        let (status, updated) = update_alias(&router, &bot_id, &bot_alias_id, body).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected UpdateBotAlias to answer 202, got {status} {updated:?}"
+        );
+
+        let (status, described) = describe_alias(&router, &bot_id, &bot_alias_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the updated alias to read back, got {status} {described:?}"
+        );
+        for (source, reported) in [("the update", &updated), ("the read", &described)] {
+            for block in ["conversationLogSettings", "sentimentAnalysisSettings"] {
+                assert_eq!(
+                    member(reported, block),
+                    member(extra, block),
+                    "case {case:?}: {source} must report {block} as the update carried it — \
+                     unset where it carried none — got {reported:?}"
+                );
+            }
+            // What an update does not rewrite: the alias is the SAME alias, minted once and
+            // created once, and an update of its configuration is not a status change.
+            assert_eq!(
+                (
+                    text(reported, "botAliasId"),
+                    seconds(reported, "creationDateTime"),
+                    text(reported, "botAliasStatus"),
+                ),
+                (
+                    bot_alias_id.clone(),
+                    seconds(&settled, "creationDateTime"),
+                    state::BOT_ALIAS_STATUS_AVAILABLE.to_string(),
+                ),
+                "case {case:?}: {source} must report the alias that was created, still ready \
+                 for use, got {reported:?} after {settled:?}"
+            );
+        }
+    }
+}
