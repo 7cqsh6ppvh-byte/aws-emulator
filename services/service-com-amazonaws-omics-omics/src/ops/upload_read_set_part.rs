@@ -161,8 +161,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `partNumber` (1..10000) and the `partSource` enum are modelled constraints the
         // centralized walk has already refused anything outside of, so what is checked
-        // below is only what the model does not express: the part's own length, and that
-        // the upload it is written into is one this emulator holds.
+        // below is only what the model does not express: the part's own length, that the
+        // upload it is written into is one this emulator holds, and that the upload's
+        // source format has the source file the part names.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::state::audit(
                 Self::NAME,
@@ -232,6 +233,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // A second source file is the other mate of a paired-end FASTQ: the other source
+        // formats are single-file, so an upload of one has no second source a part can be
+        // written into. Refused before anything is stored, so a later listing of the
+        // upload's second-source parts finds none.
+        if input.part_source == crate::state::READ_SET_PART_SOURCE2
+            && upload.source_file_type != crate::state::FILE_TYPE_FASTQ
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.upload_id),
+            );
+            return Err(UploadReadSetPartErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::READ_SET_PART_SOURCE2_NEEDS_FASTQ_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
 
         // A part is identified inside its upload by the source file it came from and its
         // part number: uploading that pair again replaces the part the upload holds for

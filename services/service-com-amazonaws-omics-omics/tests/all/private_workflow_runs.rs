@@ -421,17 +421,22 @@ async fn await_runs_finished(router: &MultiServiceRouter, ids: &[String]) {
 /// A fixed expectation would be timing-sensitive: these attempts are made while the run
 /// is still in flight, but the clock owes it a terminal status shortly after, so a
 /// stalled runner could meet the finished run instead. Pairing the answer with what the
-/// store then reports asserts the rule either way: a refusal must be a
-/// `ConflictException` that left the record in place, and an acceptance must have removed
-/// it.
+/// store then reports asserts the rule either way: a refusal must be the modelled
+/// `ValidationException` naming the active run and must have left the record in place,
+/// and an acceptance must have removed it.
 async fn delete_run_obeys_the_rule(router: &MultiServiceRouter, id: &str) -> bool {
     let (code, body) = delete_run(router, id).await;
     match code {
-        409 => {
+        400 => {
             assert_eq!(
                 error_code(&body),
-                "ConflictException",
-                "run {id}: a refused delete must be a ConflictException, got {body:?}"
+                "ValidationException",
+                "run {id}: a refused delete must be a ValidationException, got {body:?}"
+            );
+            assert_eq!(
+                body.get("message").and_then(Value::as_str),
+                Some(format!("Run {id} is active").as_str()),
+                "run {id}: a refused delete must say the run is active, got {body:?}"
             );
             let (read, run) = get_run(router, id).await;
             assert_eq!(
@@ -450,7 +455,7 @@ async fn delete_run_obeys_the_rule(router: &MultiServiceRouter, id: &str) -> boo
         }
         other => panic!(
             "run {id}: DeleteRun answered {other}, neither the 202 of an accepted delete \
-             nor the 409 of a refused one: {body:?}"
+             nor the 400 of a refused one: {body:?}"
         ),
     }
 }

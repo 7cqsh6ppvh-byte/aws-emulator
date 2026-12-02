@@ -7,8 +7,8 @@
 //!
 //! Only a finished run may be deleted. From this operation's own documentation: "You can
 //! only delete a run that has reached a COMPLETED, FAILED, or CANCELLED stage" — a run in
-//! any other status answers the modelled `ConflictException` (HTTP 409), because the
-//! request cannot be applied to the run in its current state.
+//! any other status is still active, and the delete is refused with the modelled
+//! `ValidationException` (HTTP 400) naming the run the request could not delete.
 //!
 //! ## Shape of an operation
 //!
@@ -216,21 +216,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         // "You can only delete a run that has reached a COMPLETED, FAILED, or CANCELLED
-        // stage": a run still in flight cannot have its metadata removed.
+        // stage": a run still in flight is active, and a delete of it is refused on the
+        // REQUEST — the run id it names cannot be deleted yet — rather than as a conflict
+        // with the run's own state.
         if !crate::state::is_deletable_run_status(&status) {
             crate::state::audit(
                 Self::NAME,
                 ctx,
-                crate::state::AuditOutcome::Conflict,
+                crate::state::AuditOutcome::ValidationRefused,
                 Some(&input.id),
             );
-            return Err(DeleteRunErrorModeled::ConflictException(ConflictException {
-                message: format!(
-                    "run {} is {status}; only a run that has reached one of [{}] can be deleted",
-                    input.id,
-                    crate::state::DELETABLE_RUN_STATUSES.join(", ")
-                ),
-            })
+            return Err(DeleteRunErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::run_is_active_message(&input.id),
+                },
+            )
             .into());
         }
 

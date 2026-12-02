@@ -48,7 +48,7 @@ const CANCELLED_STATUS_MESSAGE: &str =
     "The run was cancelled on request, so it stopped before it finished.";
 
 /// `POST /run/{id}/cancel`.
-async fn cancel_run(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+pub(crate) async fn cancel_run(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(router, "POST", &format!("/run/{id}/cancel"), None).await
 }
 

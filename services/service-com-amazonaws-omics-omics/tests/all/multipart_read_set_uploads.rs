@@ -798,7 +798,7 @@ async fn requests_outside_the_published_bounds_are_refused() {
 /// (`smithy_query(query="operation",operation="ListMultipartReadSetUploads")`), so the
 /// request carries no body members at all — which is why `body` is a row of the table
 /// below rather than fixed here.
-async fn list_uploads(
+pub(crate) async fn list_uploads(
     router: &MultiServiceRouter,
     sequence_store_id: &str,
     query: &str,

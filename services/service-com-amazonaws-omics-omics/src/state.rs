@@ -246,13 +246,24 @@ pub const TERMINAL_RUN_STATUSES: &[&str] = &["COMPLETED", "DELETED", "CANCELLED"
 /// The `RunStatus` values `DeleteRun` admits.
 ///
 /// From that operation's own documentation: "You can only delete a run that has reached
-/// a COMPLETED, FAILED, or CANCELLED stage." A run in any other status is refused with
-/// the modelled `ConflictException`.
+/// a COMPLETED, FAILED, or CANCELLED stage." A run in any other status has work still in
+/// flight, and the delete is refused with [`run_is_active_message`].
 pub const DELETABLE_RUN_STATUSES: &[&str] = &["COMPLETED", "FAILED", "CANCELLED"];
 
 /// Whether `status` is one `DeleteRun` admits, from [`DELETABLE_RUN_STATUSES`].
 pub fn is_deletable_run_status(status: &str) -> bool {
     DELETABLE_RUN_STATUSES.contains(&status)
+}
+
+/// What `DeleteRun` answers when the run it names has not reached a stage that operation
+/// admits: the run is still active, which is the condition and the whole of what the
+/// refusal states.
+///
+/// The variable part is the run id the REQUEST carried; the status the run happens to hold
+/// and the set of statuses the operation admits stay out of the sentence, so one wording
+/// serves every in-flight status.
+pub fn run_is_active_message(run_id: &str) -> String {
+    format!("Run {run_id} is active")
 }
 
 /// What an operation answers when the workflow a request names is not one this emulator
@@ -334,9 +345,52 @@ pub const SEQUENCE_STORE_NOT_FOUND_MESSAGE: &str = "The specified sequence store
 /// carries the `uploadId` it named: the same wording class as
 /// [`SEQUENCE_STORE_NOT_FOUND_MESSAGE`], for the other resource the upload operations
 /// resolve. An upload belongs to the store it was initiated against, so an upload id
-/// presented under another store is "does not exist" too.
+/// presented under another store is "does not exist" too, and so is one whose upload a
+/// completion or an abort has already spent.
+///
+/// The second sentence is part of the refusal: it states every way the id can fail to
+/// reach an upload, which is the whole diagnostic this class of refusal gives, and the
+/// text carries nothing of the request.
 pub const MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE: &str =
-    "The specified upload does not exist.";
+    "The specified upload does not exist. The upload ID may be invalid, or the upload \
+     may have been aborted or completed.";
+
+/// What `CompleteMultipartReadSetUpload` answers when the parts list it was given names a
+/// part the upload does not hold under that `partSource`/`partNumber` pair, or lists a
+/// checksum that is not the one the part the upload holds carries — including a checksum
+/// a later upload of the same pair superseded.
+///
+/// One sentence covers both: the service states that the listed parts could not be found
+/// and names the two reasons that can be, without saying which part or which reason
+/// applied, so the text carries nothing of the request.
+pub const COMPLETE_READ_SET_UPLOAD_PARTS_NOT_FOUND_MESSAGE: &str =
+    "One or more of the specified parts could not be found. The part might not have been \
+     uploaded, or the specified checksum might not have matched the part's checksum";
+
+/// What the same operation answers when the parts list it was given is empty.
+///
+/// The model puts no `@length` on `CompleteReadSetUploadPartList`, so this is the
+/// service's own rule, worded as fixed text that carries nothing of the request.
+pub const COMPLETE_READ_SET_UPLOAD_PARTS_EMPTY_MESSAGE: &str =
+    "The provided parts list is empty.";
+
+/// What the same operation answers when the parts list it was given carries no part of
+/// the first source file.
+///
+/// A read set's first source file is mandatory: the second source is the other mate of a
+/// pair, so a list naming only [`READ_SET_PART_SOURCE2`] parts describes no read set this
+/// service can form. Fixed text, carrying nothing of the request.
+pub const COMPLETE_READ_SET_UPLOAD_FIRST_SOURCE_MISSING_MESSAGE: &str =
+    "The provided parts list must contains parts for the first source.";
+
+/// What `UploadReadSetPart` answers when it is given a [`READ_SET_PART_SOURCE2`] part for
+/// an upload whose `sourceFileType` is not [`FILE_TYPE_FASTQ`].
+///
+/// A second source file is the other mate of a paired-end FASTQ: the other source formats
+/// are single-file, so they have no second source to write a part into. Fixed text,
+/// carrying nothing of the request.
+pub const READ_SET_PART_SOURCE2_NEEDS_FASTQ_MESSAGE: &str =
+    "SOURCE2 part source can only be used for FASTQ multipart read set uploads.";
 
 /// The same wording class again, for the read set an operation resolves inside a
 /// sequence store. A read set belongs to the store it was created in, so a read set id

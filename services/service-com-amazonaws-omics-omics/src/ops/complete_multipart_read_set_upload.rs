@@ -240,8 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CompleteMultipartReadSetUploadErrorModeled::ValidationException(
                     ValidationException {
-                        message: "parts lists no part; a read set is formed from the parts \
-                                  uploaded for it"
+                        message: crate::state::COMPLETE_READ_SET_UPLOAD_PARTS_EMPTY_MESSAGE
                             .to_string(),
                     },
                 )
@@ -249,6 +248,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The first source file is mandatory: the second source is the other mate of a
+        // paired-end read set, so a list naming only second-source parts describes no read
+        // set whatever those parts are. It is a rule about the LIST the request carried, so
+        // it is answered before the listed parts are resolved against the upload.
+        if !input
+            .parts
+            .iter()
+            .any(|part| part.part_source == crate::state::READ_SET_PART_SOURCE1)
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.upload_id),
+            );
+            return Err(
+                CompleteMultipartReadSetUploadErrorModeled::ValidationException(
+                    ValidationException {
+                        message:
+                            crate::state::COMPLETE_READ_SET_UPLOAD_FIRST_SOURCE_MISSING_MESSAGE
+                                .to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A part the upload does not hold under the listed pair and a listed checksum
+        // that is not the stored part's are ONE refusal: the service states that the
+        // parts could not be found and names both reasons, without saying which part or
+        // which reason applied, so neither the request's values nor the distinction
+        // between the two reaches the message.
+        //
         // Each listed part is matched against the part the upload holds for the pair that
         // identifies it there — its source file and its part number — and against the
         // checksum `UploadReadSetPart` answered with for that content, which is what the
@@ -272,10 +304,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     CompleteMultipartReadSetUploadErrorModeled::ValidationException(
                         ValidationException {
-                            message: format!(
-                                "upload {} holds no part {} of {}",
-                                input.upload_id, part.part_number, part.part_source
-                            ),
+                            message:
+                                crate::state::COMPLETE_READ_SET_UPLOAD_PARTS_NOT_FOUND_MESSAGE
+                                    .to_string(),
                         },
                     )
                     .into(),
@@ -291,11 +322,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     CompleteMultipartReadSetUploadErrorModeled::ValidationException(
                         ValidationException {
-                            message: format!(
-                                "the checksum listed for part {} of {} is not the checksum \
-                                 of the part upload {} holds",
-                                part.part_number, part.part_source, input.upload_id
-                            ),
+                            message:
+                                crate::state::COMPLETE_READ_SET_UPLOAD_PARTS_NOT_FOUND_MESSAGE
+                                    .to_string(),
                         },
                     )
                     .into(),

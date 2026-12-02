@@ -135,7 +135,7 @@ pub(crate) async fn upload_part(
 }
 
 /// `POST /sequencestore/{store}/upload/{upload}/parts{query}` with `body`.
-async fn list_parts(
+pub(crate) async fn list_parts(
     router: &MultiServiceRouter,
     sequence_store_id: &str,
     upload_id: &str,
@@ -190,7 +190,7 @@ const BASE64_SHA256_WIDTH: usize = 44;
 
 /// The checksum this service reports for a part carrying `bytes`: the base64 of their
 /// SHA-256 digest.
-fn expected_part_checksum(bytes: &[u8]) -> String {
+pub(crate) fn expected_part_checksum(bytes: &[u8]) -> String {
     use sha2::Digest;
     ::aws_smithy_types::base64::encode(sha2::Sha256::digest(bytes).as_slice())
 }
@@ -1120,7 +1120,7 @@ pub(crate) async fn complete_upload(
 }
 
 /// `GET /sequencestore/{store}/readset/{id}/metadata`.
-async fn read_set_metadata(
+pub(crate) async fn read_set_metadata(
     router: &MultiServiceRouter,
     sequence_store_id: &str,
     read_set_id: &str,
@@ -2036,7 +2036,7 @@ const READ_SET_STATUS_ARCHIVED: &str = "ARCHIVED";
 
 /// `POST /sequencestore/{store}/readsets{query}`, carrying `filter` when the case names
 /// one: `maxResults` and `nextToken` are `@httpQuery`, the filter is the request body.
-async fn list_read_sets(
+pub(crate) async fn list_read_sets(
     router: &MultiServiceRouter,
     sequence_store_id: &str,
     query: &str,
