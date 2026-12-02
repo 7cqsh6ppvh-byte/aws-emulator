@@ -1276,9 +1276,12 @@ async fn a_listing_refuses_a_request_it_cannot_serve() {
             expected,
             "case {case}: {body} must be refused with {expected}, got {response}"
         );
-        assert!(
-            !error_message(&response).is_empty(),
-            "case {case}: the refusal must say why, got {response}"
+        // A token this listing never issued is refused with the error CODE alone; every
+        // other refusal here says why.
+        assert_eq!(
+            error_message(&response).is_empty(),
+            expected == "InvalidNextToken",
+            "case {case}: only a token refusal carries no sentence, got {response}"
         );
     }
 

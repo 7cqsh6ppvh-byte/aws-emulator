@@ -34,6 +34,8 @@
 
 use std::borrow::Cow;
 
+use ::service_common::page_tokens::PageTokenKey;
+
 use crate::ops::types::DocumentIdentifier;
 
 use super::{
@@ -333,6 +335,29 @@ pub struct DocumentPage {
     /// "The token to use when requesting the next set of items. If there are no additional
     /// items to return, the string is empty" — so `None` when this page is the last.
     pub next_token: Option<String>,
+}
+
+/// Which read a document listing's continuation token was minted for, so a token this read
+/// handed out resumes nothing else.
+const CURSOR_SCOPE: &str = "ListDocuments";
+
+/// The `NextToken` that resumes a document listing AT the document named `position`.
+///
+/// Minted through this crate's ONE mint of an authenticated cursor
+/// (`super::parameter_pagination::scoped_page_token`), under this store's own key: a
+/// `NextToken` is opaque, so a read that honoured any value SHAPED like a position would
+/// serve a page it never offered for a token it never issued, where what the API documents
+/// for such a value is `InvalidNextToken`.
+#[must_use]
+pub fn page_token(key: &PageTokenKey, position: &str) -> String {
+    super::parameter_pagination::scoped_page_token(key, CURSOR_SCOPE, position)
+}
+
+/// The document a `NextToken` resumes a listing at, or `None` for any value THIS store did
+/// not mint for THIS read (`super::parameter_pagination::scoped_page_cursor`).
+#[must_use]
+pub fn page_cursor(key: &PageTokenKey, token: &str) -> Option<String> {
+    super::parameter_pagination::scoped_page_cursor(key, CURSOR_SCOPE, token)
 }
 
 impl ComAmazonawsSsmAmazonssmState {

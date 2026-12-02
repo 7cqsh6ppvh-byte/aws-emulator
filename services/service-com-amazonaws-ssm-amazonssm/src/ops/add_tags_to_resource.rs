@@ -14,7 +14,8 @@
 //!
 //! An id naming no resource the Region holds is the modelled `InvalidResourceId`, and a
 //! merge that would take the resource past the documented maximum number of tags is
-//! `TooManyTagsError` — which writes none of them.
+//! `TooManyTagsError` — which writes none of them. A `Tags` list past the length the modelled
+//! `TagList` admits is the boundary walk's own refusal, stated before this handler runs.
 //!
 //! ## Shape of an operation
 //!

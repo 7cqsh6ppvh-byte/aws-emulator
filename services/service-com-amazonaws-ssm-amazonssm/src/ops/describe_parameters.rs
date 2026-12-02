@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             describe_parameters_page_size, filter_enum_values, invalid_filter_key_message,
             invalid_filter_option_message, invalid_filter_value_message,
             invalid_next_token_message, is_describe_parameters_filter_key, parameter_path,
-            request_region, DESCRIBE_PARAMETERS_FILTER_KEYS, FILTER_KEY_PATH,
+            request_region, tag_filter_key, DESCRIBE_PARAMETERS_FILTER_KEYS, FILTER_KEY_PATH,
             FILTER_OPTION_EQUALS, LEGACY_PARAMETERS_FILTER_KEYS,
             MAX_DESCRIBE_PARAMETERS_FILTERS,
         };
@@ -335,7 +335,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
             let values = filter.values.as_deref().unwrap_or_default();
-            if values.is_empty() {
+            // "The value you want to search for" is an OPTIONAL member of the filter, and a
+            // filter on a TAG that carries none still states a predicate: it selects the
+            // parameters carrying a value for that tag key, whatever that value is
+            // ([`crate::state::describe_parameter_matches`]). A filter on a PROPERTY of the
+            // parameter has nothing to compare without a value, so that one is refused.
+            if values.is_empty() && tag_filter_key(&filter.key).is_none() {
                 return Err(invalid_filter_value(format!(
                     "Filter key '{}' carries no value to search for",
                     filter.key

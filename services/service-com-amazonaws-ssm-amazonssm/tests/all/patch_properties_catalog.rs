@@ -121,10 +121,10 @@ const MAX_RESULTS_MIN: i64 = 1;
 /// The published ceiling of the same member.
 const MAX_RESULTS_MAX: i64 = 50;
 
-/// What a `NextToken` this read never issued is refused with: fixed text for this class,
-/// interpolating nothing from the request. Spelled out here rather than read from the
-/// crate, so the wording itself is what the assertion checks.
-const INVALID_NEXT_TOKEN_MESSAGE: &str = "The NextToken value is not valid";
+/// What a `NextToken` this read never issued is refused with: NOTHING — the error code is
+/// the whole statement, so the message member carries no sentence at all. Spelled out here
+/// rather than read from the crate, so the wording itself is what the assertion checks.
+const INVALID_NEXT_TOKEN_MESSAGE: &str = "";
 
 /// What a property an operating system does not publish is refused with: the sentence this
 /// service words that mismatch with — the member, the value it carried, and the operating

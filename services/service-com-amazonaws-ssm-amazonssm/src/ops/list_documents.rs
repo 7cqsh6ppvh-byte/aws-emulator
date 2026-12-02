@@ -178,8 +178,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::document_listing::{
-            document_page_size, invalid_owner_message, is_document_filter_key, is_document_name,
-            is_document_owner, unknown_document_filter_key_message, DocumentListingFilter,
+            document_page_size, invalid_owner_message, is_document_filter_key, is_document_owner,
+            page_cursor, page_token, unknown_document_filter_key_message, DocumentListingFilter,
             FILTER_KEY_OWNER, ONE_OWNER_PER_REQUEST, ONE_TAG_KEY_PER_REQUEST,
         };
         use crate::state::{request_region, INVALID_NEXT_TOKEN};
@@ -297,19 +297,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = document_page_size(input.max_results)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
-        // The token is the name of the document the next page starts at, so a token that
-        // is not a document name at all was not issued here.
+        // The token is this listing's own continuation token, which carries the name of the
+        // document the next page starts at behind an authenticator only this store can
+        // produce ([`crate::state::document_listing::page_token`]) — so a value this read did
+        // not issue names no position at all, however exactly it is shaped like a document
+        // name, and is refused rather than served a page that was never offered.
+        let page_key = state.lock().page_token_key();
         let resume_from = match input.next_token.as_deref() {
             None | Some("") => None,
-            Some(token) if is_document_name(token) => Some(token),
-            Some(_) => {
-                return Err(ListDocumentsErrorModeled::InvalidNextToken(
-                    InvalidNextToken {
-                        message: Some(INVALID_NEXT_TOKEN.to_string()),
-                    },
-                )
-                .into())
-            }
+            Some(token) => match page_cursor(&page_key, token) {
+                Some(name) => Some(name),
+                None => {
+                    return Err(ListDocumentsErrorModeled::InvalidNextToken(
+                        InvalidNextToken {
+                            message: Some(INVALID_NEXT_TOKEN.to_string()),
+                        },
+                    )
+                    .into())
+                }
+            },
         };
 
         // A document is reached through the endpoint it was created against, which is the
@@ -323,11 +329,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store already holds.
         let page = state
             .lock()
-            .list_documents(&region, &filters, resume_from, page_size);
+            .list_documents(&region, &filters, resume_from.as_deref(), page_size);
 
         Ok(ListDocumentsOutput {
             document_identifiers: Some(page.identifiers),
-            next_token: page.next_token,
+            next_token: page
+                .next_token
+                .map(|position| page_token(&page_key, &position)),
         })
     }
 }

@@ -48,8 +48,9 @@ const NOT_ENABLED: &str = "Just-In-Time Node Access service is not enabled in th
 const ACCESS_REQUEST_NOT_FOUND: &str =
     "The specified access request ID doesn't exist. Verify the ID and try again.";
 
-/// The sentence a `NextToken` an operation never issued is refused with.
-const INVALID_NEXT_TOKEN: &str = "The NextToken value is not valid";
+/// What a `NextToken` an operation never issued is refused with: NOTHING — the error code is
+/// the whole statement, so the message member carries no sentence at all.
+const INVALID_NEXT_TOKEN: &str = "";
 
 /// The sentence a request naming both managed-node filter dialects is refused with.
 const BOTH_FILTER_DIALECTS: &str = "Cannot use both legacy and new filter simultaneously.";

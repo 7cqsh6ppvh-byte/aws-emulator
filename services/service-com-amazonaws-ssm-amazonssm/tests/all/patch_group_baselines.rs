@@ -981,11 +981,13 @@ async fn the_compliance_items_of_a_node_are_the_patches_its_run_reported() {
         ),
         (
             // The comparison is a modelled enum, so a value outside it is refused by the
-            // centralized boundary walk before this handler runs.
+            // centralized boundary walk before this handler runs. `Contains` is a comparison
+            // the managed-node filters have and the compliance ones do not, under neither of
+            // the two spellings a compliance comparison is named by.
             "a comparison the model does not declare",
             json!({
                 "ResourceIds": [instance_id],
-                "Filters": [{ "Key": "Status", "Values": ["COMPLIANT"], "Type": "Equal" }],
+                "Filters": [{ "Key": "Status", "Values": ["COMPLIANT"], "Type": "Contains" }],
             }),
             "ValidationException",
         ),

@@ -190,11 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(key) = filter.key.clone().filter(|key| !key.is_empty()) else {
                 continue;
             };
-            let operator = filter
-                .r#type
-                .clone()
-                .filter(|operator| !operator.is_empty())
-                .unwrap_or_else(|| compliance::OPERATOR_EQUAL.to_string());
+            // The comparison the filter names, read to the one spelling the store compares by
+            // ([`compliance::canonical_operator`]), so a filter accepted under either
+            // spelling the service publishes narrows by the same thing.
+            let operator = compliance::canonical_operator(filter.r#type.as_deref())
+                .unwrap_or(compliance::OPERATOR_EQUAL)
+                .to_string();
             filters.push((key, values, operator));
         }
 

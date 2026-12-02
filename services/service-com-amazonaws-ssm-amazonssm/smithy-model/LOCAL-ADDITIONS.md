@@ -8,7 +8,8 @@ next refresh.
 
 What the live service enforces for some members is not what the snapshot
 declares: the `Filters` of the two Run Command history reads, the `Filters` of
-the automation execution report, and the attribute
+the automation execution report, the `Type` of the compliance reads' filter, and
+the attribute
 and the data type name a node summary groups its counts by. Those shapes are
 declared in this crate's
 own source instead, from the small overlay model `local-additions.json` beside
@@ -151,6 +152,38 @@ a refusal of it states.
   extensions, so an extension aggregation counts nothing instead of counting
   nodes under another type's name.
 
+## `ComplianceQueryOperatorType` — the spellings the service accepts
+
+- **What AWS does**: the three compliance reads (`ListComplianceItems`,
+  `ListComplianceSummaries`, `ListResourceComplianceSummaries`) accept the
+  comparison a `ComplianceStringFilter` names under either spelling the service
+  publishes for it: the upper-case value its enumerated type declares, and the
+  NAME the documentation of that member lists — "The type of comparison that
+  should be performed for the value: Equal, NotEqual, BeginWith, LessThan, or
+  GreaterThan" (`ComplianceStringFilter$Type`). A filter naming `Equal` is
+  served exactly as one naming `EQUAL` is, and a value that is neither spelling
+  is refused with the whole accepted set stated. RECORDED BEHAVIOUR: corpus
+  `simparity-behavioral-aws-v1`, unit
+  `ssm.compliance-items-filter-type-outside-enum-rejected`, where `Equal`
+  answers normally and an unknown comparison is refused naming the values the
+  service accepts.
+- **What the snapshot declares**: `com.amazonaws.ssm#ComplianceQueryOperatorType`
+  with the five upper-case values only, so a filter naming any of the five
+  documented names was refused as a value outside the type.
+- **Where it is declared**: `src/ops/types/shared_types.rs`
+  (`ComplianceStringFilter`, the structure all three reads carry, whose `Type`
+  targets the type). Which comparison each spelling NAMES is the store's own
+  (`src/state/compliance_items.rs`: `canonical_operator`, read before any item
+  is compared, so a filter accepted under either spelling narrows by the same
+  thing); the ORDER a refusal states the set in is not a property of the model
+  and lives where every other value-set order of this service does, in
+  `src/service/refusal.rs`.
+- The overlay states the type in Smithy 2.0's `enum` form where the snapshot
+  states it as a string carrying `smithy.api#enum`; that is a difference in the
+  model's own dialect rather than in what the type admits, and
+  `tests/all/compliance_filter_local_addition.rs` compares the two by the values
+  they admit.
+
 ## What else is in the overlay
 
 Only the shapes those inputs' and that structure's members target, and only as
@@ -162,8 +195,9 @@ and the list a nested aggregator sits in with its length bound and its element's
 element name, all restated exactly as the snapshot spells them.
 
 `tests/all/command_filter_local_additions.rs`,
-`tests/all/node_attribute_local_addition.rs` and
-`tests/all/automation_execution_filter_local_addition.rs` pin both halves of
+`tests/all/node_attribute_local_addition.rs`,
+`tests/all/automation_execution_filter_local_addition.rs` and
+`tests/all/compliance_filter_local_addition.rs` pin both halves of
 each: the
 overlay against the snapshot, declaration for declaration, so a restatement that
 drops a member, a bound or a value fails and only the divergences above are
@@ -174,6 +208,7 @@ is pinned by exactly one of those suites, which each name the shapes the others
 own, so a shape added to the overlay that no suite pins fails. If the snapshot is
 ever refreshed with
 those keys, that wider list, the three extension attributes, the extension
-type name or the two scheduled-time filter keys, the suite that pins it fails —
+type name, the two scheduled-time filter keys or the five comparison names, the
+suite that pins it fails —
 and the local declaration should then
 give way to the modelled shape.

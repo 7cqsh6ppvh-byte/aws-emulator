@@ -224,7 +224,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `InstanceId`'s pattern, the `Items` list's 1..30 length and every item member's
         // own shape — the type name's `^(AWS|Custom):.*$`, the schema version, the capture
         // time — are MODELLED constraints the centralized walk has already refused anything
-        // outside of.
+        // outside of. The one constrained leaf that walk reports nothing for is a map's KEY,
+        // which it reads as a path segment rather than as a value, so the band a `Context`
+        // key is held to is applied HERE and in the position that walk would have refused it
+        // from: ahead of everything else this request is judged by, so a context key too long
+        // to be one is refused for its length rather than for the node it names or the
+        // inventory type it was stated for ([`custom::context_key_refusal`]).
+        for (position, item) in input.items.iter().enumerate() {
+            let Some(context) = item.context.as_ref() else {
+                continue;
+            };
+            if let Some(why) = custom::context_key_refusal(
+                &format!("items.{}.member.context", position + 1),
+                context,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::validation(why));
+            }
+        }
+
         let region = crate::state::request_region(ctx.parts());
 
         // The caller's own identity-based policies decide this call before the node is

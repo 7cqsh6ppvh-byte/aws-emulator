@@ -200,6 +200,72 @@
       "type": "boolean",
       "traits": { "smithy.api#default": false }
     },
+    "com.amazonaws.ssm#ComplianceStringFilter": {
+      "type": "structure",
+      "members": {
+        "Key": { "target": "com.amazonaws.ssm#ComplianceStringFilterKey" },
+        "Values": { "target": "com.amazonaws.ssm#ComplianceStringFilterValueList" },
+        "Type": { "target": "com.amazonaws.ssm#ComplianceQueryOperatorType" }
+      }
+    },
+    "com.amazonaws.ssm#ComplianceStringFilterKey": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 200 } }
+    },
+    "com.amazonaws.ssm#ComplianceStringFilterValueList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.ssm#ComplianceFilterValue",
+        "traits": { "smithy.api#xmlName": "FilterValue" }
+      },
+      "traits": { "smithy.api#length": { "min": 1, "max": 20 } }
+    },
+    "com.amazonaws.ssm#ComplianceFilterValue": { "type": "string" },
+    "com.amazonaws.ssm#ComplianceQueryOperatorType": {
+      "type": "enum",
+      "members": {
+        "EQUAL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "EQUAL" }
+        },
+        "NOT_EQUAL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NOT_EQUAL" }
+        },
+        "BEGIN_WITH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BEGIN_WITH" }
+        },
+        "LESS_THAN": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "LESS_THAN" }
+        },
+        "GREATER_THAN": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GREATER_THAN" }
+        },
+        "Equal": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Equal" }
+        },
+        "NotEqual": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NotEqual" }
+        },
+        "BeginWith": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BeginWith" }
+        },
+        "LessThan": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "LessThan" }
+        },
+        "GreaterThan": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GreaterThan" }
+        }
+      }
+    },
     "com.amazonaws.ssm#NodeAggregator": {
       "type": "structure",
       "members": {

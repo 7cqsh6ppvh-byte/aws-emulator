@@ -1090,7 +1090,21 @@ pub struct Command {
     pub triggered_alarms: Option<Vec<AlarmStateInformation>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#ComplianceStringFilter")]
+/// One filter of a compliance read, declared from the overlay model beside the published
+/// snapshot (`smithy-model/LOCAL-ADDITIONS.md`): its `Type` targets the comparison type the
+/// snapshot declares with the upper-case spellings alone, where the service also accepts the
+/// names its own documentation of that member lists. Everything else — the member names, the
+/// key's length band, the value list and its bound — is restated exactly as the snapshot
+/// spells it.
+///
+/// A nested structure is validated against its OWN schema (the framework's walk writes a
+/// list element with the element struct's own `SCHEMA`), so declaring this one structure from
+/// the overlay carries both halves of the member's behaviour into every read whose `Filters`
+/// are a `ComplianceStringFilterList`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#ComplianceStringFilter",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ComplianceStringFilter {
     pub key: Option<String>,
@@ -1296,7 +1310,7 @@ pub const COMMAND_STATUS_VALUES: &[&str] = &["Cancelled", "Cancelling", "Failed"
 
 
 /// The values `ComplianceQueryOperatorType` accepts on the wire.
-pub const COMPLIANCE_QUERY_OPERATOR_TYPE_VALUES: &[&str] = &["BEGIN_WITH", "EQUAL", "GREATER_THAN", "LESS_THAN", "NOT_EQUAL"];
+pub const COMPLIANCE_QUERY_OPERATOR_TYPE_VALUES: &[&str] = &["BEGIN_WITH", "BeginWith", "EQUAL", "Equal", "GREATER_THAN", "GreaterThan", "LESS_THAN", "LessThan", "NOT_EQUAL", "NotEqual"];
 
 
 /// The values `ComplianceSeverity` accepts on the wire.

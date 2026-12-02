@@ -230,6 +230,16 @@ const CLOUD_CONNECTOR_IAM_ROLE_ARN_PATTERN: &str =
 const CLOUD_CONNECTOR_ID_PATTERN: &str =
     "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
+/// `com.amazonaws.ssm#ParameterKeyId`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="PutParameterRequest",member="KeyId")`: the member
+/// targets `ParameterKeyId`, `length 1..256`, `pattern ^([a-zA-Z0-9:/_-]+)$`), which this
+/// service publishes as declared — the whole-value pair and the group inside it included.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.put-parameter-key-id-outside-pattern-rejected`): a `KeyId` carrying a character the
+/// expression does not admit is refused with it quoted that way.
+const PARAMETER_KEY_ID_PATTERN: &str = "^([a-zA-Z0-9:/_-]+)$";
+
 /// The run of characters a NAME a caller chooses is held to, as the model declares it
 /// (`smithy_query(query="shape",shape="PatchGroup")`; `ActivationDefaultInstanceName`
 /// carries the same text), and as this service publishes it: a refusal of a patch group
@@ -352,6 +362,8 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     MAINTENANCE_WINDOW_UUID_PATTERN,
     MAINTENANCE_WINDOW_NAME_PATTERN,
     NODE_FILTER_VALUE_PATTERN,
+    RESOURCE_DATA_SYNC_KMS_KEY_ARN_PATTERN,
+    PARAMETER_KEY_ID_PATTERN,
 ];
 
 /// The expressions this service publishes as the bare expression the model's own GROUP
@@ -1047,6 +1059,50 @@ const PARAMETER_STRING_FILTER_KEY: &[Constraint] = &[
     Constraint::MinLength(1),
 ];
 
+/// The expression the live service publishes for the encryption key a resource data sync's
+/// S3 destination is written with: an ARN, written as the prefix every ARN opens with
+/// followed by the rest of it.
+///
+/// This checkout's model declares the PREFIX alone
+/// (`smithy_query(query="shape",shape="ResourceDataSyncS3Destination"`): the member targets
+/// `ResourceDataSyncAWSKMSKeyARN`, `length 1..512`, `pattern ^arn:`), while the clause the
+/// live service states names the whole expression it publishes for that member — the prefix
+/// every ARN opens with and the rest of it — which is what a caller handed a bare key id has
+/// to change the value into.
+const RESOURCE_DATA_SYNC_KMS_KEY_ARN_PATTERN: &str = "arn:.*";
+
+/// `com.amazonaws.ssm#ResourceDataSyncAWSKMSKeyARN`: the expression the live service publishes
+/// for that member ([`RESOURCE_DATA_SYNC_KMS_KEY_ARN_PATTERN`]), then the band the model
+/// declares beside it — the EXPRESSION FIRST, the ceiling before the floor, which is the order
+/// every other member of this service whose set carries both is stated in
+/// ([`PARAMETER_STRING_FILTER_KEY`], [`INVENTORY_ITEM_TYPE_NAME`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.resource-data-sync-bare-kms-key-id-rejected`): a destination carrying a bare key id
+/// rather than a key ARN is refused with a clause naming that member and that expression.
+const RESOURCE_DATA_SYNC_KMS_KEY_ARN: &[Constraint] = &[
+    Constraint::Pattern(RESOURCE_DATA_SYNC_KMS_KEY_ARN_PATTERN),
+    Constraint::MaxLength(512),
+    Constraint::MinLength(1),
+];
+
+/// `com.amazonaws.ssm#ParameterStringFilterValue`: the band the model declares for the
+/// elements of a parameter filter's values
+/// (`smithy_query(query="shape",shape="ParameterStringFilterValueList")`: the member targets
+/// `ParameterStringFilterValue`, `length 1..1024`), stated at the VALUES member that holds
+/// them rather than at the element that broke the band — the grouping every other filter's
+/// values of this service is stated with ([`MAINTENANCE_WINDOW_FILTER_VALUE`],
+/// [`AUTOMATION_FILTER_VALUE`]), the ceiling before the floor.
+const PARAMETER_STRING_FILTER_VALUE: &[Constraint] =
+    &[Constraint::MaxLength(1024), Constraint::MinLength(1)];
+
+/// `com.amazonaws.ssm#ParametersFilterValue`: the same band under the DEPRECATED filter's own
+/// value shape (`smithy_query(query="shape",shape="ParametersFilterValueList")`: the member
+/// targets `ParametersFilterValue`, `length 1..1024`), so the two spellings of one filter are
+/// stated alike.
+const PARAMETERS_FILTER_VALUE: &[Constraint] =
+    &[Constraint::MaxLength(1024), Constraint::MinLength(1)];
+
 /// Every NESTED member of this service whose stated constraint set is its own.
 const STATED_PATHS: &[StatedPath] = &[
     StatedPath {
@@ -1088,10 +1144,39 @@ const STATED_PATHS: &[StatedPath] = &[
         shape: "com.amazonaws.ssm#DocumentVersion",
         constraints: MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION,
     },
+    StatedPath {
+        // The one operation that WRITES a resource data sync's S3 destination, which is where
+        // that destination's encryption key is carried. Named because a path is not a shape:
+        // the member sits inside a structure, whose target shape no schema here can read.
+        operations: &["CreateResourceDataSync"],
+        member: "s3Destination.aWSKMSKeyARN",
+        shape: "com.amazonaws.ssm#ResourceDataSyncAWSKMSKeyARN",
+        constraints: RESOURCE_DATA_SYNC_KMS_KEY_ARN,
+    },
 ];
 
 /// Every COLLECTION member of this service whose element set a clause states itself.
 const STATED_ELEMENTS: &[StatedElements] = &[
+    StatedElements {
+        // `ParameterStringFilter$Values` on the metadata describe, whose elements sit inside a
+        // structure inside a list, so the set they have to satisfy is reachable from no schema
+        // here. Named for the read whose filters carry them; the other reads of this service
+        // spell `parameterFilters.member.values` over the same shape and are not recorded
+        // here, so each keeps the framework's own clause until one is.
+        operations: &["DescribeParameters"],
+        collection: "parameterFilters.member.values",
+        shape: "com.amazonaws.ssm#ParameterStringFilterValue",
+        constraints: PARAMETER_STRING_FILTER_VALUE,
+    },
+    StatedElements {
+        // `ParametersFilter$Values`, the DEPRECATED filter's values on the same read: the
+        // same band under a value shape of its own, so the two spellings of one filter are
+        // stated alike.
+        operations: &["DescribeParameters"],
+        collection: "filters.member.values",
+        shape: "com.amazonaws.ssm#ParametersFilterValue",
+        constraints: PARAMETERS_FILTER_VALUE,
+    },
     StatedElements {
         operations: &[],
         collection: "instanceIds",

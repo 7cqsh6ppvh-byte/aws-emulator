@@ -79,14 +79,14 @@ const TYPES: [&str; 6] = [
 /// member publishes is what an unbounded page is held to.
 const MAX_PAGE_SIZE: i32 = 50;
 
-/// The sentence a resume token naming no page of the read is refused with, written out here
-/// independently of the service: fixed text, with nothing of the request in it. It is the
-/// sentence this service answers for this error on every paginated read of the surface — and
-/// it is NOT the model's prose for the error shape ("The specified token isn't valid."), which
-/// states the condition rather than the wording on the wire; the suites of the other paginated
-/// reads (`all/available_patches.rs`, `all/patch_baseline_listing.rs`,
-/// `all/document_versions.rs`) pin the same sentence.
-const INVALID_NEXT_TOKEN: &str = "The NextToken value is not valid";
+/// What a resume token naming no page of the read is refused with, written out here
+/// independently of the service: NOTHING — the error code is the whole statement, which is
+/// what this service answers for this class on every paginated read of the surface; the
+/// suites of the other paginated reads (`all/available_patches.rs`,
+/// `all/patch_baseline_listing.rs`, `all/document_versions.rs`) pin the same emptiness. It is
+/// NOT the model's prose for the error shape ("The specified token isn't valid."), which
+/// states the condition rather than anything the wire carries.
+const INVALID_NEXT_TOKEN: &str = "";
 
 /// A value of the form the modelled `UUID` pattern admits that no delete of this endpoint
 /// handed out, used here as a resume token that names no page of the read.

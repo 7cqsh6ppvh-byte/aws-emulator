@@ -66,8 +66,9 @@ const FEDERATION_REFUSED: &str =
     "Unable to obtain an AWS web identity token for cross-cloud federation. Please verify \
      the cloud connector's AWS IAM role is permitted to call sts:GetWebIdentityToken.";
 
-/// What a `NextToken` this read never issued is refused with: fixed text for the class.
-const INVALID_NEXT_TOKEN: &str = "The NextToken value is not valid";
+/// What a `NextToken` this read never issued is refused with: NOTHING — the error code is
+/// the whole statement for the class.
+const INVALID_NEXT_TOKEN: &str = "";
 
 /// The published floor of `ValidateCloudConnectorMaxResults`
 /// (`smithy_query(query="operation", operation="ValidateCloudConnector")`: range 0..75).

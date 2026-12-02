@@ -870,8 +870,9 @@ async fn a_token_this_report_never_issued_is_refused() {
         );
         let message = error_message(&parsed);
         assert_eq!(
-            message, "The NextToken value is not valid",
-            "case {case:?}: expected the service's own sentence, got {message:?}"
+            message, "",
+            "case {case:?}: a token this service never issued is refused with the code alone, \
+             got {message:?}"
         );
     }
 

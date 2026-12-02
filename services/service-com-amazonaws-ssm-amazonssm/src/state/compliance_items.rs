@@ -60,14 +60,18 @@
 //! comparison that should be performed for the value: Equal, NotEqual, BeginWith, LessThan,
 //! or GreaterThan" — with the two ordering ones comparing the instant an execution ran as an
 //! instant and every other member as text.
+//!
+//! A comparison is named by either of the two spellings the service publishes for it: the
+//! upper-case value its enumerated type declares, and the NAME the documentation of that
+//! member lists (the sentence quoted above). Both name the same comparison, so each is read
+//! to the one spelling the rest of this module compares by ([`canonical_operator`]) and a
+//! value that is neither names no comparison at all.
 
 use std::collections::{BTreeSet, HashMap};
 
 use ::service_common::page_tokens::PageTokenKey;
 
-use crate::ops::types::{
-    ComplianceExecutionSummary, ComplianceItem, COMPLIANCE_QUERY_OPERATOR_TYPE_VALUES,
-};
+use crate::ops::types::{ComplianceExecutionSummary, ComplianceItem};
 
 use super::instance_patch_states::InstancePatchStateRecord;
 use super::instance_patches::PatchComplianceRow;
@@ -227,6 +231,33 @@ pub const OPERATOR_LESS_THAN: &str = "LESS_THAN";
 /// The comparison that holds when it is ordered after it (same enum).
 pub const OPERATOR_GREATER_THAN: &str = "GREATER_THAN";
 
+/// The comparison `operator` names, as the one spelling the rest of this module compares by,
+/// or `None` for a value that names no comparison this read performs.
+///
+/// A comparison is named by either of the two spellings the service publishes for it — the
+/// upper-case value its enumerated type declares, and the NAME the documentation of
+/// `ComplianceStringFilter$Type` lists ("Equal, NotEqual, BeginWith, LessThan, or
+/// GreaterThan") — because both name the same comparison. Reading them to one spelling HERE
+/// is what keeps the comparison a read performs and the comparison a refusal is taken
+/// against from drifting apart: every filter of every compliance read goes through this, so a
+/// filter accepted under either spelling narrows by the same thing.
+///
+/// A filter that names NO comparison is served under the one a value is searched for by
+/// ([`OPERATOR_EQUAL`]), which is the default the member's own documentation states.
+pub fn canonical_operator(operator: Option<&str>) -> Option<&'static str> {
+    let Some(operator) = operator.filter(|operator| !operator.is_empty()) else {
+        return Some(OPERATOR_EQUAL);
+    };
+    match operator {
+        OPERATOR_EQUAL | "Equal" => Some(OPERATOR_EQUAL),
+        OPERATOR_NOT_EQUAL | "NotEqual" => Some(OPERATOR_NOT_EQUAL),
+        OPERATOR_BEGIN_WITH | "BeginWith" => Some(OPERATOR_BEGIN_WITH),
+        OPERATOR_LESS_THAN | "LessThan" => Some(OPERATOR_LESS_THAN),
+        OPERATOR_GREATER_THAN | "GreaterThan" => Some(OPERATOR_GREATER_THAN),
+        _ => None,
+    }
+}
+
 /// The lower bound the modelled page size of this read carries (`MaxResults`, range 1..50).
 pub const MIN_COMPLIANCE_PAGE_SIZE: i32 = 1;
 /// The upper bound of the same member, and the page a request naming no `MaxResults` is
@@ -307,7 +338,7 @@ pub fn compliance_filter_rejection(
     }
     if operator
         .filter(|operator| !operator.is_empty())
-        .is_some_and(|operator| !COMPLIANCE_QUERY_OPERATOR_TYPE_VALUES.contains(&operator))
+        .is_some_and(|operator| canonical_operator(Some(operator)).is_none())
     {
         return Some(COMPLIANCE_FILTER_VALIDATION.to_string());
     }

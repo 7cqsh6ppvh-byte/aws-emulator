@@ -96,12 +96,19 @@ const RESTATED_HERE: &[&str] = &[
 ];
 
 /// The rest of the overlay, pinned by the suites that own it
-/// (`all/node_attribute_local_addition.rs` and
-/// `all/automation_execution_filter_local_addition.rs`): the aggregator a node summary
-/// groups by, the execution report's input and the shapes their members target. Named here
+/// (`all/node_attribute_local_addition.rs`,
+/// `all/automation_execution_filter_local_addition.rs` and
+/// `all/compliance_filter_local_addition.rs`): the aggregator a node summary
+/// groups by, the execution report's input, the compliance filter and the shapes their
+/// members target. Named here
 /// so a shape added to the overlay that NO suite pins fails this check instead of drifting
 /// from the snapshot unnoticed.
 const RESTATED_ELSEWHERE: &[&str] = &[
+    "com.amazonaws.ssm#ComplianceStringFilter",
+    "com.amazonaws.ssm#ComplianceStringFilterKey",
+    "com.amazonaws.ssm#ComplianceStringFilterValueList",
+    "com.amazonaws.ssm#ComplianceFilterValue",
+    "com.amazonaws.ssm#ComplianceQueryOperatorType",
     "com.amazonaws.ssm#NodeAggregator",
     "com.amazonaws.ssm#NodeAggregatorList",
     "com.amazonaws.ssm#NodeAggregatorType",

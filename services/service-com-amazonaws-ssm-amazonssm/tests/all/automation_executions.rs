@@ -1375,6 +1375,9 @@ async fn the_tags_a_start_carries_are_the_tags_the_execution_holds() {
         "case the tags an automation holds: expected the maximum to be accepted, got {status} \
          with {response}"
     );
+    // One request carrying more tags than an automation holds, but inside the bound the
+    // `Tags` member itself is held to, is the MERGE's refusal: the member's bound is one
+    // number for every resource type, and an automation's smaller maximum is the resource's.
     let past = (0..=automation::MAX_TAGS_PER_AUTOMATION)
         .map(|index| json!({"Key": format!("more{index}"), "Value": "v"}))
         .collect::<Vec<Value>>();

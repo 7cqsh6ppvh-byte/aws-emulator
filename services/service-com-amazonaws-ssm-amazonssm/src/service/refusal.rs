@@ -214,7 +214,9 @@ const OPS_ITEM_FILTER_KEY_ACCEPTED: &[&str] = &[
 /// A row is found by the value set the violation carries, matched as a SET
 /// (`service_common::validation_message::stated_enum_value_set`), so one row covers every
 /// member of every operation that targets that type. A type the model declares in full has
-/// no row: its refusal lists exactly what the model declares.
+/// no row: its refusal lists exactly what the model declares — which includes the comparison
+/// a compliance filter names, whose two spellings the overlay beside the snapshot declares
+/// together and whose refusal therefore lists both.
 const ACCEPTED_VALUE_SETS: &StatedEnumValueSets<'static> =
     &[(OPS_ITEM_FILTER_KEY_DECLARED, OPS_ITEM_FILTER_KEY_ACCEPTED)];
 
@@ -357,9 +359,19 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   step `task#2`, a clause stated at the collection member with no collection quoted
 ///   either), the session a `ResumeSession` reopens (`ssm-resume-session-id-length-bound`
 ///   step `task#2`) and the version an `UpdateDocumentDefaultVersion` promotes
-///   (`ssm-update-document-default-version-number-grammar` step `task#6`). The sibling tag
-///   WRITE is not among them: nothing records `AddTagsToResource` withholding a value, so it
-///   keeps the quoting every other operation of this service does.
+///   (`ssm-update-document-default-version-number-grammar` step `task#6`), beside the sibling
+///   tag WRITE below.
+/// * The tags an `AddTagsToResource` writes, recorded in corpus
+///   `simparity-behavioral-aws-v1` over every constraint class of that member: units
+///   `ssm.add-tags-key-outside-tag-charset-rejected`,
+///   `ssm.add-tags-value-outside-character-set-rejected`,
+///   `ssm.add-tags-to-parameter-key-length-bounds-rejected` and
+///   `ssm.add-tags-to-parameter-value-over-256-rejected`, where a key outside the tag
+///   character set, a value outside it, a key short of its floor and a value past its
+///   ceiling are each stated `Value at 'tags.<n>.member.key' …` — so the tag WRITE withholds
+///   the value the tag REMOVE withholds too, and the decision belongs to the pair of tag
+///   operations rather than to the `Tag` shape they carry (a `PutParameter` carrying the
+///   same shape quotes it).
 /// * The three AUTOMATION entry points below, each recorded in corpus
 ///   `simparity-wire-aws-v1` and each over a member of its own: the idempotency token a
 ///   `StartAutomationExecution` carries (`ssm-automation-client-token-fixed-length` step
@@ -405,6 +417,7 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "RemoveTagsFromResource",
     "ResumeSession",
     "UpdateDocumentDefaultVersion",
+    "AddTagsToResource",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of

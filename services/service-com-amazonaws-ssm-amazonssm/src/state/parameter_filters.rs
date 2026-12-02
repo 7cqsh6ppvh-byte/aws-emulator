@@ -335,6 +335,9 @@ pub fn name_filter_matches(name: &str, option: &str, values: &[String]) -> bool 
 /// is a strict prefix of the stored tag value matches nothing. The option vocabulary bounds
 /// what such a filter may carry ([`describe_parameters_filter_options`]); it does not widen
 /// what it reaches.
+///
+/// A filter carrying NO value searches for the presence of the attribute its key names,
+/// which is what an optional `Values` member leaves it stating.
 pub fn describe_parameter_matches(
     record: &ParameterRecord,
     version: &ParameterVersionRecord,
@@ -354,16 +357,24 @@ pub fn describe_parameter_matches(
             })
         }),
         _ => {
+            let held = describe_filter_values(record, version, key);
+            // A filter naming a KEY and no value at all searches for that key's PRESENCE:
+            // "The value you want to search for" is an optional member of the filter
+            // (`ParameterStringFilter$Values`), so a filter carrying none states which
+            // attribute to look at and nothing to compare it with — it selects every
+            // parameter that carries a value for that attribute. Only a filter on a TAG
+            // reaches this: a filter on a property of the parameter with no value to compare
+            // is refused before any parameter is read
+            // ([`crate::ops::describe_parameters`]).
+            if values.is_empty() {
+                return !held.is_empty();
+            }
             let compared = if tag_filter_key(key).is_some() {
                 FILTER_OPTION_EQUALS
             } else {
                 option
             };
-            string_filter_matches(
-                &describe_filter_values(record, version, key),
-                compared,
-                values,
-            )
+            string_filter_matches(&held, compared, values)
         }
     }
 }

@@ -972,13 +972,13 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
             "a resume token naming no item of this result",
             json!({ "NextToken": "oi-000000000000" }),
             "InvalidNextToken",
-            "The NextToken value is not valid",
+            "",
         ),
         (
             "a resume token this service never issued",
             json!({ "NextToken": "not-a-token" }),
             "InvalidNextToken",
-            "The NextToken value is not valid",
+            "",
         ),
     ];
 

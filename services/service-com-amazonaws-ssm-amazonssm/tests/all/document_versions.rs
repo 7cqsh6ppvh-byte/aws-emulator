@@ -1269,8 +1269,9 @@ async fn a_token_this_listing_did_not_issue_is_refused() {
         );
         assert_eq!(
             error_message(&response),
-            "The NextToken value is not valid",
-            "case {case}: token {token:?} is refused in the service's words, got {response}"
+            "",
+            "case {case}: token {token:?} was never issued here, so the refusal carries the \
+             code alone, got {response}"
         );
     }
 

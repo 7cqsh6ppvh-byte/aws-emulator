@@ -86,10 +86,10 @@ const WINDOWS_FILTER_KEYS: &[&str] = &[
     "PATCH_ID",
 ];
 
-/// What a `NextToken` this read never issued is refused with: fixed text for this class,
-/// interpolating nothing from the request. Spelled out here rather than read from the
-/// crate, so the wording itself is what the assertion checks.
-const INVALID_NEXT_TOKEN_MESSAGE: &str = "The NextToken value is not valid";
+/// What a `NextToken` this read never issued is refused with: NOTHING — the error code is
+/// the whole statement, so the message member carries no sentence at all. Spelled out here
+/// rather than read from the crate, so the wording itself is what the assertion checks.
+const INVALID_NEXT_TOKEN_MESSAGE: &str = "";
 
 /// What a `Filters` entry naming no key at all is refused with — both members of a
 /// `PatchOrchestratorFilter` are optional in the model, so such an entry reaches the

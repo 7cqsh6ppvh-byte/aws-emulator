@@ -896,7 +896,8 @@ async fn a_report_refuses_what_it_cannot_serve() {
             (
                 400,
                 "InvalidNextToken".to_string(),
-                "The NextToken value is not valid".to_string()
+                // A token this service never issued is refused with the code alone.
+                String::new()
             ),
             "case {case:?}: expected the modelled token refusal, got {status} with {refused:?}"
         );

@@ -1,217 +1,122 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A PROBE of the whole Automation stop surface, in the ORDER a caller drives it: create the
-//! runbook, start it, ask for a completion it cannot have, cancel it, and read the execution
-//! back.
+//! The clause a parameter DESCRIBE states for a filter VALUE outside the band its element
+//! shape holds one to: ONE clause at the VALUES member that holds the elements, naming the
+//! whole band a value has to satisfy, rather than one at the offending element naming the one
+//! bound it broke.
 //!
-//! `tests/all/automation_stop.rs` states each rule over a table of inputs; this suite is the
-//! one case that drives the WHOLE sequence through the front door in order, with no clock
-//! moved through the store at any point — so what it pins is that the sequence a caller
-//! actually makes (a start followed straight away by a stop, with no wait in between)
-//! answers the execution a stop leaves behind, every member of it at once.
+//! That grouping is how this service states a constraint its collection's ELEMENTS broke
+//! wherever a filter carries values, so the rows below span what it generalises over: which of
+//! the two filter members carried the list (the `ParameterFilters` of the current filter and
+//! the deprecated `Filters`), which bound of the band the value broke (the floor and the
+//! ceiling), and which position in the list the offending value sits at.
+//!
+//! Every case goes through the front door a client uses — the shared harness in
+//! `all/parameter_store.rs` dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>`
+//! through the multi-service router — so the sentence asserted here is the one a client reads.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
-/// The Region every request signs for.
-const REGION: &str = "us-west-2";
+use crate::parameter_store::{call, error_code, error_message, router};
 
-/// The runbook this suite stops: one step that waits far longer than the sequence takes, so
-/// the automation is still standing at it when the stop arrives.
-const A_LONG_WAIT: &str = "PT5M";
+/// The band `ParameterStringFilterValue` and `ParametersFilterValue` each hold a filter value
+/// to (`smithy_query(query="shape", shape="ParameterStringFilterValueList")` and
+/// `smithy_query(query="shape", shape="ParametersFilterValueList")`: both members target a
+/// value shape of `length 1..1024`), written out here rather than read from the crate so the
+/// bounds themselves are what the assertions check.
+const MIN_FILTER_VALUE: usize = 1;
 
-/// A router with just this service mounted.
-fn service() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // Signatures are not what this test is about; the router still reads the SigV4
-    // credential scope below, which is where the Region comes from.
-    router.set_request_authentication(false);
-    router.register_service(service_com_amazonaws_ssm_amazonssm::EmulatedService::new(
-        engine,
-    ));
-    router
+/// See [`MIN_FILTER_VALUE`].
+const MAX_FILTER_VALUE: usize = 1024;
+
+/// The requirement a clause states at the VALUES member for a constraint its elements broke:
+/// the element shape's whole band, the ceiling before the floor.
+fn element_band() -> String {
+    format!(
+        "Member must satisfy constraint: [Member must have length less than or equal to \
+         {MAX_FILTER_VALUE}, Member must have length greater than or equal to \
+         {MIN_FILTER_VALUE}]"
+    )
 }
 
-/// Call `operation` signed for [`REGION`], returning `(status, body)`.
-async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("AmazonSSM.{operation}"))
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20240101/{REGION}/ssm/aws4_request, \
-                 SignedHeaders=host;x-amz-target, Signature=0000"
-            ),
-        )
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a valid test request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let error_type = response
-        .headers()
-        .get("x-amzn-errortype")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let raw = response.into_body();
-    let mut parsed: Value = if raw.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&raw)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).to_string()))
-    };
-    if let (Some(error_type), Value::Object(map)) = (error_type, &mut parsed) {
-        map.entry("__type")
-            .or_insert_with(|| Value::String(error_type));
-    }
-    (status, parsed)
-}
-
-/// A string member of a body.
-fn text(body: &Value, member: &str) -> String {
-    body[member].as_str().unwrap_or("<unset>").to_string()
-}
-
-/// The whole sequence, in order, with nothing waited for in between.
+/// RULE: a filter value outside the band is ONE clause at the member that holds the values,
+/// naming the whole band.
 #[tokio::test]
-async fn a_start_followed_by_a_stop_answers_the_execution_the_stop_left() {
-    let router = service();
+async fn a_filter_value_outside_its_band_is_stated_at_the_values_member() {
+    let router = router();
+    let too_long = "v".repeat(MAX_FILTER_VALUE + 1);
 
-    let content = json!({
-        "schemaVersion": "0.3",
-        "description": "Waits.",
-        "mainSteps": [{"name": "wait", "action": "aws:sleep", "inputs": {"Duration": A_LONG_WAIT}}],
-    });
-    let (status, created) = call(
-        &router,
-        "CreateDocument",
-        &json!({
-            "Name": "Stopped-Runbook",
-            "DocumentType": "Automation",
-            "Content": content.to_string(),
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "the runbook must be created first, got {status} with {created}"
-    );
-
-    let (status, started) = call(
-        &router,
-        "StartAutomationExecution",
-        &json!({"DocumentName": "Stopped-Runbook"}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "the start must be served, got {status} with {started}"
-    );
-    let id = text(&started, "AutomationExecutionId");
-
-    // An automation running itself has nothing for a caller to complete.
-    let (status, refused) = call(
-        &router,
-        "StopAutomationExecution",
-        &json!({"AutomationExecutionId": &id, "Type": "Complete"}),
-    )
-    .await;
-    assert_eq!(
-        (status, text(&refused, "Message")),
+    // (case, the request, the member the clause is stated at)
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
-            400,
-            format!(
-                "Failed to complete automation {id}, automation is running in Auto mode. \
-                 Completion request is only supported in Interactive mode."
-            )
-        ),
-        "expected the completion to be refused for an automation running itself, got {status} \
-         with {refused}"
-    );
-
-    // The cancellation it does admit.
-    let (status, stopped) = call(
-        &router,
-        "StopAutomationExecution",
-        &json!({"AutomationExecutionId": &id}),
-    )
-    .await;
-    assert_eq!(
-        (status, &stopped),
-        (200, &json!({})),
-        "expected an empty 200 for the cancellation, got {status} with {stopped}"
-    );
-
-    // The execution the stop left behind: cancelled, ended, with the step it was stopped at
-    // reported as it stood and every collection member of an automation read on the wire.
-    let (status, read) = call(
-        &router,
-        "GetAutomationExecution",
-        &json!({"AutomationExecutionId": &id}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "the read must be served, got {status} with {read}"
-    );
-    let execution = read["AutomationExecution"].clone();
-    assert_eq!(
-        (
-            text(&execution, "AutomationExecutionStatus"),
-            &execution["Parameters"],
-            &execution["Outputs"],
-            &execution["Targets"],
-            &execution["ResolvedTargets"],
+            "a value short of the floor, in the current filter",
+            json!({ "ParameterFilters": [{ "Key": "Name", "Values": [""] }] }),
+            "parameterFilters.1.member.values",
         ),
         (
-            "Cancelled".to_string(),
-            &json!({}),
-            &json!({}),
-            &json!([]),
-            &json!({"ParameterValues": [], "Truncated": false}),
+            "a value past the ceiling, in the current filter",
+            json!({ "ParameterFilters": [{ "Key": "Name", "Values": [&too_long] }] }),
+            "parameterFilters.1.member.values",
         ),
-        "expected the cancelled execution and every collection member of it, got {execution}"
-    );
-    assert!(
-        !execution["ExecutionEndTime"].is_null(),
-        "expected the end instant of the cancelled execution, got {execution}"
-    );
+        (
+            "the same, at the SECOND value of the list",
+            json!({
+                "ParameterFilters": [{ "Key": "Name", "Values": ["/held", &too_long] }],
+            }),
+            "parameterFilters.1.member.values",
+        ),
+        (
+            "the same, in the SECOND filter of the list",
+            json!({
+                "ParameterFilters": [
+                    { "Key": "Type", "Values": ["String"] },
+                    { "Key": "Name", "Values": [""] },
+                ],
+            }),
+            "parameterFilters.2.member.values",
+        ),
+        (
+            "a value short of the floor, in the deprecated filter",
+            json!({ "Filters": [{ "Key": "Name", "Values": [""] }] }),
+            "filters.1.member.values",
+        ),
+        (
+            "a value past the ceiling, in the deprecated filter",
+            json!({ "Filters": [{ "Key": "Name", "Values": [&too_long] }] }),
+            "filters.1.member.values",
+        ),
+    ];
 
-    let steps = execution["StepExecutions"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let [stood_at] = steps.as_slice() else {
-        panic!("expected the runbook's one step execution, got {execution}");
-    };
-    assert_eq!(
-        (
-            text(stood_at, "StepStatus"),
-            &stood_at["Inputs"],
-            &stood_at["Outputs"],
-            &stood_at["OverriddenParameters"],
-            &stood_at["IsStepBlocked"],
-        ),
-        (
-            "Cancelled".to_string(),
-            // A step's `Inputs` reports each resolved value as the JSON literal it is.
-            &json!({"Duration": "\"PT5M\""}),
-            &json!({}),
-            &json!({}),
-            &json!(false),
-        ),
-        "expected the step the automation was stopped at as it stood, got {stood_at}"
-    );
-    assert!(
-        !stood_at["ExecutionStartTime"].is_null() && !stood_at["ExecutionEndTime"].is_null(),
-        "expected the window the step was stopped in, got {stood_at}"
-    );
+    for (case, body, member) in rows {
+        let (status, response) = call(&router, "DescribeParameters", &body).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} {response}"
+        );
+        let stated = error_message(&response);
+        let expected_tail = format!("at '{member}' failed to satisfy constraint: {}", element_band());
+        assert!(
+            stated.starts_with("1 validation error detected: Value ")
+                && stated.ends_with(&expected_tail),
+            "case {case:?}: expected one clause ending {expected_tail:?}, got {stated:?}"
+        );
+    }
+
+    // A value AT either published bound is inside the band, so the read is served.
+    for (case, value) in [
+        ("a value at the floor", "v".repeat(MIN_FILTER_VALUE)),
+        ("a value at the ceiling", "v".repeat(MAX_FILTER_VALUE)),
+    ] {
+        let (status, response) = call(
+            &router,
+            "DescribeParameters",
+            &json!({ "ParameterFilters": [{ "Key": "Name", "Values": [value] }] }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a value inside the band is served, got {status} {response}"
+        );
+    }
 }

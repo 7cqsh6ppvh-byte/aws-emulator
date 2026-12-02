@@ -163,6 +163,54 @@ pub const UNSUPPORTED_ITEM_CONTEXT: &str = "The Context attribute that you speci
                                             type. You can only use the Context attribute with \
                                             inventory types like AWS:ComplianceItem.";
 
+/// The least characters a `Context` key may carry: `InventoryItemContentContext`'s key targets
+/// `com.amazonaws.ssm#AttributeName` (`smithy_query(query="shape",shape="AttributeName")`:
+/// `length 1..64`).
+pub const MIN_CONTEXT_KEY_CHARS: i64 = 1;
+
+/// See [`MIN_CONTEXT_KEY_CHARS`]: the most a `Context` key may carry.
+pub const MAX_CONTEXT_KEY_CHARS: i64 = 64;
+
+/// How a put refuses a `Context` whose key is outside the band its key shape holds one to, or
+/// `None` when every key of `context` is inside it.
+///
+/// A map's KEY is the one constrained leaf no walk ahead of a handler reports — that walk
+/// reads a key as a path segment rather than as a value — so the operation applies the key
+/// shape's own constraints and states the refusal itself, in the framework's own envelope and
+/// clause over the MAP member (`::service_common::validation_message::map_key_refusal_quoting`,
+/// the same reading a session start's parameter keys are refused through): ONE clause however
+/// many keys offend, naming the whole band a key has to satisfy rather than the bound one key
+/// broke, and no value — a map has no scalar rendering to quote.
+///
+/// This is a claim about the SHAPE of the request, so it is taken ahead of everything the
+/// request is otherwise judged by, in the position the boundary walk would have reported it
+/// from: a context whose key is too long to be one is refused for its length whatever the node
+/// it was addressed to holds and whichever inventory TYPE it was stated for — which is the
+/// separate refusal a well-formed context earns under a type that defines no properties
+/// ([`UNSUPPORTED_ITEM_CONTEXT`]).
+#[must_use]
+pub fn context_key_refusal(
+    member_path: &str,
+    context: &::std::collections::HashMap<String, String>,
+) -> Option<String> {
+    let outside = |key: &String| {
+        let characters = i64::try_from(key.chars().count()).unwrap_or(i64::MAX);
+        !(MIN_CONTEXT_KEY_CHARS..=MAX_CONTEXT_KEY_CHARS).contains(&characters)
+    };
+    if !context.keys().any(outside) {
+        return None;
+    }
+    Some(
+        ::service_common::validation_message::map_key_refusal_quoting(
+            member_path,
+            None,
+            MIN_CONTEXT_KEY_CHARS,
+            MAX_CONTEXT_KEY_CHARS,
+            None,
+        ),
+    )
+}
+
 /// The attributes the custom type whose `items` these are is REGISTERED with at
 /// `schema_version`: the names ONE of its rows of that version carries, in the ORDER the write
 /// that stated that row did.

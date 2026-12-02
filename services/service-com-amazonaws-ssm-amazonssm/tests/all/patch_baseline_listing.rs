@@ -82,10 +82,10 @@ const MAX_PAGE_SIZE: i64 = 100;
 /// shape="PatchOrchestratorFilterList")`: `length 0..5`).
 const MAX_FILTERS: usize = 5;
 
-/// The sentence a `NextToken` this listing cannot resume from is refused with. Spelled out
-/// here rather than read from the crate, so the wording itself is what the assertions
-/// check.
-const INVALID_NEXT_TOKEN: &str = "The NextToken value is not valid";
+/// What a `NextToken` this listing cannot resume from is refused with: NOTHING — the error
+/// code is the whole statement. Spelled out here rather than read from the crate, so the
+/// wording itself is what the assertions check.
+const INVALID_NEXT_TOKEN: &str = "";
 
 /// The sentence a `Filters` entry naming no filter key is refused with.
 const FILTER_KEY_MISSING: &str = "A Filters entry carries no filter key to search on";

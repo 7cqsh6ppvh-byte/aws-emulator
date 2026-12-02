@@ -2470,9 +2470,26 @@ pub fn node_page_size(max_results: Option<i32>) -> Result<usize, String> {
     Ok(requested as usize)
 }
 
-/// How this service states a `NextToken` it did not issue. `InvalidNextToken`'s own
-/// documentation is "The specified token isn't valid".
-pub const INVALID_NEXT_TOKEN: &str = "The NextToken value is not valid";
+/// How this service states a `NextToken` it did not issue: with NOTHING.
+///
+/// The refusal is the error CODE alone — `InvalidNextToken` on the reads whose model declares
+/// it, and the shape-level `ValidationException` on the reads whose refusal travels through
+/// that channel — and the message member carries no sentence at all, so a client classifying
+/// by code reads the whole statement and one matching on text reads exactly what the service
+/// sends rather than a sentence this emulator invented.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, units
+/// `ssm.describe-association-executions-rejects-unissued-next-token`,
+/// `ssm.describe-automation-executions-unissued-next-token-rejected`,
+/// `ssm.describe-automation-step-executions-rejects-unissued-next-token`,
+/// `ssm.describe-maintenance-window-executions-rejects-unissued-next-token`,
+/// `ssm.describe-maintenance-windows-unissued-next-token-rejected` and
+/// `ssm.list-documents-unissued-next-token-rejected`): a token the service never issued is
+/// refused 400 with an EMPTY message, over both of those error channels.
+///
+/// Kept as the empty sentence rather than deleted so every paginated read of this service
+/// states that refusal through the one constant, whichever error its own model gives it.
+pub const INVALID_NEXT_TOKEN: &str = "";
 
 /// How a Parameter Store read states a `NextToken` it did not issue: the same class, worded
 /// with the rejected token, so a paginating client can see WHICH of the tokens it holds was

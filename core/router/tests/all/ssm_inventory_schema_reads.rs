@@ -736,9 +736,9 @@ async fn a_schema_read_resumes_at_the_token_it_is_handed() {
              with {message:?}"
         );
         assert_eq!(
-            message, "The NextToken value is not valid",
-            "case {case:?}: expected the token refusal Systems Manager words for this error \
-             class, got {message:?}"
+            message, "",
+            "case {case:?}: a token this read never issued is refused with the error code \
+             alone, got {message:?}"
         );
     }
 }
