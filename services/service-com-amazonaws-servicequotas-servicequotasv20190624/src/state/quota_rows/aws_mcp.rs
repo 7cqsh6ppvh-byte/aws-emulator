@@ -47,9 +47,9 @@ pub(in crate::state) fn aws_mcp_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONNECTION plane of the account, published as NOT adjustable and metered by
         // the `AWS/Usage` resource count of the connections it holds — so, like the
-        // session plane below, the row carries the window those counts are published
-        // over. The sentence this service words the row with is not among the data
-        // available here, so it publishes none rather than wording of this catalog's own.
+        // session planes below, the row carries the window those counts are published
+        // over — and worded with the sentence the recorded listing states for it, which
+        // counts the connections held at once on the account's Region plane.
         quota("Concurrent connections per account", 27.0)
             .code("L-24603EA8")
             .fixed()
@@ -60,12 +60,41 @@ pub(in crate::state) fn aws_mcp_quotas() -> Vec<QuotaRow> {
                     ("Resource", "ConcurrentConnection"),
                     ("Type", "Resource"),
                 ],
-            )),
+            ))
+            .describe(
+                "The maximum number of concurrent connections per AWS account in the \
+                 current region.",
+            ),
         // The per-tool rates. SOURCE: the recorded default-quota listing of this code,
         // which publishes each of these four tool rates at ten calls per second — the
         // rate is the row's own published fact, read from the listing per code rather
         // than carried over from a sibling row.
         mcp_tool_request_rate("L-24E93970", "call_aws", 10.0),
+        // The presigned-URL tool's rate. SOURCE: the recorded listing of this code, which
+        // states the tool it throttles and words it with the class's sentence; its own
+        // published rate is not among the data available here, so the row carries the rate
+        // this service publishes the CLASS at — every sourced tool rate of this server is
+        // ten calls per second — rather than a number chosen here, and it is replaced the
+        // moment its own figure is sourced.
+        mcp_tool_request_rate("L-2765EEEC", "get_presigned_url", 10.0),
+        // The SESSION plane of ONE USER, beside the account-wide session plane below:
+        // metered by the `AWS/Usage` resource count of the sessions a user holds, so the
+        // row carries the window those counts are published over, and worded with the
+        // sentence the recorded listing states for it.
+        quota("Concurrent sessions per user", 90.0)
+            .code("L-74043736")
+            .metric(usage_metric(
+                AWS_MCP_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "UserSessionCount"),
+                    ("Type", "Resource"),
+                ],
+            ))
+            .describe(
+                "The maximum number of concurrent active sessions per user in this AWS \
+                 account in the current region.",
+            ),
         mcp_tool_request_rate("L-7A518ECF", "retrieve_skill", 10.0),
         mcp_tool_request_rate("L-A2044E93", "search_documentation", 10.0),
         mcp_tool_request_rate("L-D98B3494", "get_regional_availability", 10.0),
@@ -87,6 +116,22 @@ pub(in crate::state) fn aws_mcp_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of concurrent active sessions per AWS account in the \
                  current region.",
+            ),
+        // The SERVER's whole request rate, published in calls per second and as NOT
+        // adjustable, and metered by the `AWS/Usage` call count of the requests the server
+        // serves. SOURCE: the recorded listing of this code, which states its name, its
+        // ten calls per second, its unit, its adjustability, its metric and its sentence,
+        // and carries NO window for it — so the row publishes the metric alone
+        // ([`QuotaRow::metric_without_period`]) rather than the window a resource count
+        // would be read over.
+        quota("Rate of requests", 10.0)
+            .code("L-EC41BA48")
+            .unit("Count/Second")
+            .fixed()
+            .metric_without_period(call_count_metric(AWS_MCP_USAGE_SERVICE, "Request"))
+            .describe(
+                "The maximum number of requests per second that you can make to the AWS \
+                 MCP server in this account in the current region.",
             ),
     ]
 }

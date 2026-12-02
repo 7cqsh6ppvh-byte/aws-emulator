@@ -4,15 +4,36 @@
 
 use super::*;
 
+/// One DOCUMENT-SIZE quota of this service: how large one document of a given kind may
+/// be, in bytes.
+///
+/// Every member of such a row but the document kind's own name is the same across the
+/// class — measured in bytes rather than counted, published as NOT adjustable, and worded
+/// with the one sentence this service publishes for the class, which names the kind of
+/// document and states the measure — so one constructor fills it and two rows of the
+/// class cannot drift apart.
+///
+/// `subject` is the kind AS THE SENTENCE NAMES IT, article included, because neither is
+/// derivable from the `QuotaName`: a policy-size row's name states the per-policy plane
+/// its sentence does not, and the article is the listing's own (`an encryption policy`,
+/// `a IAM Identity Center security config`). So each row states the name and the subject
+/// phrase, and no row's wording is guessed from the other's.
+fn document_size(code: &str, name: impl Into<String>, subject: &str, bytes: f64) -> QuotaRow {
+    quota(name, bytes)
+        .code(code)
+        .unit("Bytes")
+        .fixed()
+        .describe(&format!("The maximum size of {subject} in bytes."))
+}
+
 /// One policy-DOCUMENT size quota of this service: how large one policy of a given kind
 /// may be.
 ///
-/// Every member of such a row but the policy kind's own name is the same across the
-/// class — measured in bytes rather than counted, published as NOT adjustable, and worded
-/// with the one sentence this service publishes for the class, which names the kind of
-/// policy and states the measure — so one constructor fills it and two rows of the class
-/// cannot drift apart. The sentence template is the one the listing states for this
-/// service's encryption-policy row; only the policy kind differs between the rows.
+/// A policy-size row is a [`document_size`] row whose published name states the
+/// per-policy plane the size is measured on and whose sentence names the kind of policy in
+/// this service's own words, with the article English takes before that kind. The sentence
+/// template is the one the listing states for this service's encryption-policy row; only
+/// the policy kind differs between the rows.
 fn policy_size(code: &str, policy_kind: &str, bytes: f64) -> QuotaRow {
     let kind = policy_kind.to_lowercase();
     let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
@@ -20,13 +41,12 @@ fn policy_size(code: &str, policy_kind: &str, bytes: f64) -> QuotaRow {
     } else {
         "a"
     };
-    quota(format!("{policy_kind} policy size per policy"), bytes)
-        .code(code)
-        .unit("Bytes")
-        .fixed()
-        .describe(&format!(
-            "The maximum size of {article} {kind} policy in bytes."
-        ))
+    document_size(
+        code,
+        format!("{policy_kind} policy size per policy"),
+        &format!("{article} {kind} policy"),
+        bytes,
+    )
 }
 
 /// One DEFAULT OCU-CEILING plane of ONE collection group: the OpenSearch Compute Units a
@@ -120,18 +140,54 @@ pub(in crate::state) fn aoss_quotas() -> Vec<QuotaRow> {
                 "The default indexing capacity per account, in OpenSearch Compute Units \
                  (OCUs).",
             ),
+        // The IAM Identity Center SECURITY-CONFIG size plane. SOURCE: the recorded
+        // listing of this code, which publishes it at 10240 bytes, as NOT adjustable and
+        // not counted account-wide, with the sentence it carries here — article included,
+        // since the listing words this subject with `a` rather than `an`.
+        document_size(
+            "L-51EC5B57",
+            "IAM Identity Center security config size",
+            "a IAM Identity Center security config",
+            10240.0,
+        ),
+        // The RETENTION-policy document size: the same measured class as the policy sizes
+        // above, published under its own name and limit. SOURCE: the recorded listing of
+        // this code, which publishes it at 10240 bytes with the class's sentence around
+        // this kind of policy.
+        document_size(
+            "L-7077B8EB",
+            "Retention policy size",
+            "a retention policy",
+            10240.0,
+        ),
         policy_size("L-81F90FD2", "Data access", 10240.0),
         policy_size("L-877395DB", "Network", 10240.0),
         // The POLICY-COUNT and COLLECTION-GROUP planes of the Region, both published as
-        // NOT adjustable. SOURCE: the recorded listing, which states the name and the
-        // limit of each; the sentence it words them with is withheld, so they publish
-        // none rather than wording of this catalog's own.
+        // NOT adjustable. SOURCE: the recorded listing, which states the name, the limit
+        // and the sentence of each — the network-policy plane counted per account per
+        // region, the collection-group plane per account.
         quota("Network policies per region", 500.0)
             .code("L-92280D4D")
-            .fixed(),
+            .fixed()
+            .describe("The maximum number of network policies per account per region."),
         quota("Maximum collection groups", 300.0)
             .code("L-993355FF")
-            .fixed(),
+            .fixed()
+            .describe("The maximum number of collection groups per account."),
+        // The IAM Identity Center APPLICATION plane of the account, and the RETENTION
+        // POLICY count below it. SOURCE: the recorded listing of these two codes, which
+        // states the name, the limit and the sentence of each. Their adjustability is not
+        // among the data available here, so each carries the one this service publishes
+        // its COUNTED planes with — the SAML providers of a Region, its network policies
+        // and its collection groups are all published as NOT adjustable — rather than a
+        // flag chosen here, and each is replaced the moment its own is sourced.
+        quota("IAM Identity Center applications", 1.0)
+            .code("L-D5F2517B")
+            .fixed()
+            .describe(
+                "The maximum number of IAM Identity Center applications managed by \
+                 Amazon OpenSearch Serverless per account.",
+            ),
         // The next-generation capacity model's collection plane. SOURCE: the recorded
         // listing, which publishes it at 10000 — the models differ in their limit, so each
         // row carries its own rather than the class's — as ADJUSTABLE, and with the
@@ -139,6 +195,10 @@ pub(in crate::state) fn aoss_quotas() -> Vec<QuotaRow> {
         collections_per_collection_group("L-E04A9F70", "NextGen", 10000.0)
             .adjustable()
             .describe("The maximum number of collections per NextGen collection group."),
+        quota("Retention policies", 500.0)
+            .code("L-F447691F")
+            .fixed()
+            .describe("The maximum number of retention policies per account."),
         collection_group_ocu_setting("L-FBAA6E20", "indexing", 96.0),
     ]
 }

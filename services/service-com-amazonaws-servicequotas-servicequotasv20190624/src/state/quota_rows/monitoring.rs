@@ -45,7 +45,8 @@ fn cloudwatch_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow
 /// CloudWatch publishes most of its quotas as per-API REQUEST RATES, each over a
 /// one-second window and measured with the `AWS/Usage` `CallCount` metric of the API it
 /// throttles ([`cloudwatch_request_rate`]), beside the rates it puts on the metric-math
-/// functions a `GetMetricData` request may use.
+/// functions a `GetMetricData` request may use and the plain COUNTS of the resources this
+/// service code publishes quotas for.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `monitoring` service code (what
 /// `aws service-quotas list-aws-default-service-quotas --service-code monitoring`
@@ -70,6 +71,18 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
         // AWS publishes as FIXED, so no client is told it may ask for more.
         cloudwatch_request_rate("ListDashboards", 10.0).code("L-69C44FFD"),
         cloudwatch_request_rate("DescribeAnomalyDetectors", 10.0).code("L-6300B446"),
+        cloudwatch_request_rate("GetMetricData", 500.0).code("L-5E141212"),
+        // A rate row whose SENTENCE is its own rather than the class's: the recorded
+        // listing words this one with the shorter phrase that names the account and no
+        // Region, so the row carries that wording instead of the class's. Its rate and its
+        // adjustability are the listing's too — one request a second, and NOT adjustable.
+        cloudwatch_request_rate("DisableInsightRules", 1.0)
+            .code("L-C234EDB6")
+            .fixed()
+            .describe(
+                "The maximum number of DisableInsightRules requests you can make per \
+                 second in this account.",
+            ),
         cloudwatch_request_rate("DescribeAlarmsForMetric", 9.0)
             .code("L-E2310E7A")
             .fixed(),
@@ -91,5 +104,13 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
                  used in all GetMetricData requests, per second, in this account in the \
                  current region.",
             ),
+        // The CANARY plane this service code publishes: a plain count of the Synthetics
+        // canaries one account may hold in a Region, published as adjustable. It is not a
+        // rate, so it carries neither a window nor a call-count metric. SOURCE: the
+        // recorded default-quota listing of this code, which states its name, its limit
+        // and the sentence it words the plane with.
+        quota("Canary limit", 500.0)
+            .code("L-C1FE0F5C")
+            .describe("The maximum number of canaries per account per region."),
     ]
 }

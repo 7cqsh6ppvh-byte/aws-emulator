@@ -500,9 +500,23 @@ fn rated_api(quota_name: &str) -> Option<&str> {
     names_one_operation.then_some(api)
 }
 
+/// The rate rows whose published SENTENCE is the quota's own rather than the class's,
+/// with the sentence AWS words each of them with.
+///
+/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of `monitoring`, which
+/// words most rate rows with the class sentence and this one with the shorter phrase that
+/// names the account and no Region. The window and the usage metric are the class's on
+/// EVERY row of the class, so only the sentence is listed here, and a row that is not
+/// listed must carry the class's.
+const OWN_SENTENCE_RATE_ROWS: &[(&str, &str)] = &[(
+    "L-C234EDB6",
+    "The maximum number of DisableInsightRules requests you can make per second in this \
+     account.",
+)];
+
 /// RULE: every row of a service's per-API request-rate class is derived from the
-/// operation it throttles — the one-second window, that operation's call count, and the
-/// class's sentence naming it — so no row of the class borrows a neighbour's.
+/// operation it throttles — the one-second window, that operation's call count, and a
+/// sentence naming that operation — so no row of the class borrows a neighbour's.
 #[tokio::test]
 async fn an_api_rate_row_publishes_the_window_metric_and_sentence_of_its_own_operation() {
     let engine = emulator();
@@ -539,6 +553,23 @@ async fn an_api_rate_row_publishes_the_window_metric_and_sentence_of_its_own_ope
         };
 
         rate_rows += 1;
+        // The sentence is the class's unless AWS words this row's own, and either way it
+        // names the operation THIS row throttles.
+        let described = OWN_SENTENCE_RATE_ROWS
+            .iter()
+            .find(|(own_code, _)| *own_code == code)
+            .map(|(_, sentence)| (*sentence).to_string())
+            .unwrap_or_else(|| {
+                format!(
+                    "The maximum number of {api} requests that you can make, per second, in \
+                     this account in the current region."
+                )
+            });
+        assert!(
+            described.contains(api),
+            "case {case} ({name:?}): a rate row's sentence names the operation it throttles, \
+             got {described:?}"
+        );
         let expected = json!({
             "Period": {"PeriodValue": 1, "PeriodUnit": "SECOND"},
             "UsageMetric": {
@@ -552,10 +583,7 @@ async fn an_api_rate_row_publishes_the_window_metric_and_sentence_of_its_own_ope
                     "Type": "API",
                 },
             },
-            "Description": format!(
-                "The maximum number of {api} requests that you can make, per second, in this \
-                 account in the current region."
-            ),
+            "Description": described,
         });
         let served = json!({
             "Period": quota["Period"],

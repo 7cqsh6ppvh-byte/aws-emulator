@@ -14,13 +14,15 @@
 //! planes, which is what makes `QuotaCode` the join key between the catalog and an
 //! increase request.
 //!
-//! The rows below span what the rule generalises over: published rates of 3, 9, 10, 20
-//! and 1000 per second (two rows that happen to share a rate, so one cannot be a default
-//! for the other), rows AWS publishes as adjustable beside rows it publishes as fixed, and
-//! both kinds of row this catalog carries for the service — the rate of one API operation,
-//! with its call-count metric, and a rate on a metric-math function, with a window and no
-//! metric. Two of them (`L-6FCAAA2E`, `L-722EAE58`) are rows no issue reported wrong, so
-//! the rule is asserted past the cited cases.
+//! The rows below span what the rule generalises over: published rates of 1, 3, 9, 10, 20,
+//! 500 and 1000 per second (two rows that happen to share a rate, so one cannot be a
+//! default for the other), rows AWS publishes as adjustable beside rows it publishes as
+//! fixed, and every kind of row this catalog carries for the service — the rate of one API
+//! operation, with its call-count metric, a rate on a metric-math function, with a window
+//! and no metric, a rate whose SENTENCE is its own rather than the class's, and a plain
+//! count of resources, with neither window nor metric. Two of them (`L-6FCAAA2E`,
+//! `L-722EAE58`) are rows no issue reported wrong, so the rule is asserted past the cited
+//! cases.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of
 //! `monitoring`, which states each row's `QuotaCode`, `QuotaName`, published rate,
@@ -51,6 +53,9 @@ struct PublishedRow {
     value: f64,
     /// The quota's own published `Adjustable` flag — per row, never the class's.
     adjustable: bool,
+    /// Whether AWS publishes the quota as a RATE over one second, which is what carries
+    /// the `Period`; a plain count of resources publishes no window.
+    one_second_window: bool,
     /// The API operation whose calls the row's rate throttles, for a row of the
     /// per-operation request-rate class; `None` for a rate on something other than one
     /// operation's calls, which publishes no call-count series.
@@ -66,6 +71,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         quota_name: "Rate of GetMetricWidgetImage requests",
         value: 20.0,
         adjustable: true,
+        one_second_window: true,
         throttled_api: Some("GetMetricWidgetImage"),
         description: "The maximum number of GetMetricWidgetImage requests that you can make, \
                       per second, in this account in the current region.",
@@ -75,6 +81,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         quota_name: "Rate of ListDashboards requests",
         value: 10.0,
         adjustable: true,
+        one_second_window: true,
         throttled_api: Some("ListDashboards"),
         description: "The maximum number of ListDashboards requests that you can make, per \
                       second, in this account in the current region.",
@@ -84,15 +91,40 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         quota_name: "Rate of DescribeAnomalyDetectors requests",
         value: 10.0,
         adjustable: true,
+        one_second_window: true,
         throttled_api: Some("DescribeAnomalyDetectors"),
         description: "The maximum number of DescribeAnomalyDetectors requests that you can \
                       make, per second, in this account in the current region.",
+    },
+    // The read plane's heaviest rate, published at five hundred calls a second, beside a
+    // rate published at ONE a second whose sentence is its own rather than the class's —
+    // two rows of one class differing in magnitude, in adjustability and in wording.
+    PublishedRow {
+        quota_code: "L-5E141212",
+        quota_name: "Rate of GetMetricData requests",
+        value: 500.0,
+        adjustable: true,
+        one_second_window: true,
+        throttled_api: Some("GetMetricData"),
+        description: "The maximum number of GetMetricData requests that you can make, per \
+                      second, in this account in the current region.",
+    },
+    PublishedRow {
+        quota_code: "L-C234EDB6",
+        quota_name: "Rate of DisableInsightRules requests",
+        value: 1.0,
+        adjustable: false,
+        one_second_window: true,
+        throttled_api: Some("DisableInsightRules"),
+        description: "The maximum number of DisableInsightRules requests you can make per \
+                      second in this account.",
     },
     PublishedRow {
         quota_code: "L-E2310E7A",
         quota_name: "Rate of DescribeAlarmsForMetric requests",
         value: 9.0,
         adjustable: false,
+        one_second_window: true,
         throttled_api: Some("DescribeAlarmsForMetric"),
         description: "The maximum number of DescribeAlarmsForMetric requests that you can \
                       make, per second, in this account in the current region.",
@@ -102,6 +134,7 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         quota_name: "Rate of EnableAlarmActions requests",
         value: 3.0,
         adjustable: false,
+        one_second_window: true,
         throttled_api: Some("EnableAlarmActions"),
         description: "The maximum number of EnableAlarmActions requests that you can make, per \
                       second, in this account in the current region.",
@@ -111,10 +144,22 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         quota_name: "Rate of ANOMALY_DETECTION_BAND usage in GetMetricData",
         value: 1000.0,
         adjustable: false,
+        one_second_window: true,
         throttled_api: None,
         description: "The maximum number of times the ANOMALY_DETECTION_BAND function can be \
                       used in all GetMetricData requests, per second, in this account in the \
                       current region.",
+    },
+    // The one row of this catalog that is NOT a rate: a plain count of the canaries an
+    // account may hold in a Region, so it publishes neither a window nor a usage metric.
+    PublishedRow {
+        quota_code: "L-C1FE0F5C",
+        quota_name: "Canary limit",
+        value: 500.0,
+        adjustable: true,
+        one_second_window: false,
+        throttled_api: None,
+        description: "The maximum number of canaries per account per region.",
     },
 ];
 
@@ -134,9 +179,12 @@ fn expected_record(row: &PublishedRow, region: &str) -> Value {
         "Adjustable": row.adjustable,
         "GlobalQuota": false,
         "Description": row.description,
-        // Every row of this catalog is a rate over one second.
-        "Period": {"PeriodValue": 1, "PeriodUnit": "SECOND"},
     });
+    if row.one_second_window {
+        // A rate of this catalog is published over one second; a plain count publishes no
+        // window at all.
+        record["Period"] = json!({"PeriodValue": 1, "PeriodUnit": "SECOND"});
+    }
     if let Some(api) = row.throttled_api {
         record["UsageMetric"] = json!({
             "MetricNamespace": "AWS/Usage",

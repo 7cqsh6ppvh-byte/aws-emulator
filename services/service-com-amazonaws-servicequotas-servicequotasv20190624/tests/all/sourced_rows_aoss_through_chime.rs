@@ -118,8 +118,8 @@ fn rows() -> Vec<Row> {
             ),
             ..row("aoss", "L-50FA809B", "Default indexing MAX OCU setting", 10.0)
         },
-        // The Region's SAML plane and its policy-count plane: fixed counts, one with the
-        // sentence the listing states for it and one whose text no source states.
+        // The Region's SAML plane and its policy-count planes: fixed counts, each with the
+        // sentence the recorded listing states for it.
         Row {
             adjustable: false,
             description: Some("The maximum number of SAML providers per account per region."),
@@ -127,10 +127,12 @@ fn rows() -> Vec<Row> {
         },
         Row {
             adjustable: false,
+            description: Some("The maximum number of network policies per account per region."),
             ..row("aoss", "L-92280D4D", "Network policies per region", 500.0)
         },
         Row {
             adjustable: false,
+            description: Some("The maximum number of collection groups per account."),
             ..row("aoss", "L-993355FF", "Maximum collection groups", 300.0)
         },
         // The next-generation collection plane: the one row of its class AWS publishes as
@@ -272,9 +274,13 @@ fn rows() -> Vec<Row> {
         },
         // aws-mcp — the account's CONNECTION plane: a fixed resource count, metered by
         // that plane's own `AWS/Usage` series over the window resource counts are
-        // published on.
+        // published on, with the sentence the recorded listing states for it.
         Row {
             adjustable: false,
+            description: Some(
+                "The maximum number of concurrent connections per AWS account in the \
+                 current region.",
+            ),
             period: Some((5, "MINUTE")),
             metric: Some((
                 "ResourceCount",
@@ -369,10 +375,14 @@ fn rows() -> Vec<Row> {
             )
         },
         // The burst allowance published across the WHOLE management API category rather
-        // than per operation: a row of no per-operation class, so it carries no class
-        // sentence.
+        // than per operation: the class sentence around no operation name, because the
+        // burst carries additional requests of every management API at once.
         Row {
             adjustable: false,
+            description: Some(
+                "The maximum number of additional requests that you can send in one burst \
+                 in this account in the current Region.",
+            ),
             ..row(
                 "chime",
                 "L-63907FE3",
@@ -453,7 +463,10 @@ fn the_table_spans_the_published_row_classes() {
             && table.iter().any(|row| row.adjustable)
             && table.iter().any(|row| !row.adjustable)
             && table.iter().any(|row| row.description.is_some())
-            && table.iter().any(|row| row.description.is_none())
+            // Every row of these seven services now publishes the sentence its recorded
+            // listing states, so no row of the table can carry none; the branch for a row
+            // whose text no source states is spanned by the suites whose services still
+            // have such a row (`published_rows_apigateway_through_backup.rs` among them).
             && table.iter().any(|row| row.period == Some((1, "SECOND")))
             && table.iter().any(|row| row.period == Some((5, "MINUTE")))
             && table.iter().any(|row| row.period.is_none())
