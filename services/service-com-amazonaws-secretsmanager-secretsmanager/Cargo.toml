@@ -61,6 +61,9 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so the integration-test target picks a
+# new suite up without a declaration.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # Renders a policy document through `serde_json` with one indent after another, which is
 # how the reported-form suite states the whitespacings a caller's renderer produces.

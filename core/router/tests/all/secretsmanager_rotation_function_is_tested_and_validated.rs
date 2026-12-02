@@ -479,6 +479,22 @@ const DEFERRED_ROWS: &[DeferredRow] = &[
     },
 ];
 
+/// The `RotationRules` a read reports, less the `AutomaticallyAfterDays` the read DERIVES from
+/// a stored schedule expression: "In DescribeSecret and ListSecrets, this value is calculated
+/// from the rotation schedule after every successful rotation"
+/// (`RotationRulesType$AutomaticallyAfterDays`, the Secrets Manager Smithy model). What is left
+/// is what the CALL stated, which is what these rows are about.
+fn stated_rules(described: &Value) -> Value {
+    let mut rules = described["RotationRules"].clone();
+    if rules.get("ScheduleExpression").is_none() {
+        return rules;
+    }
+    if let Some(members) = rules.as_object_mut() {
+        members.remove("AutomaticallyAfterDays");
+    }
+    rules
+}
+
 /// RULE: a `RotateSecret` that asks NOT to rotate now still tests the rotation function it
 /// configures, by invoking it once with the `testSecret` step — and leaves the secret where it
 /// was.
@@ -557,7 +573,7 @@ async fn a_deferred_rotation_tests_its_function_with_the_test_step() {
              {described}"
         );
         assert_eq!(
-            described["RotationRules"],
+            stated_rules(&described),
             (row.rules)(),
             "case {case:?}: expected the stated rotation rules, got {described}"
         );

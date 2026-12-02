@@ -265,7 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             &*self.engine,
                             view.content,
                         );
-                        entry_for(view, &rotation)
+                        entry_for(view, &rotation, now)
                     })
                     .collect(),
             ),
@@ -281,6 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn entry_for(
     view: crate::state::SecretView<'_>,
     rotation: &crate::state::managed_rotation::RotationView,
+    at: ::std::time::SystemTime,
 ) -> SecretListEntry {
     let crate::state::SecretView { secret, content } = view;
     SecretListEntry {
@@ -297,10 +298,11 @@ fn entry_for(
         // `DescribeSecret` projects it. `LastRotatedDate` stays absent until a
         // rotation completes.
         rotation_lambda_arn: content.rotation_lambda_arn.clone(),
-        rotation_rules: rotation
-            .rules
-            .as_ref()
-            .map(crate::state::StoredRotationRules::to_modeled),
+        // Including the rotation frequency the stored schedule works out to, which
+        // this read derives from that schedule: "In DescribeSecret and ListSecrets,
+        // this value is calculated from the rotation schedule"
+        // (`RotationRulesType$AutomaticallyAfterDays`, this service's Smithy model).
+        rotation_rules: rotation.rules.as_ref().map(|rules| rules.reported(at)),
         external_secret_rotation_metadata: content.external_rotation_metadata_out(),
         external_secret_rotation_role_arn: content.external_rotation_role_arn.clone(),
         last_rotated_date: rotation.last_rotated.map(crate::state::timestamp),

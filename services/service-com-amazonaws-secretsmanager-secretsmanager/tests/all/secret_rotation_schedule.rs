@@ -264,7 +264,7 @@ async fn a_cron_schedule_reports_the_next_utc_occurrence_as_the_next_rotation() 
         let described = describe(&router, &name, case).await;
 
         assert_eq!(
-            described.get("RotationRules"),
+            crate::secret_rotation::stored_rules(&described).as_ref(),
             Some(rules),
             "case {case:?}: expected the rules to round-trip, got {described}"
         );
@@ -385,7 +385,7 @@ async fn a_cron_expression_naming_no_computed_occurrence_schedules_nothing() {
             "case {case:?}: expected rotation to be enabled, got {described}"
         );
         assert_eq!(
-            described.get("RotationRules"),
+            crate::secret_rotation::stored_rules(&described).as_ref(),
             Some(&rules),
             "case {case:?}: expected the rules to round-trip, got {described}"
         );
@@ -538,7 +538,7 @@ async fn a_cron_expression_in_the_services_own_dialect_schedules_the_day_it_name
         let described = describe(&router, &name, case).await;
 
         assert_eq!(
-            described.get("RotationRules"),
+            crate::secret_rotation::stored_rules(&described).as_ref(),
             Some(&rules),
             "case {case:?}: expected the rules to round-trip, got {described}"
         );
@@ -821,7 +821,7 @@ async fn a_rotation_window_the_schedule_can_hold_is_stored_and_reported_back() {
 
         let described = describe(&router, &name, case).await;
         assert_eq!(
-            described.get("RotationRules"),
+            crate::secret_rotation::stored_rules(&described).as_ref(),
             Some(rules),
             "case {case:?}: expected the stored rules back, got {described}"
         );
@@ -967,7 +967,7 @@ async fn a_refused_window_leaves_the_stored_schedule_untouched() {
         );
         let after = describe(&router, "configured", &case).await;
         assert_eq!(
-            after.get("RotationRules"),
+            crate::secret_rotation::stored_rules(&after).as_ref(),
             Some(&held),
             "case {case:?}: expected the stored rules unchanged, got {after}"
         );

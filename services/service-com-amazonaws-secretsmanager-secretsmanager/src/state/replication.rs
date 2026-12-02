@@ -102,6 +102,50 @@ pub fn not_a_replica_message(secret: &Secret) -> &'static str {
     }
 }
 
+/// The `InvalidParameterException` message a Region code that names no AWS Region is
+/// refused with.
+///
+/// The CLASS, the status and the SENTENCE are AWS's (`InvalidParameterException`, HTTP
+/// 400), as a recorded refusal of a `RemoveReplicaRegions` entry matching `RegionType`'s
+/// pattern but naming no Region shows. One fixed sentence: it carries neither the member
+/// nor the value.
+pub const INVALID_REPLICA_REGION_MESSAGE: &str = "Invalid replica region.";
+
+/// Whether `region` names an AWS Region that EXISTS.
+///
+/// A replica of a secret lives in an AWS Region, so a Region code a caller names has to
+/// be one of the Regions AWS publishes — `RegionType` is only a length-bounded pattern
+/// (`@length` 1..128, `@pattern "^([a-z]+-)+\\d+$"`, this service's Smithy model), and
+/// endless values satisfy it that name nothing at all.
+///
+/// The catalog is the shared one every service of this emulator reads Region codes
+/// against (`emulator_telemetry::policy::KNOWN_REGIONS`, "every AWS region the wire may
+/// carry"), kept sorted for the search; a Region code is lower-case, which is the whole
+/// of what that pattern admits, so the match is exact.
+#[must_use]
+pub fn names_an_aws_region(region: &str) -> bool {
+    ::emulator_telemetry::policy::KNOWN_REGIONS
+        .binary_search(&region)
+        .is_ok()
+}
+
+/// The refusal for the first of `regions` that names no AWS Region
+/// ([`names_an_aws_region`]), or `None` when every one of them does.
+///
+/// Every operation that takes replica Regions from a caller reads them through this, so
+/// one Region code that names nothing is refused the same way whichever member carried
+/// it — and, since the whole list is read before anything is stored, such a request
+/// changes nothing.
+#[must_use]
+pub fn unknown_replica_region<'a>(
+    regions: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    regions
+        .into_iter()
+        .any(|region| !names_an_aws_region(region))
+        .then_some(INVALID_REPLICA_REGION_MESSAGE)
+}
+
 /// The `InvalidParameterException` message `DeleteSecret` refuses a primary that
 /// still has replicas with: "You can't delete a primary secret that is replicated
 /// to other Regions. You must first delete the replicas using

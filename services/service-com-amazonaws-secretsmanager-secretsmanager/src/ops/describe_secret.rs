@@ -283,10 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "the last date and time that this secret was modified in any way"
             // by a COMPLETED rotation, so it stays absent until one completes.
             rotation_lambda_arn: content.rotation_lambda_arn.clone(),
-            rotation_rules: rotation
-                .rules
-                .as_ref()
-                .map(crate::state::StoredRotationRules::to_modeled),
+            rotation_rules: rotation.rules.as_ref().map(|rules| rules.reported(now)),
             external_secret_rotation_metadata: content.external_rotation_metadata_out(),
             external_secret_rotation_role_arn: content.external_rotation_role_arn.clone(),
             last_rotated_date: rotation.last_rotated.map(crate::state::timestamp),

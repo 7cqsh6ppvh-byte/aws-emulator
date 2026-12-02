@@ -384,7 +384,7 @@ async fn cancel_turns_rotation_off_and_keeps_the_configuration() {
             "case {case:?}: expected the rotation function to survive the cancel, got {described}"
         );
         assert_eq!(
-            described.get("RotationRules"),
+            crate::secret_rotation::stored_rules(&described).as_ref(),
             Some(&setup.rules),
             "case {case:?}: expected the rotation rules to survive the cancel, got {described}"
         );
@@ -704,7 +704,7 @@ async fn rotation_restarts_from_the_kept_configuration() {
             "case {case:?}: expected rotation back on after a bare RotateSecret, got {described}"
         );
         assert_eq!(
-            described.get("RotationRules"),
+            crate::secret_rotation::stored_rules(&described).as_ref(),
             Some(rules),
             "case {case:?}: expected the kept rules to be rotated with, got {described}"
         );

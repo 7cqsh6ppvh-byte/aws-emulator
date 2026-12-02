@@ -197,6 +197,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Every Region code the request names is read BEFORE anything is removed:
+        // "The Regions of the replicas to remove" (`RemoveReplicaRegions`, this
+        // service's Smithy model) names AWS Regions, and `RegionType`'s pattern admits
+        // endless values that are no Region at all, so one that names nothing is
+        // refused for WHAT IT IS rather than silently removing no replica
+        // ([`crate::state::unknown_replica_region`]).
+        let named = input.remove_replica_regions.iter().map(String::as_str);
+        if let Some(message) = crate::state::unknown_replica_region(named) {
+            return Err(
+                RemoveRegionsFromReplicationErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(state_unavailable)?;
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();

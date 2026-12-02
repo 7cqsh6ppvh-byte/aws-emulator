@@ -582,6 +582,16 @@ pub const MIN_ROTATION_INTERVAL_HOURS: u64 = 4;
 /// model), so the two ways of asking for one interval accept the same span.
 pub const MAX_ROTATION_INTERVAL_DAYS: u64 = 1_000;
 
+/// The shortest rotation frequency a read of a secret reports, in days:
+/// `AutomaticallyRotateAfterDaysType`'s own minimum (`@range` 1..1000, this
+/// service's Smithy model).
+///
+/// A schedule may rotate a secret several times a day — "You can rotate a secret
+/// as often as every four hours" (`RotationRulesType$ScheduleExpression`) — and the
+/// member states a frequency in whole days, so such a schedule is reported as the
+/// shortest frequency it can carry rather than as a zero no rotation happens at.
+pub const MIN_ROTATION_FREQUENCY_DAYS: i64 = 1;
+
 /// The units a `rate()` rotation interval is expressed in, and the seconds each
 /// one counts: "Secrets Manager rate() expressions represent the interval in
 /// hours or days that you want to rotate your secret, for example rate(12
@@ -595,10 +605,15 @@ const RATE_UNITS: &[(&str, u64)] = &[
     ("days", SECONDS_PER_DAY),
 ];
 
-/// What a schedule expression that is not one of the two documented forms is
-/// refused with.
-pub const SCHEDULE_EXPRESSION_SYNTAX: &str = "ScheduleExpression must be a rate() or cron() \
-     expression, for example rate(10 days) or cron(0 8 1 * ? *).";
+/// What a `ScheduleExpression` that is not a legal schedule expression is refused with.
+///
+/// The CLASS, the status and the SENTENCE are AWS's (`InvalidParameterException`, HTTP
+/// 400), as a recorded refusal of a `cron()` expression stating the day of an occurrence
+/// in both of its day fields shows. It is one fixed sentence with no variable part: it
+/// names neither the member nor any part of the value, so every value that is not one of
+/// the two documented forms — and every `cron()` body those forms do not admit — is
+/// refused with it.
+pub const INVALID_SCHEDULE_EXPRESSION_MESSAGE: &str = "Invalid schedule expression.";
 
 /// What a rotation `Duration` with no schedule to start it from is refused with.
 ///
@@ -802,6 +817,41 @@ impl RotationSchedule {
         }
     }
 
+    /// How often, in whole DAYS, this schedule makes a rotation due, counted from
+    /// `anchor`.
+    ///
+    /// "In DescribeSecret and ListSecrets, this value is calculated from the rotation
+    /// schedule after every successful rotation"
+    /// (`RotationRulesType$AutomaticallyAfterDays`, this service's Smithy model), so a
+    /// read of a secret reports the rotation frequency its schedule WORKS OUT TO,
+    /// whichever way the rules stated that schedule — it is derived from the schedule
+    /// here and never echoed from a request.
+    ///
+    /// An INTERVAL states the span outright. A CALENDAR states the occurrences
+    /// themselves, so the span is the one between the next two it names — which for a
+    /// calendar naming one rotation a month is the length of the month ahead, exactly as
+    /// that schedule is. The answer is stated in the range the member declares
+    /// (`AutomaticallyRotateAfterDaysType`, `@range` 1..1000, this service's Smithy
+    /// model): a schedule rotating several times a day still rotates at least once a
+    /// day, which is the shortest frequency that member can carry.
+    ///
+    /// `None` for a schedule naming no further rotation at all — a `cron()` expression
+    /// whose year field is behind `anchor`, and one naming a single occurrence.
+    #[must_use]
+    pub fn frequency_in_days(&self, anchor: SystemTime) -> Option<i64> {
+        let seconds = match self {
+            Self::Every(interval) => interval.as_secs(),
+            Self::Calendar { occurrences, .. } => {
+                let opens = occurrences.next_after(anchor)?;
+                let next = occurrences.next_after(opens)?;
+                next.duration_since(opens).ok()?.as_secs()
+            }
+        };
+        let days = i64::try_from(seconds / SECONDS_PER_DAY).unwrap_or(i64::MAX);
+        let longest = i64::try_from(MAX_ROTATION_INTERVAL_DAYS).unwrap_or(i64::MAX);
+        Some(days.clamp(MIN_ROTATION_FREQUENCY_DAYS, longest))
+    }
+
     /// The instant the next rotation this schedule makes due has to have happened
     /// BY, which is what a secret stores as its next rotation: "The next rotation
     /// is scheduled to occur on or before this date"
@@ -877,16 +927,16 @@ fn parse_schedule_expression(
     if let Some(rate) = body("rate") {
         let mut parts = rate.split_whitespace();
         let (Some(value), Some(unit), None) = (parts.next(), parts.next(), parts.next()) else {
-            return Err(SCHEDULE_EXPRESSION_SYNTAX.to_string());
+            return Err(INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string());
         };
         let value: u64 = value
             .parse()
-            .map_err(|_| SCHEDULE_EXPRESSION_SYNTAX.to_string())?;
+            .map_err(|_| INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string())?;
         let seconds = RATE_UNITS
             .iter()
             .find(|(name, _)| *name == unit)
             .map(|(_, seconds)| *seconds)
-            .ok_or_else(|| SCHEDULE_EXPRESSION_SYNTAX.to_string())?;
+            .ok_or_else(|| INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string())?;
         return Ok(Some(RotationSchedule::Every(interval_of(
             value,
             seconds,
@@ -895,19 +945,29 @@ fn parse_schedule_expression(
     }
     if let Some(body) = body("cron") {
         let fields: Vec<&str> = body.split_whitespace().collect();
+        // The documented form carries exactly the six fields, so a body of any other
+        // count states no calendar at all.
         if fields.len() != CRON_FIELDS {
-            return Err(format!(
-                "ScheduleExpression must carry a cron expression of {CRON_FIELDS} fields \
-                 (minutes hours day-of-month month day-of-week year), not {}.",
-                fields.len()
-            ));
+            return Err(INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string());
+        }
+        let occurrences = cron_dialect::occurrences(&fields)?;
+        // A calendar is held to the same floor an interval is: "You can rotate a secret
+        // as often as every four hours" (`RotationRulesType$ScheduleExpression`, this
+        // service's Smithy model), so a calendar opening two starts closer together than
+        // that names rotations this service would never perform, whichever fields space
+        // them ([`cron_dialect::Calendar::shortest_minutes_between_starts`]).
+        if occurrences
+            .shortest_minutes_between_starts()
+            .is_some_and(|gap| gap < MIN_ROTATION_INTERVAL_HOURS * cron_dialect::MINUTES_PER_HOUR)
+        {
+            return Err(INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string());
         }
         return Ok(Some(RotationSchedule::Calendar {
-            occurrences: Box::new(cron_dialect::occurrences(&fields)?),
+            occurrences: Box::new(occurrences),
             window,
         }));
     }
-    Err(SCHEDULE_EXPRESSION_SYNTAX.to_string())
+    Err(INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string())
 }
 
 /// `value` units of `seconds` as a rotation interval, refused when it falls
@@ -1000,18 +1060,19 @@ pub const RESERVED_TAG_PREFIX: &str = "aws:";
 /// request is refused, and the longest `AddReplicaRegions` list a request may
 /// carry.
 ///
-/// A replica lives in an AWS Region, and the set of Regions is finite and
-/// published — but `RegionType` is only a length-bounded pattern
-/// (`^([a-z]+-)+\d+$`), and this emulator validates no Region catalogue, so a
-/// caller could otherwise mint unbounded distinct Region strings and grow one
-/// secret's replica list without end. This bound is therefore the emulator's
-/// OWN, chosen above the number of Regions AWS publishes, and it is what keeps
-/// the resident state (and the per-request walk in [`settle_replicas`]) finite.
-/// `AddReplicaRegionListType` declares no maximum length, so the request's own
-/// list is bounded by the same constant before anything is counted or stored.
+/// A replica lives in an AWS Region OTHER than the one the secret is homed in, and
+/// only a Region code that names a published Region is accepted
+/// ([`names_an_aws_region`]) — so the most replicas one secret can hold is one in
+/// every other Region, which is what this counts. `AddReplicaRegionListType` and
+/// `RemoveReplicaRegionListType` declare no maximum length, so the request's own
+/// list is bounded by the same number before anything is counted or stored: a
+/// longer list names some Region twice, and no request needs to.
+///
+/// Both bounds keep the resident state (and the per-request walk in
+/// [`settle_replicas`]) finite.
 ///
 /// [`settle_replicas`]: Secret::settle_replicas
-pub const REPLICAS_PER_SECRET: usize = 64;
+pub const REPLICAS_PER_SECRET: usize = ::emulator_telemetry::policy::KNOWN_REGIONS.len() - 1;
 
 /// The KMS key a replica is encrypted with when the request names none: "The
 /// ARN, key ID, or alias of the KMS key to encrypt the secret. If you don't
@@ -2214,6 +2275,32 @@ impl StoredRotationRules {
             duration: self.duration.clone(),
             schedule_expression: self.schedule_expression.clone(),
         }
+    }
+
+    /// The rules as a READ of the secret reports them: what is stored, plus the
+    /// rotation frequency the stored schedule works out to where the rules state that
+    /// schedule as an expression.
+    ///
+    /// "In DescribeSecret and ListSecrets, this value is calculated from the rotation
+    /// schedule after every successful rotation"
+    /// (`RotationRulesType$AutomaticallyAfterDays`, this service's Smithy model) — the
+    /// member is DERIVED on a read, so rules that named a `rate()` or `cron()` schedule
+    /// report the frequency that schedule rotates at ([`RotationSchedule::frequency_in_days`])
+    /// beside the expression itself. Rules that stated the frequency directly report what
+    /// they stated, and rules this service computes no schedule from report no frequency.
+    ///
+    /// Nothing is written: the frequency is computed from the stored schedule for the
+    /// instant `at`, which for a calendar schedule is where the next two occurrences it
+    /// names fall.
+    pub fn reported(&self, at: SystemTime) -> RotationRulesType {
+        let mut reported = self.to_modeled();
+        if reported.automatically_after_days.is_none() {
+            reported.automatically_after_days = parse_rotation_rules(&reported)
+                .ok()
+                .flatten()
+                .and_then(|schedule| schedule.frequency_in_days(at));
+        }
+        reported
     }
 }
 

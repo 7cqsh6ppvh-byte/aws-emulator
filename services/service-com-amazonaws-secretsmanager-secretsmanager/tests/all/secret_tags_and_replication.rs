@@ -38,6 +38,18 @@ use smithy_server_runtime::MultiServiceRouter;
 /// homed in — and so the one a replica may never be placed in.
 const REGION: &str = "us-west-2";
 
+/// Every Region a secret homed in [`REGION`] can hold a replica in: the published
+/// Region catalog (`emulator_telemetry::policy::KNOWN_REGIONS`, "every AWS region the
+/// wire may carry") less the secret's own Region, which is exactly
+/// [`REPLICAS_PER_SECRET`] Regions.
+fn replica_regions() -> Vec<&'static str> {
+    ::emulator_telemetry::policy::KNOWN_REGIONS
+        .iter()
+        .copied()
+        .filter(|region| *region != REGION)
+        .collect()
+}
+
 /// A SigV4 header naming `secretsmanager` in `REGION`; the router routes on the
 /// credential scope and the emulator verifies signatures only when an
 /// authenticator is registered, which this harness does not do.
@@ -884,6 +896,13 @@ async fn a_bad_tag_or_replication_request_is_refused_with_the_modelled_error() {
     }
 
     // A tag whose key is missing, or carries the prefix AWS reserves.
+    // One published Region per entry of a list ONE longer than the bound a secret's
+    // replicas are held to: a list that long names some Region twice, which is what
+    // makes it a list no request needs ([`REPLICAS_PER_SECRET`]).
+    let catalog = replica_regions();
+    let over_the_bound: Vec<&str> = (0..=REPLICAS_PER_SECRET)
+        .map(|index| catalog[index % catalog.len()])
+        .collect();
     let rows: &[(&str, &str, Value)] = &[
         (
             "a tag with no Key",
@@ -921,7 +940,7 @@ async fn a_bad_tag_or_replication_request_is_refused_with_the_modelled_error() {
             json!({
                 "SecretId": "refusals",
                 "AddReplicaRegions": (0..=REPLICAS_PER_SECRET)
-                    .map(|index| json!({"Region": format!("emu-region-{index}")}))
+                    .map(|index| json!({"Region": over_the_bound[index]}))
                     .collect::<Vec<Value>>(),
             }),
         ),
@@ -931,7 +950,7 @@ async fn a_bad_tag_or_replication_request_is_refused_with_the_modelled_error() {
             json!({
                 "SecretId": "refusals",
                 "RemoveReplicaRegions": (0..=REPLICAS_PER_SECRET)
-                    .map(|index| json!(format!("emu-region-{index}")))
+                    .map(|index| json!(over_the_bound[index]))
                     .collect::<Vec<Value>>(),
             }),
         ),
@@ -941,7 +960,7 @@ async fn a_bad_tag_or_replication_request_is_refused_with_the_modelled_error() {
             json!({
                 "Name": "over-replicated",
                 "AddReplicaRegions": (0..=REPLICAS_PER_SECRET)
-                    .map(|index| json!({"Region": format!("emu-region-{index}")}))
+                    .map(|index| json!({"Region": over_the_bound[index]}))
                     .collect::<Vec<Value>>(),
             }),
         ),
@@ -1061,14 +1080,17 @@ async fn a_secret_holds_no_more_replicas_than_the_bound_allows() {
     let name = "at-the-replica-bound";
     create(&router, name, "replica bound setup").await;
 
-    // Exactly the bound is accepted, in one request.
+    // Exactly the bound is accepted, in one request: a replica in every Region but the
+    // secret's own.
+    let catalog = replica_regions();
     let filled = ok(
         &router,
         "ReplicateSecretToRegions",
         json!({
             "SecretId": name,
-            "AddReplicaRegions": (0..REPLICAS_PER_SECRET)
-                .map(|index| json!({"Region": format!("emu-region-{index}")}))
+            "AddReplicaRegions": catalog
+                .iter()
+                .map(|region| json!({"Region": region}))
                 .collect::<Vec<Value>>(),
         }),
         "exactly the bound",
@@ -1085,16 +1107,22 @@ async fn a_secret_holds_no_more_replicas_than_the_bound_allows() {
     ok(
         &router,
         "ReplicateSecretToRegions",
-        json!({"SecretId": name, "AddReplicaRegions": [{"Region": "emu-region-0"}]}),
+        json!({"SecretId": name, "AddReplicaRegions": [{"Region": catalog[0]}]}),
         "re-replicating at the bound",
     )
     .await;
 
-    // One Region past it is refused, and the secret keeps the replicas it had.
+    // A list one entry longer than the bound is refused, and the secret keeps the
+    // replicas it had.
     let code = err(
         &router,
         "ReplicateSecretToRegions",
-        json!({"SecretId": name, "AddReplicaRegions": [{"Region": "emu-region-past-1"}]}),
+        json!({
+            "SecretId": name,
+            "AddReplicaRegions": (0..=REPLICAS_PER_SECRET)
+                .map(|index| json!({"Region": catalog[index % catalog.len()]}))
+                .collect::<Vec<Value>>(),
+        }),
         "one past the bound",
     )
     .await;

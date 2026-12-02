@@ -270,7 +270,10 @@ async fn stop_replication_to_replica_states_the_refusal_its_replication_state_ca
 
     // A count at the bound the store puts on one secret's replicas is the same
     // refusal: the sentence a replicated primary gets does not depend on how many
-    // replicas it has.
+    // replicas it has. The bound is a replica in every Region but the secret's own
+    // (`REPLICAS_PER_SECRET`), drawn from the published Region catalog
+    // (`emulator_telemetry::policy::KNOWN_REGIONS`, "every AWS region the wire may
+    // carry") because only a Region that exists can hold one.
     let router = emulator();
     let name = "primary-at-the-replica-bound";
     let case = "primary holding the maximum number of replicas";
@@ -281,9 +284,17 @@ async fn stop_replication_to_replica_states_the_refusal_its_replication_state_ca
         case,
     )
     .await;
-    let regions: Vec<String> = (0..REPLICAS_PER_SECRET)
-        .map(|index| format!("emu-region-{index}"))
+    let regions: Vec<String> = ::emulator_telemetry::policy::KNOWN_REGIONS
+        .iter()
+        .filter(|region| **region != REGION)
+        .map(ToString::to_string)
         .collect();
+    assert_eq!(
+        regions.len(),
+        REPLICAS_PER_SECRET,
+        "case {case:?}: expected the bound to be every other Region, got {}",
+        regions.len()
+    );
     ok(
         &router,
         "ReplicateSecretToRegions",

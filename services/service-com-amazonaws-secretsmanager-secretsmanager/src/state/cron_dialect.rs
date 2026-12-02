@@ -42,6 +42,10 @@ use ::cron::TimeUnitSpec;
 /// (`RotationRulesType$ScheduleExpression`, this service's Smithy model).
 pub const CRON_FIELDS: usize = 6;
 
+/// Minutes in an hour, for reading the starts the minute and the hour fields state
+/// together as one span ([`Calendar::shortest_minutes_between_starts`]).
+pub const MINUTES_PER_HOUR: u64 = 60;
+
 /// The index of the day-of-month field, the place `L` and `W` are statements in.
 const DAY_OF_MONTH: usize = 2;
 
@@ -160,21 +164,42 @@ impl Calendar {
         self.occurrences.hours().iter().map(u64::from).max()
     }
 
-    /// The SHORTEST span, in hours, between two starts this calendar opens in one UTC day,
-    /// which is how soon the rotation window one of them opens has to have closed.
+    /// The SHORTEST span, in MINUTES, between two starts this calendar opens in one UTC
+    /// day, which is how OFTEN it rotates the secret within a day.
     ///
-    /// The hour field states those starts: a field naming several hours is a schedule in
-    /// hours, and the smallest step between two of them is the tightest gap any day of this
-    /// calendar has. `None` for a field naming at most one hour, which opens one start a day
-    /// — there the next start falls in the NEXT UTC day, so the day is what bounds the
-    /// window instead.
+    /// The minute and the hour fields state those starts together: every minute the
+    /// minute field names falls in every hour the hour field names, so the starts of a
+    /// day are that product and the smallest step between two of them is the tightest
+    /// gap any day of this calendar has. The day, the month and the year restrict WHICH
+    /// days hold a start, never the time of day one falls at, so the answer is the same
+    /// for every day this calendar names. `None` for a calendar naming ONE start a day
+    /// — there the next start falls in another day, so the day is what spaces them.
     #[must_use]
-    pub fn shortest_hours_between_starts(&self) -> Option<u64> {
-        let hours: Vec<u64> = self.occurrences.hours().iter().map(u64::from).collect();
-        hours
+    pub fn shortest_minutes_between_starts(&self) -> Option<u64> {
+        let mut starts: Vec<u64> = Vec::new();
+        for hour in self.occurrences.hours().iter() {
+            for minute in self.occurrences.minutes().iter() {
+                starts.push(u64::from(hour) * MINUTES_PER_HOUR + u64::from(minute));
+            }
+        }
+        starts.sort_unstable();
+        starts
             .windows(2)
             .filter_map(|pair| pair[1].checked_sub(pair[0]))
             .min()
+    }
+
+    /// The SHORTEST span, in hours, between two starts this calendar opens in one UTC day,
+    /// which is how soon the rotation window one of them opens has to have closed.
+    ///
+    /// The minute and the hour fields state those starts
+    /// ([`Calendar::shortest_minutes_between_starts`]), and a window is stated in whole
+    /// hours, so the gap is read in whole hours too. `None` for a calendar opening one
+    /// start a day — there the next start falls in the NEXT UTC day, so the day is what
+    /// bounds the window instead.
+    #[must_use]
+    pub fn shortest_hours_between_starts(&self) -> Option<u64> {
+        Some(self.shortest_minutes_between_starts()? / MINUTES_PER_HOUR)
     }
 
     /// Whether this calendar names MORE THAN ONE occurrence in the UTC day `at` falls
@@ -213,14 +238,21 @@ impl Calendar {
 }
 
 /// The calendar the documented six cron `fields` name, or the refusal for fields that
-/// name none ([`super::SCHEDULE_EXPRESSION_SYNTAX`]).
+/// name none ([`super::INVALID_SCHEDULE_EXPRESSION_MESSAGE`]).
 ///
 /// Each field is first read on the SERVICE's own dialect, which rewrites it into what
 /// the evaluated grammar reads and records the statement it stood for; the expression
 /// as a whole is then read on that grammar, so a field outside the range its place
 /// allows is still refused — a statement of the dialect beside it does not make the
 /// expression a calendar.
+///
+/// The two day fields are read TOGETHER first ([`one_day_field_states_the_day`]): the
+/// day of an occurrence is stated in one of them, never in both, so fields that state
+/// it in both name no calendar this form admits however well each of them reads.
 pub fn occurrences(fields: &[&str]) -> Result<Calendar, String> {
+    if !one_day_field_states_the_day(fields) {
+        return Err(super::INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string());
+    }
     let mut evaluated: Vec<String> = Vec::with_capacity(CRON_FIELDS + 1);
     evaluated.push(ON_THE_MINUTE.to_string());
     let mut day_of_month = None;
@@ -247,12 +279,30 @@ pub fn occurrences(fields: &[&str]) -> Result<Calendar, String> {
     let occurrences: ::cron::Schedule = evaluated
         .join(" ")
         .parse()
-        .map_err(|_| super::SCHEDULE_EXPRESSION_SYNTAX.to_string())?;
+        .map_err(|_| super::INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string())?;
     Ok(Calendar {
         occurrences,
         day_of_month,
         day_of_week,
     })
+}
+
+/// Whether exactly ONE of the two day fields states the day of an occurrence, which is
+/// what the documented form requires of them: the other field states "no specific
+/// value" ([`NO_SPECIFIC_VALUE`]).
+///
+/// The schedule-expression reference states the rule of those two places: the
+/// day-of-month and the day-of-week field cannot both be specified in one expression —
+/// a field naming a value, or every value, in one of them requires `?` in the other. So
+/// an expression naming a day in both places — two days for one occurrence — is no
+/// schedule, and neither is one naming it in neither, which states no day at all.
+fn one_day_field_states_the_day(fields: &[&str]) -> bool {
+    let states_no_value = |index: usize| {
+        fields
+            .get(index)
+            .is_some_and(|field| *field == NO_SPECIFIC_VALUE)
+    };
+    states_no_value(DAY_OF_MONTH) != states_no_value(DAY_OF_WEEK)
 }
 
 /// `field` with the start of a stepped field it leaves out put back: `/8` steps from

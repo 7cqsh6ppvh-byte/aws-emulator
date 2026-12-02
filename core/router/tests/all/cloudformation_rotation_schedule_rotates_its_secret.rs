@@ -310,6 +310,22 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// The `RotationRules` a read reports, less the `AutomaticallyAfterDays` the read DERIVES from
+/// a stored schedule expression: "In DescribeSecret and ListSecrets, this value is calculated
+/// from the rotation schedule after every successful rotation"
+/// (`RotationRulesType$AutomaticallyAfterDays`, the Secrets Manager Smithy model). What is left
+/// is what the DECLARATION stated, which is what these rows are about.
+fn declared_rules(described: &Value) -> Value {
+    let mut rules = described["RotationRules"].clone();
+    if rules.get("ScheduleExpression").is_none() {
+        return rules;
+    }
+    if let Some(members) = rules.as_object_mut() {
+        members.remove("AutomaticallyAfterDays");
+    }
+    rules
+}
+
 /// The policy that lets AWS Lambda assume the rotation function's execution role.
 fn assume_role_policy() -> Value {
     json!({
@@ -637,7 +653,7 @@ async fn a_stack_declared_rotation_schedule_really_rotates_its_secret() {
              {described}"
         );
         assert_eq!(
-            described["RotationRules"],
+            declared_rules(&described),
             (row.rules)(),
             "case {case:?}: expected the declared rotation rules, got {described}"
         );
@@ -856,7 +872,8 @@ async fn removing_the_schedule_turns_the_secrets_rotation_off() {
          {described}"
     );
     assert_eq!(
-        described["RotationRules"], changed_rules,
+        declared_rules(&described),
+        changed_rules,
         "case {case:?}: expected the newly declared rotation rules to be in force, got \
          {described}"
     );

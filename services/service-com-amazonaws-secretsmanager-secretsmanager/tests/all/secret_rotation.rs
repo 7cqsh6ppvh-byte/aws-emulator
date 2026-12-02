@@ -200,6 +200,25 @@ pub(crate) async fn describe(router: &MultiServiceRouter, secret_id: &str, case:
     ok(router, "DescribeSecret", json!({"SecretId": secret_id}), case).await
 }
 
+/// The `RotationRules` a read reports, less the `AutomaticallyAfterDays` the read
+/// DERIVES from a stored schedule expression — so what is left is what the call STORED,
+/// which is what the rows below are about.
+///
+/// "In DescribeSecret and ListSecrets, this value is calculated from the rotation
+/// schedule after every successful rotation"
+/// (`RotationRulesType$AutomaticallyAfterDays`, this service's Smithy model): a read of a
+/// secret whose rules named a `rate()` or `cron()` schedule reports the frequency that
+/// schedule rotates at beside the expression, and that derived value is asserted in
+/// `secret_rotation_frequency`. Rules that STATED the frequency keep it here, since there
+/// it is what the call stored.
+pub(crate) fn stored_rules(reported: &Value) -> Option<Value> {
+    let mut rules = reported.get("RotationRules")?.clone();
+    if rules.get("ScheduleExpression").is_some() {
+        rules.as_object_mut()?.remove("AutomaticallyAfterDays");
+    }
+    Some(rules)
+}
+
 /// The ARN without the trailing hyphen and six random characters — the partial
 /// ARN form a `SecretId` is also accepted in.
 fn partial_arn(arn: &str) -> String {
@@ -309,7 +328,7 @@ async fn rotation_rules_fix_the_next_rotation_date() {
             "case {case:?}: expected the rotation function to be persisted, got {described}"
         );
         assert_eq!(
-            described.get("RotationRules"),
+            stored_rules(&described).as_ref(),
             Some(rules),
             "case {case:?}: expected the rules to round-trip, got {described}"
         );
@@ -349,7 +368,7 @@ async fn rotation_rules_fix_the_next_rotation_date() {
             .and_then(|list| list.first())
             .unwrap_or_else(|| panic!("case {case:?}: no SecretList entry in {listed}"));
         assert_eq!(
-            entry.get("RotationRules"),
+            stored_rules(entry).as_ref(),
             Some(rules),
             "case {case:?}: expected ListSecrets to report the same rules, got {entry}"
         );
@@ -416,7 +435,7 @@ async fn cron_schedules_round_trip_and_schedule_their_next_occurrence() {
 
         let described = describe(&router, &name, case).await;
         assert_eq!(
-            described.get("RotationRules"),
+            stored_rules(&described).as_ref(),
             Some(&json!({"ScheduleExpression": expression})),
             "case {case:?}: expected the cron rules to round-trip, got {described}"
         );
@@ -815,7 +834,7 @@ async fn rotation_configuration_a_call_omits_keeps_its_stored_value() {
         "case {case:?}: expected the stored rotation function to survive, got {described}"
     );
     assert_eq!(
-        described.get("RotationRules"),
+        stored_rules(&described).as_ref(),
         Some(&json!({"ScheduleExpression": "rate(6 hours)"})),
         "case {case:?}: expected the new rules to replace the stored ones, got {described}"
     );
@@ -831,7 +850,7 @@ async fn rotation_configuration_a_call_omits_keeps_its_stored_value() {
     let rotated = ok(&router, "RotateSecret", json!({"SecretId": name}), case).await;
     let described = describe(&router, name, case).await;
     assert_eq!(
-        described.get("RotationRules"),
+        stored_rules(&described).as_ref(),
         Some(&json!({"ScheduleExpression": "rate(6 hours)"})),
         "case {case:?}: expected the stored rules to survive, got {described}"
     );
