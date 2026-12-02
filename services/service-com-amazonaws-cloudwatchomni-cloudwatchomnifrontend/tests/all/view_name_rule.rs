@@ -47,30 +47,30 @@ use super::validation_message_wording::error_envelope;
 use super::view_lifecycle::{create_input, Omni};
 
 /// The error code the model declares for a constraint violation, with `@httpError 400`.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The status that error carries.
-const VALIDATION_STATUS: u16 = 400;
+pub(crate) const VALIDATION_STATUS: u16 = 400;
 
 /// The expression a refusal of a bad view name advertises: `ViewName`'s `@pattern` as this
 /// crate declares it (`smithy-model/local-additions.json` states
 /// `^view\.[a-z0-9][a-z0-9._-]{0,250}$`, widening the snapshot's class by the period) with
 /// the whole-value anchors stripped, which is how the shared wording renders a `@pattern`
 /// requirement.
-const ADVERTISED_EXPRESSION: &str = r"view\.[a-z0-9][a-z0-9._-]{0,250}";
+pub(crate) const ADVERTISED_EXPRESSION: &str = r"view\.[a-z0-9][a-z0-9._-]{0,250}";
 
 /// The fixed text a `@pattern` requirement is stated with, and the marker a client reads the
 /// expression back out of the message at.
-const PATTERN_REQUIREMENT: &str = "Member must satisfy regular expression pattern: ";
+pub(crate) const PATTERN_REQUIREMENT: &str = "Member must satisfy regular expression pattern: ";
 
 /// The published bounds of `ViewName`'s `@length`, from the same shape.
 const LENGTH_BOUNDS: (usize, usize) = (6, 256);
 
 /// A definition every row shares: one SQL query, so nothing but the name decides the answer.
-const DEFINITION: &str = "SELECT service, count(*) FROM logs GROUP BY service";
+pub(crate) const DEFINITION: &str = "SELECT service, count(*) FROM logs GROUP BY service";
 
 /// The whole message a value outside the expression at `member` must be refused with.
-fn pattern_message(member: &str) -> String {
+pub(crate) fn pattern_message(member: &str) -> String {
     format!(
         "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
          {PATTERN_REQUIREMENT}{ADVERTISED_EXPRESSION}"
@@ -138,7 +138,7 @@ const REFUSED_NAMES: &[(&str, &str)] = &[
 ];
 
 /// Decode `body` as the CBOR response of a successful call.
-fn decoded<T: DeserializableStruct>(case: &str, operation: &str, body: &[u8]) -> T {
+pub(crate) fn decoded<T: DeserializableStruct>(case: &str, operation: &str, body: &[u8]) -> T {
     let codec = CborCodec::default();
     let mut deserializer = codec.create_deserializer(body);
     T::deserialize(&mut deserializer).unwrap_or_else(|error| {
@@ -148,7 +148,12 @@ fn decoded<T: DeserializableStruct>(case: &str, operation: &str, body: &[u8]) ->
 
 /// Require that `operation` refuses `name` as a pattern violation, and answer with the
 /// message it stated.
-async fn refusal_message(omni: &Omni, case: &str, operation: &str, name: &str) -> String {
+pub(crate) async fn refusal_message(
+    omni: &Omni,
+    case: &str,
+    operation: &str,
+    name: &str,
+) -> String {
     let (status, body) = match operation {
         "CreateView" => {
             omni.over_the_wire(
