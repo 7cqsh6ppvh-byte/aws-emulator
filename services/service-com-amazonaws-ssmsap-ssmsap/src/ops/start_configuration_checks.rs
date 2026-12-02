@@ -162,6 +162,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         state.settle(now);
 
+        // How many checks one request may name. Stated FIRST, like every other
+        // constraint on what the request carries: a request the service will not read is
+        // refused for what it holds rather than for the resource it names — and the
+        // bound this re-states is the ONLY refusal of an over-long
+        // `ConfigurationCheckIds` there is, because the list declares no `@length` for
+        // the boundary walk to apply. Asked before the checks are resolved or any record
+        // is filed, so the work this request causes is bounded by a check here rather
+        // than by the request body's size.
+        crate::state::configuration_checks_within_bounds(input.configuration_check_ids.as_deref())
+            .map_err(StartConfigurationChecksErrorModeled::ValidationException)?;
+
+        // Every check this request names is STORED with the operation record the run files
+        // (`crate::state::RegionState::record_configuration_check`) and reported back by
+        // every read of that record, so each entry is re-stated against the model's own
+        // catalogue for the member (`CONFIGURATION_CHECK_TYPE_VALUES`) — an enum, so the
+        // boundary validator has already refused a value outside it — through the ONE place
+        // this service refuses a value outside a catalogue, and beside the bound above,
+        // before the application the request names is resolved.
+        crate::state::values_within_catalogue(
+            "ConfigurationCheckIds",
+            CONFIGURATION_CHECK_TYPE_VALUES,
+            input.configuration_check_ids.as_deref().unwrap_or_default(),
+        )
+        .map_err(StartConfigurationChecksErrorModeled::ValidationException)?;
+
         let Some(application) = state
             .region(&region)
             .applications
@@ -201,25 +226,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ApplicationControl::ConfigurationChecks,
         )
         .map_err(StartConfigurationChecksErrorModeled::ConflictException)?;
-
-        // How many checks one request may name, re-stated in this crate before the
-        // checks are resolved or any record is filed, so the work this request causes is
-        // bounded by a check here rather than by the request body's size.
-        crate::state::configuration_checks_within_bounds(input.configuration_check_ids.as_deref())
-            .map_err(StartConfigurationChecksErrorModeled::ValidationException)?;
-
-        // Every check this request names is STORED with the operation record the run files
-        // (`crate::state::RegionState::record_configuration_check`) and reported back by
-        // every read of that record, so each entry is re-stated against the model's own
-        // catalogue for the member (`CONFIGURATION_CHECK_TYPE_VALUES`) — an enum, so the
-        // boundary validator has already refused a value outside it — through the ONE place
-        // this service refuses a value outside a catalogue, and before any record is filed.
-        crate::state::values_within_catalogue(
-            "ConfigurationCheckIds",
-            CONFIGURATION_CHECK_TYPE_VALUES,
-            input.configuration_check_ids.as_deref().unwrap_or_default(),
-        )
-        .map_err(StartConfigurationChecksErrorModeled::ValidationException)?;
 
         let checks =
             crate::state::configuration_checks_to_run(input.configuration_check_ids.as_deref());
