@@ -71,9 +71,26 @@
 //! records what the call came to, because the call itself is bounded ([`WORK_CEILING`]), so a
 //! dispatch is never left running for work nothing is waiting for.
 //!
+//! # How long the WORK takes, for either kind of call
+//!
+//! What the call came to is not what the WORK came to: a submission is answered as soon as the
+//! work is admitted, and the work itself goes on afterwards. A dispatch lasts as long as the
+//! work it handed over does — which is why the group queued behind it has not been dispatched
+//! while that work is still being performed ([`super::maintenance_window_runs`]) — so a
+//! SUBMITTED dispatch whose work THIS service runs to completion is read off the record it
+//! keeps of that work: the Automation execution an `AUTOMATION` dispatch started, reached by
+//! the id Automation minted
+//! ([`ComAmazonawsSsmAmazonssmState::observe_performed_maintenance_window_work`]). Nothing is
+//! guessed: a dispatch is reported as running for exactly as long as that record is not
+//! terminal, and as having ended when that record says the work ended. A dispatch whose work
+//! another component keeps — a state machine execution — is left to the clock, because this
+//! service holds no record of it to read.
+//!
 //! A dispatch a cancel of the run reached never ran at all — "cancels any tasks in the window
 //! that haven't already starting running", as `CancelMaintenanceWindowExecution`'s own
-//! documentation puts it — so the call it owed is given up rather than made.
+//! documentation puts it — so the call it owed is given up rather than made, and what the work
+//! of one the cancel caught RUNNING comes to afterwards changes nothing about the run that
+//! stopped reporting it.
 //!
 //! The same seam PUBLISHES what the clock carried this Region's runs to
 //! ([`super::maintenance_window_events`]): the walk that carries a run forward holds this
@@ -295,7 +312,118 @@ pub enum StartOutcome {
     NotMade,
 }
 
+/// Where ONE invocation of a run lives in this store: `(Region, run, task execution,
+/// invocation)`, the key its records are held under
+/// ([`super::maintenance_window_execution_task_invocations`]).
+type InvocationKey = (String, String, String, String);
+
 impl ComAmazonawsSsmAmazonssmState {
+    /// Read what the WORK each dispatch of this store SUBMITTED has come to at `now`, off the
+    /// record the serving service keeps of it.
+    ///
+    /// A submission is answered as soon as the work is admitted, so the call having been made
+    /// says nothing about the work being over: "tasks in a maintenance window are scheduled in
+    /// priority order" (`MaintenanceWindowTask$Priority`) and a group is dispatched once the
+    /// group before it has FINISHED, which means the dispatch lasts as long as the work it
+    /// handed over does ([`super::maintenance_window_runs::DispatchWork`]). So a dispatch whose
+    /// work this service RUNS TO COMPLETION itself — the Automation execution an `AUTOMATION`
+    /// dispatch started ([`super::automation`]), reached by the id Automation minted and the
+    /// invocation reports — is reported as running for exactly as long as that execution is not
+    /// terminal, and as having ended at the instant it reports ending at.
+    ///
+    /// A dispatch that still OWES its call is read the same way, and is the same thing: the
+    /// work has not been handed over at all, so nothing has performed it and it cannot have
+    /// finished — however long ago the clock alone would have ended it. That is what keeps a
+    /// run first read long after the occurrence it opened at from reporting work as done before
+    /// anything was asked to do it.
+    ///
+    /// Every other dispatch is left exactly as it stands. One whose call RAN the work reports
+    /// the end of it by answering ([`StartKind::Awaited`]); one whose work another component
+    /// keeps — a state machine execution — is left to the clock, because this service holds no
+    /// record of it to read; and a `RUN_COMMAND` dispatch's work is a command whose completion
+    /// waits on the node's agent taking it and on the send's own delivery timeout
+    /// (`SendCommandRequest$TimeoutSeconds`), which Run Command already records on the command
+    /// itself ([`super::commands`]). A dispatch this store has already recorded an end for is
+    /// left where it stands; how long any dispatch may be reported as running is bounded by the
+    /// one ceiling on it ([`WORK_CEILING`]), whatever the serving record says.
+    pub fn observe_performed_maintenance_window_work(&mut self, now: SystemTime) {
+        let mut observed: Vec<(InvocationKey, DispatchWork)> = Vec::new();
+        for (key, record) in &self.maintenance_window_execution_task_invocations {
+            // Work this store has already recorded an end for is over: the end is recorded
+            // once, so a later pass neither moves it nor asks again.
+            if matches!(record.work, DispatchWork::Ended(_)) {
+                continue;
+            }
+            // A dispatch a cancel of its run stopped is one the run no longer reports as its
+            // own, so what the work it had started does afterwards changes nothing about it.
+            if record.status == EXECUTION_STATUS_CANCELLED
+                || record.status == EXECUTION_STATUS_CANCELLING
+            {
+                continue;
+            }
+            // A dispatch of any other type is left exactly as it was.
+            if record.task_type != TASK_TYPE_AUTOMATION {
+                continue;
+            }
+            let work = if record.owed_start.is_some() {
+                // The call has not been made yet, so nothing has been handed over at all: the
+                // dispatch is waiting on work that has not even started, from the instant the
+                // run dispatched it.
+                DispatchWork::Running(record.started_at)
+            } else {
+                // The call has been made. A dispatch that started work is as far along as that
+                // work is; one that started none — a call the serving service refused, or a
+                // task with nothing to run the work on — is left to the clock.
+                record
+                    .execution_id
+                    .as_deref()
+                    .and_then(|execution_id| {
+                        self.performed_work(&record.region, &record.task_type, execution_id, now)
+                    })
+                    .unwrap_or_default()
+            };
+            if work != record.work {
+                observed.push((key.clone(), work));
+            }
+        }
+        for (key, work) in observed {
+            if let Some(record) = self
+                .maintenance_window_execution_task_invocations
+                .get_mut(&key)
+            {
+                record.work = work;
+            }
+        }
+    }
+
+    /// What the work `execution_id` names has come to, for a dispatch of `task_type` in
+    /// `region` — or `None` when this service keeps no record this service runs to completion
+    /// under that id.
+    ///
+    /// The record's own status decides: an Automation execution that has not reached a terminal
+    /// `AutomationExecutionStatus` ([`super::automation::is_terminal`]) is work still being
+    /// performed, and one that has is work that ended at the instant it reports ending at.
+    #[must_use]
+    fn performed_work(
+        &self,
+        region: &str,
+        task_type: &str,
+        execution_id: &str,
+        now: SystemTime,
+    ) -> Option<DispatchWork> {
+        match task_type {
+            TASK_TYPE_AUTOMATION => {
+                let execution = self.automation_execution(region, execution_id)?;
+                Some(if execution.ended() {
+                    DispatchWork::Ended(execution.ended_at.unwrap_or(now))
+                } else {
+                    DispatchWork::Running(execution.started_at)
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// Give up the call every dispatch of `region` a cancel STOPPED still owed, so nothing
     /// performs work for a task that never ran.
     ///

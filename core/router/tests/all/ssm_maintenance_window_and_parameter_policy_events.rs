@@ -528,6 +528,38 @@ async fn settled_invocation(
     }
 }
 
+/// Look at `window_id`'s runs again until one of them reports `status`, or until
+/// [`POLL_DEADLINE`] passes.
+///
+/// A run reaches its own terminal status once the work its dispatches handed to the serving
+/// service has finished, which is AFTER its invocations have — so a case that is about what the
+/// run published waits for the run itself, reading the surface that publishes it.
+async fn settled_run(router: &MultiServiceRouter, case: &str, window_id: &str, status: &str) {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let listed = ssm(
+            router,
+            case,
+            "DescribeMaintenanceWindowExecutions",
+            &json!({ "WindowId": window_id }),
+        )
+        .await;
+        let runs = listed["WindowExecutions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if runs.iter().any(|run| run["Status"] == json!(status)) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected a run reporting {status:?} with nothing but the clock \
+             running, got {runs:?}"
+        );
+        ::tokio::task::yield_now().await;
+    }
+}
+
 /// RULE: every change to a maintenance window's own state publishes the state it now stands
 /// in, and every change to a target's registration publishes the status that registration
 /// reached — so a rule filtering on one status receives only the changes that reached it.
@@ -769,7 +801,10 @@ async fn a_window_run_performs_its_task(
          {status} with {performed}"
     );
 
-    // ...and every level of the run published the status it reached.
+    // ...and every level of the run published the status it reached. The run reaches its own
+    // only once the work its dispatch started has finished, so it is waited for on the surface
+    // that reports it — reading a run is also what publishes what it reached.
+    settled_run(&router, case, &window_id, SUCCESS).await;
     let envelopes = delivered_until(
         &router,
         case,

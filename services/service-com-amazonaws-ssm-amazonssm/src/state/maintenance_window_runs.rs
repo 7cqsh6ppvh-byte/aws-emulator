@@ -149,22 +149,26 @@ pub const EXECUTION_STATUS_CANCELLED: &str = "CANCELLED";
 /// names, as far as how long that dispatch takes is concerned.
 ///
 /// A dispatch either hands over work that service performs while answering — a function it
-/// RUNS, which answers once the run of it is over — or submits work that service goes on
-/// doing after it has answered, or hands over nothing at all
-/// ([`super::maintenance_window_dispatch`]). Only the first says anything about how long the
-/// dispatch takes: an invocation whose function is still running is still running, however
-/// long ago the clock alone would have ended it, and one whose function has returned ended no
-/// earlier than that instant. The other two leave the dispatch to the clock.
+/// RUNS, which answers once the run of it is over — or SUBMITS work that service goes on doing
+/// after it has answered, or hands over nothing at all
+/// ([`super::maintenance_window_dispatch`]). Work of EITHER kind says how long the dispatch
+/// takes: an invocation whose work is still being performed is still running, however long ago
+/// the clock alone would have ended it, and one whose work is over ended no earlier than the
+/// instant it was over. A call that RAN the work reports that by answering; for a SUBMITTED one
+/// whose work this service runs to completion itself it is read off the record of that work
+/// ([`ComAmazonawsSsmAmazonssmState::observe_performed_maintenance_window_work`]). A dispatch
+/// that handed over nothing, and one whose work is kept by a component this service holds no
+/// record of, are left to the clock.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DispatchWork {
-    /// Nothing of this dispatch outlives the call that made it: the clock alone places its
-    /// end. Every dispatch starts here, and a submission stays here.
+    /// Nothing this service is waiting on: the clock alone places the dispatch's end. Every
+    /// dispatch starts here, and one that handed over no work this service can see stays here.
     #[default]
     None,
-    /// Work the serving service is still performing, which it has not answered for yet, from
-    /// the instant it was handed over.
+    /// Work the serving service is still performing, which it has neither answered for nor
+    /// recorded an end for yet, from the instant it was handed over.
     Running(SystemTime),
-    /// Work it answered for at this instant, which is when the work itself was over.
+    /// Work that was over at this instant, which is when the dispatch finished.
     Ended(SystemTime),
 }
 
@@ -599,6 +603,10 @@ impl ComAmazonawsSsmAmazonssmState {
     /// finished, however long it is before a caller asks.
     pub fn advance_maintenance_windows(&mut self, now: SystemTime) {
         self.open_due_maintenance_window_runs(now);
+        // What the WORK each dispatch handed to the serving service has come to, read off that
+        // service's own record of it ([`super::maintenance_window_dispatch`]): a dispatch lasts
+        // as long as that work does, so this is read BEFORE the runs are settled.
+        self.observe_performed_maintenance_window_work(now);
         self.lapse_abandoned_maintenance_window_work(now);
         self.settle_maintenance_window_runs(now);
     }
@@ -612,6 +620,13 @@ impl ComAmazonawsSsmAmazonssmState {
     /// whose task is gone — the process was stopped while the store survived it — and the work
     /// nothing is waiting for ended when that bound ran out: a run is never left reported as
     /// running for work nothing will answer for.
+    ///
+    /// It is the ONE bound on how long any dispatch is reported as running, so it bounds a
+    /// dispatch whose SUBMITTED work the serving service is still performing too
+    /// ([`Self::observe_performed_maintenance_window_work`]) — and it is shorter than the
+    /// shortest period a window may be open for ("the duration of the maintenance window in
+    /// hours", `CreateMaintenanceWindowRequest$Duration`, range 1..24), so a run never outlives
+    /// the window it belongs to however long the work it started goes on.
     fn lapse_abandoned_maintenance_window_work(&mut self, now: SystemTime) {
         for record in self
             .maintenance_window_execution_task_invocations
