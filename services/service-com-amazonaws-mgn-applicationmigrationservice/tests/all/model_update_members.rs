@@ -178,7 +178,7 @@ async fn a_definitions_definition_type_is_stored_and_reported() {
 
 /// A create request for a replication configuration template carrying `extra`: every
 /// member the model requires, and nothing else.
-fn template_request(extra: &Value) -> Value {
+pub(crate) fn template_request(extra: &Value) -> Value {
     let mut request = json!({
         "stagingAreaSubnetId": "subnet-0123456789abcdef",
         "associateDefaultSecurityGroup": true,

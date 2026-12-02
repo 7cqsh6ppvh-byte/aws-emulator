@@ -24,19 +24,22 @@
 //! `application_lifecycle.rs` defines.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mgn_applicationmigrationservice::ops::types::{
+    DELETE_ON_TERMINATION_VALUES, VOLUME_TYPE_VALUES,
+};
 use service_com_amazonaws_mgn_applicationmigrationservice::state::{
     source_server_arn, SourceServer,
 };
 
 use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, REGION};
 
-/// The model's `VolumeType` values, in model order
-/// (`smithy_query(query="shape",shape="VolumeType")` → `values`).
-const VOLUME_TYPES: [&str; 7] = ["gp2", "gp3", "io1", "io2", "sc1", "st1", "standard"];
+/// The model's `VolumeType` values, in model order: the generated catalog rendered from
+/// the enumeration shape itself, so a model that declares a further value widens the
+/// cases below rather than leaving it untested.
+const VOLUME_TYPES: &[&str] = VOLUME_TYPE_VALUES;
 
-/// The model's `DeleteOnTermination` values, likewise
-/// (`smithy_query(query="shape",shape="DeleteOnTermination")` → `values`).
-const DELETE_ON_TERMINATION: [&str; 2] = ["DISABLED", "ENABLED"];
+/// The model's `DeleteOnTermination` values, likewise.
+const DELETE_ON_TERMINATION: &[&str] = DELETE_ON_TERMINATION_VALUES;
 
 /// A `sourceServerID` of the shape the model requires: `^s-[0-9a-zA-Z]{17}$`, length
 /// 19..19.

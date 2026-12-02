@@ -221,7 +221,7 @@ async fn created_template(mgn: &Mgn) -> (String, Value) {
 
 /// The template `template_id` names, as `DescribeReplicationConfigurationTemplates`
 /// reports it.
-async fn read_back(mgn: &Mgn, case: &str, template_id: &str) -> Value {
+pub(crate) async fn read_back(mgn: &Mgn, case: &str, template_id: &str) -> Value {
     let (status, listed) = mgn
         .call(
             "DescribeReplicationConfigurationTemplates",

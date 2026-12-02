@@ -1123,7 +1123,7 @@ pub const VALIDATION_EXCEPTION_REASON_VALUES: &[&str] = &["cannotParse", "fieldV
 
 
 /// The values `VolumeType` accepts on the wire.
-pub const VOLUME_TYPE_VALUES: &[&str] = &["gp2", "gp3", "io1", "io2", "sc1", "st1", "standard"];
+pub const VOLUME_TYPE_VALUES: &[&str] = &["gp2", "gp3", "gp3a", "io1", "io2", "io2a", "sc1", "st1", "standard"];
 
 
 /// The values `VpcProvisioningStrategy` accepts on the wire.
