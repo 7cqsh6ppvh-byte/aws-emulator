@@ -15003,6 +15003,7 @@ dependencies = [
  "aws-smithy-types",
  "bson",
  "bytes",
+ "chrono",
  "hex",
  "hmac 0.12.1",
  "http",

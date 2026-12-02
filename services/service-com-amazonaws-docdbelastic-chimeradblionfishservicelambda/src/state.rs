@@ -1406,6 +1406,102 @@ pub fn validate_kms_key_id(member: &str, value: &str) -> Result<(), ValidationEx
     ))
 }
 
+/// The maintenance actions a caller may ask to have applied, in the spelling a pending
+/// action carries.
+///
+/// Source: `ApplyPendingMaintenanceActionInput$applyAction` doc — "Valid actions are:
+/// ENGINE_UPDATE ENGINE_UPGRADE SECURITY_UPDATE OS_UPDATE MASTER_USER_PASSWORD_UPDATE".
+/// The member is modelled as a plain `String`, so the documented list is the whole value
+/// domain this service names.
+pub const MAINTENANCE_ACTIONS: &[&str] = &[
+    "ENGINE_UPDATE",
+    "ENGINE_UPGRADE",
+    "SECURITY_UPDATE",
+    "OS_UPDATE",
+    "MASTER_USER_PASSWORD_UPDATE",
+];
+
+/// Refuse an `applyAction` outside the documented action set
+/// ([`MAINTENANCE_ACTIONS`]), whatever any resource has pending.
+///
+/// The documentation lists the actions in one spelling and the member carries no
+/// `@pattern`, so the value domain is that list exactly: a request naming anything else
+/// asks for an action this service has no notion of, which is a bad request rather than
+/// a resource with nothing pending.
+pub fn validate_apply_action(member: &str, value: &str) -> Result<(), ValidationException> {
+    if MAINTENANCE_ACTIONS.contains(&value) {
+        return Ok(());
+    }
+    Err(invalid_input(
+        value,
+        &format!(
+            "{} must be one of {}.",
+            member_label(member),
+            MAINTENANCE_ACTIONS.join(", ")
+        ),
+    ))
+}
+
+/// Refuse an `applyOn` outside the documented `yyyy/MM/dd HH:mm-yyyy/MM/dd HH:mm` form.
+///
+/// Source: `ApplyPendingMaintenanceActionInput$applyOn` doc — "A specific date to apply
+/// the pending maintenance action. Required if opt-in-type is APPLY_ON. Format:
+/// yyyy/MM/dd HH:mm-yyyy/MM/dd HH:mm". The form names two calendar instants, so each
+/// half is held to both the documented field widths and the calendar: a month, a day of
+/// that month and a wall-clock time that exist.
+pub fn validate_apply_on(member: &str, value: &str) -> Result<(), ValidationException> {
+    let well_formed = value
+        .split_once('-')
+        .is_some_and(|(start, end)| is_apply_on_instant(start) && is_apply_on_instant(end));
+    if well_formed {
+        Ok(())
+    } else {
+        Err(invalid_input(
+            value,
+            &format!(
+                "{} must be of the form yyyy/MM/dd HH:mm-yyyy/MM/dd HH:mm.",
+                member_label(member)
+            ),
+        ))
+    }
+}
+
+/// `yyyy/MM/dd HH:mm` — a calendar date followed by a wall-clock time, separated by one
+/// space.
+fn is_apply_on_instant(value: &str) -> bool {
+    value
+        .split_once(' ')
+        .is_some_and(|(date, time)| is_calendar_date(date) && is_time_of_day(time))
+}
+
+/// `yyyy/MM/dd` — four digits of year, two of month and two of day naming a date that
+/// exists, which is what the calendar (leap years included) decides.
+fn is_calendar_date(value: &str) -> bool {
+    let mut fields = value.split('/');
+    let (Some(year), Some(month), Some(day), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    if !(is_digits(year, 4) && is_digits(month, 2) && is_digits(day, 2)) {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        year.parse::<i32>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    ::chrono::NaiveDate::from_ymd_opt(year, month, day).is_some()
+}
+
+/// Exactly `len` ASCII digits and nothing else, so a field documented with a fixed width
+/// is held to it and no sign or separator sneaks through a numeric parse.
+fn is_digits(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// Refuse a `preferredMaintenanceWindow` outside the documented
 /// `ddd:hh24:mi-ddd:hh24:mi` form, and answer the form the service STORES: the
 /// day-of-week abbreviation is matched without regard to case and normalised to the

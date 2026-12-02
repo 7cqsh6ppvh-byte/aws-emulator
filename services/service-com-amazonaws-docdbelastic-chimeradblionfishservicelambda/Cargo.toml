@@ -35,6 +35,9 @@ service-com-amazonaws-docdb-amazonrdsv19 = { workspace = true }
 # The BSON codec of that wire: every command a client sends and every reply the endpoint
 # answers with is a BSON document, built and read by the format's own implementation.
 bson = "2"
+# The calendar behind the documented `applyOn` date form: whether a year/month/day names a
+# date that exists (leap years included) is what `NaiveDate` decides.
+chrono = { version = "0.4", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

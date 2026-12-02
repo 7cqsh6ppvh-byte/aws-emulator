@@ -132,10 +132,17 @@ enum OptIn {
 impl OptIn {
     /// The opt-in `opt_in_type` names, or the refusal of a request whose members cannot
     /// hold together.
+    ///
+    /// `applyOn` is read only by the opt-in type that asks for a date of its own, and it
+    /// documents the exact form that date takes, so the value is held to that form here —
+    /// before any record is looked at — rather than being carried into state as written.
     fn parse(opt_in_type: &str, apply_on: Option<&str>) -> Result<Self, ValidationException> {
         match opt_in_type {
             state::OPT_IN_APPLY_ON => match apply_on {
-                Some(date) => Ok(Self::On(date.to_string())),
+                Some(date) => {
+                    state::validate_apply_on("applyOn", date)?;
+                    Ok(Self::On(date.to_string()))
+                }
                 None => Err(apply_on_required()),
             },
             state::OPT_IN_IMMEDIATE => Ok(Self::Immediate),
@@ -294,6 +301,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Request rules first: whether the members can hold together does not depend on
         // any record, and a request that breaks them records nothing.
+        //
+        // `applyAction` documents the actions this service knows, so a value outside that
+        // set is refused for the domain it broke rather than reported as an action this
+        // resource has nothing pending for.
+        state::validate_apply_action("applyAction", &input.apply_action)
+            .map_err(ApplyPendingMaintenanceActionErrorModeled::ValidationException)?;
         let opt_in = OptIn::parse(&input.opt_in_type, input.apply_on.as_deref())
             .map_err(ApplyPendingMaintenanceActionErrorModeled::ValidationException)?;
 
