@@ -4,14 +4,13 @@
 //! wire.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and is there wherever the key held an ITEM — "If a requested item could
+//! read projected to, and the ENVELOPE states when there is none — "If a requested item could
 //! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item
 //! has no projected attributes, the corresponding ItemResponse object is an empty Map"
 //! (`TransactGetItems$Responses`) — so a slot whose projection named no location of the item it
-//! found carries the member holding the map with nothing in it and a slot whose key held none
-//! carries no member at all. Both readers that answer in that envelope state it alike, so one
-//! transaction answers all three slot shapes at once and the two readers answer the same reads
-//! the same way.
+//! found and a slot whose key held none are both the object with nothing in it. Both readers
+//! that answer in that envelope state it alike, so one transaction answers both slot shapes at
+//! once and the two readers answer the same reads the same way.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
@@ -99,7 +98,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), {"Item": {}}, {}]),
+            json!([pairs.clone(), {}, {}]),
         ),
         (
             "a key that holds nothing, an empty projection and pairs",
@@ -108,7 +107,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([{}, {"Item": {}}, pairs.clone()]),
+            json!([{}, {}, pairs.clone()]),
         ),
         (
             "an empty projection between two keys that hold nothing",
@@ -117,7 +116,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([{}, {"Item": {}}, {}]),
+            json!([{}, {}, {}]),
         ),
         (
             "one read alone, which came to its pair",

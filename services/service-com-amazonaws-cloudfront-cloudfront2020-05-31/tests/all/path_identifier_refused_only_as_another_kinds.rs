@@ -19,9 +19,11 @@
 //! holds none under is the record reported ABSENT, whatever width the value is written at.
 //!
 //! Beyond that one claim, how much of a value a route reads is the addressed kind's own recorded
-//! contract: the field-level encryption records' routes also report the identifier they cannot
-//! read for a value of that alphabet written WIDER than an identifier is issued, while the public
-//! key's routes read nothing else at all and resolve such a value against the store.
+//! contract: the field-level encryption records' routes read the ALPHABET alone, so an identifier
+//! another kind really holds reaches their store too and reports their own record absent, while a
+//! value written outside the alphabet is the identifier they report they cannot read; the public
+//! key's routes read the one claim above and nothing else, and resolve every other value against
+//! the store whatever characters it carries.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -32,8 +34,8 @@
 //!   makes an identifier up);
 //! * the alphabet NARROWER than the issued width;
 //! * the alphabet at the issued width under a letter no kind issues an identifier under;
-//! * the UUID form CloudFront issues the identifiers of its other kinds in, which carries no
-//!   namespace marker at all;
+//! * the UUID form CloudFront issues the identifiers of its other kinds in, which is written
+//!   outside the alphabet an entity identifier is written in;
 //! * a value written outside the alphabet, in lower case around separators — the form a caller
 //!   names a resource of its own with;
 //! * and the identifiers this account REALLY HOLDS for two other kinds, minted by their own
@@ -205,7 +207,7 @@ async fn hold(router: &MultiServiceRouter) -> Held {
 
 /// The values every kind's rows share, derived from `letter` (the addressed kind's own namespace
 /// letter) and `issued` (the width this service issues an identifier at): `(case, id)`, each one
-/// the record reported ABSENT on every kind's routes.
+/// of the identifier alphabet and each one the record reported ABSENT on every kind's routes.
 fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
     let body = alphabet_body(issued - 1);
     vec![
@@ -221,17 +223,19 @@ fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
             "a letter no kind of this service issues an identifier under".to_string(),
             format!("W{body}"),
         ),
-        (
-            "a UUID, the form CloudFront issues its other kinds' identifiers in".to_string(),
-            "3f2504e0-4f89-41d3-9a0c-0305e82c3301".to_string(),
-        ),
     ]
 }
 
+/// The UUID form CloudFront issues the identifiers of its other kinds in: written in lower-case
+/// hex around separators, so OUTSIDE the alphabet an entity identifier is written in. What it
+/// earns is each kind's recorded contract — the routes that read the alphabet report the
+/// identifier they cannot read, the public key's routes resolve it against the store — so each
+/// case below pairs it with its own sentence.
+const UUID_FORM: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+
 /// The values of the identifier alphabet written WIDER than `issued`, the width this service
-/// issues an identifier at: `(case, id)`. Each kind's recorded answers decide what such a value
-/// earns — the field-level encryption records report the identifier they cannot read, the public
-/// key's routes resolve it against the store.
+/// issues an identifier at: `(case, id)`. Within the alphabet the width names no kind, so these
+/// are resolved against the store on every kind's routes.
 fn wider_than_issued(letter: char, issued: usize) -> Vec<(String, String)> {
     let body = alphabet_body(issued - 1);
     vec![
@@ -312,6 +316,11 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
         held.public_key.to_lowercase(),
         NO_SUCH_PUBLIC_KEY,
     ));
+    rows.push((
+        "a UUID, the form CloudFront issues its other kinds' identifiers in".to_string(),
+        UUID_FORM.to_string(),
+        NO_SUCH_PUBLIC_KEY,
+    ));
     // And the one class the form rules out: an identifier this account really holds for another
     // kind of this service.
     rows.push((
@@ -355,15 +364,13 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
     assert_held_records_survived(&router, &held).await;
 }
 
-/// RULE, on the field-level encryption records' reads: a value of the alphabet narrower than the
-/// issued width, and a value written outside that alphabet, are resolved against the store —
-/// which is what the recorded answers to a lower-case hyphenated name report — while an
-/// identifier issued
-/// for another kind, and a value of that alphabet written WIDER than an identifier is issued, are
-/// the identifiers these routes
-/// report they cannot read.
+/// RULE, on the field-level encryption records' reads: these routes read the identifier ALPHABET
+/// and nothing more, so every value written in it — at any width, under any letter, an identifier
+/// issued for another kind included — is resolved against the store and reports the record that
+/// is absent, while a value written outside that alphabet is the identifier they report they
+/// cannot read.
 #[tokio::test]
-async fn a_field_level_encryption_route_refuses_another_kinds_identifier_and_a_foreign_form() {
+async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
     let router = emulator();
     let held = hold(&router).await;
     let issued = held.config.len();
@@ -392,17 +399,27 @@ async fn a_field_level_encryption_route_refuses_another_kinds_identifier_and_a_f
         rows.extend(
             wider_than_issued(letter, issued)
                 .into_iter()
-                .map(|(case, id)| (case, id, UNREADABLE_IDENTIFIER)),
+                .map(|(case, id)| (case, id, absent)),
         );
         rows.push((
             "the public key this account holds".to_string(),
             another_kinds,
-            UNREADABLE_IDENTIFIER,
+            absent,
         ));
         rows.push((
             "a lower-case hyphenated name of no identifier form".to_string(),
             format!("{REFERENCE}-nonexistent"),
-            absent,
+            UNREADABLE_IDENTIFIER,
+        ));
+        rows.push((
+            "the minted identifier in lower case".to_string(),
+            minted.to_lowercase(),
+            UNREADABLE_IDENTIFIER,
+        ));
+        rows.push((
+            "a UUID, the form CloudFront issues its other kinds' identifiers in".to_string(),
+            UUID_FORM.to_string(),
+            UNREADABLE_IDENTIFIER,
         ));
 
         for (case, id, expected) in &rows {

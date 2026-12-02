@@ -17,8 +17,7 @@
 //!   CloudFront issued, and is the identifier the route reports it cannot READ ("Id format is
 //!   invalid").
 //!
-//! How much of the value answers that question is each resource kind's own recorded contract,
-//! and the two families here are the two answers:
+//! How much of the value answers that question is each resource kind's own recorded contract:
 //!
 //! * an origin access control's identifier comes from the namespace its kind SHARES with the
 //!   distributions and the origin access identities, so nothing in the way a value is WRITTEN
@@ -27,17 +26,13 @@
 //!   the identifier they cannot READ for a value this account really holds a record of another
 //!   kind under, and the control that is ABSENT for every other identifier they cannot resolve;
 //! * a field-level encryption configuration's and a profile's identifiers come from namespaces
-//!   of their OWN (`C` and `P`), so those routes read the NAMESPACE LETTER too, at the ISSUED
-//!   width: a value written exactly the way an identifier is ISSUED — that alphabet at that
-//!   width — under another kind's letter IS that kind's identifier, so no record of the
-//!   addressed kind could answer to it and it is unreadable, as is a value of that alphabet
-//!   written WIDER than an identifier is issued, which is longer than any identifier of the
-//!   kind; while a value of the
-//!   alphabet NARROWER than the issued width, or at that width under a letter no kind of this
-//!   service issues one under, names no kind of
-//!   its own and is carried through to the store — as is a value written outside that alphabet
-//!   altogether, a UUID, a lower-cased identifier or a word, which claims no namespace of this
-//!   mint for the route to read.
+//!   of their OWN (`C` and `P`), but WHICH identifier of a kind was ever issued is a property of
+//!   the STORE rather than of the value, and the width and the letter this service mints in are
+//!   one form CloudFront writes an identifier in rather than the only one: so those routes read
+//!   the identifier ALPHABET and nothing more, and report every value of it they cannot resolve
+//!   as the record that is ABSENT, another kind's really-minted identifier included, while a
+//!   value written OUTSIDE that alphabet — a UUID, a lower-cased identifier or a word — claims
+//!   no namespace of this mint at all and is the identifier they report they cannot READ.
 //!
 //! The rows are the CROSSOVER: four resource kinds are created through their own APIs, and
 //! each one's really-minted identifier is then submitted to every other kind's route, beside
@@ -134,7 +129,9 @@ impl Route {
     /// answered with. An origin access control has none of its own: its kind shares [`
     /// ISSUED_NAMESPACES`]'s `E` with the distributions and the origin access identities, so the
     /// letter says nothing about which of them issued the identifier, and its routes read no
-    /// form of the value at all.
+    /// form of the value at all. The field-level encryption kinds' routes read the identifier
+    /// ALPHABET rather than this letter ([`Route::expected`]); it is read here only to pin what
+    /// this emulator MINTS.
     fn own_namespace(self) -> Option<char> {
         match self {
             Self::OriginAccessControl | Self::OriginAccessControlConfig => None,
@@ -150,37 +147,23 @@ impl Route {
     /// namespace its kind SHARES with the distributions: what decides the sentence there is
     /// whether this account really HOLDS a record of another kind under the value (`held`), in
     /// which case the value names that record and is unreadable to them, while every other
-    /// identifier they cannot resolve is the control reported ABSENT. The field-level
-    /// encryption routes read the ISSUED WIDTH and the NAMESPACE LETTER instead: a value of the
-    /// alphabet written WIDER than an identifier of their mint is issued is longer than any
-    /// identifier of the kind, and a value written
-    /// exactly the way an identifier is issued under another kind's letter IS that kind's
-    /// identifier — each unreadable — while a value of the alphabet narrower than the issued
-    /// width, one at the
-    /// issued width under the kind's own letter or a letter no kind of this service issues one
-    /// under, and a value written outside that alphabet altogether, which claims no namespace of
-    /// this mint for the route to read, are each carried through to the store.
+    /// identifier they cannot resolve is the control reported ABSENT. The field-level encryption
+    /// routes read the identifier ALPHABET and nothing more: a value written in the characters
+    /// CloudFront writes an identifier in is written as an identifier of this mint, so it is
+    /// carried through to the store at any width and under any leading letter — WHICH identifier
+    /// of the addressed kind was ever issued is a property of the STORE rather than of the value
+    /// — and the record the store holds none under is reported ABSENT, while a value written
+    /// outside that alphabet was never an identifier of this mint and is unreadable to them.
     fn expected(self, id: &str, held: bool) -> &'static str {
-        let Some(own) = self.own_namespace() else {
+        if self.own_namespace().is_none() {
             // The shared-namespace family reads no form, so only a value this account really
             // holds another kind's record under is the identifier it cannot read.
             return if held { UNREADABLE_IDENTIFIER } else { self.absent() };
-        };
-        if !in_the_identifier_alphabet(id) {
-            return self.absent();
         }
-        if id.len() > MINTED_ID_WIDTH {
-            return UNREADABLE_IDENTIFIER;
-        }
-        let another_kinds = id.len() == MINTED_ID_WIDTH
-            && id
-                .chars()
-                .next()
-                .is_some_and(|letter| letter != own && ISSUED_NAMESPACES.contains(&letter));
-        if another_kinds {
-            UNREADABLE_IDENTIFIER
-        } else {
+        if in_the_identifier_alphabet(id) {
             self.absent()
+        } else {
+            UNREADABLE_IDENTIFIER
         }
     }
 }

@@ -4,15 +4,15 @@
 //! wire for every composition of outcomes a three-slot transaction can have.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and is there exactly where the read RETRIEVED an item, as the single-item
-//! reader's own member is ("If a requested item could not be retrieved, the corresponding
-//! ItemResponse object is Null, or if the requested item has no projected attributes, the
-//! corresponding ItemResponse object is an empty Map", `TransactGetItems$Responses`;
+//! read projected to, and is there exactly where that read came to a PAIR ("If a requested item
+//! could not be retrieved, the corresponding ItemResponse object is Null, or if the requested
+//! item has no projected attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses` — the OBJECT being the empty one;
 //! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else). So every slot of either reader answers exactly what the single-item reader answers
-//! for the same key and projection — `GetItem` reports the map for an item it found, the map
-//! with nothing in it where the projection named no location of that item, and no member at all
-//! for a key that holds none.
+//! else). So every slot of either reader carries what the single-item reader projected for the
+//! same key — `GetItem` is the reference for the pairs — and carries nothing at all for a read
+//! that came to none, whether its key held no item or the projection named no location of the
+//! item it found.
 //!
 //! What is pinned here is the INVARIANT per slot, over rows that span EVERY composition of
 //! the three outcomes across three slots (27 of them) — so no position, neighbour or count
@@ -147,6 +147,20 @@ async fn selected(router: &MultiServiceRouter, keys: &[String]) -> Value {
         .clone()
 }
 
+/// What each slot of the `ItemResponse` ENVELOPE must carry, over the members the single-item
+/// reader reported: the pairs a read came to, and nothing at all for a read that came to none —
+/// the slot of such a read being the `ItemResponse` with nothing in it.
+fn in_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
+    reported
+        .iter()
+        .map(|member| {
+            member
+                .clone()
+                .filter(|pairs| pairs.as_object().is_some_and(|pairs| !pairs.is_empty()))
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn every_slot_reports_what_the_single_item_reader_reports_for_its_own_key() {
     let router = seeded().await;
@@ -185,12 +199,12 @@ async fn every_slot_reports_what_the_single_item_reader_reports_for_its_own_key(
             (
                 "TransactGetItems",
                 transacted(&router, &keys).await,
-                expected.clone(),
+                in_envelope(&expected),
             ),
             (
                 "ExecuteTransaction",
                 selected(&router, &keys).await,
-                expected.clone(),
+                in_envelope(&expected),
             ),
         ] {
             let slots = responses.as_array().cloned().unwrap_or_default();

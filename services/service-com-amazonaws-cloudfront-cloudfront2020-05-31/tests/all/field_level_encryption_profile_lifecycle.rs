@@ -970,23 +970,24 @@ async fn an_id_no_profile_holds_is_refused_by_both_readers() {
     // never minted, an id in another namespace at the width this service issues one at, an id
     // of the alphabet wider than the issued width, and a value of no CloudFront identifier form
     // at all.
-    // A value written the way this service ISSUES an identifier — the identifier alphabet at
-    // the issued width — under ANOTHER kind's namespace letter is that kind's identifier, so it
-    // is the identifier the service cannot READ; so is a value of that alphabet written WIDER
-    // than an identifier is issued, which is longer than any identifier of the kind. A value
-    // narrower than the issued width names no kind of its own, so the store is what answers for
-    // it, and so does a value outside that alphabet, which claims no namespace of this mint.
+    // Every value written IN the identifier alphabet is carried through to the store, whatever
+    // width it runs to and whatever letter it opens with, because WHICH identifier of this kind
+    // was ever issued is the store's to say; a value written OUTSIDE that alphabet claims no
+    // namespace of this mint, so it is the identifier the route reports it cannot READ.
     for (case, expected) in [
         (
             "P280MFCLSYOCVU",
             NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
         ),
-        ("E2QWRUHAPOMQZL", UNREADABLE_PROFILE_ID_MESSAGE),
-        ("EDFDVBD6EXAMPLE", UNREADABLE_PROFILE_ID_MESSAGE),
         (
-            "not-a-profile-id",
+            "E2QWRUHAPOMQZL",
             NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
         ),
+        (
+            "EDFDVBD6EXAMPLE",
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
+        ),
+        ("not-a-profile-id", UNREADABLE_PROFILE_ID_MESSAGE),
     ] {
         for (reader, answer) in [
             ("GetFieldLevelEncryptionProfile", get_profile(&router, case).await),

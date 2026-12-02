@@ -5,14 +5,14 @@
 //!
 //! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
 //! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
-//! projected to — and WHEN the member is there is a fact of the KEY, not of the reader: it is
-//! there wherever the key held an item ("If a requested item could not be retrieved, the
-//! corresponding ItemResponse object is Null, or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`), holding the map with nothing in it where the projection named
-//! no location of the item it found. So the two readers AGREE on every slot outcome — pairs,
-//! a found item the projection named nothing of, and a key that held no item — which is what
-//! this suite pins, so neither reader can drift onto a rule of its own.
+//! projected to — and WHEN the member is there is a fact of the PAIRS that read came to, not of
+//! the reader: "If a requested item could not be retrieved, the corresponding ItemResponse
+//! object is Null, or if the requested item has no projected attributes, the corresponding
+//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`), so a read that came to
+//! no pair reports the object with nothing in it — whether its key held no item or its
+//! projection named no location of the item it found. So the two readers AGREE on every slot
+//! outcome — pairs, a found item the projection named nothing of, and a key that held no item —
+//! which is what this suite pins, so neither reader can drift onto a rule of its own.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
 //! over every reason a GET comes to no pair and every position such a get can take, and
@@ -98,8 +98,8 @@ async fn each_reader_reports_the_item_response_the_one_rule_calls_for() {
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
-            json!([{"Item": {}}]),
-            json!([{"Item": {}}]),
+            json!([{}]),
+            json!([{}]),
         ),
         (
             "a key the table holds no item for",

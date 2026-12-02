@@ -14,16 +14,13 @@
 //! the SAME WAY on every one of those routes:
 //!
 //! * a value written in the alphabet CloudFront writes an identifier in — decimal digits and
-//!   uppercase letters, no separator and no lower case — that could never be an identifier
-//!   issued for the profile kind is the identifier the route reports it cannot READ ("Id format
-//!   is invalid"): one running WIDER than the width an identifier of this mint is issued at, so
-//!   it is longer than any identifier the kind carries, and one written exactly the way an
-//!   identifier is ISSUED — that alphabet at the issued width — under the namespace letter of
-//!   another kind this service issues identifiers under, which makes it that kind's identifier;
-//! * every other value is carried through to the STORE and the profile it holds none under is
-//!   the profile reported ABSENT: a value of the alphabet at the issued width or NARROWER
-//!   whatever letter it opens with, and a value written OUTSIDE that alphabet altogether, which
-//!   claims no namespace of this mint for a route to read.
+//!   uppercase letters, no separator and no lower case — is written as an identifier of this
+//!   mint, so it is carried through to the STORE and the profile it holds none under is the
+//!   profile reported ABSENT, at any WIDTH and under any namespace LETTER: WHICH identifier of
+//!   the kind was ever issued is a property of the store rather than of the value;
+//! * a value written OUTSIDE that alphabet claims no namespace of this mint at all, so no stored
+//!   profile could answer to it and the route reports the identifier it cannot READ ("Id format
+//!   is invalid").
 //!
 //! What this suite adds to the siblings that state the same rule is the AGREEMENT: the profile's
 //! CONFIGURATION read (`GET /2020-05-31/field-level-encryption-profile/{Id}/config`) is driven
@@ -36,15 +33,15 @@
 //! issued so no width and no letter is written out by hand:
 //!
 //! * the WIDTH of a value of the identifier alphabet: one character past the issued width, twice
-//!   it and an uppercase word above it, against the issued width itself, one character short of
-//!   it and a single character;
+//!   it and an uppercase word above it, the issued width itself, one character short of
+//!   it and a single character — each resolved against the store;
 //! * the LEADING CHARACTER at the issued width: the profile kind's own letter, each other
 //!   namespace letter this service issues an identifier under, a letter no kind issues under and
-//!   a leading digit;
+//!   a leading digit — each resolved against the store;
 //! * an identifier another kind of this account REALLY holds (an uploaded public key's);
 //! * and the forms written outside the alphabet: the minted identifier recased, a UUID, a
 //!   lower-case hyphenated name, a body broken by a separator and a lower-cased word wider than
-//!   the issued width.
+//!   the issued width — each the identifier the routes report they cannot read.
 //!
 //! Both sentences are fixed text, so no row may see its value echoed back. All four routes are
 //! driven at values the store holds no profile under, so the update writes nothing and the delete
@@ -196,47 +193,42 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
     let issued = minted.len();
     let mut rows = Vec::new();
 
-    // The WIDTH, under the profile kind's own namespace letter: above the issued width no value
-    // of this alphabet could be an identifier of the kind, at it and below it the store answers.
-    for (width, width_case, wider) in [
-        (issued + 1, "one character past the issued width", true),
-        (issued * 2, "twice the issued width", true),
-        (issued, "the issued width", false),
-        (issued - 1, "one character short of the issued width", false),
-        (1, "a single character", false),
+    // The WIDTH, under the profile kind's own namespace letter: within the alphabet the store is
+    // what answers, above the issued width as much as at it and below it.
+    for (width, width_case) in [
+        (issued + 1, "one character past the issued width"),
+        (issued * 2, "twice the issued width"),
+        (issued, "the issued width"),
+        (issued - 1, "one character short of the issued width"),
+        (1, "a single character"),
     ] {
         rows.push(Row {
             case: format!("the kind's own letter over a body of {width_case}"),
             id: format!("{letter}{}", body(width - 1)),
-            expected: if wider {
-                UNREADABLE_IDENTIFIER
-            } else {
-                NO_SUCH_PROFILE
-            },
+            expected: NO_SUCH_PROFILE,
         });
     }
     rows.push(Row {
         case: "an uppercase word wider than any identifier is issued at".to_string(),
         id: format!("NONEXISTENTPROFILE{}", body(issued - 1)),
-        expected: UNREADABLE_IDENTIFIER,
+        expected: NO_SUCH_PROFILE,
     });
 
-    // The LEADING CHARACTER at the issued width: a letter ANOTHER kind issues an identifier
-    // under makes the value that kind's identifier, while the kind's own letter, a letter no
-    // kind issues under and a leading digit each leave the store as the only thing that can
-    // answer.
+    // The LEADING CHARACTER at the issued width: neither a letter ANOTHER kind issues an
+    // identifier under, nor the kind's own, nor a letter no kind issues under, nor a digit keeps
+    // the value from the lookup — the store is the only thing that can answer for it.
     for other in NAMESPACE_LETTERS.into_iter().filter(|other| *other != letter) {
         rows.push(Row {
             case: format!("an identifier of the issued form under {other:?}, another kind's \
                            namespace letter"),
             id: format!("{other}{}", body(issued - 1)),
-            expected: UNREADABLE_IDENTIFIER,
+            expected: NO_SUCH_PROFILE,
         });
     }
     rows.push(Row {
         case: "a public key identifier this account really holds".to_string(),
         id: seeded.public_key_id.clone(),
-        expected: UNREADABLE_IDENTIFIER,
+        expected: NO_SUCH_PROFILE,
     });
     for (opening, opening_case) in [
         (
@@ -263,31 +255,31 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
     });
 
     // Written OUTSIDE the identifier alphabet: each claims no namespace of this mint, so every
-    // route resolves it against the store.
+    // route reports the identifier it cannot read.
     rows.push(Row {
         case: "the minted identifier in lower case".to_string(),
         id: minted.to_lowercase(),
-        expected: NO_SUCH_PROFILE,
+        expected: UNREADABLE_IDENTIFIER,
     });
     rows.push(Row {
         case: "a UUID, the other form CloudFront issues an identifier in".to_string(),
         id: "3f2504e0-4f89-41d3-9a0c-0305e82c3301".to_string(),
-        expected: NO_SUCH_PROFILE,
+        expected: UNREADABLE_IDENTIFIER,
     });
     rows.push(Row {
         case: "a lower-case hyphenated name of no identifier form".to_string(),
         id: "nonexistent-profile-id-000".to_string(),
-        expected: NO_SUCH_PROFILE,
+        expected: UNREADABLE_IDENTIFIER,
     });
     rows.push(Row {
         case: "a body of the issued width broken by a separator".to_string(),
         id: format!("{letter}{}-A", body(issued - 3)),
-        expected: NO_SUCH_PROFILE,
+        expected: UNREADABLE_IDENTIFIER,
     });
     rows.push(Row {
         case: "a word of the alphabet wider than the issued width, lower-cased".to_string(),
         id: format!("{letter}{}", body(issued + 4).to_lowercase()),
-        expected: NO_SUCH_PROFILE,
+        expected: UNREADABLE_IDENTIFIER,
     });
 
     for row in &rows {
@@ -387,27 +379,27 @@ async fn every_route_addressed_by_a_profile_id_words_an_unresolved_id_the_same_w
 }
 
 /// The RULE's boundary, isolated on the route this suite is about: ONE body, submitted to the
-/// profile's CONFIGURATION read at the issued width and then with a single character appended,
-/// earns the two different sentences — and the profile's resource read answers each of them
-/// identically, so neither branch has swallowed the other on either route.
+/// profile's CONFIGURATION read in the identifier alphabet and then with a single character of it
+/// lower-cased, earns the two different sentences — and the profile's resource read answers each
+/// of them identically, so neither branch has swallowed the other on either route.
 #[tokio::test]
-async fn one_character_past_the_issued_width_changes_the_sentence_on_both_profile_reads() {
+async fn one_character_outside_the_alphabet_changes_the_sentence_on_both_profile_reads() {
     let router = emulator();
     let seeded = seed(&router).await;
 
     let letter = namespace_letter_of(&seeded.id);
-    let at_the_issued_width = format!("{letter}{}", body(seeded.id.len() - 1));
-    let one_wider = format!("{at_the_issued_width}0");
+    let of_the_alphabet = format!("{letter}{}", body(seeded.id.len() - 1));
+    let one_character_recased = format!("{}a", &of_the_alphabet[..of_the_alphabet.len() - 1]);
 
     for (case, id, expected) in [
         (
-            "the kind's own letter at the issued width",
-            at_the_issued_width,
+            "the kind's own letter over a body of the alphabet",
+            of_the_alphabet,
             NO_SUCH_PROFILE,
         ),
         (
-            "the same value with one character appended",
-            one_wider,
+            "the same value with one character lower-cased",
+            one_character_recased,
             UNREADABLE_IDENTIFIER,
         ),
     ] {

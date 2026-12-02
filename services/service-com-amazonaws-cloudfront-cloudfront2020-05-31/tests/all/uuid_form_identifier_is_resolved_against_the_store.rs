@@ -9,14 +9,15 @@
 //! DeletePublicKey,GetFieldLevelEncryptionProfile")` reports each kind's not-found error and
 //! `AccessDenied` and no argument error, over an `Id` that is a plain `string` `@httpLabel` with
 //! no `@pattern` and no `@length`), so the MESSAGE is the whole of what tells two conditions
-//! apart, and what decides it is whether the submitted value could be an identifier CloudFront
-//! ISSUED FOR THE ADDRESSED KIND. CloudFront issues an identifier in two forms: the prefixed
-//! TOKEN, whose leading character names the kind that issued it, and the UUID its key groups,
-//! its policy kinds and its key value stores are minted with. A UUID carries no such marker at
-//! all — every kind identified by one is minted in the same form — so it says which kind issued
-//! it no more than a token under a letter no kind issues under does: it is carried through to the
-//! STORE, and the record the store holds none under is the record reported ABSENT, never the
-//! identifier the route reports it cannot READ.
+//! apart, and what decides it is how much of the value the addressed kind's routes read.
+//! CloudFront issues an identifier in two forms: the prefixed TOKEN, written in decimal digits
+//! and uppercase letters, whose leading character names the kind that issued it, and the UUID its
+//! key groups, its policy kinds and its key value stores are minted with, written in lower-case
+//! hex around separators. A UUID carries no namespace marker the public key's routes could read
+//! — they read ONE thing, whether a value IS an identifier issued for another kind — so there it
+//! is carried through to the STORE and the key the store holds none under is the key reported
+//! ABSENT; on the field-level encryption profile's route, which reads the identifier ALPHABET, a
+//! UUID is written outside it and is the identifier that route reports it cannot READ.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -26,17 +27,15 @@
 //!   mixed one;
 //! * the ADDRESSED KIND: a public key, through every operation addressed by one of its
 //!   identifiers — both readers, the update and the delete — and a field-level encryption
-//!   profile, whose identifiers come from a namespace of its own as well;
+//!   profile, whose routes read the identifier alphabet instead;
 //! * and the BOUNDARY of the form, in the second test: values that look like a UUID but are
 //!   none — one in upper case, one with its separators removed, one with a group of the wrong
 //!   width, one carrying a sixth group and one recased AND stripped of its separators, which
-//!   lands inside the identifier alphabet wider than an identifier of this mint is issued. Which
-//!   sentence each earns is the addressed kind's own recorded contract: the profile's route,
-//!   reading the issued WIDTH, reports the last of them as the identifier it cannot read, while
-//!   the public key's routes, reading
-//!   only whether a value IS an identifier issued for another kind, resolve every one against the
-//!   store: how much of a value a route reads before it resolves it is that kind's own recorded
-//!   contract.
+//!   lands inside the identifier alphabet. Which sentence each earns is the addressed kind's own
+//!   recorded contract: the profile's route resolves the one written in the ALPHABET against its
+//!   store and reports the identifier it cannot read for every other, while the public key's
+//!   routes, reading only whether a value IS an identifier issued for another kind, resolve every
+//!   one of them against the store.
 //!
 //! Both sentences are fixed text, so no row may see its value echoed back, and the records this
 //! account really holds are read at their own identifiers afterwards: these are reporting calls
@@ -254,17 +253,15 @@ async fn assert_held_records_survived(router: &MultiServiceRouter, held: &Held) 
     );
 }
 
-/// The sentence the kind behind `code` answers for a value of NEITHER form CloudFront issues an
-/// identifier in that is written in the identifier ALPHABET, wider than an identifier of this
-/// mint is issued.
+/// The sentence the kind behind `code` answers a value written OUTSIDE the alphabet CloudFront
+/// writes an entity identifier in — a UUID among them.
 ///
 /// How much of such a value a route reads before it resolves it is that resource kind's own
-/// recorded contract: the field-level encryption profile's routes read the WIDTH an identifier of
-/// their mint is issued at, so a value of that alphabet written wider is the identifier they
-/// report they cannot READ,
-/// while the public key's routes read only whether the value IS an identifier issued for another
-/// kind of this service, so every other value — this one included — is resolved against the
-/// store and reported as the key that is ABSENT.
+/// recorded contract: the field-level encryption profile's routes read the identifier ALPHABET,
+/// so a value written outside it is the identifier they report they cannot READ, while the public
+/// key's routes read only whether the value IS an identifier issued for another kind of this
+/// service, so every other value — this one included — is resolved against the store and reported
+/// as the key that is ABSENT.
 fn unreadable_or_absent(code: &str) -> &'static str {
     match code {
         "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
@@ -273,10 +270,11 @@ fn unreadable_or_absent(code: &str) -> &'static str {
 }
 
 /// RULE: a value written in the UUID form CloudFront issues identifiers in is carried through to
-/// the store wherever an identifier of a kind minted under its own namespace letter belongs, so
-/// the record the store holds none under is the record reported ABSENT — whichever of that
-/// kind's operations is addressed by it, and whether or not the UUID really names a resource of
-/// another kind.
+/// the store by the routes that read the namespace claim alone, so the key the store holds none
+/// under is the key reported ABSENT — whichever of that kind's operations is addressed by it, and
+/// whether or not the UUID really names a resource of another kind — while the route that reads
+/// the identifier ALPHABET reports the identifier it cannot read for it, since a UUID is written
+/// outside that alphabet.
 #[tokio::test]
 async fn a_value_of_the_uuid_form_is_resolved_against_the_store() {
     let router = emulator();
@@ -313,7 +311,7 @@ async fn a_value_of_the_uuid_form_is_resolved_against_the_store() {
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                absent(code),
+                unreadable_or_absent(code),
                 id,
             );
         }
@@ -324,10 +322,10 @@ async fn a_value_of_the_uuid_form_is_resolved_against_the_store() {
 
 /// The RULE's boundary: a value that only LOOKS like a UUID is of neither form CloudFront issues
 /// an identifier in, and what each route does with it is its kind's own contract — a value
-/// carrying lower case or a separator claims no namespace of this mint, so every route resolves
-/// it against the store, while the same characters written in the identifier ALPHABET run wider
-/// than any identifier of the field-level encryption mint, so the profile's route reports the
-/// identifier it cannot read where the public key's still resolves it.
+/// carrying lower case or a separator claims no namespace of this mint, so the route that reads
+/// the ALPHABET reports the identifier it cannot read for it while the public key's routes
+/// resolve it against the store, and the same characters written in the identifier alphabet are
+/// resolved against the store by both.
 #[tokio::test]
 async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
     let router = emulator();
@@ -369,9 +367,9 @@ async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
         );
         for (operation, code, answer) in address(&router, id, &held).await {
             let expected = if *in_the_alphabet {
-                unreadable_or_absent(code)
-            } else {
                 absent(code)
+            } else {
+                unreadable_or_absent(code)
             };
             assert_refusal(
                 &answer,

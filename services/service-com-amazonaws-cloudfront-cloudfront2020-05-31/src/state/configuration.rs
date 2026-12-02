@@ -3706,19 +3706,13 @@ pub const MAX_FIELD_LEVEL_ENCRYPTION_PROFILE_COMMENT: usize = MAX_ORIGIN_ACCESS_
 /// The modelled `NoSuchFieldLevelEncryptionProfile` (HTTP 404) for a profile id the store
 /// does not hold.
 ///
-/// ONE sentence for the whole condition, whatever body the id takes:
-/// `GetFieldLevelEncryptionProfile` and its siblings model this one not-found code and no
-/// argument error
-/// (`smithy_query(query="operation",operation="GetFieldLevelEncryptionProfile")` reports
-/// `errors: [AccessDenied, NoSuchFieldLevelEncryptionProfile]`), and the recorded answers of
-/// this surface report every id written in the form a profile identifier is MINTED in that the
-/// account holds no profile under as the profile that is absent. A profile id borne
-/// by a submitted DOCUMENT addresses nothing, so it is resolved against the store alone and
-/// reports the absent profile whatever shape it takes; an id that ADDRESSES one is read for
-/// its form first ([`unresolved_field_level_encryption_profile`]). The same rule the
-/// public key reads keep ([`no_such_public_key`]) and the one
-/// [`no_such_field_level_encryption_config`] keeps for the other field-level encryption
-/// resource.
+/// ONE sentence for the whole condition, whatever body the id takes: the id names no profile of
+/// this account. A profile id borne by a submitted DOCUMENT (a query-arg or content-type
+/// mapping's `ProfileId`) addresses nothing, so it is resolved against the store alone and
+/// reports the absent profile whatever shape it takes; an id that ADDRESSES a route is read for
+/// the identifier ALPHABET first ([`unresolved_field_level_encryption_profile`]), the same
+/// reading the distribution's and the origin access control's routes give the identifiers that
+/// address them.
 ///
 /// The sentence states a property of the store rather than of the request — the id names no
 /// profile — so nothing from the request belongs in the text and every path that raises this
@@ -3743,19 +3737,26 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE: &str =
 /// The modelled `NoSuchFieldLevelEncryptionProfile` (HTTP 404) an operation ADDRESSED by a
 /// field-level encryption profile `Id` in its path answers an `Id` it cannot resolve.
 ///
-/// These operations model this one not-found code and no argument error, so one code and one
-/// status cover two conditions and the MESSAGE is what tells them apart, decided from the value
-/// alone and therefore before the store is consulted. What the value has to say for the format
-/// refusal to be the answer is that it could never be an identifier CloudFront issued for a
-/// PROFILE ([`id_format_refused_for`]): written in the alphabet an identifier is written in, it
-/// runs WIDER than the width an identifier of this mint is issued at, or it is written exactly
-/// as an identifier is ISSUED under another kind's namespace letter, in which case it is that
-/// other kind's identifier. Either way the route reports the identifier it cannot READ
-/// ([`id_format_invalid_message`]). Every other value is carried through to the store — a value
-/// of the alphabet at the issued width or narrower, since WHICH identifier of this kind was ever
-/// issued is a property of the STORE rather than of the value, and a value written outside that
-/// alphabet altogether, which claims no namespace of this mint for the route to read —
-/// and the profile the store holds none under is the profile that is simply ABSENT.
+/// These operations model this one not-found code and no argument error
+/// (`smithy_query(query="operation",operation="GetFieldLevelEncryptionProfile,\
+/// GetFieldLevelEncryptionProfileConfig,UpdateFieldLevelEncryptionProfile,\
+/// DeleteFieldLevelEncryptionProfile")` reports `AccessDenied` and
+/// `NoSuchFieldLevelEncryptionProfile` as the only errors covering an `Id` they cannot resolve),
+/// so one code and one status cover two conditions and the MESSAGE is what tells them apart —
+/// decided from the value alone, and therefore before the store is consulted.
+///
+/// What the value has to say for the format refusal to be the answer is what it has to say on
+/// the DISTRIBUTION's and the ORIGIN ACCESS CONTROL's routes
+/// ([`unresolved_distribution_id`], [`unresolved_origin_access_control_id`]): these routes read
+/// the identifier ALPHABET and nothing more. A value written in the characters CloudFront writes
+/// an entity identifier in ([`is_entity_id_form`]) is written as an identifier of this mint, and
+/// WHICH identifier was ever issued — and for which kind — is a property of the STORE rather
+/// than of the value, so such a value the account holds no profile under is the profile reported
+/// ABSENT ([`no_such_field_level_encryption_profile`]), at any width and under any leading
+/// letter. A value written OUTSIDE that alphabet — in lower case, around a separator, as a UUID,
+/// as a word or as a hyphenated phrase — was never an identifier of this mint at all, so no
+/// stored record could answer to it and the route reports the identifier it cannot READ
+/// ([`id_format_invalid_message`]).
 ///
 /// Only an identifier that ADDRESSES the operation is judged this way: a profile id borne by a
 /// submitted CONFIGURATION (a query-arg or content-type mapping's `ProfileId`) addresses
@@ -3764,12 +3765,11 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE: &str =
 pub fn unresolved_field_level_encryption_profile(
     id: &str,
 ) -> crate::ops::types::NoSuchFieldLevelEncryptionProfile {
-    if id_format_refused_for(FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX, id) {
-        crate::ops::types::NoSuchFieldLevelEncryptionProfile {
-            message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
-        }
-    } else {
-        no_such_field_level_encryption_profile()
+    if is_entity_id_form(id) {
+        return no_such_field_level_encryption_profile();
+    }
+    crate::ops::types::NoSuchFieldLevelEncryptionProfile {
+        message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
     }
 }
 
@@ -3860,14 +3860,10 @@ pub const MAX_FIELD_LEVEL_ENCRYPTION_CONFIG_COMMENT: usize = MAX_ORIGIN_ACCESS_I
 ///
 /// ONE sentence for the whole condition, whatever body the id carries — the SAME rule
 /// [`no_such_field_level_encryption_profile`] keeps for the other field-level encryption
-/// resource: these operations model this one not-found code and no argument error
-/// (`smithy_query(query="operation",operation="GetFieldLevelEncryptionConfig")` reports
-/// `errors: [AccessDenied, NoSuchFieldLevelEncryptionConfig]`), and each route addressed by a
-/// configuration id reports every id of the form IT reads that the account holds no
-/// configuration under as the configuration that is absent
-/// ([`unresolved_field_level_encryption_config`]) — the configuration's own RESOURCE read
-/// (`GetFieldLevelEncryption`) reading no form at all, so it answers this sentence for every id
-/// it cannot resolve.
+/// resource: the id names no configuration of this account. An id that ADDRESSES a route is read
+/// for the identifier ALPHABET first ([`unresolved_field_level_encryption_config`]), except on
+/// the configuration's own RESOURCE read (`GetFieldLevelEncryption`), whose recorded answers
+/// report every id it cannot resolve as the configuration that is absent.
 ///
 /// The sentence states a property of the store rather than of the request — the id names no
 /// configuration — so nothing from the request belongs in the text and every refusal of this
@@ -3890,9 +3886,16 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE: &str =
 /// The modelled `NoSuchFieldLevelEncryptionConfig` (HTTP 404) the operations addressed by a
 /// field-level encryption configuration `Id` that read or write the CONFIGURATION DOCUMENT —
 /// its `/config` read, its update and its delete — answer an `Id` they cannot resolve: the
-/// split [`unresolved_field_level_encryption_profile`] makes for the other field-level
-/// encryption record, over the width a value of the identifier alphabet runs to and the
-/// namespace letter an identifier written as an ISSUED one carries ([`id_format_refused_for`]).
+/// ALPHABET reading [`unresolved_field_level_encryption_profile`] gives the other field-level
+/// encryption record's identifiers, and the one the distribution's and the origin access
+/// control's routes give theirs.
+///
+/// A value written in the characters CloudFront writes an entity identifier in
+/// ([`is_entity_id_form`]) is written as an identifier of this mint, so WHICH one was ever
+/// issued is a property of the STORE and the configuration the store holds none under is the
+/// configuration reported ABSENT; a value written outside that alphabet was never an identifier
+/// of this mint, so no stored record could answer to it and the route reports the identifier it
+/// cannot READ ([`id_format_invalid_message`]).
 ///
 /// The RESOURCE read of the same kind (`GetFieldLevelEncryption`, `GET
 /// /2020-05-31/field-level-encryption/{Id}`) reads NO form of the value at all, as its own
@@ -3903,12 +3906,11 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE: &str =
 pub fn unresolved_field_level_encryption_config(
     id: &str,
 ) -> crate::ops::types::NoSuchFieldLevelEncryptionConfig {
-    if id_format_refused_for(FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX, id) {
-        crate::ops::types::NoSuchFieldLevelEncryptionConfig {
-            message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
-        }
-    } else {
-        no_such_field_level_encryption_config()
+    if is_entity_id_form(id) {
+        return no_such_field_level_encryption_config();
+    }
+    crate::ops::types::NoSuchFieldLevelEncryptionConfig {
+        message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
     }
 }
 

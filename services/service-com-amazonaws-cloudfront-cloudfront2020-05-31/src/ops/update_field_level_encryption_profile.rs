@@ -219,8 +219,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The profile being updated is looked up first: every refusal below is about the
         // record this id names, and nothing is written for an id the store does not hold.
-        // Whether the `Id` could be an identifier of THIS resource kind decides which of the
-        // one code's two sentences the refusal carries
+        // Whether the `Id` is WRITTEN as an identifier of this service's mint at all decides
+        // which of the one code's two sentences the refusal carries
         // ([`crate::state::unresolved_field_level_encryption_profile`]).
         let Some(current) = store
             .field_level_encryption_profile(&input.id)

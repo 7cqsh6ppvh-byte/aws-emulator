@@ -6,14 +6,22 @@
 //! RULE under test: the `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` — one optional `Item` targeting
 //! `AttributeMap` and nothing else) holds what that read projected, and is there wherever the
-//! key held an ITEM: "If a requested item could not be retrieved, the corresponding
+//! read came to a PAIR: "If a requested item could not be retrieved, the corresponding
 //! ItemResponse object is Null, or if the requested item has no projected attributes, the
-//! corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`). So a get
-//! that came to pairs reports exactly those pairs, a get whose projection named no location of
-//! the item it FOUND reports the member holding the map with nothing in it, and a get whose key
-//! held no item reports no member at all — the single-item reader's own two facts, which both
-//! readers that answer in this envelope (`TransactGetItems` and the PartiQL read transaction)
-//! state alike, so a client tells a sparse row from a missing one by the member itself.
+//! corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — the
+//! OBJECT being the empty one, and the object with nothing in it being the one whose single
+//! member is absent. So a get that came to pairs reports exactly those pairs, and a get that
+//! came to none — because its key held no item, or because its projection named no location of
+//! the item it FOUND — reports the empty `ItemResponse`; both readers that answer in this
+//! envelope (`TransactGetItems` and the PartiQL read transaction) state it alike.
+//!
+//! What is pinned here is the INVARIANT, over rows that differ along what the rule
+//! generalises over: why the read came to no pair (an attribute the item does not hold, a
+//! path into a map that holds nothing there, a path past the end of a stored list, a path
+//! through a scalar, a key holding no item), how many gets the transaction carries and in
+//! which positions such a get sits (alone, two of them together, beside a get that does come
+//! to pairs), and both readers that answer in that envelope (`TransactGetItems` and the
+//! PartiQL read transaction).
 //!
 //! What is pinned here is the INVARIANT, over rows that differ along what the rule
 //! generalises over: why the read came to no pair (an attribute the item does not hold, a
@@ -90,11 +98,10 @@ fn item_at(responses: &Value, at: usize) -> Option<Value> {
 enum Slot {
     /// The pairs the read projected to.
     Pairs,
-    /// The map with nothing in it: an item was retrieved, and the projection named no
-    /// location of it.
-    EmptyMap,
-    /// No member at all: the key held no item, so nothing could be retrieved.
-    NoMember,
+    /// No member at all: the read came to no pair, so the `ItemResponse` is the object with
+    /// nothing in it — the key held no item, or the projection named no location of the item it
+    /// found.
+    Empty,
 }
 
 /// Every slot of `responses` carries at most the one member the shape declares, and says
@@ -118,8 +125,10 @@ fn assert_pair_backed(case: &str, responses: &Value, shapes: &[Slot]) {
             "case {case:?}: slot {at} may carry only the Item member, got {slot}"
         );
         let got = match members.get("Item").and_then(Value::as_object) {
-            None => Slot::NoMember,
-            Some(pairs) if pairs.is_empty() => Slot::EmptyMap,
+            None => Slot::Empty,
+            Some(pairs) if pairs.is_empty() => {
+                panic!("case {case:?}: slot {at} must not carry an Item with no pair, got {slot}")
+            }
             Some(_) => Slot::Pairs,
         };
         assert_eq!(
@@ -130,11 +139,11 @@ fn assert_pair_backed(case: &str, responses: &Value, shapes: &[Slot]) {
 }
 
 #[tokio::test]
-async fn a_get_that_projected_no_pair_reports_the_empty_item_member() {
+async fn a_get_that_projected_no_pair_reports_the_empty_item_response() {
     let router = seeded().await;
 
     // Why the get's projection came to nothing OF THE ITEM IT FOUND, each form on its own: the
-    // item WAS retrieved, so the member is there, holding the map with nothing in it.
+    // read came to no pair, so its slot is the `ItemResponse` with nothing in it.
     for (case, element) in [
         ("an attribute the item does not hold", get("seed", "absent")),
         (
@@ -157,10 +166,10 @@ async fn a_get_that_projected_no_pair_reports_the_empty_item_member() {
         let responses = transacted(&router, vec![element]).await;
         assert_eq!(
             responses,
-            json!([{"Item": {}}]),
-            "case {case:?}: expected one ItemResponse carrying the empty Item, got {responses}"
+            json!([{}]),
+            "case {case:?}: expected one empty ItemResponse, got {responses}"
         );
-        assert_pair_backed(case, &responses, &[Slot::EmptyMap]);
+        assert_pair_backed(case, &responses, &[Slot::Empty]);
     }
 }
 
@@ -183,7 +192,7 @@ async fn a_get_whose_key_held_no_item_reports_no_item_member() {
             json!([{}]),
             "case {case:?}: expected one ItemResponse carrying no Item, got {responses}"
         );
-        assert_pair_backed(case, &responses, &[Slot::NoMember]);
+        assert_pair_backed(case, &responses, &[Slot::Empty]);
     }
 }
 
@@ -235,20 +244,20 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
         (
             "two gets that both projected no pair",
             vec![get("seed", "absent"), get("other", "vanished")],
-            json!([{"Item": {}}, {"Item": {}}]),
-            &[Slot::EmptyMap, Slot::EmptyMap][..],
+            json!([{}, {}]),
+            &[Slot::Empty, Slot::Empty][..],
         ),
         (
             "a get without pairs before one with them",
             vec![get("seed", "absent"), get("other", "note")],
-            json!([{"Item": {}}, {"Item": matching.clone()}]),
-            &[Slot::EmptyMap, Slot::Pairs][..],
+            json!([{}, {"Item": matching.clone()}]),
+            &[Slot::Empty, Slot::Pairs][..],
         ),
         (
             "a get without pairs after one with them",
             vec![get("other", "note"), get("seed", "parts[9]")],
-            json!([{"Item": matching.clone()}, {"Item": {}}]),
-            &[Slot::Pairs, Slot::EmptyMap][..],
+            json!([{"Item": matching.clone()}, {}]),
+            &[Slot::Pairs, Slot::Empty][..],
         ),
         (
             "a missing key, a missed projection and a get with pairs",
@@ -257,8 +266,8 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
                 get("seed", "doc.gap"),
                 get("other", "note"),
             ],
-            json!([{}, {"Item": {}}, {"Item": matching.clone()}]),
-            &[Slot::NoMember, Slot::EmptyMap, Slot::Pairs][..],
+            json!([{}, {}, {"Item": matching.clone()}]),
+            &[Slot::Empty, Slot::Empty, Slot::Pairs][..],
         ),
     ] {
         let responses = transacted(&router, elements.clone()).await;
@@ -281,22 +290,22 @@ async fn the_partiql_read_transaction_decides_the_member_the_same_way() {
 
     // The rule is a fact of the ENVELOPE, not of the reader: the PartiQL read transaction
     // answers it exactly as `TransactGetItems` does, so a statement whose projection named
-    // nothing of the item it found carries the member holding the map with nothing in it, and
-    // one whose key held no item carries none at all.
+    // nothing of the item it found and one whose key held no item both carry the slot with
+    // nothing in it.
     for (case, projection, partition, expected, shapes) in [
         (
             "an attribute the item does not hold",
             "absent",
             "seed",
-            json!([{"Item": {}}]),
-            &[Slot::EmptyMap][..],
+            json!([{}]),
+            &[Slot::Empty][..],
         ),
         (
             "a key that holds no item",
             "note",
             "absent",
             json!([{}]),
-            &[Slot::NoMember][..],
+            &[Slot::Empty][..],
         ),
         (
             "an attribute the item holds",

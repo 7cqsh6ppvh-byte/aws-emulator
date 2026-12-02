@@ -692,12 +692,11 @@ async fn an_update_whose_configuration_the_create_would_refuse_is_refused() {
 
 /// An id no stored profile holds is `NoSuchFieldLevelEncryptionProfile` (HTTP 404) whatever
 /// shape the id takes and whatever the `If-Match` header carries, and the refused update
-/// creates nothing under it. The MESSAGE follows the id's SHAPE, judged before the store is
-/// consulted: an id that could never be one issued for a profile — one of the identifier
-/// alphabet written wider than an identifier is issued, or one written as another kind's issued
-/// identifier — is the
-/// identifier the service cannot read, and every other id the store holds nothing for is the
-/// absent profile.
+/// creates nothing under it. The MESSAGE follows the id's ALPHABET, judged before the store is
+/// consulted: an id written outside the alphabet CloudFront writes an identifier in could never
+/// be one issued for a profile and is the identifier the service cannot read, while every id
+/// written in it that the store holds nothing for is the absent profile, at any width and under
+/// any leading letter.
 #[tokio::test]
 async fn an_id_no_profile_holds_is_refused() {
     let router = emulator();
@@ -732,12 +731,12 @@ async fn an_id_no_profile_holds_is_refused() {
         (
             "the existing id in lower case",
             id.to_lowercase(),
-            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
+            UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
             "a token of no profile id's shape",
             "not-a-profile".to_string(),
-            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
+            UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
             "an identifier of this mint's alphabet narrower than the issued width",
@@ -747,12 +746,12 @@ async fn an_id_no_profile_holds_is_refused() {
         (
             "an identifier of this mint's alphabet wider than the issued width",
             format!("{id}00"),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
         ),
         (
             "a public key's issued identifier, of another kind's namespace",
             keys[0].clone(),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
         ),
     ];
 

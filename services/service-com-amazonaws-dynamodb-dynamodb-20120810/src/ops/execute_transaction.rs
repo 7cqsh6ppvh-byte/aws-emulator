@@ -652,14 +652,16 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         responses.push(ItemResponse {
             // What a statement reports is the pairs its read projected, which is how the
             // `ItemResponse` of a transactional read is decided everywhere: the `Item`
-            // member is there exactly where the key held an item — "If a requested item
+            // member is there exactly where the read came to a PAIR — "If a requested item
             // could not be retrieved, the corresponding ItemResponse object is Null, or if
             // the requested item has no projected attributes, the corresponding
-            // ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — holding
-            // the pairs the read came to, or the map with nothing in it where the
-            // projection named no location of the item it found
-            // ([`crate::state::reported_item`]).
-            item: found.map(|item| crate::state::project_item(&item, select.projection.as_ref())),
+            // ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — so a
+            // key that held no item and an item the projection named no location of are
+            // both the slot with nothing in it
+            // ([`crate::state::item_response_item`]).
+            item: crate::state::item_response_item(
+                found.map(|item| crate::state::project_item(&item, select.projection.as_ref())),
+            ),
         });
     }
     // The read capacity each table is provisioned for bounds a PartiQL read transaction

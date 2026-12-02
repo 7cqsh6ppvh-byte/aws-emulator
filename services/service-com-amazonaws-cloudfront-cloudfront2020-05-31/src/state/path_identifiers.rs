@@ -21,17 +21,17 @@
 //!   is one width CloudFront writes one in, never the only width, and WHICH identifier of that
 //!   alphabet was ever issued is a property of the STORE alone — while a value written outside
 //!   that alphabet is the identifier the route reports it cannot READ;
-//! * the field-level encryption CONFIGURATION DOCUMENT routes refuse the form of every value
-//!   that could never be an identifier issued for their kind — one written in the identifier
-//!   alphabet WIDER than an identifier of that mint is issued, and one written exactly as an
-//!   ISSUED identifier (that alphabet at the issued width) under another kind's namespace
-//!   letter, which makes it that other kind's identifier
+//! * the field-level encryption CONFIGURATION DOCUMENT routes and every route addressed by a
+//!   field-level encryption PROFILE id read the ALPHABET and nothing more
 //!   ([`super::unresolved_field_level_encryption_config`],
-//!   [`super::unresolved_field_level_encryption_profile`]); every other value is carried
-//!   through to the store — a value of the alphabet at the issued width or narrower as much as
-//!   one written outside that alphabet altogether — while that configuration's resource read
-//!   reads no form at all and reports every id it cannot resolve as the configuration that is
-//!   absent ([`super::no_such_field_level_encryption_config`]);
+//!   [`super::unresolved_field_level_encryption_profile`]), the way the distribution does and
+//!   for the same reason: a value written in that alphabet is written as an identifier of this
+//!   mint, at any width and under any leading letter, and WHICH identifier was ever issued is a
+//!   property of the STORE, so one no stored record answers to is the record reported ABSENT,
+//!   while a value written outside that alphabet was issued for nothing at all and is the
+//!   identifier the route reports it cannot READ; that configuration's resource read reads no
+//!   form at all and reports every id it cannot resolve as the configuration that is absent
+//!   ([`super::no_such_field_level_encryption_config`]);
 //! * the PUBLIC KEY routes read ONE of those two things: an identifier ISSUED FOR ANOTHER KIND
 //!   is the identifier they report they cannot read, and every other value — in any characters,
 //!   at any width — is carried through to the store ([`unresolved_public_key`]);

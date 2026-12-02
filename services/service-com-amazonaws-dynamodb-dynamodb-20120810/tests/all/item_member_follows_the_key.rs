@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! WHICH fact decides that an `ItemResponse` carries its `Item` member, driven end to end over
-//! the wire: the KEY, not the reader and not what the projection came to.
+//! the wire: the PAIRS the slot's read came to, not the reader and not its neighbours.
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
-//! projected to and is there wherever the key held an ITEM — "If a requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`): the EMPTY MAP is what the member holds for an item that WAS
-//! retrieved and projected nothing, and only a key that held no item leaves the member out. It
-//! is the same rule the single-item reader states in its own `Item` member ("If there is no
-//! matching item, GetItem does not return any data and there will be no Item element in the
-//! response"), so `GetItem` is the reference every transactional slot is held to.
+//! projected to, and the ENVELOPE is what states when there is none — "If a requested item could
+//! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item has
+//! no projected attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`): the OBJECT is the empty one for a read that came to no pair,
+//! and `ItemResponse` carries that single member and nothing else, so the member is absent both
+//! for a key that held no item and for an item the projection named no location of. The
+//! single-item reader states the absence in its own member instead ("If there is no matching
+//! item, GetItem does not return any data and there will be no Item element in the response"),
+//! so it is the reference for WHAT a read projects to, and the envelope decides whether the slot
+//! carries it.
 //!
 //! The rows differ along what the rule generalises over: what the key holds (an item with the
 //! projected attribute, an item without it, no item at all), the FORM of the projection that
@@ -59,12 +61,23 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 /// One row: the key a slot addresses, the projection it states (`None` for a read that states
-/// none), and the `Item` member every reader must report for it.
+/// none), and the `Item` member the SINGLE-ITEM reader must report for it.
 struct Row {
     case: &'static str,
     partition: &'static str,
     projection: Option<&'static str>,
     reported: Option<Value>,
+}
+
+impl Row {
+    /// The `Item` member a slot of the `ItemResponse` ENVELOPE must report for this row: what the
+    /// read projected to, and nothing at all where it came to no pair — the object with nothing
+    /// in it being the whole `ItemResponse` of such a read.
+    fn in_envelope(&self) -> Option<Value> {
+        self.reported
+            .clone()
+            .filter(|pairs| pairs.as_object().is_some_and(|pairs| !pairs.is_empty()))
+    }
 }
 
 fn rows() -> Vec<Row> {
@@ -175,22 +188,22 @@ async fn every_slot_reports_the_member_its_own_key_decides() {
             "case {:?}: one ItemResponse per element, got {responses}",
             row.case
         );
+        let in_envelope = row.in_envelope();
         assert_eq!(
             responses[0].get("Item").cloned(),
-            row.reported,
-            "case {:?} (TransactGetItems): expected Item {:?}, got {responses}",
+            in_envelope,
+            "case {:?} (TransactGetItems): expected Item {in_envelope:?}, got {responses}",
             row.case,
-            row.reported
         );
-        // The envelope carries that one member and nothing else, and carries it exactly where
-        // the reference reader does.
+        // The envelope carries that one member and nothing else, and a read that came to no
+        // pair is the object with nothing in it.
         assert_eq!(
             responses[0].as_object().map(serde_json::Map::len),
-            Some(usize::from(row.reported.is_some())),
+            Some(usize::from(in_envelope.is_some())),
             "case {:?} (TransactGetItems): expected the ItemResponse to carry {} member(s), got \
              {responses}",
             row.case,
-            usize::from(row.reported.is_some())
+            usize::from(in_envelope.is_some())
         );
     }
 }
@@ -234,13 +247,13 @@ async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
             );
             assert_eq!(
                 responses[at].get("Item").cloned(),
-                row.reported,
+                row.in_envelope(),
                 "case {case:?}: expected Item {:?} at {at}, got {responses}",
-                row.reported
+                row.in_envelope()
             );
             assert_eq!(
                 responses[other].get("Item").cloned(),
-                neighbour.reported,
+                neighbour.in_envelope(),
                 "case {case:?}: the neighbouring slot reports its own projection, got \
                  {responses}"
             );
@@ -253,8 +266,8 @@ async fn the_partiql_read_transaction_reports_the_same_member() {
     let router = seeded().await;
 
     // The other reader of this envelope answers the same reads the same way: the rule is the
-    // envelope's, so a statement that projected nothing of an item it FOUND carries the member
-    // holding the map with nothing in it, and one whose key held no item carries none.
+    // envelope's, so a statement whose read came to no pair — because the key held no item or
+    // because the projection named no location of the item it found — carries no member at all.
     for row in rows() {
         let projection = row.projection.unwrap_or("*");
         let answered = ok(
@@ -268,10 +281,10 @@ async fn the_partiql_read_transaction_reports_the_same_member() {
         .await;
         assert_eq!(
             answered["Responses"][0].get("Item").cloned(),
-            row.reported,
+            row.in_envelope(),
             "case {:?} (ExecuteTransaction): expected Item {:?}, got {answered}",
             row.case,
-            row.reported
+            row.in_envelope()
         );
     }
 }

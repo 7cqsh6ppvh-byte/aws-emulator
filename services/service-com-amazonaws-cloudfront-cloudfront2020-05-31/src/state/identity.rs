@@ -1157,7 +1157,7 @@ pub fn is_namespaced_resource_id(value: &str) -> bool {
 /// `@pattern`, no `@length` — so what each route does with the answer is that resource kind's
 /// own recorded contract (see the `path_identifiers` module): a route that refuses an
 /// identifier on its form refuses it only within this alphabet
-/// ([`id_format_refused_for`]), because a value of other characters makes no claim to be an
+/// ([`is_issued_for_another_kind`]), because a value of other characters makes no claim to be an
 /// identifier of this mint at all, while a route that refuses no form at all carries every
 /// value through to the store.
 pub fn is_entity_id_form(value: &str) -> bool {
@@ -1326,7 +1326,7 @@ pub const ENTITY_ID_PREFIX: char = 'E';
 ///
 /// A letter in this set says WHICH namespace the identifier that carries it was issued in; a
 /// letter outside it says nothing about the kind, because CloudFront's namespaces are not
-/// this emulator's mint ([`id_format_refused_for`]).
+/// this emulator's mint ([`is_issued_for_another_kind`]).
 pub const ID_NAMESPACE_LETTERS: [char; 4] = [
     ENTITY_ID_PREFIX,
     PUBLIC_KEY_ID_PREFIX,
@@ -1341,7 +1341,7 @@ pub const ID_NAMESPACE_LETTERS: [char; 4] = [
 /// A value that identifies no namespace of this service says nothing about which kind it
 /// was issued for, so it is carried through to the STORE; one that identifies a namespace
 /// came from that namespace, and whether it could name the addressed kind is then decided by
-/// the namespace itself ([`id_format_refused_for`]) or, where several kinds share one letter,
+/// the namespace itself ([`is_issued_for_another_kind`]) or, where several kinds share one letter,
 /// by the store.
 pub fn identifies_a_namespace(value: &str) -> bool {
     value
@@ -1355,59 +1355,6 @@ pub fn identifies_a_namespace(value: &str) -> bool {
 /// mints that way carries (`allocate_field_level_encryption_config_id` and its siblings).
 pub const ISSUED_ENTITY_ID_LEN: usize = ID_BODY_LEN + 1;
 
-/// Whether a route addressed by an identifier of the kind this service mints under `prefix`
-/// refuses `value` on its FORM rather than resolving it against the store — all a REQUEST
-/// alone decides about such an identifier, and the whole of what separates the two sentences
-/// the one not-found code carries.
-///
-/// Only a value that CLAIMS to be an identifier of this mint is read for its form at all: one
-/// written in the characters CloudFront writes an entity identifier in ([`is_entity_id_form`] —
-/// decimal digits and uppercase ASCII letters, no separator and no lower case). Within that
-/// alphabet, two things about a value say it could never be an identifier CloudFront issued FOR
-/// THIS KIND, and the route reports the identifier it cannot READ ([`invalid_id_format`]) for
-/// each:
-///
-/// * it is written WIDER than the width an identifier of this mint is issued at
-///   ([`ISSUED_ENTITY_ID_LEN`]) — an identifier is written at that width, so a longer run of the
-///   alphabet is longer than any identifier of the kind and there is nothing in it to resolve;
-/// * or it IS an identifier of ANOTHER kind of this service
-///   ([`is_issued_for_another_kind`]): written exactly the way an identifier is ISSUED — that
-///   alphabet at the issued width — under the NAMESPACE LETTER of another kind this service
-///   issues identifiers under, so no record of the addressed kind could ever answer to it.
-///
-/// EVERY other value is carried through to the STORE, and the record the store holds none under
-/// is the resource that is ABSENT:
-///
-/// * a value written OUTSIDE the identifier alphabet — in lower case, around a separator, as a
-///   UUID ([`is_minted_uuid`]), as a word or as a hyphenated phrase: it makes no claim to a
-///   namespace of this mint, so the route reads no form of it and the store is what answers for
-///   it, which is what the recorded answers of these routes report for a lower-cased hyphenated
-///   value;
-/// * a value of the alphabet written at the issued width or NARROWER, whatever letter it opens
-///   with — the addressed kind's own letter, since WHICH identifier of this kind was ever issued
-///   is a property of the store rather than of the value; a letter no kind of this service issues
-///   an identifier under, which says nothing about the kind a value was issued for; and a leading
-///   digit — because the width this service issues an identifier at is one width CloudFront
-///   writes one in rather than the only one, so below that width the leading letter names no
-///   identifier of another kind either.
-///
-/// So the two refusals keep the conditions they describe: a value this reports `true` for is
-/// the identifier a route reports it cannot READ, and every other value the store holds nothing
-/// under is the resource that is ABSENT.
-///
-/// `prefix` is the namespace letter the addressed kind mints under; a kind whose identifiers
-/// come from the namespace its four kinds SHARE ([`ENTITY_ID_PREFIX`]) reads no form of its own
-/// instead ([`super::no_such_origin_access_control`]), since there the letter says nothing about
-/// which of the four kinds issued the identifier. A kind whose recorded answers read NO form of
-/// the value beyond that one identifier claim — the public key's routes — reads
-/// [`is_issued_for_another_kind`] alone instead ([`super::unresolved_public_key`]).
-pub fn id_format_refused_for(prefix: char, value: &str) -> bool {
-    if !is_entity_id_form(value) {
-        return false;
-    }
-    value.len() > ISSUED_ENTITY_ID_LEN || is_issued_for_another_kind(prefix, value)
-}
-
 /// Whether `value` IS an identifier CloudFront issued for a kind of this service OTHER than the
 /// one minted under `prefix`: the id alphabet at the width an identifier is issued at
 /// ([`is_prefixed_token`]) under one of the other namespace letters this service issues
@@ -1416,8 +1363,11 @@ pub fn id_format_refused_for(prefix: char, value: &str) -> bool {
 /// Such a value names a record of ANOTHER kind, so no record of the addressed kind could ever
 /// answer to it, whichever route is addressed by it — which is the whole of what the public
 /// key's routes read of an identifier before they resolve it
-/// ([`super::unresolved_public_key`]), and one of the two things the field-level encryption
-/// records' routes read ([`id_format_refused_for`]).
+/// ([`super::unresolved_public_key`]). A kind whose recorded answers read the identifier
+/// ALPHABET alone reads this not at all: it carries every value of that alphabet through to the
+/// store, whatever letter it opens with, and reports the record the store holds none under as
+/// the record that is ABSENT ([`super::unresolved_field_level_encryption_config`],
+/// [`super::unresolved_field_level_encryption_profile`]).
 pub fn is_issued_for_another_kind(prefix: char, value: &str) -> bool {
     ID_NAMESPACE_LETTERS
         .iter()

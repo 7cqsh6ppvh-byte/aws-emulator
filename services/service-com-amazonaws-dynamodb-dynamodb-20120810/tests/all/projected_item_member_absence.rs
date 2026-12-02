@@ -10,12 +10,12 @@
 //! holding no item reports no member at all.
 //!
 //! A TRANSACTIONAL GET hands its item back in the one optional `Item` member of an
-//! `ItemResponse`, which carries that member wherever the key held an ITEM — "If a requested
+//! `ItemResponse`, which states the absence one level out: "If a requested
 //! item could not be retrieved, the corresponding ItemResponse object is Null, or if the
 //! requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`) — so there too a projection that matched nothing
-//! of the item it found reports the map with nothing in it, and only a key that holds no item
-//! reports no member at all. (The PartiQL read transaction answers that same envelope the same
+//! empty Map" (`TransactGetItems$Responses`) — so there a projection that matched nothing of
+//! the item it found and a key that holds no item both report the object with nothing in it.
+//! (The PartiQL read transaction answers that same envelope the same
 //! way; see `item_response_projected_pairs`.)
 //!
 //! The rows span what the rule generalises over: the FORM of the projection that matched
@@ -290,10 +290,13 @@ async fn an_element_of_a_transactional_read_reports_the_map_its_read_projected()
         );
         let reported = read["Responses"][0].get("Item").cloned();
         // The `Item` member of a `TransactGetItems` slot holds the pairs the element
-        // projected, and is reported wherever the key held an ITEM: a projection that matched
-        // nothing of the item it found reports the map with nothing in it, exactly as the
-        // single-item reader does, and only a key that held no item leaves the member out.
-        let expected = row.reported.clone();
+        // projected, and the ENVELOPE is what states the absence: a read that came to no pair —
+        // a projection that matched nothing of the item it found as much as a key that held no
+        // item — is the `ItemResponse` with nothing in it.
+        let expected = row
+            .reported
+            .clone()
+            .filter(|pairs| pairs.as_object().is_some_and(|pairs| !pairs.is_empty()));
         assert_eq!(
             reported, expected,
             "case {:?} (TransactGetItems): expected {expected:?}, got {read}",

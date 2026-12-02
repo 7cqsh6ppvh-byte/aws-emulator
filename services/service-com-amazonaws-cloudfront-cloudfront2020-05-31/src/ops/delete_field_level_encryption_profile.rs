@@ -176,8 +176,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(::std::time::SystemTime::now());
 
         // "Request the ID of the profile you want to delete from CloudFront": whether the
-        // value could be an identifier of THIS resource kind decides which of the one code's
-        // two sentences the refusal carries
+        // value is WRITTEN as an identifier of this service's mint at all decides which of the
+        // one code's two sentences the refusal carries
         // ([`crate::state::unresolved_field_level_encryption_profile`]).
         // Nothing is removed and the delete says so rather than reporting a removal it never
         // performed.

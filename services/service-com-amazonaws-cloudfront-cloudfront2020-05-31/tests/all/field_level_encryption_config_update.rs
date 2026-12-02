@@ -975,12 +975,11 @@ async fn an_update_whose_mapping_list_passes_its_bound_is_refused() {
 
 /// An id no stored configuration holds is `NoSuchFieldLevelEncryptionConfig` (HTTP 404) whatever
 /// shape the id takes and whatever the `If-Match` header carries, and the refused update creates
-/// nothing under it. The MESSAGE follows the id's FORM, judged before the store is consulted: a
-/// value that could never be an identifier issued for a configuration — one of the identifier
-/// alphabet written wider than an identifier is issued, or one written as another kind's issued
-/// identifier — is the
-/// identifier the service cannot read, and every value that could be one and the store holds
-/// nothing for is the absent configuration, a value outside that alphabet included.
+/// nothing under it. The MESSAGE follows the id's ALPHABET, judged before the store is consulted:
+/// a value written outside the alphabet CloudFront writes an identifier in could never be an
+/// identifier of this mint, so it is the identifier the service cannot read, and every value
+/// written in that alphabet the store holds nothing for is the absent configuration, at any width
+/// and under any leading letter.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused() {
     let router = emulator();
@@ -1019,22 +1018,22 @@ async fn an_id_no_configuration_holds_is_refused() {
         (
             "the existing id in lower case",
             id.to_lowercase(),
-            NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
+            UNREADABLE_ID_MESSAGE,
         ),
         (
             "a profile id where a configuration id belongs",
             profile.clone(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
         ),
         (
             "an id of this mint's alphabet wider than the issued width",
             format!("{id}00"),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
         ),
         (
             "a token of no configuration id's shape",
             "not-a-configuration".to_string(),
-            NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
+            UNREADABLE_ID_MESSAGE,
         ),
     ];
 

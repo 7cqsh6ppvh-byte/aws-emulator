@@ -604,11 +604,10 @@ async fn a_profile_a_configuration_names_cannot_be_deleted() {
 /// An id the store holds no field-level encryption profile for is
 /// `NoSuchFieldLevelEncryptionProfile`, whatever shape the id takes — never a 204, which would
 /// claim something was removed. The MESSAGE says which condition the delete found: the
-/// identifier's shape is judged before the store is consulted, so a value that could never be an
-/// identifier issued for a profile — one of the identifier alphabet written wider than an
-/// identifier is issued, or one written as another kind's issued identifier — is the identifier
-/// CloudFront cannot read,
-/// while every other id the store holds nothing for is the absent profile.
+/// identifier's ALPHABET is judged before the store is consulted, so a value written outside the
+/// alphabet CloudFront writes an identifier in could never be an identifier of this mint and is
+/// the identifier CloudFront cannot read, while every id written in it that the store holds
+/// nothing for is the absent profile, at any width and under any leading letter.
 #[tokio::test]
 async fn an_id_no_profile_holds_is_refused() {
     let router = emulator();
@@ -638,17 +637,17 @@ async fn an_id_no_profile_holds_is_refused() {
         (
             "a known id in lower case",
             known.to_lowercase(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
             "a token that is no profile id",
             "not-a-profile-id".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
             "the caller reference rather than the id",
             "fle-profile-the-only-one".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
             "an identifier of this mint's alphabet narrower than the issued width",
@@ -658,12 +657,12 @@ async fn an_id_no_profile_holds_is_refused() {
         (
             "an identifier of this mint's alphabet wider than the issued width",
             format!("{known}0000"),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a public key's issued identifier, of another kind's namespace",
             keys[0].clone(),
-            UNREADABLE_PROFILE_ID_MESSAGE,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
     ];
 

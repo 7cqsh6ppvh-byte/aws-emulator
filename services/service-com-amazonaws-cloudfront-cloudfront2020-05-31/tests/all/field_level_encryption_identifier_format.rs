@@ -8,22 +8,16 @@
 //! operations model no argument error
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryptionConfig")` reports
 //! `errors: [AccessDenied, NoSuchFieldLevelEncryptionConfig]`) — so the MESSAGE is what tells
-//! the two conditions apart, and what decides it is whether the value could be an identifier
-//! CloudFront ISSUED FOR THE ADDRESSED KIND at all — for the routes that read a form at all. A
-//! value written in the identifier ALPHABET (digits and uppercase letters, carrying no separator
-//! and no lower case) at the issued width or narrower is carried through to
-//! the STORE — WHICH
-//! identifier was ever issued is a property of the store, and the width this service issues at
-//! is one width CloudFront writes an identifier in rather than the only one — and the record the
-//! store holds none under is the ABSENT resource ("The specified field level encryption
-//! config/profile does not exist."). A value of that alphabet written exactly the way an
-//! identifier is ISSUED — at that width — under the namespace letter of ANOTHER kind this
-//! service issues identifiers under IS that kind's identifier, so no record of the addressed
-//! kind could answer to it and it earns the unreadable-identifier sentence ("Id format is
-//! invalid"); so does a value of that alphabet written WIDER than an identifier is issued, which
-//! is longer than any identifier of the kind. A value written OUTSIDE the alphabet claims no
-//! namespace of this mint for the route to read, so it is resolved against the store like any
-//! other.
+//! the two conditions apart, and what decides it, for the routes that read a form at all, is the
+//! ALPHABET the value is written in. A value written in the identifier alphabet (digits and
+//! uppercase letters, carrying no separator and no lower case) is written as an identifier of
+//! this mint, so it is carried through to the STORE — WHICH identifier was ever issued is a
+//! property of the store, and the width and the namespace letter this service mints in are one
+//! form CloudFront writes an identifier in rather than the only one — and the record the store
+//! holds none under is the ABSENT resource ("The specified field level encryption config/profile
+//! does not exist."). A value written OUTSIDE that alphabet — in lower case, around a separator,
+//! as a UUID or as a word — claims no namespace of this mint at all, so no stored record could
+//! answer to it and it earns the unreadable-identifier sentence ("Id format is invalid").
 //! `GetFieldLevelEncryption`, the
 //! configuration's RESOURCE read, reads NO form of the value at all — its own recorded contract
 //! — so there every value is carried through to the store and the absent resource is the only
@@ -38,24 +32,20 @@
 //! * the values of the kind's own minted form the store holds nothing for: one of the
 //!   kind's own namespace that was never minted and the minted id with its last character
 //!   changed — each the ABSENT resource on every route;
-//! * the values of the alphabet NARROWER than the width this service issues an
-//!   identifier at:
-//!   this kind's own
-//!   namespace letter over a body one character short of it — carried through to the store, which
-//!   reports the record absent, since a value below that width names no kind of its own;
-//! * the values of the alphabet WIDER than that width: this kind's own letter over a body one
-//!   character too long, and an unminted namespace letter over a far longer body — each longer
-//!   than any identifier of the kind, so each the identifier reported UNREADABLE;
+//! * the values of the alphabet NARROWER and WIDER than the width this service issues an
+//!   identifier at: this kind's own namespace letter over a body one character short of it, one
+//!   character too long, and an unminted namespace letter over a far longer body — each carried
+//!   through to the store, which reports the record absent, since the width names no kind;
 //! * the values of the alphabet at the ISSUED width that were issued for ANOTHER kind: the
 //!   sibling kind's own minted id, a public key id and the `E`-prefixed namespace the other
-//!   CloudFront entity ids are drawn from — each the identifier reported UNREADABLE;
+//!   CloudFront entity ids are drawn from — each carried through to the store too, since the
+//!   letter says nothing about which identifier of the ADDRESSED kind was ever issued;
 //! * the value of the alphabet at the issued width under a letter no kind of this service mints
-//!   under, which says nothing about the kind that issued it — carried through to the store, as
-//!   is a UUID, the OTHER form CloudFront issues an identifier in, which carries no namespace
-//!   marker at all;
+//!   under, which says nothing about the kind that issued it — carried through to the store;
 //! * and the values written outside the alphabet: a minted id in lower case, a body outside the
-//!   id alphabet, a bare word and the resource's own caller reference — each carried through to
-//!   the store, since such a value claims no namespace of this mint for the route to read.
+//!   id alphabet, a bare word, the resource's own caller reference and a UUID, the OTHER form
+//!   CloudFront issues an identifier in — each the identifier reported UNREADABLE, since such a
+//!   value claims no namespace of this mint at all.
 //!
 //! Each kind's width and alphabet are read off an id this emulator really MINTED rather than
 //! written out here, so the table cannot drift from what the service issues.
@@ -308,22 +298,22 @@ impl Shape {
     }
 
     /// A value written in the identifier alphabet WIDER than the width this service issues an
-    /// identifier at: an identifier of this mint is written at that width, so a longer run of the
-    /// alphabet is longer than any identifier of the kind and every route that reads the form
-    /// reports the identifier unreadable.
+    /// identifier at: the width this service issues at is one width CloudFront writes an
+    /// identifier in rather than the only one, so such a value names no kind of its own either
+    /// and every route carries it through to the store.
     fn too_wide(case: impl Into<String>, id: impl Into<String>, absent: &'static str) -> Self {
         Self {
             case: case.into(),
             id: id.into(),
-            expected: UNREADABLE_IDENTIFIER,
+            expected: absent,
             absent,
         }
     }
 
     /// A value written in the identifier alphabet at the ISSUED width under the namespace letter
-    /// of ANOTHER kind this service issues identifiers under: it IS that kind's identifier, so
-    /// no record of the addressed kind could answer to it and every route that reads the form
-    /// reports the identifier unreadable.
+    /// of ANOTHER kind this service issues identifiers under: WHICH identifier of the addressed
+    /// kind was ever issued is a property of the STORE rather than of the value, so the letter
+    /// keeps it from no lookup and every route carries it through to the store.
     fn another_kinds_identifier(
         case: impl Into<String>,
         id: impl Into<String>,
@@ -332,7 +322,7 @@ impl Shape {
         Self {
             case: case.into(),
             id: id.into(),
-            expected: UNREADABLE_IDENTIFIER,
+            expected: absent,
             absent,
         }
     }
@@ -350,9 +340,10 @@ impl Shape {
     }
 
     /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
-    /// groups and policy kinds are minted with. That form carries no namespace marker at all and
-    /// is shared by every kind identified by one, so it says which kind issued it no more than a
-    /// letter no kind issues under does: every route carries it through to the store.
+    /// groups and policy kinds are minted with. That form is written in lower-case hex around
+    /// separators, so it is OUTSIDE the alphabet an entity identifier is written in and claims no
+    /// namespace of this mint: every route that reads the alphabet reports the identifier
+    /// unreadable.
     fn other_issued_form(
         case: impl Into<String>,
         id: impl Into<String>,
@@ -361,19 +352,19 @@ impl Shape {
         Self {
             case: case.into(),
             id: id.into(),
-            expected: absent,
+            expected: UNREADABLE_IDENTIFIER,
             absent,
         }
     }
 
-    /// A value written OUTSIDE that alphabet, which claims no namespace of this mint for the
-    /// route to read: the route reads no form of it, so every route resolves it against the
-    /// store and the record the store holds none under is the one reported absent.
+    /// A value written OUTSIDE that alphabet, which claims no namespace of this mint at all: no
+    /// stored record could answer to it, so every route that reads the alphabet reports the
+    /// identifier it cannot read.
     fn foreign(case: impl Into<String>, id: impl Into<String>, absent: &'static str) -> Self {
         Self {
             case: case.into(),
             id: id.into(),
-            expected: absent,
+            expected: UNREADABLE_IDENTIFIER,
             absent,
         }
     }
@@ -517,11 +508,12 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, message: &str) {
 // ---------------------------------------------------------------------------
 
 /// Every operation addressed by a field-level encryption identifier answers its one not-found
-/// code for an identifier it cannot resolve, and the identifier's FORM decides which of that
+/// code for an identifier it cannot resolve, and the identifier's ALPHABET decides which of that
 /// code's two sentences on every route that READS one: the unreadable-identifier sentence for a
-/// value that could never be an identifier issued for the addressed kind, and the
-/// absent-resource sentence for every value that could be one — while the configuration's
-/// RESOURCE read, which reads no form, answers the absent-resource sentence for every value.
+/// value written outside the alphabet CloudFront writes an identifier in, which could never be an
+/// identifier of this mint, and the absent-resource sentence for every value written in it —
+/// while the configuration's RESOURCE read, which reads no form, answers the absent-resource
+/// sentence for every value.
 #[tokio::test]
 async fn a_path_identifier_that_resolves_to_nothing_earns_the_sentence_its_form_decides() {
     let router = emulator();

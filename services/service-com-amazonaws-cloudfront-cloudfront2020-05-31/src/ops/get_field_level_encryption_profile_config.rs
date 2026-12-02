@@ -143,11 +143,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // "Get the ID for the field-level encryption profile configuration information":
-        // whether the value could be an identifier of THIS resource kind is decided before the
-        // profile is resolved — a value WRITTEN as an identifier of this service's mint that is
-        // not of the form CloudFront ISSUES this record's identifiers in is the identifier it
-        // reports it cannot read, and every other value the store holds no profile under is the
-        // profile that is absent
+        // whether the value is WRITTEN as an identifier of this service's mint at all is read
+        // before the profile is resolved — a value outside the identifier alphabet is the
+        // identifier the route reports it cannot read, and every value written in it that the
+        // store holds no profile under is the profile that is absent
         // ([`crate::state::unresolved_field_level_encryption_profile`]).
         let Some(stored) = store.field_level_encryption_profile(&input.id) else {
             return Err(

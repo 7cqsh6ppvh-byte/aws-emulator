@@ -157,10 +157,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation models no argument error either, so the form of the value decides nothing
         // here: every `Id` the account holds no configuration under is the configuration that
         // is ABSENT ([`crate::state::no_such_field_level_encryption_config`]), which is what
-        // this route's recorded answers report. The CONFIGURATION DOCUMENT read of the same
-        // record reads the form the value was issued in, as its own recorded answers report
-        // ([`crate::state::unresolved_field_level_encryption_config`]): how much of an
-        // identifier's form a route reads is each route's own recorded contract.
+        // this route's recorded answers report \u2014 and what the CONFIGURATION DOCUMENT read, the
+        // update and the delete of the same record report too, since the model constrains their
+        // `Id` no further and models no argument error for them either.
         let Some(stored) = store.field_level_encryption_config(&input.id) else {
             return Err(
                 GetFieldLevelEncryptionErrorModeled::NoSuchFieldLevelEncryptionConfig(

@@ -254,22 +254,22 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
         (
             "a stored id in lower case",
             known.to_lowercase(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a token that is no profile id",
             "not-a-profile-id".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the caller reference rather than the id",
             "fle-profile-message-known".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a value of the identifier alphabet wider than one is issued",
             format!("{known}0000"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
     ];
 
@@ -360,14 +360,11 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
 }
 
 /// A READ of a profile answers its one not-found code for every `Id` it cannot resolve, and
-/// whether the value could be an identifier issued FOR A PROFILE decides the sentence: a value
-/// written in the alphabet this service writes an identifier in, at the issued width or
-/// narrower, is carried through to the STORE, so it reports the profile that is ABSENT — as is a
-/// value written outside that alphabet, a UUID or a bare word, which claims no namespace of this
-/// mint for the route to read — while a value of that alphabet written WIDER than an identifier
-/// is issued, and a
-/// value written exactly as an identifier is ISSUED under ANOTHER kind's namespace letter, which
-/// makes it that kind's identifier, is the identifier reported UNREADABLE.
+/// whether the value is written in the ALPHABET this service writes an identifier in decides the
+/// sentence: such a value is carried through to the STORE whatever width it runs to and whatever
+/// letter it opens with, so it reports the profile that is ABSENT — while a value written
+/// OUTSIDE that alphabet, a UUID, a lower-cased identifier or a bare word, claims no namespace of
+/// this mint at all and is the identifier reported UNREADABLE.
 ///
 /// The rows span the shapes an `Id` takes outside a profile id's: the namespaces of this
 /// service a profile id's is disjoint from, taking two of them from ids this emulator really
@@ -393,22 +390,22 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
         (
             "the sibling configuration's own id",
             config_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a public key id this service minted",
             key.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a distribution id's namespace",
             "E1234567890ABC".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a UUID, the namespace the policy kinds are keyed by",
             "00000000-0000-0000-0000-000000000000".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a profile id never minted",
@@ -418,22 +415,22 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
         (
             "the stored id in lower case",
             known.to_lowercase(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a bare word",
             "not-a-profile-id".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a value of the identifier alphabet wider than one is issued",
             format!("{known}0000"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "the profile's caller reference rather than its id",
             "fle-profile-kinds-known".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
     ];
 
