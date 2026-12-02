@@ -36,8 +36,9 @@
 //! so a document granting less is refused with `InvalidParameter`
 //! ([`crate::state::endpoint_policy_unsupported`]) rather than stored as a restriction nothing
 //! applies — and which DNS names private DNS resolves for it
-//! ([`crate::state::endpoint_service_private_dns_names`]), which are the names an interface
-//! endpoint reports after its own ([`dns_entries`]). A request that names no policy gets the
+//! ([`crate::state::intercepted_private_dns_names`]), which is one DNS entry each after the
+//! endpoint's own ([`dns_entries`], where every entry announces the host this emulator is
+//! reached at). A request that names no policy gets the
 //! document the service installs on an endpoint of its type
 //! ([`crate::state::default_vpc_endpoint_policy`]), held as the bytes it was installed as. An
 //! endpoint to one of the
@@ -487,6 +488,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CROSS-REGION endpoint, which is held to the types such an endpoint can be created
         // as below.
         let region = state::request_region(ctx.parts());
+        // The host every `DnsEntry` of this endpoint announces: the host this emulator is
+        // reached at ([`crate::state::announced_endpoint_host`]), read once so the names the
+        // answer carries and the bytes the budget charges for them are one reading.
+        let announced_host = state::announced_endpoint_host(ctx);
         let service_region = match input.service_region.as_deref() {
             None => service.region.clone(),
             Some(named) if state::region_name_is_well_formed(named) => named.to_string(),
@@ -942,7 +947,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .saturating_add(service_name.len())
             .saturating_add(input.client_token.as_deref().map_or(0, str::len))
             .saturating_add(if interface {
-                dns_payload_bound(&service.service, &service_region, &placements)
+                dns_payload_bound(&announced_host, &placements)
             } else {
                 0
             });
@@ -1265,23 +1270,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if interface {
             let hosted_zone_id = store.mint_hosted_zone_id();
             // The service's own published names, which are what a private hosted zone answers
-            // — resolved above against the one catalogue the describe reports from. An endpoint
-            // created without private DNS intercepts none of them, so it reports none.
+            // — the default public name of the service on each domain it answers it
+            // ([`crate::state::intercepted_private_dns_names`]), resolved against the one
+            // catalogue the describe reports from. An endpoint created without private DNS
+            // intercepts none of them, so it reports none.
             let private_dns_names: Vec<String> = if private_dns_enabled {
-                state::endpoint_service_private_dns_names(&store, service_name)
+                state::intercepted_private_dns_names(&store, service_name)
             } else {
                 Vec::new()
             };
             let entries = dns_entries(
-                &endpoint_id,
-                &service.service,
-                &service_region,
                 &placements,
                 &hosted_zone_id,
                 &private_dns_names,
                 // Nothing is held yet: every private hosted zone of this endpoint is one the
                 // clock publishes when the endpoint reaches `available`.
                 &[],
+                &announced_host,
             );
             store.add_stored_bytes(state::dns_entry_list_bytes(&entries));
             if let Some(stored) = store.vpc_endpoints.get_mut(&endpoint_id) {
@@ -1422,72 +1427,69 @@ pub(crate) struct EndpointPlacement {
     pub(crate) requested_ipv6_address: Option<String>,
 }
 
-/// The DNS names an interface endpoint answers on.
+/// The DNS entries an interface endpoint answers on: one per name AWS reports for such an
+/// endpoint, each announcing the HOST THIS EMULATOR IS REACHED AT.
 ///
-/// AWS gives an interface endpoint endpoint-specific regional and zonal names under
-/// [`crate::state::ENDPOINT_DNS_SUFFIX`] —
-/// `<endpoint>-<suffix>.<service>.<region>.<endpoint domain>` and one
-/// `<endpoint>-<suffix>-<zone>.…` per Availability Zone its interfaces sit in, where `<suffix>`
-/// is the endpoint's own DNS suffix ([`crate::state::vpc_endpoint_dns_suffix`]) — and, when a
-/// private hosted zone was asked for, the names the SERVICE publishes: "the default public DNS
-/// name for the service for the Region (for example, kinesis.us-east-1.amazonaws.com)"
-/// (`CreateVpcEndpointRequest$PrivateDnsEnabled`) and its dual-stack sibling
-/// ([`crate::state::endpoint_service_private_dns_names`]). They are reported in that ORDER —
-/// the endpoint's own regional name first, then its zonal names, then the service's — so a
-/// client that takes the first entry as the name to put in its own resolver or in TLS SNI gets
-/// the name that reaches THIS endpoint rather than the service's public one. Every part is
-/// derived: the endpoint's own id, the service name's labels, and the zones of the stored
-/// subnets — never a value read off a clock or a random source.
+/// AWS reports an interface endpoint one endpoint-specific regional name, one endpoint-specific
+/// name per Availability Zone its interfaces sit in, and — when a private hosted zone was asked
+/// for — one entry per name the SERVICE publishes: "the default public DNS name for the service
+/// for the Region (for example, kinesis.us-east-1.amazonaws.com)"
+/// (`CreateVpcEndpointRequest$PrivateDnsEnabled`) and its siblings
+/// ([`crate::state::endpoint_service_private_dns_names`]). That COMPOSITION is kept — one
+/// regional entry, then one per zone, then one per published name, in that order, so a client
+/// that counts the entries or walks them beside the service catalogue reads what it reads on AWS.
 ///
-/// `service` is the service's LABEL as its name carries it; the host those names sit under is
-/// that label's host form ([`crate::state::endpoint_service_dns_label`]), since an endpoint
-/// service name is the reverse-domain spelling of the host the service answers on.
+/// What each entry ANNOUNCES is `announced_host`, the host this emulator is reached at
+/// ([`crate::state::announced_endpoint_host`]). `DnsEntry$DnsName` is "the DNS name" of an entry
+/// a client RESOLVES and then dials — it feeds it to a resolver, writes it in a `Host` header
+/// and uses it as a TLS server name — so the only value that serves the endpoint is an address
+/// this process answers on. AWS's own names (`<endpoint>-<suffix>.<service>.<region>.…` and the
+/// service's public hostname) live in a zone Amazon Web Services serves, which resolves nowhere
+/// near this emulator or, worse, at genuine infrastructure, so announcing one sends the client
+/// out of the emulated environment carrying the credentials it holds; a name this emulator
+/// composes UNDER its own address is resolved by nothing on the machine it runs on. WHICH
+/// endpoint and WHICH service an entry is for is carried where this API already carries that
+/// identity — the endpoint's own `vpcEndpointId`, its `serviceName` and the zone id of each
+/// entry — and the names the service publishes are reported by
+/// `DescribeVpcEndpointServices`.
 ///
-/// `private_dns_names` are the service's own published names, which are the names a private
-/// hosted zone answers — read off the one catalogue `DescribeVpcEndpointServices` reports from
-/// rather than rebuilt here, so the zone's record set and the catalogue cannot disagree about
-/// what it resolves. Each keeps the hosted zone it is ALREADY answered in where `held` carries
-/// one for it, and is otherwise reported as not published yet
-/// ([`crate::state::HOSTED_ZONE_ID_PENDING`]): the private hosted zone of a name exists once the
-/// endpoint is in service, which is when the clock publishes it.
+/// The hosted zone of each entry is what still tells the entries apart: the endpoint's own
+/// `hosted_zone_id` for its regional and zonal entries, and one private hosted zone per
+/// published name — the zone it is ALREADY answered in where `held` carries one (the zones of
+/// `held` that are neither the endpoint's own nor the pending sentinel, in the order the names
+/// are reported, the set a service publishes being stable), and
+/// [`crate::state::HOSTED_ZONE_ID_PENDING`] otherwise: the private hosted zone of a name exists
+/// once the endpoint is in service, which is when the clock publishes it.
 pub(crate) fn dns_entries(
-    endpoint_id: &str,
-    service: &str,
-    service_region: &str,
     placements: &[EndpointPlacement],
     hosted_zone_id: &str,
     private_dns_names: &[String],
     held: &[DnsEntry],
+    announced_host: &str,
 ) -> Vec<DnsEntry> {
-    let suffix = crate::state::ENDPOINT_DNS_SUFFIX;
-    let service = crate::state::endpoint_service_dns_label(service);
-    let endpoint = format!(
-        "{endpoint_id}-{dns_suffix}",
-        dns_suffix = crate::state::vpc_endpoint_dns_suffix(endpoint_id),
-    );
     let mut entries: Vec<DnsEntry> =
         Vec::with_capacity(placements.len() + private_dns_names.len() + 1);
-    entries.push(DnsEntry {
-        dns_name: Some(format!("{endpoint}.{service}.{service_region}.{suffix}")),
-        hosted_zone_id: Some(hosted_zone_id.to_string()),
-    });
-    for placement in placements {
+    // The endpoint's own regional entry, then one per zone it is served in: one hosted zone of
+    // the endpoint's own answers them all.
+    for _ in 0..placements.len().saturating_add(1) {
         entries.push(DnsEntry {
-            dns_name: Some(format!(
-                "{endpoint}-{zone}.{service}.{service_region}.{suffix}",
-                zone = placement.availability_zone,
-            )),
+            dns_name: Some(announced_host.to_string()),
             hosted_zone_id: Some(hosted_zone_id.to_string()),
         });
     }
-    for private_dns_name in private_dns_names {
-        let held_zone = held
-            .iter()
-            .find(|entry| entry.dns_name.as_deref() == Some(private_dns_name.as_str()))
-            .and_then(|entry| entry.hosted_zone_id.clone())
+    // The private hosted zones this endpoint already holds, in the order their names are
+    // reported: a zone of the endpoint's own answers its own entries, and the sentinel marks a
+    // name nothing has published yet, so neither is one of them.
+    let mut published = held
+        .iter()
+        .filter_map(|entry| entry.hosted_zone_id.clone())
+        .filter(|zone| zone != hosted_zone_id && zone != crate::state::HOSTED_ZONE_ID_PENDING);
+    for _ in private_dns_names {
+        let held_zone = published
+            .next()
             .unwrap_or_else(|| crate::state::HOSTED_ZONE_ID_PENDING.to_string());
         entries.push(DnsEntry {
-            dns_name: Some(private_dns_name.clone()),
+            dns_name: Some(announced_host.to_string()),
             hosted_zone_id: Some(held_zone),
         });
     }
@@ -1496,37 +1498,19 @@ pub(crate) fn dns_entries(
 
 /// An upper bound on [`crate::state::dns_entry_list_bytes`] of the entries an interface
 /// endpoint in `placements` will be given, which the create's byte-budget question asks
-/// about BEFORE the endpoint id those names are built from has been minted.
+/// about BEFORE the hosted zone ids those entries carry have been minted.
 ///
-/// The bound is exact up to the fixed widths of a minted id and hosted zone id, which is
-/// what a budget gate needs: a request is refused when storing it would pass the budget, not
-/// accounted to the byte.
-pub(crate) fn dns_payload_bound(
-    service: &str,
-    service_region: &str,
-    placements: &[EndpointPlacement],
-) -> usize {
-    // `vpce-` and 17 hexadecimal digits (`ComAmazonawsEc2Amazonec2State::next_id`), a hosted
-    // zone id of `Z` and 13 (`mint_hosted_zone_id`), and the endpoint's own DNS suffix
-    // (`crate::state::VPC_ENDPOINT_DNS_SUFFIX_CHARS`).
-    const MINTED_ID_BYTES: usize = 32 + crate::state::VPC_ENDPOINT_DNS_SUFFIX_CHARS;
-    let longest_zone = placements
-        .iter()
-        .map(|placement| placement.availability_zone.len())
-        .max()
-        .unwrap_or(0);
-    let per_entry = MINTED_ID_BYTES
-        + longest_zone
-        + service.len()
-        + service_region.len()
-        + crate::state::ENDPOINT_DNS_SUFFIX.len()
-        + crate::state::SERVICE_DNS_SUFFIX.len()
-        // The separating dots and dashes of the longest form.
-        + 8;
-    // One regional name, one name per zone, and the service's own published names — of which
-    // there are at most two, its default public name and that name's dual-stack sibling
-    // ([`crate::state::endpoint_service_private_dns_names`]).
-    per_entry.saturating_mul(placements.len().saturating_add(3))
+/// The bound is exact up to the fixed widths of a minted hosted zone id, which is what a budget
+/// gate needs: a request is refused when storing it would pass the budget, not accounted to the
+/// byte.
+pub(crate) fn dns_payload_bound(announced_host: &str, placements: &[EndpointPlacement]) -> usize {
+    // A hosted zone id of `Z` and 13 (`ComAmazonawsEc2Amazonec2State::mint_hosted_zone_id`).
+    const MINTED_ZONE_BYTES: usize = 14;
+    let per_entry = MINTED_ZONE_BYTES + announced_host.len();
+    // One regional entry, one per zone, and one per name the service publishes — of which there
+    // are at most four, its default public name and that name's dual-stack sibling, and the two
+    // its FIPS endpoint answers on ([`crate::state::endpoint_service_private_dns_names`]).
+    per_entry.saturating_mul(placements.len().saturating_add(5))
 }
 
 /// Hand back every endpoint network interface this call had already created.

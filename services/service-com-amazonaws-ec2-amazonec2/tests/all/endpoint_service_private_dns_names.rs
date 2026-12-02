@@ -195,11 +195,21 @@ async fn an_interface_endpoint_of_every_family_takes_private_dns() {
             "case {case:?}: expected the endpoint to report the private hosted zone, got {body}"
         );
         let endpoint_id = member(case, &body, "vpcEndpointId");
+        // Every entry announces the host this emulator is reached at — a `DnsEntry$DnsName` is
+        // an address a client resolves and dials (`vpc_endpoint_announced_dns_entries.rs` is
+        // the suite that rule belongs to) — so what this suite asserts about the entries is
+        // that the endpoint carries one for the name it intercepts beside its own, and that
+        // the service's own public hostname is never announced as that address.
         let names = dns_names(case, &body);
         assert!(
-            names.iter().any(|name| name == private_dns_name),
-            "case {case:?}: expected the service's own public name {private_dns_name:?} among \
-             {names:?}"
+            names.len() > 2,
+            "case {case:?}: expected an entry for the name the endpoint intercepts beside its \
+             regional and zonal entries, got {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == private_dns_name),
+            "case {case:?}: the service's own public name {private_dns_name:?} must not be \
+             announced as an address, got {names:?}"
         );
 
         // The create ANSWERED the stored record, so the describe reports the same.
@@ -216,9 +226,10 @@ async fn an_interface_endpoint_of_every_family_takes_private_dns() {
             "case {case:?}: the stored endpoint must report the association, got {described}"
         );
         let described_names = dns_names(case, &described);
-        assert!(
-            described_names.iter().any(|name| name == private_dns_name),
-            "case {case:?}: expected {private_dns_name:?} among the stored {described_names:?}"
+        assert_eq!(
+            described_names, names,
+            "case {case:?}: the describe must report the entries the create answered, got \
+             {described_names:?}"
         );
     }
 }

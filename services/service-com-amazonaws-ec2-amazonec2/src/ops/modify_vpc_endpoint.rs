@@ -834,21 +834,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             requested_policy.clone()
         };
         let endpoint_service = state::parse_endpoint_service_name(&service_name);
-        let service_region = endpoint.service_region.clone().unwrap_or_default();
         let held_entries: Vec<DnsEntry> = endpoint.dns_entries.clone().unwrap_or_default();
+        // The host every rebuilt `DnsEntry` announces: the host this emulator is reached at
+        // ([`crate::state::announced_endpoint_host`]), the same reading the create announces
+        // through.
+        let announced_host = state::announced_endpoint_host(ctx);
         let rebuild_dns = interface && endpoint_service.is_some();
         let charge = replacement_policy
             .as_deref()
             .map_or(0, str::len)
             .saturating_add(if rebuild_dns {
-                dns_payload_bound(
-                    &endpoint_service
-                        .as_ref()
-                        .map(|parsed| parsed.service.clone())
-                        .unwrap_or_default(),
-                    &service_region,
-                    &placements,
-                )
+                dns_payload_bound(&announced_host, &placements)
             } else {
                 0
             });
@@ -1114,34 +1110,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already answered in and a name this call is the FIRST to intercept is reported as
         // not published yet, the clock publishing it when the endpoint is back in service.
         let mut rebuilt_entries: Option<Vec<DnsEntry>> = None;
-        if let Some(parsed) = endpoint_service.as_ref().filter(|_| interface) {
-            let zonal_prefix = format!("{endpoint_id}-");
+        if endpoint_service.as_ref().filter(|_| interface).is_some() {
+            // The endpoint's OWN hosted zone is the one its stored entries already name — its
+            // regional entry being the first of them — so the names it answered on before this
+            // call keep resolving in the same zone, and a zone is minted only when the endpoint
+            // has none yet.
             let held_zone = held_entries
-                .iter()
-                .find(|entry| {
-                    entry
-                        .dns_name
-                        .as_deref()
-                        .is_some_and(|name| name.starts_with(&zonal_prefix))
-                })
-                .and_then(|entry| entry.hosted_zone_id.clone());
+                .first()
+                .and_then(|entry| entry.hosted_zone_id.clone())
+                .filter(|zone| zone != state::HOSTED_ZONE_ID_PENDING);
             let hosted_zone_id = match held_zone {
                 Some(held) => held,
                 None => store.mint_hosted_zone_id(),
             };
             let private_dns_names: Vec<String> = if private_dns_enabled {
-                state::endpoint_service_private_dns_names(&store, &service_name)
+                state::intercepted_private_dns_names(&store, &service_name)
             } else {
                 Vec::new()
             };
             rebuilt_entries = Some(dns_entries(
-                endpoint_id,
-                &parsed.service,
-                &service_region,
                 &placements,
                 &hosted_zone_id,
                 &private_dns_names,
                 &held_entries,
+                &announced_host,
             ));
         }
 

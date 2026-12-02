@@ -35,6 +35,13 @@ const INTERFACE_SERVICE: &str = "com.amazonaws.us-east-1.logs";
 /// a prefix list for, which is what a gateway endpoint's route is destined for.
 const GATEWAY_SERVICE: &str = "com.amazonaws.us-east-1.s3";
 
+/// The host every `DnsEntry` of an endpoint announces: the host this emulator is reached at,
+/// which for a service mounted in this process is the host of the base
+/// `smithy_server_runtime::UNSERVED_URL_BASE` names — the address
+/// `smithy_server_runtime::OperationContext::endpoint` reports for an emulator that opened no
+/// listener. The rule that value follows is `vpc_endpoint_announced_dns_entries.rs`'s.
+const ANNOUNCED_HOST: &str = "emulator.invalid";
+
 /// How long a poll waits for a move the clock owes before giving up. Far past
 /// [`ec2::state::TRANSITION_DELAY`], so a loaded or slow host cannot fail the assertion: the
 /// loop waits for the CONDITION, and this is only its ceiling.
@@ -410,27 +417,21 @@ async fn the_subnets_an_endpoint_serves_follow_the_additions_and_removals() {
             "case {case:?}: expected one endpoint network interface per subnet, got {described}"
         );
         // "(Interface endpoint) The DNS entries for the endpoint" (`DnsEntries`): the
-        // endpoint's regional name plus one per zone it is served in, and the service's own
-        // default public names beside them — its public regional name, that name's dual-stack
-        // `api.aws` sibling and the two names its FIPS endpoint answers on — for the private
-        // hosted zones this endpoint associates.
+        // endpoint's regional entry plus one per zone it is served in, and one per name its
+        // private hosted zones answer — the service's default public DNS name on each domain it
+        // answers it, two for a service named under `amazonaws.com`. Every entry announces the
+        // host this emulator is reached at (`vpc_endpoint_announced_dns_entries.rs`).
         let dns_names = set_members(case, &described, "dnsEntrySet", "dnsName");
         assert_eq!(
             dns_names.len(),
-            expected.len() + 5,
-            "case {case:?}: expected the service's names, the regional name and one per zone, \
-             got {dns_names:?}"
+            expected.len() + 3,
+            "case {case:?}: expected the regional entry, one per zone and the two names the \
+             endpoint intercepts, got {dns_names:?}"
         );
         assert!(
-            dns_names
-                .iter()
-                .all(|name| name.starts_with(&format!("{endpoint_id}-"))
-                    || name == &format!("logs.{REGION}.amazonaws.com")
-                    || name == &format!("logs.{REGION}.api.aws")
-                    || name == &format!("logs-fips.{REGION}.amazonaws.com")
-                    || name == &format!("logs-fips.{REGION}.api.aws")),
-            "case {case:?}: expected every name to be the endpoint's own or the service's, \
-             got {dns_names:?}"
+            dns_names.iter().all(|name| name == ANNOUNCED_HOST),
+            "case {case:?}: expected every entry to announce the host this emulator is reached \
+             at ({ANNOUNCED_HOST:?}), got {dns_names:?}"
         );
     }
 }
@@ -744,7 +745,10 @@ async fn private_dns_is_enabled_and_disabled_with_the_name_it_resolves() {
     )
     .await;
     // The public name private DNS resolves inside the VPC, derived from the service the
-    // endpoint is to rather than written out: `logs.us-east-1.amazonaws.com`.
+    // endpoint is to rather than written out: `logs.us-east-1.amazonaws.com`. It is the
+    // service's OWN host, so no entry of the endpoint ever announces it — what says whether the
+    // private hosted zone is held is the number of entries
+    // (`vpc_endpoint_announced_dns_entries.rs` is the suite the announced host belongs to).
     let public_name = format!(
         "{service}.{REGION}.{suffix}",
         service = INTERFACE_SERVICE
@@ -775,11 +779,18 @@ async fn private_dns_is_enabled_and_disabled_with_the_name_it_resolves() {
             "case {case:?}: expected privateDnsEnabled {enabled}, got {described}"
         );
         let dns_names = set_members(case, &described, "dnsEntrySet", "dnsName");
+        // The endpoint is served in ONE subnet here, so it carries its regional and zonal
+        // entries, and one per intercepted name beside them exactly while private DNS is on.
         assert_eq!(
-            dns_names.contains(&public_name),
+            dns_names.len() > 2,
             enabled,
-            "case {case:?}: expected the service's public name present only while private \
+            "case {case:?}: expected an entry per intercepted name present only while private \
              DNS is on, got {dns_names:?}"
+        );
+        assert!(
+            !dns_names.contains(&public_name),
+            "case {case:?}: the service's own public name {public_name:?} must not be \
+             announced as an address, got {dns_names:?}"
         );
     }
 }

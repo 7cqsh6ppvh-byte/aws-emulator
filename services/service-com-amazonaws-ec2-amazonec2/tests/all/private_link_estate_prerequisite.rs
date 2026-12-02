@@ -328,9 +328,20 @@ async fn an_interface_endpoint_with_private_dns_is_served_and_reaches_available(
              {answered_state:?} in {body}"
         );
         let names = dns_names(case, &body);
+        // Every entry announces the host this emulator is reached at — a `DnsEntry$DnsName` is
+        // an address a client resolves and dials (`vpc_endpoint_announced_dns_entries.rs` is
+        // the suite that rule belongs to) — so what this sequence asserts is that the endpoint
+        // carries an entry for the name it intercepts beside its own, and that the service's
+        // own public hostname is never the address announced.
         assert!(
-            names.iter().any(|name| name == row.private_dns_name),
-            "case {case:?}: expected the service's public name {:?} among {names:?}",
+            names.len() > 1 + row.subnets,
+            "case {case:?}: expected an entry for the name the endpoint intercepts beside its \
+             own, got {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == row.private_dns_name),
+            "case {case:?}: the service's public name {:?} must not be announced as an \
+             address, got {names:?}",
             row.private_dns_name
         );
         created.push((case, row, endpoint_id));
@@ -361,8 +372,14 @@ async fn an_interface_endpoint_with_private_dns_is_served_and_reaches_available(
         );
         let names = dns_names(case, &described);
         assert!(
-            names.iter().any(|name| name == row.private_dns_name),
-            "case {case:?}: expected {:?} among the stored {names:?}",
+            names.len() > 1 + row.subnets,
+            "case {case:?}: expected the stored endpoint to carry an entry for the name it \
+             intercepts beside its own, got {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == row.private_dns_name),
+            "case {case:?}: the service's public name {:?} must not be announced as an \
+             address, got {names:?}",
             row.private_dns_name
         );
         let reported = tag_report(&router, REGION, case, endpoint_id).await;

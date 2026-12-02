@@ -1355,8 +1355,12 @@ async fn dry_run_reports_nothing_and_answers_dry_run_operation() {
     );
 }
 
-/// The base endpoint DNS name reported for a service is the name an endpoint TO that service
-/// answers under: the names `CreateVpcEndpoint` mints end in exactly it.
+/// The base endpoint DNS name reported for a service is the name the CATALOGUE publishes for
+/// it — a name a consumer reads off `DescribeVpcEndpointServices` — while the entries of an
+/// endpoint TO that service announce the host this emulator is reached at, which is the address
+/// a client resolves and dials (`vpc_endpoint_announced_dns_entries.rs` is the suite that rule
+/// belongs to). So the two reads answer two different questions, and neither reports the
+/// other's value.
 #[tokio::test]
 async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
     let router = super::ec2_query::emulator().0;
@@ -1405,17 +1409,31 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
     .await;
 
     let dns_names = super::ec2_query::elements(&endpoint, "dnsName");
-    assert!(
-        !dns_names.is_empty(),
-        "case {case:?}: an interface endpoint answers on some name, got {endpoint}"
+    assert_eq!(
+        dns_names.len(),
+        2,
+        "case {case:?}: an interface endpoint in one subnet carries its regional and zonal \
+         entries, got {endpoint}"
     );
     for dns_name in &dns_names {
         assert!(
-            dns_name.ends_with(&base),
-            "case {case:?}: expected {dns_name:?} to sit under the reported base name \
-             {base:?}"
+            !dns_name.ends_with(&base),
+            "case {case:?}: expected {dns_name:?} to announce the host this emulator is reached \
+             at rather than the catalogue's base name {base:?}"
+        );
+        assert!(
+            !service_common::data_plane_addressing::addresses_an_aws_endpoint(dns_name),
+            "case {case:?}: no entry may announce a host AWS publishes an endpoint at, got \
+             {dns_name:?}"
         );
     }
+    // The catalogue's own name is still the one it publishes, in the PrivateLink endpoint
+    // domain this emulator publishes its services under.
+    assert!(
+        base.ends_with(ec2::state::ENDPOINT_DNS_SUFFIX),
+        "case {case:?}: expected the base endpoint DNS name under {suffix:?}, got {base:?}",
+        suffix = ec2::state::ENDPOINT_DNS_SUFFIX
+    );
 }
 
 /// One call of another action that has to succeed, and the body it answered.

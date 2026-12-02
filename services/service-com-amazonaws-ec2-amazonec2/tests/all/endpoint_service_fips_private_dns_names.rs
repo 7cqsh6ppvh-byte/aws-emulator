@@ -16,11 +16,13 @@
 //!   `<service>.<region>.<domain>`, where `<service>` is the component of the host next to the
 //!   Region, unless the service's own name IS that endpoint's.
 //!
-//! The same set is what an interface endpoint with private DNS on answers for its service, a
-//! private hosted zone carrying "a record set for the default public DNS name for the service"
-//! (`CreateVpcEndpointRequest$PrivateDnsEnabled`): both reads come from one derivation, so the
-//! second test drives it through `CreateVpcEndpoint` and compares with the catalog rather than
-//! writing the names down twice.
+//! The same DERIVATION answers what an interface endpoint with private DNS on intercepts for
+//! its service, a private hosted zone carrying "a record set for the default public DNS name
+//! for the service" (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — but only that DEFAULT name,
+//! on each domain the service answers it: the names its FIPS endpoint answers on are another
+//! endpoint's, so the second test drives the create and counts the entries the endpoint carries
+//! for the service rather than writing the names down twice. The HOST each entry announces is
+//! `vpc_endpoint_announced_dns_entries.rs`'s rule.
 //!
 //! The rows span what the rule generalises over: a one-component label, a DOTTED label whose
 //! host form reverses its components (so the `-fips` suffix lands on the component next to the
@@ -42,6 +44,12 @@ struct Row {
     case: &'static str,
     service_name: &'static str,
     published: &'static [&'static str],
+    /// How many of those names ONE ENDPOINT's private hosted zones answer: the service's
+    /// DEFAULT public name on each domain it answers it — two for a service named under
+    /// `amazonaws.com` (that name and its dual-stack `api.aws` sibling), one for a service whose
+    /// own name is already under `api.aws` — and never the pair its FIPS endpoint answers on,
+    /// which the catalog publishes beside them.
+    intercepted: usize,
 }
 
 /// The services under test, with the names each publishes.
@@ -55,6 +63,7 @@ const ROWS: [Row; 5] = [
             "sqs-fips.{region}.amazonaws.com",
             "sqs-fips.{region}.api.aws",
         ],
+        intercepted: 2,
     },
     Row {
         // `com.amazonaws.<region>.codeartifact.repositories` is the service reached at
@@ -68,6 +77,7 @@ const ROWS: [Row; 5] = [
             "repositories.codeartifact-fips.{region}.amazonaws.com",
             "repositories.codeartifact-fips.{region}.api.aws",
         ],
+        intercepted: 2,
     },
     Row {
         // The FIPS endpoint of AWS KMS is published as an endpoint service of its own: it
@@ -75,6 +85,7 @@ const ROWS: [Row; 5] = [
         case: "a label that already names a FIPS endpoint",
         service_name: "com.amazonaws.{region}.kms-fips",
         published: &["kms-fips.{region}.amazonaws.com", "kms-fips.{region}.api.aws"],
+        intercepted: 2,
     },
     Row {
         case: "a service of the api.aws name family",
@@ -83,6 +94,7 @@ const ROWS: [Row; 5] = [
             "cassandra-streams.{region}.api.aws",
             "cassandra-streams-fips.{region}.api.aws",
         ],
+        intercepted: 1,
     },
     Row {
         // A gateway service is reached through its prefix list in a route table: it publishes
@@ -90,6 +102,7 @@ const ROWS: [Row; 5] = [
         case: "a service that publishes no default public name",
         service_name: "com.amazonaws.{region}.dynamodb",
         published: &[],
+        intercepted: 0,
     },
 ];
 
@@ -141,11 +154,12 @@ async fn the_catalog_reports_each_services_fips_name_beside_its_own() {
     }
 }
 
-/// Rule: an interface endpoint with private DNS on answers on exactly the names its service
-/// publishes, beside the endpoint's own — the same set the catalog reports, since both are read
-/// from one derivation.
+/// Rule: an interface endpoint with private DNS on intercepts the service's DEFAULT public name
+/// on each domain it answers it — one entry per such name beside the endpoint's own regional and
+/// zonal entries — and never the names the service's FIPS endpoint answers on, which the catalog
+/// publishes beside them.
 #[tokio::test]
-async fn an_interface_endpoint_answers_on_every_name_its_service_publishes() {
+async fn an_interface_endpoint_intercepts_the_services_default_name_on_each_domain() {
     let router = super::ec2_query::emulator().0;
     let case = "the network";
 
@@ -212,20 +226,29 @@ async fn an_interface_endpoint_answers_on_every_name_its_service_publishes() {
         );
         let endpoint_id = element(&body, "vpcEndpointId").expect("the endpoint carries an id");
         let answered = elements(&body, "dnsName");
-        // The endpoint's OWN names carry its id; everything else is a name of the service.
-        let for_the_service: Vec<String> = answered
-            .iter()
-            .filter(|name| !name.starts_with(&endpoint_id))
-            .cloned()
-            .collect();
+        // One regional entry, one for the endpoint's one subnet, and one per name its private
+        // hosted zones answer. Every entry announces the host this emulator is reached at
+        // (`vpc_endpoint_announced_dns_entries.rs`), so the count is what says which names the
+        // endpoint intercepts — and none of the names the SERVICE publishes is ever announced
+        // as that address.
+        let expected_entries = 2 + row.intercepted;
         assert_eq!(
-            for_the_service, published,
-            "case {case:?}: expected the service's published names {published:?} among the \
-             endpoint's DNS entries, got {answered:?}"
+            answered.len(),
+            expected_entries,
+            "case {case:?}: expected {expected_entries} DNS entries for the {} name(s) this \
+             endpoint intercepts of {published:?}, got {answered:?}",
+            row.intercepted
         );
+        for name in &published {
+            assert!(
+                !answered.contains(name),
+                "case {case:?}: the published name {name:?} is the service's own host and must \
+                 not be announced as an address, got {answered:?}"
+            );
+        }
         assert!(
-            answered.len() > for_the_service.len(),
-            "case {case:?}: the endpoint answers on names of its own too, got {answered:?}"
+            !endpoint_id.is_empty(),
+            "case {case:?}: expected the created endpoint to carry an id, got {body}"
         );
     }
 }

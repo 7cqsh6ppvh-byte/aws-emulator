@@ -230,6 +230,43 @@ pub fn announced_endpoint_zone(ctx: &::smithy_server_runtime::OperationContext<'
     addressing::announced_zone_of_authority(&authority)
 }
 
+/// The HOST this emulator IS REACHED AT for the request being served: the host of the authority
+/// that request addressed, when it addressed this emulator's own endpoint, and the host of the
+/// one address this process is served at for a caller that addressed one of Amazon Web Services'
+/// own hosts — read through the tree's one reading of both questions
+/// (`service_common::data_plane_addressing`), so this service states no second rule for which
+/// address is the emulator's own.
+///
+/// The value a response carries where it announces a host for a client to RESOLVE AND DIAL
+/// (`DnsEntry$DnsName` of a VPC endpoint, `crate::ops::create_vpc_endpoint::dns_entries`).
+/// Nothing resolves a name of this emulator's own invention: a name built UNDER the address a
+/// client reaches this process at resolves nowhere, and a name in a zone Amazon Web Services
+/// serves resolves nowhere near this process or, worse, at genuine infrastructure — so the host
+/// announced is the one the caller is already talking to and never a name derived from it.
+/// [`announced_region_endpoint`] is the other half of that reading, for a member whose value is
+/// a Region's endpoint IDENTITY rather than one endpoint's address.
+///
+/// A host and nothing else: no scheme, no path and no `:port`
+/// (`service_common::data_plane_addressing::host_only`), because a client resolves this value
+/// and writes it in a `Host` header, and the port it then connects on is the one this emulator
+/// serves its surface at. Lower-cased, with the root dot a resolver accepts but a `Host` header
+/// does not carry left off, so the value is one host however the caller wrote the one it
+/// addressed; an authority naming no host at all is answered as the loopback zone, the interface
+/// the core binds its listeners on.
+pub fn announced_endpoint_host(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    use ::service_common::data_plane_addressing as addressing;
+
+    let authority = addressing::reached_emulator_endpoint_of_parts(ctx.parts())
+        .unwrap_or_else(|| addressing::emulator_endpoint_authority(ctx));
+    let host = addressing::host_only(&authority)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if !host.bytes().any(|byte| byte.is_ascii_alphanumeric()) {
+        return addressing::LOOPBACK_ZONE.to_string();
+    }
+    host
+}
+
 /// Every Region of the partition `region` belongs to, in Region-code order.
 ///
 /// Neither the Smithy model nor any operation of this emulator carries a Region catalog —

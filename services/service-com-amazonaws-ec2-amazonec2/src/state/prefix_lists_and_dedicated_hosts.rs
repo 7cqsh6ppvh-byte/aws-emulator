@@ -2448,49 +2448,19 @@ pub const AWS_API_ENDPOINT_SERVICE_PREFIX: &str = "aws.api.";
 pub const API_AWS_ENDPOINT_SERVICE_PREFIX: &str = "api.aws.";
 
 /// The DNS suffix of the PrivateLink endpoint names this emulator publishes, under which the
-/// Region's own label sits (`<endpoint>.<service>.<region>.vpce.localhost`): the base name of
+/// Region's own label sits (`<service>.<region>.vpce.localhost`): the base endpoint DNS name of
 /// an endpoint service ([`endpoint_services_in_region`],
-/// [`account_endpoint_service_base_dns_name`]) and the endpoint-specific names an interface
-/// endpoint answers on.
+/// [`account_endpoint_service_base_dns_name`]), which is the name the catalogue reports for it.
 ///
-/// A name published here is one a CONSUMER resolves and then dials to reach the endpoint, so it
-/// has to lead back to THIS process: the `vpce` label of the PrivateLink endpoint domain sits
-/// in the zone a resolver answers with the loopback interface — the interface the core binds
-/// its listeners on unless the operator names another address
+/// A name published here is one a consumer reads off the SERVICE catalogue, so it leads no
+/// further than this process: the `vpce` label of the PrivateLink endpoint domain sits in the
+/// zone a resolver answers with the loopback interface — the interface the core binds its
+/// listeners on unless the operator names another address
 /// (`service_common::data_plane_addressing::LOOPBACK_ZONE`) — rather than in a zone Amazon Web
 /// Services serves, which resolves nowhere near this emulator or, worse, to genuine
-/// infrastructure.
+/// infrastructure. The ADDRESS one endpoint announces for a client to resolve and dial is a
+/// different question, answered by `crate::state::announced_endpoint_host`.
 pub const ENDPOINT_DNS_SUFFIX: &str = "vpce.localhost";
-
-/// How many characters the per-endpoint suffix of an interface endpoint's own DNS names
-/// carries.
-///
-/// An interface endpoint's names are `<vpce-id>-<suffix>.<service>.<region>.<endpoint domain>`
-/// ([`ENDPOINT_DNS_SUFFIX`]) and one `<vpce-id>-<suffix>-<zone>.…` per Availability Zone it is
-/// served in: the service gives each endpoint a short suffix of its own beside the endpoint's
-/// id, so two endpoints of one service in one Region never answer on the same name even where
-/// an id is reused.
-pub const VPC_ENDPOINT_DNS_SUFFIX_CHARS: usize = 8;
-
-/// The per-endpoint suffix the DNS names of the endpoint `endpoint_id` carry.
-///
-/// DERIVED from the endpoint's own id ([`stable_derived_id_hash`]) rather than minted or read
-/// off a random source, exactly as [`endpoint_service_id`] derives a service's id from its name:
-/// every read of one endpoint answers the same suffix without the store holding it, and two
-/// endpoints get different suffixes. It is [`VPC_ENDPOINT_DNS_SUFFIX_CHARS`] characters of the
-/// lowercase alphanumeric alphabet a DNS label is made of.
-pub fn vpc_endpoint_dns_suffix(endpoint_id: &str) -> String {
-    const ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    const BASE: u64 = 36;
-    let mut digest = stable_derived_id_hash(endpoint_id);
-    let mut suffix = String::with_capacity(VPC_ENDPOINT_DNS_SUFFIX_CHARS);
-    for _ in 0..VPC_ENDPOINT_DNS_SUFFIX_CHARS {
-        let index = usize::try_from(digest % BASE).unwrap_or_default();
-        suffix.push(char::from(ALPHABET[index.min(ALPHABET.len() - 1)]));
-        digest /= BASE;
-    }
-    suffix
-}
 
 /// The hosted zone id a DNS name the service has NOT published yet is reported under
 /// (`DnsEntry$HostedZoneId`).
@@ -3724,16 +3694,18 @@ pub fn endpoint_service_private_dns_name(
         .find_map(|service| service.private_dns_name)
 }
 
-/// EVERY default public DNS name of the endpoint service called `service_name` that private DNS
-/// resolves inside the VPC, in the order an endpoint to it reports them.
+/// EVERY default public DNS name of the endpoint service called `service_name` that the SERVICE
+/// CATALOGUE publishes, in the order it reports them.
 ///
 /// "The private hosted zone contains a record set for the default public DNS name for the
 /// service for the Region" (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — and a service
-/// answers that API on every name it publishes ([`published_private_dns_names`]), so private
-/// DNS for it intercepts each and an endpoint to it reports a DNS entry per name. Read off the
+/// answers that API on every name it publishes ([`published_private_dns_names`]), which is what
+/// `DescribeVpcEndpointServices` reports for it (`ServiceDetail$PrivateDnsNames`). Read off the
 /// endpoint service's own record ([`EndpointServiceRecord::private_dns_names`]), from the same
-/// two sources and in the same order as [`endpoint_service_private_dns_name`], so the names an
-/// endpoint intercepts are the ones `DescribeVpcEndpointServices` reports for that service.
+/// two sources and in the same order as [`endpoint_service_private_dns_name`].
+///
+/// Which of those names ONE ENDPOINT's private hosted zones answer is the narrower question
+/// [`intercepted_private_dns_names`] answers.
 ///
 /// Empty for a service that publishes no private DNS name at all, which is what makes
 /// `PrivateDnsEnabled` unavailable for it, and for a name this service holds no catalogue entry
@@ -3758,6 +3730,34 @@ pub fn endpoint_service_private_dns_names(
         .filter(|service| service.service_name == service_name)
         .find(|service| !service.private_dns_names.is_empty())
         .map_or_else(Vec::new, |service| service.private_dns_names)
+}
+
+/// The names ONE INTERFACE ENDPOINT's private hosted zones answer for the endpoint service
+/// called `service_name`, in the order the endpoint reports an entry per name: the service's
+/// DEFAULT public DNS name in each DOMAIN it is published in — that name and its dual-stack
+/// sibling ([`published_private_dns_names`]).
+///
+/// "The private hosted zone contains a record set for the default public DNS name for the
+/// service for the Region" (`CreateVpcEndpointRequest$PrivateDnsEnabled`): what private DNS
+/// intercepts is that one name, on each domain the service answers it — and NOT the names its
+/// FIPS endpoint answers on, which are names of ANOTHER endpoint of the service. Recorded
+/// behaviour: an interface endpoint to a service with a FIPS endpoint reports one regional
+/// entry, one per subnet and TWO entries for the service, while the catalogue publishes the FIPS
+/// pair beside those two names ([`endpoint_service_private_dns_names`],
+/// `ServiceDetail$PrivateDnsNames`) — the catalogue says what the SERVICE answers on, this says
+/// what ONE endpoint's hosted zones resolve.
+///
+/// Derived from the SAME catalogue entry as the published set, through its default public name
+/// ([`endpoint_service_private_dns_name`]), so a service that publishes no name at all is
+/// intercepted on none and the two readings cannot name different services.
+pub fn intercepted_private_dns_names(
+    store: &ComAmazonawsEc2Amazonec2State,
+    service_name: &str,
+) -> Vec<String> {
+    endpoint_service_private_dns_name(store, service_name)
+        .map_or_else(Vec::new, |private_dns_name| {
+            published_private_dns_names(&private_dns_name, false)
+        })
 }
 
 /// What Amazon Web Services appends to the SERVICE component of a host to name that service's

@@ -203,9 +203,12 @@ async fn a_published_service_reports_every_name_assigned_to_it() {
     }
 }
 
-/// Rule: the name an interface endpoint's private hosted zone answers on is still the FIRST of
-/// the names assigned to the service — the second name is assigned to the service, not to the
-/// zone the endpoint associates.
+/// Rule: an interface endpoint's private hosted zones answer the service's DEFAULT public name
+/// on each domain the service answers it — the FIRST of the names assigned to the service and
+/// its dual-stack sibling — so the endpoint carries one entry per such name beside its own
+/// regional and zonal entries, and the names themselves stay the SERVICE's (they are its own
+/// hosts, never an address the endpoint announces: every entry announces the host this emulator
+/// is reached at, which is `vpc_endpoint_announced_dns_entries.rs`'s rule).
 #[tokio::test]
 async fn an_interface_endpoint_answers_on_the_services_first_assigned_name() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -269,10 +272,24 @@ async fn an_interface_endpoint_answers_on_the_services_first_assigned_name() {
             "case {case:?}: expected the endpoint to be created, got {status} with {body}"
         );
         let names = elements(&body, "dnsName");
-        assert!(
-            names.iter().any(|name| name == primary),
-            "case {case:?}: expected the service's first assigned name {primary:?} among \
-             {names:?}"
+        // The DOMAINS the service answers its default public name on, which is how many entries
+        // the endpoint carries for it: a name under `amazonaws.com` is answered on its
+        // dual-stack `api.aws` sibling too, while a name already under that domain has the one
+        // domain (the derivation the catalogue reports from).
+        let intercepted = if primary.ends_with(".api.aws") { 1 } else { 2 };
+        let expected_entries = 2 + intercepted;
+        assert_eq!(
+            names.len(),
+            expected_entries,
+            "case {case:?}: expected {expected_entries} entries for the service's default name \
+             {primary:?} beside the endpoint's own, got {names:?}"
         );
+        for assigned in &expected {
+            assert!(
+                !names.contains(assigned),
+                "case {case:?}: the assigned name {assigned:?} is the service's own host and \
+                 must not be announced as an address, got {names:?}"
+            );
+        }
     }
 }

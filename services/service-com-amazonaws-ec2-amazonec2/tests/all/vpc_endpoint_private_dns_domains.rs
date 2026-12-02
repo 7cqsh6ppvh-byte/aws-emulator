@@ -301,24 +301,33 @@ async fn private_dns_defaults_to_what_the_service_publishes() {
             Some(if expected { "true" } else { "false" }),
             "case {case:?}: the stored endpoint must report the same association, got {described}"
         );
+        // Every entry announces the host this emulator is reached at — a `DnsEntry$DnsName` is
+        // an address a client resolves and dials, and the suite that rule belongs to is
+        // `vpc_endpoint_announced_dns_entries.rs` — so what tells the private hosted zone
+        // apart is the NUMBER of entries: an endpoint in one subnet carries its regional and
+        // zonal entries, and one entry per name it intercepts beside them exactly while the
+        // zone is associated.
         let names = dns_names(case, &described);
         assert!(
-            names.iter().any(|name| name
-                == &format!(
-                    "{endpoint_id}-{suffix}.{base}",
-                    suffix = ec2::state::vpc_endpoint_dns_suffix(&endpoint_id),
-                    base = row.base_dns_name,
-                )),
-            "case {case:?}: expected the endpoint's regional name under {:?}, got {names:?}",
-            row.base_dns_name
+            names.iter().all(|name| !name.is_empty()
+                && !service_common::data_plane_addressing::addresses_an_aws_endpoint(name)),
+            "case {case:?}: no entry may announce a host AWS publishes an endpoint at, got \
+             {names:?}"
         );
+        let own_entries = 2;
         assert_eq!(
-            row.private_dns_name
-                .is_some_and(|private| names.iter().any(|name| name == private)),
+            names.len() > own_entries,
             expected,
-            "case {case:?}: expected the service's public name present only while private DNS \
-             is on, got {names:?}"
+            "case {case:?}: expected an entry per intercepted name only while private DNS is \
+             on, got {names:?}"
         );
+        if let Some(private) = row.private_dns_name {
+            assert!(
+                !names.iter().any(|name| name == private),
+                "case {case:?}: the service's own public name {private:?} must not be \
+                 announced as an address, got {names:?}"
+            );
+        }
 
         // And a request that ASKS for private DNS on a service with none is refused, naming
         // that service.
@@ -527,11 +536,20 @@ async fn one_vpc_holds_one_private_dns_endpoint_per_service() {
         "the endpoint that took the domain must report the association, got {described}"
     );
     let names = dns_names("the domain changes hands", &described);
+    // The endpoint that took the domain carries the entry its private hosted zone answers,
+    // beside its own regional and zonal entries: one subnet here, so three entries at least,
+    // and the service's own public name is never the address announced
+    // (`vpc_endpoint_announced_dns_entries.rs`).
     assert!(
-        names
+        names.len() > 2,
+        "the endpoint that took the domain must carry the entry its hosted zone answers, got \
+         {names:?}"
+    );
+    assert!(
+        !names
             .iter()
             .any(|name| name == "logs.us-west-2.amazonaws.com"),
-        "the endpoint that took the domain must answer on it, got {names:?}"
+        "the service's own public name must not be announced as an address, got {names:?}"
     );
 }
 

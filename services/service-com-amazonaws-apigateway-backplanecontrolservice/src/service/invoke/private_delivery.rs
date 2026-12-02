@@ -29,9 +29,12 @@
 //!    once.
 //!
 //! The ANSWER is the endpoint's own id, and an endpoint is only read as one of THIS plane's
-//! when it publishes a name this plane reads as an endpoint's own address
-//! ([`super::endpoint_of_host`]) — so no service name is spelled here and an endpoint to some
-//! other service, which no request to this plane arrives through, is passed over.
+//! when the endpoint SERVICE it reaches is the one this plane serves
+//! ([`reaches_this_plane`], off `VpcEndpoint$ServiceName`) — so an endpoint to some other
+//! service, which no request to this plane arrives through, is passed over. It is read off that
+//! identity member and never off a name the endpoint ANNOUNCES: a `DnsEntry$DnsName` is an
+//! address a client resolves and dials, so it names the host the emulator serving that endpoint
+//! is reached at rather than the endpoint or its service.
 //!
 //! Nothing here writes to any store: it only reads what a create or a register persisted.
 //!
@@ -212,7 +215,7 @@ async fn interfaces_holding(
 }
 
 /// The id of the interface VPC endpoint whose own network interfaces include one of
-/// `interface_ids` and that publishes a name this plane is addressed on.
+/// `interface_ids` and that reaches the service THIS plane serves.
 async fn endpoint_of_interfaces(
     client: &::aws_sdk_ec2::Client,
     region: &str,
@@ -248,16 +251,14 @@ async fn endpoint_of_interfaces(
             })
             .find_map(|endpoint| {
                 let id = endpoint.vpc_endpoint_id()?;
-                endpoint
-                    .dns_entries()
-                    .iter()
-                    .filter_map(::aws_sdk_ec2::types::DnsEntry::dns_name)
-                    // The endpoint's OWN name, as this plane reads one: a name whose first
-                    // label is this endpoint's id, under the `execute-api` label. An endpoint
-                    // to another service publishes no such name, and a private hosted zone's
-                    // name for this one names the api rather than the endpoint.
-                    .any(|name| super::endpoint_of_host(name) == Some(id))
-                    .then(|| id.to_string())
+                // The ENDPOINT SERVICE it reaches, which is what makes an endpoint one of
+                // THIS plane's ([`reaches_this_plane`]): an endpoint to another service, which
+                // no request to this plane arrives through, is passed over. Read off the
+                // endpoint's own identity member rather than off a name it announces: a
+                // `DnsEntry$DnsName` is an ADDRESS a client resolves and dials — the host the
+                // emulator serving the endpoint is reached at — so it names neither the
+                // endpoint nor its service.
+                reaches_this_plane(endpoint.service_name()?).then(|| id.to_string())
             });
         if holding.is_some() {
             return holding;
@@ -268,6 +269,26 @@ async fn endpoint_of_interfaces(
         }
     }
     None
+}
+
+/// Whether an endpoint to the endpoint service `service_name` is one a request to THIS plane
+/// arrives through: an endpoint service whose LAST label is the `execute-api` label this plane
+/// serves, or a variant of it.
+///
+/// "The name of the service to which the endpoint is associated" (`VpcEndpoint$ServiceName`) is
+/// the reverse-domain spelling of the host that service answers on —
+/// `com.amazonaws.<region>.execute-api` for the Region's own invoke endpoint, and
+/// `com.amazonaws.<region>.execute-api-fips` for its FIPS sibling — so the label next to the
+/// end names the service, and the same `execute-api[-variant]` reading this plane applies to a
+/// HOST a client addressed ([`super::endpoint_of_host`]) applies to it.
+fn reaches_this_plane(service_name: &str) -> bool {
+    let Some(label) = service_name.rsplit('.').next() else {
+        return false;
+    };
+    label == super::EXECUTE_API_LABEL
+        || label
+            .strip_prefix(super::EXECUTE_API_LABEL)
+            .is_some_and(|variant| variant.starts_with('-') && variant.len() > 1)
 }
 
 #[cfg(test)]
@@ -334,6 +355,53 @@ mod tests {
             assert_eq!(
                 targeted, expected,
                 "case {case:?}: expected {expected:?}, got {targeted:?}"
+            );
+        }
+    }
+
+    /// RULE: an endpoint is one of THIS plane's when the endpoint service it reaches is the
+    /// `execute-api` service, or a variant of it — read off the service's NAME and off nothing
+    /// an endpoint announces.
+    ///
+    /// The rows span the endpoint-service name families EC2 reports
+    /// (`VpcEndpoint$ServiceName`): the Region's own `execute-api` service and its FIPS
+    /// sibling, services of the same account under other labels, a service of another account
+    /// or a partner, a label that merely begins with the same characters, and the degenerate
+    /// names a record can still carry.
+    #[test]
+    fn only_an_endpoint_to_this_planes_service_carries_a_private_invoke() {
+        let rows: &[(&str, &str, bool)] = &[
+            ("the Region's invoke endpoint service", "com.amazonaws.us-west-2.execute-api", true),
+            (
+                "its FIPS sibling",
+                "com.amazonaws.us-gov-west-1.execute-api-fips",
+                true,
+            ),
+            ("another service of the Region", "com.amazonaws.us-west-2.s3", false),
+            (
+                "a dotted label of another service",
+                "com.amazonaws.us-west-2.ecr.dkr",
+                false,
+            ),
+            (
+                "a service of another account",
+                "com.amazonaws.vpce.us-west-2.vpce-svc-0123456789abcdef0",
+                false,
+            ),
+            (
+                "a label that merely begins the same",
+                "com.amazonaws.us-west-2.execute-apifoo",
+                false,
+            ),
+            ("the label with a trailing separator", "com.amazonaws.us-west-2.execute-api-", false),
+            ("no name at all", "", false),
+        ];
+        for (case, service_name, reaches) in rows {
+            let answered = reaches_this_plane(service_name);
+            assert_eq!(
+                &answered, reaches,
+                "case {case:?}: expected reaches_this_plane({service_name:?}) to be {reaches}, \
+                 got {answered}"
             );
         }
     }
