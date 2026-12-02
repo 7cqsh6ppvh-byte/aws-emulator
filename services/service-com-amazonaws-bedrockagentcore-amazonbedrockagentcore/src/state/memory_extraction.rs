@@ -513,6 +513,7 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
                     expires_at: strategy
                         .record_expiry_duration_days
                         .map(|days| record_expires_at(created_at, days)),
+                    expiry_duration_days: strategy.record_expiry_duration_days,
                     metadata: None,
                     seq,
                 });

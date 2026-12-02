@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchUpdateMemoryRecords
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchUpdateMemoryRecords`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Updates long-term memory records a memory container already holds, and reports one
+//! outcome per entry the request listed.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchUpdateMemoryRecords::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An entry addressing a record this container holds is applied to the record stored in
+//! this service's state (`crate::state`) — which is what `GetMemoryRecord` reports
+//! afterwards — and reported under `successfulRecords`; an entry addressing a record the
+//! container does not hold is reported under `failedRecords`, with the id that entry named,
+//! and every other entry of the same request is still applied.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +170,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchUpdateMemoryRecords` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchUpdateMemoryRecordsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchUpdateMemoryRecords"))
+        // IAM decides FIRST, ahead of the service resolving anything the request named or
+        // writing a record: the resource this call addresses is the memory container the
+        // `memoryId` names, built from the request alone, so a caller no identity-based
+        // policy allows to write this container's records is refused without being told
+        // whether it exists. It is a call of the MEMORY plane, so it is refused in that
+        // plane's own wording; it publishes NO value for the namespace condition key,
+        // because the request has no `namespace` member — each entry carries its own
+        // `sourceNamespaces` list — and nothing is guessed for a key the request does not
+        // name.
+        crate::state::authorize_memory(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::memory_arn(
+                &crate::state::request_region(ctx.parts()),
+                &input.memory_id,
+            ),
+            crate::state::AddressedNamespace::NoNamespaceMember,
+        )
+        .map_err(BatchUpdateMemoryRecordsErrorModeled::AccessDeniedException)?;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchUpdateMemoryRecordsErrorModeled::ServiceException(ServiceException {
+                message: "the shared engine does not carry this service's state".to_string(),
+            })
+        })?;
+
+        let memory_id = crate::state::normalize_memory_id(&input.memory_id);
+        let now = ::std::time::SystemTime::now();
+
+        // `MemoryRecordMetadataMap`'s key shape and the union its values target declare
+        // constraints the centralized request walk does not reach (it treats a map key as
+        // a path segment and does not descend into an entry's value), so every entry of
+        // every record is checked here, before anything is written. The path names the
+        // record's position in the request, as the walk spells one.
+        for (at, record) in input.records.iter().enumerate() {
+            let Some(metadata) = record.metadata.as_ref() else {
+                continue;
+            };
+            if let Some(message) = crate::service::map_entry_constraints::record_metadata_refusal(
+                &format!("records.{}.member.metadata", at + 1),
+                metadata,
+            ) {
+                return Err(BatchUpdateMemoryRecordsErrorModeled::ValidationException(
+                    ValidationException {
+                        message,
+                        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                        field_list: None,
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The container level is the OUTERMOST step of this path and is resolved against
+        // the CONTROL plane that owns it, before any record is addressed: a `memoryId`
+        // naming no container is refused whatever its entries say, in the sentence every
+        // call on a container's memory ITEMS words that level with. The inventory is read
+        // and released before this service's own store is taken.
+        crate::state::memory_item_container_resolved(&*self.engine, &input.memory_id).map_err(
+            |missing| match missing {
+                Some(message) => {
+                    BatchUpdateMemoryRecordsErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                        },
+                    )
+                }
+                None => BatchUpdateMemoryRecordsErrorModeled::ServiceException(ServiceException {
+                    message: "the shared engine does not carry the AgentCore resource inventory"
+                        .to_string(),
+                }),
+            },
+        )?;
+
+        // The extraction the clock has already made due is materialised before this batch
+        // reads or writes anything, so the container holds what it holds whoever called.
+        // The strategies come from the CONTROL plane that owns them, read and released
+        // before this store is taken.
+        let strategies = crate::state::memory_extraction_strategies(&*self.engine, &input.memory_id);
+        let mut store = state.lock();
+        store.settle_long_term_extraction(&memory_id, &strategies, now);
+        // A record expiry is a time-to-live, so records the clock has already run out on
+        // leave before this batch addresses anything: an entry naming one is answered as
+        // an entry naming a record the container does not hold, which is what it is.
+        store.expire_memory_records(now);
+
+        // One expiry for the whole request ("The record expiry ... applied to every record
+        // updated by this request"), read off the union the request carried.
+        let expiry = match input.record_expiry_specification {
+            Some(RecordExpirySpecification::recordExpiryDurationDays(days)) => {
+                crate::state::RecordExpiryUpdate::Configure(days)
+            }
+            Some(RecordExpirySpecification::Action(_)) => {
+                // `REMOVE` is the only `RecordExpiryAction` the model declares (source:
+                // smithy_query query="shape" shape="RecordExpiryAction"), and the request
+                // boundary refuses every other value before this handler runs.
+                crate::state::RecordExpiryUpdate::Remove
+            }
+            None => crate::state::RecordExpiryUpdate::FromCurrentState,
+        };
+
+        // Per-entry outcomes, in the order the request listed them: an entry the container
+        // can take is applied and reported successful, and one naming a record it does not
+        // hold is reported failed WITHOUT refusing the call, which is what a batch with
+        // two outcome lists is for. A request whose every entry is refused still answers.
+        let mut successful_records = Vec::with_capacity(input.records.len());
+        let mut failed_records = Vec::new();
+        for record in &input.records {
+            match store.apply_memory_record_update(&memory_id, record, expiry, now) {
+                Some(outcome) => successful_records.push(outcome),
+                None => failed_records.push(crate::state::memory_record_not_found_outcome(
+                    &record.memory_record_id,
+                )),
+            }
+        }
+
+        Ok(BatchUpdateMemoryRecordsOutput {
+            successful_records,
+            failed_records,
+        })
     }
 }

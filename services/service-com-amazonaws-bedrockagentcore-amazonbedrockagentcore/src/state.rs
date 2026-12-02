@@ -242,6 +242,11 @@ pub use memory_record_queries::*;
 mod memory_record_relevance;
 pub use memory_record_relevance::*;
 
+/// The UPDATE side of that same plane: [`RecordExpiryUpdate`], the record expiry one batch
+/// update applies, and how one stored record takes the attributes an update entry carries.
+mod memory_record_updates;
+pub use memory_record_updates::*;
+
 /// The payments plane: [`PaymentSessionRecord`], the payment sessions
 /// `CreatePaymentSession` opens under a payment manager and every later read of one reports.
 mod payment_sessions;
@@ -458,6 +463,10 @@ pub const CODE_INTERPRETER_SESSION_TERMINATED: &str = "TERMINATED";
 /// `MemoryRecordStatus` for a record a batch operation processed (source: smithy_query
 /// query="shape" shape="MemoryRecordStatus", values SUCCEEDED | FAILED).
 pub const MEMORY_RECORD_STATUS_SUCCEEDED: &str = "SUCCEEDED";
+
+/// `MemoryRecordStatus` for a record a batch operation could NOT process, from the same
+/// enum: the status every entry reported under `failedRecords` carries.
+pub const MEMORY_RECORD_STATUS_FAILED: &str = "FAILED";
 
 /// The message a memory-record read or delete is refused with when the record the
 /// request addresses is not one this memory container holds: AWS's wording for that
@@ -1550,6 +1559,11 @@ pub struct StoredMemoryRecord {
     /// When a record expiry applies, the instant this record expires; `None` for a
     /// record created with no expiry, which does not expire.
     pub expires_at: Option<::aws_smithy_types::DateTime>,
+    /// The `recordExpiryDurationDays` last APPLIED to this record, which is what an
+    /// expiry the clock has not changed is reset and reapplied from; `None` for a record
+    /// no expiry is configured on. Held beside [`Self::expires_at`] because the instant
+    /// alone cannot say how long the expiry was for once it has been reapplied.
+    pub expiry_duration_days: Option<i32>,
     pub metadata: Option<HashMap<String, MemoryRecordMetadataValue>>,
     /// The value [`ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::next_seq`]
     /// handed this record: its eviction order.

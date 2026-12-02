@@ -274,12 +274,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record of this request that expiry, and anything else leaves the records
         // without one, which is also what a request that carries no expiry at all does
         // ("If you do not provide this value, the records do not expire").
-        let expires_at = match input.record_expiry_specification {
-            Some(RecordExpirySpecification::recordExpiryDurationDays(days)) => {
-                Some(crate::state::record_expires_at(created_at, days))
-            }
+        // The duration itself is kept beside the instant it resolved to, because it is
+        // what a later update reapplies an expiry this request configured from.
+        let expiry_duration_days = match input.record_expiry_specification {
+            Some(RecordExpirySpecification::recordExpiryDurationDays(days)) => Some(days),
             Some(RecordExpirySpecification::Action(_)) | None => None,
         };
+        let expires_at =
+            expiry_duration_days.map(|days| crate::state::record_expires_at(created_at, days));
 
         let mut stored = Vec::with_capacity(input.records.len());
         for record in &input.records {
@@ -296,6 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 timestamp: record.timestamp,
                 created_at,
                 expires_at,
+                expiry_duration_days,
                 metadata: record.metadata.clone(),
                 seq,
             });
