@@ -202,6 +202,36 @@ pub const MAX_REGIONS: usize = 64;
 /// days and then deleted"). The count is this emulator's own bound, not AWS's.
 pub const MAX_EVENTS_PER_APP_MONITOR: usize = 10_000;
 
+/// The size one `PutRumEvents` delivery's `RumEvents` list has to stay within.
+///
+/// The SERVICE's bound rather than a modelled one: `RumEventList` carries no `@length`
+/// ("Each PutRumEvents operation can send a batch of events from one user session" is all
+/// the model says), and RUM reports the bound itself — it refuses a batch outside it with
+/// `ValidationException` naming the range, which is where both numbers come from
+/// (`rum.put-rum-events-malformed-batch-rejected-and-not-stored`). Both ends are the same
+/// rule, so one pair of constants and one message ([`rum_events_size_refusal`]) answer for
+/// the empty batch and the oversized one alike.
+pub const MIN_RUM_EVENTS_PER_BATCH: usize = 1;
+pub const MAX_RUM_EVENTS_PER_BATCH: usize = 100;
+
+/// The refusal a delivery whose batch size is outside
+/// [`MIN_RUM_EVENTS_PER_BATCH`]`..=`[`MAX_RUM_EVENTS_PER_BATCH`] is answered with, or
+/// `None` for one inside it.
+///
+/// One sentence for both ends, stating the range the service accepts: the caller's own
+/// count is not quoted back, because the bound is what it has to be told. The refusal
+/// class is the modelled `ValidationException` (HTTP 400), and a refused delivery ingests
+/// nothing at all — the batch as a whole is what is not acceptable, so no prefix of it is
+/// stored.
+pub fn rum_events_size_refusal(events: usize) -> Option<String> {
+    (!(MIN_RUM_EVENTS_PER_BATCH..=MAX_RUM_EVENTS_PER_BATCH).contains(&events)).then(|| {
+        format!(
+            "Invalid RumEvents size. Valid size is in range \
+             [{MIN_RUM_EVENTS_PER_BATCH}, {MAX_RUM_EVENTS_PER_BATCH}]"
+        )
+    })
+}
+
 /// The `MetricDestination` value naming the account's own CloudWatch metrics as the
 /// destination of an app monitor's extended metrics — a member of
 /// [`crate::ops::types::METRIC_DESTINATION_VALUES`].

@@ -9,12 +9,25 @@
 //! write is refused with the modelled `AccessDeniedException` (HTTP 403) rather than
 //! accepted. An `Id` that resolves to no stored monitor is refused the same way, because
 //! the monitor the decision is made against is what the id has to resolve to
-//! ([`crate::state::caller_lacks_permissions`]).
+//! ([`crate::state::caller_lacks_permissions`]) — including an `Id` outside
+//! `AppMonitorId`'s own length and pattern, since no minted id is outside them, so such a
+//! value resolves to nothing like any other unminted one. That decision is this route's
+//! FIRST, taken ahead of every clause about the members the request carries, which is why
+//! it lives in [`PutRumEvents::write_decision`] and is asked by the gate in front of this
+//! operation as well as by the handler ([`crate::service`]).
 //!
 //! A monitor whose `CwLogEnabled` is on also stores copies of what it collects in
 //! CloudWatch Logs, so an accepted batch is written to the vended log group the monitor
 //! advertises as well as to the monitor's own buffer
 //! ([`crate::state::cw_log_delivery::deliver_events`]).
+//!
+//! What a delivery may carry is bounded as well: RUM takes between
+//! [`crate::state::MIN_RUM_EVENTS_PER_BATCH`] and
+//! [`crate::state::MAX_RUM_EVENTS_PER_BATCH`] events per call, so a batch outside those
+//! bounds — a degenerate empty one as much as an oversized one — is refused WHOLE with the
+//! modelled `ValidationException` (HTTP 400) and nothing of it is ingested
+//! ([`crate::state::rum_events_size_refusal`]), rather than acknowledged with a 200 that
+//! stored nothing.
 //!
 //! Both destinations hold the SERVICE's document, not the client's structure: every
 //! accepted event is enriched once, here, with the batch's context — the attributes the
@@ -156,67 +169,79 @@ impl<Eng> PutRumEvents<Eng> {
     }
 }
 
-impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
-    for PutRumEvents<Eng>
-{
-    type Input = PutRumEventsInput;
-    type Output = PutRumEventsOutput;
-    type Error = PutRumEventsError;
+/// The app monitor an accepted delivery is written to and enriched from: what the `Id`
+/// resolved to, kept as owned values so the decision holds no lock of this service's.
+pub(crate) struct WriteTarget {
+    /// The monitor's own `Name`.
+    pub(crate) name: String,
+    /// Its minted `AppMonitorId`, read off the stored record rather than off the request.
+    pub(crate) id: String,
+    /// The domain it has authority over, when it declares one.
+    pub(crate) domain: Option<String>,
+}
 
-    const NAME: &'static str = "PutRumEvents";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::PUT_RUM_EVENTS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::PUT_RUM_EVENTS_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+/// What [`PutRumEvents::write_decision`] answers: whether this caller may write the
+/// delivery the request addresses, and to which monitor.
+pub(crate) enum WriteDecision {
+    /// The write is allowed, against this monitor.
+    Allowed(WriteTarget),
+    /// The write is refused: either the `Id` resolves to no monitor of this region, so
+    /// there is no resource to establish the grant against, or the policies in force do
+    /// not allow it.
+    Denied(AccessDeniedException),
+    /// This service's store is not mounted on the engine, so nothing can be decided.
+    NoStore,
+}
 
-    async fn handle(
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutRumEvents<Eng> {
+    /// THE decision this data-plane write turns on, taken on the `Id` the route names and
+    /// the `Alias` the batch declares: resolve the monitor, then authorize the write
+    /// against it.
+    ///
+    /// It is this route's FIRST question — the one every other answer is subordinate to —
+    /// which is why it is a function of its own rather than the opening of the handler:
+    /// the gate that states a request's constraint refusals in front of the operation asks
+    /// it too ([`crate::service`]), so an `Id` that resolves to no monitor this caller may
+    /// write to is refused as an authorization failure whether or not the request also
+    /// breaks a modelled constraint, instead of being told through a constraint message
+    /// that the value was merely malformed.
+    ///
+    /// The route names the monitor by its MINTED id, so the batch is resolved through the
+    /// stored id index, within the region this request was signed for — the data plane is
+    /// as regional as the control plane, so an id no monitor OF THAT REGION holds (never
+    /// minted, minted in another region, minted for a monitor since deleted, or a value no
+    /// minted id can be) resolves to nothing. That is not reported as a missing resource:
+    /// this write is authorized AGAINST the monitor the id names (its ARN and its
+    /// resource-based policy are what the decision is made from), so an id that resolves to
+    /// nothing leaves no resource to establish the grant against and the call is refused as
+    /// an authorization failure, disclosing nothing about whether such a monitor exists
+    /// ([`crate::state::caller_lacks_permissions`]).
+    ///
+    /// Resolved under a SHORT read lock, because what comes next is the authorization
+    /// decision, which reads the IAM and STS stores and needs no lock of this service's.
+    pub(crate) fn write_decision(
         &self,
-        input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
-    ) -> Result<Self::Output, Self::Error> {
+        id: &str,
+        alias: Option<&str>,
+    ) -> WriteDecision {
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(PutRumEventsErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: crate::state::NO_STORE.to_string(),
-                    retry_after_seconds: None,
-                },
-            )
-            .into());
+            return WriteDecision::NoStore;
         };
-
-        // The route names the monitor by its MINTED id, so the batch is resolved through
-        // the stored id index, within the region this request was signed for — the data
-        // plane is as regional as the control plane, so an id no monitor OF THAT REGION
-        // holds (never minted, minted in another region, or minted for a monitor since
-        // deleted) resolves to nothing. That is not reported as a missing
-        // resource: this write is authorized AGAINST the monitor the id names (its ARN and
-        // its resource-based policy are what the decision below is made from), so an id
-        // that resolves to nothing leaves no resource to establish the grant against and
-        // the call is refused as an authorization failure, disclosing nothing about
-        // whether such a monitor exists (`crate::state::caller_lacks_permissions`).
-        // Resolved under a SHORT read lock, because what comes next is the authorization
-        // decision, which reads the IAM and STS stores and needs no lock of this
-        // service's.
         let region = crate::state::request_region(ctx.parts());
-        let (
-            resource_arn,
-            resource_policy,
-            app_monitor_name,
-            app_monitor_id,
-            app_monitor_domain,
-        ) = {
+        let (resource_arn, resource_policy, target) = {
             let store = state.lock();
-            let Some(record) = store.app_monitor_by_id(&region, &input.id) else {
-                return Err(PutRumEventsErrorModeled::AccessDeniedException(
-                    crate::state::caller_lacks_permissions(),
-                )
-                .into());
+            let Some(record) = store.app_monitor_by_id(&region, id) else {
+                return WriteDecision::Denied(crate::state::caller_lacks_permissions());
             };
             (
                 record.arn.clone(),
                 record.resource_policy_document(),
-                record.name.clone(),
-                record.id.clone(),
-                record.domain_authority().map(str::to_string),
+                WriteTarget {
+                    name: record.name.clone(),
+                    id: record.id.clone(),
+                    domain: record.domain_authority().map(str::to_string),
+                },
             )
         };
 
@@ -234,13 +259,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is this operation's only resource member (`uri /appmonitors/{Id}/`), so it is the
         // identifier the data-plane caller can correlate the refusal with
         // (`crate::state::authorization::authorize_naming`).
-        let context: Vec<(String, String)> = input
-            .alias
+        let context: Vec<(String, String)> = alias
             .iter()
             .map(|alias| {
                 (
                     crate::state::authorization::ALIAS_CONDITION_KEY.to_string(),
-                    alias.clone(),
+                    (*alias).to_string(),
                 )
             })
             .collect();
@@ -249,15 +273,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             crate::state::authorization::PUT_RUM_EVENTS,
             &resource_arn,
-            &input.id,
+            id,
             resource_policy.as_deref(),
             &context,
         ) {
-            return Err(PutRumEventsErrorModeled::AccessDeniedException(
-                crate::state::access_denied(&denial),
-            )
-            .into());
+            return WriteDecision::Denied(crate::state::access_denied(&denial));
         }
+        WriteDecision::Allowed(target)
+    }
+
+    /// The refusal a data-plane write addressed to `id` is answered with, or `None` when it
+    /// is a write this caller may make — [`Self::write_decision`] with the monitor it
+    /// resolved dropped, for the gate, which needs the decision and not the target.
+    pub(crate) fn write_denial(
+        &self,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        id: &str,
+        alias: Option<&str>,
+    ) -> Option<AccessDeniedException> {
+        match self.write_decision(ctx, id, alias) {
+            WriteDecision::Denied(denial) => Some(denial),
+            WriteDecision::Allowed(_) | WriteDecision::NoStore => None,
+        }
+    }
+}
+
+/// The modelled server error for a request this service's store is not mounted for.
+fn no_store() -> PutRumEventsError {
+    PutRumEventsErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::NO_STORE.to_string(),
+        retry_after_seconds: None,
+    })
+    .into()
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
+    for PutRumEvents<Eng>
+{
+    type Input = PutRumEventsInput;
+    type Output = PutRumEventsOutput;
+    type Error = PutRumEventsError;
+
+    const NAME: &'static str = "PutRumEvents";
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::PUT_RUM_EVENTS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::PUT_RUM_EVENTS_OUTPUT_SCHEMA;
+    const SUCCESS_STATUS: u16 = 200u16;
+
+    async fn handle(
+        &self,
+        input: Self::Input,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<Self::Output, Self::Error> {
+        // The decision this write turns on, taken FIRST: the monitor the `Id` resolves to
+        // and whether this caller may write into it ([`Self::write_decision`], which the
+        // gate in front of this operation asks as well, so the order holds for a request
+        // that also breaks a modelled constraint).
+        let target = match self.write_decision(ctx, &input.id, input.alias.as_deref()) {
+            WriteDecision::Allowed(target) => target,
+            WriteDecision::Denied(denial) => {
+                return Err(PutRumEventsErrorModeled::AccessDeniedException(denial).into())
+            }
+            WriteDecision::NoStore => return Err(no_store()),
+        };
+
+        // How many events one delivery may carry: the service's own batch-size rule, applied
+        // before anything is ingested, so a degenerate or truncated batch is refused rather
+        // than acknowledged with nothing stored ([`crate::state::rum_events_size_refusal`]).
+        // The batch as a whole is what is unacceptable, so no prefix of it is written.
+        if let Some(message) = crate::state::rum_events_size_refusal(input.rum_events.len()) {
+            return Err(
+                PutRumEventsErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(no_store());
+        };
+        let region = crate::state::request_region(ctx.parts());
 
         let batch_id = input.batch_id;
         let user_id = input.user_details.user_id;
@@ -284,10 +377,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // telemetry is attributed to when the sending client reported none), the batch's
         // own context, and the session it was collected from.
         let delivery = crate::state::rum_event::Delivery {
-            app_monitor_id: &app_monitor_id,
-            app_monitor_name: &app_monitor_name,
+            app_monitor_id: &target.id,
+            app_monitor_name: &target.name,
             app_monitor_version: input.app_monitor_details.version.as_deref(),
-            app_monitor_domain: app_monitor_domain.as_deref(),
+            app_monitor_domain: target.domain.as_deref(),
             batch_id: &batch_id,
             user_id: user_id.as_deref(),
             session_id: session_id.as_deref(),

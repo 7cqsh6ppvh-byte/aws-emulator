@@ -100,6 +100,13 @@
 //! whichever layer applied it, in the order the input declares the members
 //! ([`in_declared_order`]).
 //!
+//! One class of request is answered BEFORE any of that: a data-plane write whose `Id`
+//! resolves to no app monitor this caller may write to. That operation is authorized
+//! against the monitor its `Id` names, and AWS takes that decision ahead of reporting the
+//! member's own constraints, so the gate asks the operation for it and answers with it
+//! ([`data_plane_decision`]); the clauses above are stated only for a request the decision
+//! admits.
+//!
 //! Two things the gate deliberately does not touch: authentication, which the router
 //! settles before any operation runs and reads off the MODELLED operation the routing
 //! key names (so a gate cannot weaken an operation's auth schemes), and the refusals
@@ -117,6 +124,10 @@ use smithy_server_runtime::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Which refusal the data plane's own `Id` decision takes precedence over, and how that
+/// decision is answered on the wire.
+mod data_plane_decision;
 
 /// The error code RUM words a refused TAG call with: `BadRequestException`.
 ///
@@ -381,6 +392,11 @@ struct AnnouncedMediaType<Eng> {
     /// string.
     delete_rum_metrics_destination:
         crate::ops::delete_rum_metrics_destination::DeleteRumMetricsDestination<Eng>,
+    /// `PutRumEvents`, held from that same shared engine for a different reason: the
+    /// data-plane write's own decision on the `Id` the route names precedes any clause
+    /// about that member, so the gate asks THIS operation for it rather than deciding
+    /// anything itself ([`data_plane_decision`]).
+    put_rum_events: crate::ops::put_rum_events::PutRumEvents<Eng>,
 }
 
 /// Read one `crate::ops::<module>::<Operation>`'s refusal per line, choosing the arm by the
@@ -425,7 +441,10 @@ impl<Eng: Send + Sync + 'static> AnnouncedMediaType<Eng> {
                     Arc::clone(&engine),
                 ),
             delete_rum_metrics_destination:
-                crate::ops::delete_rum_metrics_destination::DeleteRumMetricsDestination::new(engine),
+                crate::ops::delete_rum_metrics_destination::DeleteRumMetricsDestination::new(
+                    Arc::clone(&engine),
+                ),
+            put_rum_events: crate::ops::put_rum_events::PutRumEvents::new(engine),
         }
     }
 
@@ -756,6 +775,21 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AnnouncedMediaType<Eng> {
             let tagging = serves_the_tagging_frontend(svc, req);
             let refused = self.stated_refusal(svc, req);
             if let Some((violations, chosen)) = refused {
+                // One refusal of this service is NOT a constraint clause: on the data
+                // plane the `Id` the route names is resolved and the write authorized
+                // against the monitor it resolves to BEFORE any member constraint is
+                // reported, so an `Id` that can resolve to no monitor this caller may
+                // write to — a value outside `AppMonitorId`'s own length and pattern
+                // included, since no minted id is outside them — is answered with that
+                // decision rather than told through a constraint message that it was
+                // merely malformed
+                // ([`data_plane_decision::denial_response`], which asks the operation
+                // itself for the decision its handler takes).
+                if let Some(response) =
+                    data_plane_decision::denial_response(&self.put_rum_events, svc, req, ctx)
+                {
+                    return announced(req, response, tagging);
+                }
                 let response = svc
                     .definition()
                     .refusal_response(ProtocolError::Invalid(violations), Some(chosen), req);

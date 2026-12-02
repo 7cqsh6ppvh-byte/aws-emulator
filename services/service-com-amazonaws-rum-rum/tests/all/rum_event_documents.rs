@@ -1548,13 +1548,27 @@ async fn the_attributes_one_batch_may_declare_are_bounded() {
     // The rows move along BOTH factors and sit on the budget and on each side of it, since
     // that is where a bound can be wrong.
     let budget = MAX_SHARED_ATTRIBUTE_BYTES_PER_BATCH;
+    // One delivery carries at most `crate::state::MAX_RUM_EVENTS_PER_BATCH` events, so the
+    // event factor cannot be driven past that: the rows that reach the budget through the
+    // EVENT count use a batch size RUM accepts and a declaration of `budget / events`
+    // bytes, which lands the product exactly on the budget.
+    let events_per_batch = 64;
+    let declared_per_event = budget / events_per_batch;
     // (case, the bytes the batch declares, the events it carries)
     let rows: [(&str, usize, usize); 5] = [
         ("a small document and a small batch", 512, 4),
         ("one event declaring the whole budget", budget, 1),
         ("one event declaring one byte past the budget", budget + 1, 1),
-        ("a batch whose copies land exactly on the budget", 1024, budget / 1024),
-        ("one event more than that budget admits", 1024, budget / 1024 + 1),
+        (
+            "a batch whose copies land exactly on the budget",
+            declared_per_event,
+            events_per_batch,
+        ),
+        (
+            "one event more than that budget admits",
+            declared_per_event,
+            events_per_batch + 1,
+        ),
     ];
     for (index, (case, declared_bytes, events)) in rows.into_iter().enumerate() {
         let (router, _engine) = emulator();
