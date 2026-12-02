@@ -197,6 +197,11 @@ pub async fn key_state(
 
 /// The key policy KMS holds for `key_id`, or `None` when KMS did not answer with one —
 /// which establishes nothing about the key and therefore refuses nothing.
+///
+/// `key_id` is an identifier this read accepts — "Specify the key ID or key ARN of the KMS
+/// key" (`GetKeyPolicyRequest$KeyId`) — which is narrower than the forms [`described_key`]
+/// resolves, so a caller holding an identifier of any other form resolves it to the key's ARN
+/// first.
 pub async fn key_policy(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

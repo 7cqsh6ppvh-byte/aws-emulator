@@ -52,6 +52,7 @@ use service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::{description, member, storage_configuration, stream_configuration};
+use crate::request_authorization::allow_on;
 use crate::stream_tags::{error_code, error_message, poll_until, stream_arn, REGION};
 
 /// The `X-Amz-Target` prefix of each JSON service a case drives.
@@ -1176,6 +1177,123 @@ async fn the_kind_is_read_before_the_documents_over_the_key() {
         );
         assert!(
             !emulator.lists_channel(case, case).await,
+            "case {case}: a refused create leaves no channel behind"
+        );
+    }
+}
+
+/// The DELEGATED half of the decision — the role's own identity policies, which a key policy
+/// naming the ACCOUNT hands the decision to — is weighed about the key the identifier RESOLVES
+/// to as well: a role granted the delivery actions on that key's ARN alone is allowed in every
+/// form the create can name the key by, and a role granted them on ANOTHER key's ARN is refused
+/// in every one of them.
+#[tokio::test]
+async fn the_delegated_half_is_weighed_about_the_key_the_identifier_resolves_to() {
+    let emulator = Emulator::new();
+    let source = emulator
+        .on_demand_stream("channel-scope-source", "channel-scope-source")
+        .await;
+    // Two symmetric encryption keys, both under the default key policy KMS writes, which
+    // delegates to the account — so what decides each create below is the role's own document
+    // alone, and the only thing that varies is which key that document is written about.
+    let (key_id, key_arn) = emulator.key("channel-scope-key", None).await;
+    let (_, other_key_arn) = emulator.key("channel-scope-other-key", None).await;
+    let granted = emulator
+        .role(
+            "channel-scope-granted",
+            "channel-scope-granted",
+            // An identity policy granting the delivery actions on THIS key alone, built by
+            // the helper this crate's test binary already has for one
+            // ([`crate::request_authorization::allow_on`]).
+            &allow_on(json!(DELIVERY_ACTIONS), json!(key_arn)),
+        )
+        .await;
+    let elsewhere = emulator
+        .role(
+            "channel-scope-elsewhere",
+            "channel-scope-elsewhere",
+            &allow_on(json!(DELIVERY_ACTIONS), json!(other_key_arn)),
+        )
+        .await;
+
+    for (form, label) in [
+        (NamedBy::KeyId, "key-id"),
+        (NamedBy::KeyArn, "key-arn"),
+        (NamedBy::AliasName, "alias-name"),
+        (NamedBy::AliasArn, "alias-arn"),
+    ] {
+        let case = format!("channel-scope-{label}");
+        let case = case.as_str();
+        let identifier = named_by(&emulator, case, form, case, &key_id, &key_arn).await;
+        let request = |channel: &str, role: &str| {
+            json!({
+                "ChannelName": channel,
+                "ServiceExecutionRoleARN": role,
+                "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+                "S3DestinationConfiguration": {
+                    "StorageConfiguration": storage_configuration("channel-scope-bucket"),
+                },
+                "EncryptionConfiguration": { "EncryptionType": "KMS", "KeyId": identifier },
+            })
+        };
+
+        // The role whose document is about THIS key: the create is served, and the channel it
+        // mints settles and reports the identifier it was created under.
+        let allowed = format!("{case}-granted");
+        let (status, response) = emulator
+            .call("CreateChannel", &request(&allowed, &granted))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the create naming the key as {identifier} served for a role \
+             granted the delivery actions on that key's ARN, got {status} with body {response}"
+        );
+        poll_until(case, "the channel reports ACTIVE", || async {
+            let (status, response) = emulator
+                .send(
+                    KINESIS_TARGET_PREFIX,
+                    "DescribeChannel",
+                    &json!({ "ChannelARN": channel_arn_of(&allowed) }),
+                )
+                .await;
+            status == 200
+                && response["ChannelDescription"]["ChannelStatus"].as_str() == Some(CHANNEL_ACTIVE)
+        })
+        .await;
+        let read = emulator
+            .ok(
+                case,
+                "DescribeChannel",
+                &json!({ "ChannelARN": channel_arn_of(&allowed) }),
+            )
+            .await;
+        assert_eq!(
+            description(case, &read)["EncryptionConfiguration"]["KeyId"].as_str(),
+            Some(identifier.as_str()),
+            "case {case}: expected the stored channel to report the identifier it was created \
+             under, got {read}"
+        );
+
+        // The role whose document is about ANOTHER key: the delegated half grants nothing
+        // about the key this create names, in this form as in every other.
+        let refused = format!("{case}-elsewhere");
+        let (status, response) = emulator
+            .call("CreateChannel", &request(&refused, &elsewhere))
+            .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case}: expected the create naming the key as {identifier} refused for a role \
+             granted the delivery actions on another key's ARN, got {status} with body {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            ROLE_NOT_AUTHORIZED_FOR_KEY_MESSAGE,
+            "case {case}: expected the sentence the service publishes for a role that may not \
+             use the key, got {response}"
+        );
+        assert!(
+            !emulator.lists_channel(case, &refused).await,
             "case {case}: a refused create leaves no channel behind"
         );
     }
