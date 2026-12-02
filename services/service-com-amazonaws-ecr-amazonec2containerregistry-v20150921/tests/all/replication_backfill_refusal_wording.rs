@@ -15,9 +15,10 @@
 //! completion", so it has not ended yet).
 //!
 //! The rows differ along what the rule generalises over: which operation was called, the form
-//! of the id the request carried, and which status refuses the stop. Nothing here waits for a
-//! span of wall clock: the terminal rows poll for the CONDITION, and the stopping row states
-//! the instant the backfill's own record says its preparation was owed.
+//! of the id the request carried, whether the request named the registry it addressed, and
+//! which status refuses the stop. Nothing here waits for a span of wall clock: the terminal
+//! rows poll for the CONDITION, and the stopping row states the instant the backfill's own
+//! record says its preparation was owed.
 
 use std::time::SystemTime;
 
@@ -216,6 +217,131 @@ async fn a_stop_of_a_backfill_that_has_already_ended_says_so() {
             json!(expected),
             "case {case:?}: expected {expected:?}, got {refusal:?}"
         );
+    }
+}
+
+/// The statuses `ReplicationBackfillStatus` models — COMPLETE | FAILED | IN_PROGRESS |
+/// PREPARING | STOPPED | STOPPING, from
+/// `smithy_query(query="operation", operation="StopReplicationBackfill")` — which are the
+/// stored values a refusal states the CONDITION in place of, so no refusal message carries
+/// one of them.
+const MODELLED_STATUSES: [&str; 6] = [
+    "COMPLETE",
+    "FAILED",
+    "IN_PROGRESS",
+    "PREPARING",
+    "STOPPED",
+    "STOPPING",
+];
+
+/// The operation the two error shapes' DOCUMENTATION recommends a client call next ("Check
+/// the specified replication backfill ID", "Use the DescribeReplicationBackfillResults
+/// operation to check the current status before retrying"): prose the model carries for a
+/// reader of the API reference, which the refusal on the wire does not repeat.
+const RECOMMENDED_OPERATION_PROSE: &str = "DescribeReplicationBackfillResults operation";
+
+/// The request that addresses the backfill `id`, naming `registry_id` when the caller states
+/// one — `registryId` is optional on both of these operations ("if you do not specify a
+/// registry, the default registry is assumed").
+fn addressed(id: &str, registry_id: Option<&str>) -> Value {
+    let mut body = json!({"replicationBackfillId": id});
+    if let Some(registry_id) = registry_id {
+        body["registryId"] = json!(registry_id);
+    }
+    body
+}
+
+/// The parts of the rule that hold of EVERY refusal about one backfill of this registry,
+/// whatever refused the call: the backfill is named under the lowercase label of the member
+/// the request named it by, the registry it was looked for in is named too, and the sentence
+/// carries neither a stored status value nor the error shape's documented remediation prose.
+fn assert_refusal_wording_rule(case: &str, message: &str) {
+    assert!(
+        message.starts_with("The replication backfill with id '"),
+        "case {case:?}: the refusal must name the backfill under the lowercase member label, \
+         got {message:?}"
+    );
+    assert!(
+        !message.contains("with ID"),
+        "case {case:?}: no clause of the refusal labels an identifier 'ID', got {message:?}"
+    );
+    assert!(
+        message.contains(&format!("the registry with id '{REGISTRY_ID}'")),
+        "case {case:?}: the refusal must name the registry the backfill was looked for in, \
+         got {message:?}"
+    );
+    for status in MODELLED_STATUSES {
+        assert!(
+            !message.contains(status),
+            "case {case:?}: the refusal states the condition, not the stored status \
+             {status:?}, got {message:?}"
+        );
+    }
+    assert!(
+        !message.contains(RECOMMENDED_OPERATION_PROSE),
+        "case {case:?}: the refusal does not carry the error shape's documented remediation \
+         prose, got {message:?}"
+    );
+}
+
+/// Both refusals are worded the same way whether or not the request named the registry it
+/// addressed: the registry clause states the registry RESOLVED for the call, which an omitted
+/// `registryId` leaves as the default registry rather than leaving unstated.
+///
+/// The rows differ along what the rule generalises over: which refusal the call earned
+/// (an id the registry never minted, and a stop of a backfill that has ended), which
+/// operation was called, and whether the request named a registry.
+#[tokio::test]
+async fn a_refusal_is_worded_the_same_whether_or_not_the_request_named_the_registry() {
+    let router = emulator();
+    let case = "a registry holding one backfill that has ended";
+    given_configuration(&router, case, DESTINATION_REGION).await;
+    let ended = given_backfill(&router, case, DESTINATION_REGION).await;
+    described_once_ended(&router, case, &ended).await;
+
+    // The id form is the sibling cases' dimension; here one unminted id is enough.
+    let unminted = UNMINTED_IDS[0];
+    for (named, registry_id) in [
+        ("naming no registry", None),
+        ("naming the registry it addresses", Some(REGISTRY_ID)),
+    ] {
+        for operation in ADDRESSED_BY_ID {
+            let case = format!("{operation} asked about {unminted}, {named}");
+            let refusal = refused(
+                &router,
+                &case,
+                operation,
+                &addressed(unminted, registry_id),
+                "ReplicationBackfillNotFoundException",
+            )
+            .await;
+            let message = at(&refusal, "/message");
+            assert_eq!(
+                message,
+                json!(not_found_message(unminted)),
+                "case {case:?}: expected {:?}, got {refusal:?}",
+                not_found_message(unminted)
+            );
+            assert_refusal_wording_rule(&case, message.as_str().unwrap_or_default());
+        }
+
+        let case = format!("StopReplicationBackfill asked about a backfill that ended, {named}");
+        let refusal = refused(
+            &router,
+            &case,
+            "StopReplicationBackfill",
+            &addressed(&ended, registry_id),
+            "ReplicationBackfillInvalidStatusException",
+        )
+        .await;
+        let message = at(&refusal, "/message");
+        let expected = cannot_be_stopped_message(&ended, "has already ended");
+        assert_eq!(
+            message,
+            json!(expected),
+            "case {case:?}: expected {expected:?}, got {refusal:?}"
+        );
+        assert_refusal_wording_rule(&case, message.as_str().unwrap_or_default());
     }
 }
 
