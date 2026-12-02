@@ -816,22 +816,21 @@ fn collect_component_refs(
 /// assembly entry's — `None` when it carries none, or a refusal when the member
 /// is present and is not an array.
 ///
-/// ONE rule for every level of the walk, stated here alone: a `components`
-/// member that is not an array is not a CycloneDX component list, and left to
-/// fall through it would drop the whole subtree silently — neither counted
-/// against the documented limit, nor matched, nor reported. The document level
-/// ([`parse_sbom`]) and every assembly level ([`collect_component_refs`],
-/// [`resolve_component_tree`]) read the member through this accessor, so they
-/// cannot disagree about what it may hold or about the member name the refusal
-/// states.
+/// The array rule itself lives in [`submitted_array`], which this accessor
+/// delegates to, so `components` is read by the one rule every other array
+/// member of a submitted document is read by and the two cannot drift apart.
+/// What is stated HERE is why the member is read through an accessor at all: a
+/// `components` member that is not an array is not a CycloneDX component list,
+/// and left to fall through it would drop the whole subtree silently — neither
+/// counted against the documented limit, nor matched, nor reported. The
+/// document level ([`parse_sbom`]) and every assembly level
+/// ([`collect_component_refs`], [`resolve_component_tree`]) read the member
+/// through this accessor, so they cannot disagree about what it may hold or
+/// about the member name the refusal states.
 fn submitted_components(
     object: &Map<String, Value>,
 ) -> Result<Option<&Vec<Value>>, ScanSbomError> {
-    match object.get("components") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(children)) => Ok(Some(children)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("components"))),
-    }
+    submitted_array(object, "components")
 }
 
 /// The `properties` array of a submitted object — a `components[]` entry's or
@@ -855,8 +854,9 @@ fn submitted_properties(
 /// or a refusal when the member is present and is not an array.
 ///
 /// The array counterpart of [`submitted_string`], for the members CycloneDX
-/// types an array of its own objects — `properties` and `services`, and the
-/// `hashes` and `externalReferences` of a tool ([`tool_component`]): a value of
+/// types an array of its own objects — `components` ([`submitted_components`]),
+/// `properties` and `services`, and the `hashes` and `externalReferences` of a
+/// tool ([`tool_component`]): a value of
 /// another JSON type is not a value that member can hold, so the document is
 /// refused for the member it is rather than reported with a member of a type no
 /// consumer of a CycloneDX document can read.
