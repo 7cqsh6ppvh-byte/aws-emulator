@@ -186,6 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             else {
                 return Err(GetCallAnalyticsJobErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         // A job this Region never started is this service's
                         // `BadRequestException` — the shape its recorded not-found
                         // responses carry, and the one whose documentation covers an

@@ -202,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(status) if !crate::state::is_terminal_model_status(&status) => {
                 return Err(DeleteLanguageModelErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         message: Some(format!(
                             "The custom language model {name} is in the {status} state and \
                              can't be deleted. Wait until it is no longer being trained \
@@ -235,6 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
                 return Err(DeleteLanguageModelErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         message: Some(crate::state::not_found_message(
                             crate::state::KIND_LANGUAGE_MODEL,
                         )),

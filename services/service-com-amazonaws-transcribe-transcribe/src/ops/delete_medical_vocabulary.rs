@@ -220,6 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 {
                     return Err(DeleteMedicalVocabularyErrorModeled::BadRequestException(
                         BadRequestException {
+                            reason: None,
                             // This family's own fixed sentence for that condition, from
                             // the one home every family's refusals are worded in
                             // (`crate::state::not_deletable_message`): it names neither

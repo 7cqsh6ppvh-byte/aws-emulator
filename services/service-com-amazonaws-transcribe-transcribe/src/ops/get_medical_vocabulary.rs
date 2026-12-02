@@ -193,6 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `NotFoundException`.
             return Err(GetMedicalVocabularyErrorModeled::BadRequestException(
                 BadRequestException {
+                    reason: None,
                     message: Some(crate::state::not_found_message(
                         crate::state::KIND_MEDICAL_VOCABULARY,
                     )),

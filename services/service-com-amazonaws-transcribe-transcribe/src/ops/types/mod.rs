@@ -53,6 +53,7 @@ pub mod start_medical_scribe_job_types;
 pub mod start_medical_transcription_job_types;
 pub mod start_transcription_job_types;
 pub mod tag_resource_types;
+pub mod transcribe_audio_types;
 pub mod untag_resource_types;
 pub mod update_call_analytics_category_types;
 pub mod update_language_model_types;
@@ -138,6 +139,8 @@ pub use start_medical_transcription_job_types::*;
 pub use start_transcription_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use transcribe_audio_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

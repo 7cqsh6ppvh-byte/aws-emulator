@@ -200,6 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             |message| -> Self::Error {
                 ListCallAnalyticsCategoriesErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         message: Some(message),
                     },
                 )

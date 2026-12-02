@@ -79,62 +79,6 @@ pub struct SentimentFilter {
     pub negate: Option<bool>,
 }
 
-/// What a rule's `Negate` flag records when the request that stored the rule left it
-/// out: `false`, the half of the flag that flags the PRESENCE of what the filter
-/// describes.
-///
-/// The flag is an either/or over the two things a filter can match, so every one of its
-/// four filters documents both halves: "Set to `TRUE` to flag the absence of the phrase
-/// that you specified in your request. Set to `FALSE` to flag the presence", and the
-/// same sentence pair for silence ("`TRUE` to flag periods of speech ... `FALSE` to flag
-/// periods of silence"), interruptions and sentiments
-/// (`smithy_query(query="shape",
-/// shape="NonTalkTimeFilter,InterruptionFilter,TranscriptFilter,SentimentFilter")`). A
-/// rule that names no flag therefore matches the presence of what it describes, which is
-/// this value.
-const NEGATE_WHEN_OMITTED: bool = false;
-
-impl Rule {
-    /// This rule as the service RECORDS it: the same filter with its `Negate` flag
-    /// materialized as [`NEGATE_WHEN_OMITTED`] when the request left the member out, and
-    /// carrying exactly the flag the request sent when it named one.
-    ///
-    /// `Negate` carries no `@default` on any of the union's four filters, so nothing
-    /// before a handler fills it in and a rule recorded exactly as the request spelled it
-    /// would report no flag at all — leaving a caller that reads the flag to decide
-    /// whether the rule matches a presence or an absence with no answer, and losing the
-    /// flag when the reported rules are sent back into an update. Applied to every member
-    /// of the union rather than the filters one request happens to use, since all four
-    /// model the same optional flag.
-    pub fn with_recorded_negate(self) -> Self {
-        match self {
-            Self::NonTalkTimeFilter(mut filter) => {
-                filter.negate = Some(filter.negate.unwrap_or(NEGATE_WHEN_OMITTED));
-                Self::NonTalkTimeFilter(filter)
-            }
-            Self::InterruptionFilter(mut filter) => {
-                filter.negate = Some(filter.negate.unwrap_or(NEGATE_WHEN_OMITTED));
-                Self::InterruptionFilter(filter)
-            }
-            Self::TranscriptFilter(mut filter) => {
-                filter.negate = Some(filter.negate.unwrap_or(NEGATE_WHEN_OMITTED));
-                Self::TranscriptFilter(filter)
-            }
-            Self::SentimentFilter(mut filter) => {
-                filter.negate = Some(filter.negate.unwrap_or(NEGATE_WHEN_OMITTED));
-                Self::SentimentFilter(filter)
-            }
-        }
-    }
-}
-
-/// Every rule of `rules` as the service records it ([`Rule::with_recorded_negate`]), in
-/// the order the request listed them — what an operation that stores a category's rules
-/// stores.
-pub fn recorded_rules(rules: Vec<Rule>) -> Vec<Rule> {
-    rules.into_iter().map(Rule::with_recorded_negate).collect()
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.transcribe#Tag")]
 #[derive(Debug, Clone, Default)]
 pub struct Tag {
@@ -157,6 +101,7 @@ pub struct CategoryProperties {
 #[derive(Debug, Clone, Default)]
 pub struct BadRequestException {
     pub message: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.transcribe#ConflictException")]
@@ -479,6 +424,10 @@ pub struct VocabularyInfo {
     pub vocabulary_state: Option<String>,
 }
 
+/// The values `BadRequestExceptionReason` accepts on the wire.
+pub const BAD_REQUEST_EXCEPTION_REASON_VALUES: &[&str] = &["audioFileTooLarge", "audioTooLong", "audioTooShort", "invalidAudio", "mediaDownloadFailed", "unsupportedAudioFormat", "unsupportedChannelCount"];
+
+
 /// The values `BaseModelName` accepts on the wire.
 pub const BASE_MODEL_NAME_VALUES: &[&str] = &["NarrowBand", "WideBand"];
 
@@ -505,6 +454,10 @@ pub const INPUT_TYPE_VALUES: &[&str] = &["POST_CALL", "REAL_TIME"];
 
 /// The values `LanguageCode` accepts on the wire.
 pub const LANGUAGE_CODE_VALUES: &[&str] = &["ab-GE", "af-ZA", "am-ET", "ar-AE", "ar-SA", "ast-ES", "az-AZ", "ba-RU", "be-BY", "bg-BG", "bn-IN", "bs-BA", "ca-ES", "ckb-IQ", "ckb-IR", "cs-CZ", "cy-GB", "cy-WL", "da-DK", "de-CH", "de-DE", "el-GR", "en-AB", "en-AU", "en-GB", "en-IE", "en-IN", "en-NZ", "en-US", "en-WL", "en-ZA", "es-ES", "es-MX", "es-US", "et-EE", "et-ET", "eu-ES", "fa-AF", "fa-IR", "fi-FI", "fr-CA", "fr-FR", "ga-IE", "gd-GB", "gl-ES", "gu-IN", "ha-NG", "he-IL", "hi-IN", "hr-HR", "ht-HT", "hu-HU", "hy-AM", "id-ID", "is-IS", "it-IT", "ja-JP", "jv-ID", "ka-GE", "kab-DZ", "kk-KZ", "km-KH", "kn-IN", "ko-KR", "ky-KG", "lg-IN", "lt-LT", "lv-LV", "mhr-RU", "mi-NZ", "mk-MK", "ml-IN", "mn-MN", "mr-IN", "ms-MY", "mt-MT", "my-MM", "ne-NP", "nl-NL", "no-NO", "or-IN", "pa-IN", "pl-PL", "ps-AF", "pt-BR", "pt-PT", "ro-RO", "ru-RU", "rw-RW", "si-LK", "sk-SK", "sl-SI", "so-SO", "sq-AL", "sr-RS", "su-ID", "sv-SE", "sw-BI", "sw-KE", "sw-RW", "sw-TZ", "sw-UG", "ta-IN", "te-IN", "th-TH", "tl-PH", "tr-TR", "tt-RU", "ug-CN", "uk-UA", "uz-UZ", "vi-VN", "wo-SN", "zh-CN", "zh-HK", "zh-TW", "zu-ZA"];
+
+
+/// The values `LanguageDetectionMode` accepts on the wire.
+pub const LANGUAGE_DETECTION_MODE_VALUES: &[&str] = &["IDENTIFY_LANGUAGE"];
 
 
 /// The values `MediaFormat` accepts on the wire.
@@ -569,6 +522,14 @@ pub const SPECIALTY_VALUES: &[&str] = &["PRIMARYCARE"];
 
 /// The values `SubtitleFormat` accepts on the wire.
 pub const SUBTITLE_FORMAT_VALUES: &[&str] = &["srt", "vtt"];
+
+
+/// The values `SyncLanguage` accepts on the wire.
+pub const SYNC_LANGUAGE_VALUES: &[&str] = &["de", "en", "es", "fr", "it", "ja", "ko", "pt", "zh-CN", "zh-HK", "zh-TW"];
+
+
+/// The values `SyncLanguageCode` accepts on the wire.
+pub const SYNC_LANGUAGE_CODE_VALUES: &[&str] = &["de-CH", "de-DE", "en-AB", "en-AU", "en-GB", "en-IE", "en-IN", "en-NZ", "en-US", "en-WL", "en-ZA", "es-ES", "es-MX", "es-US", "fr-CA", "fr-FR", "it-IT", "ja-JP", "ko-KR", "pt-BR", "pt-PT", "zh-CN", "zh-HK", "zh-TW"];
 
 
 /// The values `ToxicityCategory` accepts on the wire.

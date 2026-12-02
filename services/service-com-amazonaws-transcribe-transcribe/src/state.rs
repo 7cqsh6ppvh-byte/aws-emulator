@@ -201,6 +201,8 @@ mod language_identification;
 pub use language_identification::*;
 mod media_audio;
 pub use media_audio::*;
+mod sync_audio;
+pub use sync_audio::*;
 
 /// `TranscriptionJobStatus` values, from the model's enum
 /// (`smithy_query(query="shape", shape="TranscriptionJobStatus")`).
@@ -1452,6 +1454,54 @@ pub fn rule_time_range_error(rules: &[Rule]) -> Option<String> {
         };
         time_range_co_requirement_error(&format!("Rules[{index}].{filter}"), absolute, relative)
     })
+}
+
+/// What a stored rule's `Negate` flag is when the request left the member out: the half
+/// of the flag that matches the PRESENCE of what the filter describes.
+///
+/// Each member of the `Rule` union documents both halves of its own flag — "Set to
+/// `TRUE` to flag the absence of the phrase that you specified in your request. Set to
+/// `FALSE` to flag the presence", and the same pair for silence, interruptions and
+/// sentiments (`smithy_query(query="shape",
+/// shape="Rule,NonTalkTimeFilter,InterruptionFilter,TranscriptFilter,SentimentFilter")`)
+/// — so a rule that names no flag matches what it describes rather than its absence.
+pub const NEGATE_WHEN_OMITTED: bool = false;
+
+/// The rules of a Call Analytics category as the service RECORDS them: every filter's
+/// `Negate` flag materialized as [`NEGATE_WHEN_OMITTED`] where the request left the
+/// member out, and untouched where the request named it.
+///
+/// The flag is an either/or over the two things a filter can match, so a REPORTED rule
+/// that omits it answers nothing about which half the rule matches, and loses the flag
+/// when the reported rules are sent straight back into an update. Materializing it once,
+/// where the rules are recorded, is what makes every operation that reports a category
+/// report the flag as a boolean. Single-homed here because both writers of a category's
+/// rules — the create and the update — record the same thing.
+pub fn recorded_rules(rules: Vec<Rule>) -> Vec<Rule> {
+    rules.into_iter().map(recorded_rule).collect()
+}
+
+/// One rule as [`recorded_rules`] records it. The match is over the WHOLE union, so a
+/// member added to it is recorded the same way rather than silently losing its flag.
+fn recorded_rule(rule: Rule) -> Rule {
+    match rule {
+        Rule::NonTalkTimeFilter(mut filter) => {
+            filter.negate = Some(filter.negate.unwrap_or(NEGATE_WHEN_OMITTED));
+            Rule::NonTalkTimeFilter(filter)
+        }
+        Rule::InterruptionFilter(mut filter) => {
+            filter.negate = Some(filter.negate.unwrap_or(NEGATE_WHEN_OMITTED));
+            Rule::InterruptionFilter(filter)
+        }
+        Rule::TranscriptFilter(mut filter) => {
+            filter.negate = Some(filter.negate.unwrap_or(NEGATE_WHEN_OMITTED));
+            Rule::TranscriptFilter(filter)
+        }
+        Rule::SentimentFilter(mut filter) => {
+            filter.negate = Some(filter.negate.unwrap_or(NEGATE_WHEN_OMITTED));
+            Rule::SentimentFilter(filter)
+        }
+    }
 }
 
 /// The refusal for a start whose channel definitions do not each name a different
@@ -4179,7 +4229,10 @@ const UNCONSTRAINED_BUCKET_REGION: &str = "us-east-1";
 /// declared and no checksum algorithm the transport chose for it, which leaves the object
 /// store to record its own default over the bytes that were stored. Only the Region is
 /// settled here.
-fn s3_client(
+/// `pub` so the synchronous transcription path reaches object storage through this same
+/// one construction rather than building a second client of its own
+/// (`crate::ops::transcribe_audio`).
+pub fn s3_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_s3::Client {

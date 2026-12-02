@@ -194,6 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) else {
                 return Err(GetMedicalTranscriptionJobErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         // A job this Region never started is this service's
                         // `BadRequestException`, not the modelled `NotFoundException`:
                         // the shape its recorded not-found responses carry, the one whose

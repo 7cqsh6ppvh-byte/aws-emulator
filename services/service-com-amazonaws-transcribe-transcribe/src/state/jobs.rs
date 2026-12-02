@@ -731,9 +731,25 @@ pub fn media_format_of(media: &Media) -> Option<String> {
     .flatten()
     .map(str::trim)
     .find(|uri| !uri.is_empty())?;
+    media_format_of_uri(uri)
+}
+
+/// The `MediaFormat` the ADDRESS `uri` evidences — the extension its last path segment
+/// ends in, where that names a modelled format ([`MEDIA_FORMAT_VALUES`]) — and `None` for
+/// an address evidencing none.
+///
+/// The address half of [`media_format_of`], single-homed so the format a job family reads
+/// from a stored file's name and the one the synchronous path falls back to for the same
+/// file ([`reported_media_format`]) are read the same way.
+pub fn media_format_of_uri(uri: &str) -> Option<String> {
     // The path, without the query or fragment an http(s) URI may carry.
     let path = uri.split(['?', '#']).next().unwrap_or(uri);
-    let extension = path.rsplit('/').next()?.rsplit_once('.')?.1.to_ascii_lowercase();
+    let extension = path
+        .rsplit('/')
+        .next()?
+        .rsplit_once('.')?
+        .1
+        .to_ascii_lowercase();
     MEDIA_FORMAT_VALUES
         .iter()
         .find(|format| **format == extension)
@@ -775,7 +791,7 @@ pub fn determined_media_format(declared: Option<String>, media: &Media) -> Optio
 /// `None` for a value that addresses no bucket, including the `http(s)://` form the
 /// `Uri` pattern also admits, which addresses a HOST, and this emulator resolves no
 /// hosts, so such a URI names nothing it can ask an object store about.
-pub(super) fn s3_bucket_and_path(uri: &str) -> Option<(&str, &str)> {
+pub fn s3_bucket_and_path(uri: &str) -> Option<(&str, &str)> {
     let rest = uri.trim().strip_prefix("s3://")?;
     let (bucket, path) = rest.split_once('/').unwrap_or((rest, ""));
     (!bucket.is_empty()).then_some((bucket, path))
@@ -793,7 +809,7 @@ pub(super) fn s3_bucket_and_path(uri: &str) -> Option<(&str, &str)> {
 /// the media a job is pointed at and the file a vocabulary is built from alike.
 /// [`s3_bucket_and_path`] with the requirement those members add: such a URI names an
 /// OBJECT, so a URI naming only a bucket addresses none.
-pub(super) fn s3_object_address(uri: &str) -> Option<(&str, &str)> {
+pub fn s3_object_address(uri: &str) -> Option<(&str, &str)> {
     let (bucket, key) = s3_bucket_and_path(uri)?;
     (!key.is_empty()).then_some((bucket, key))
 }
@@ -807,7 +823,7 @@ pub(super) fn s3_object_address(uri: &str) -> Option<(&str, &str)> {
 /// carrying no key addresses a bucket rather than a media file and names no object the
 /// service could ever read — unlike the `http(s)://` form, which addresses a host this
 /// emulator cannot resolve and so leaves the media simply unknown.
-pub(super) fn s3_uri_addresses_no_object(uri: &str) -> bool {
+pub fn s3_uri_addresses_no_object(uri: &str) -> bool {
     uri.trim().starts_with("s3://") && s3_object_address(uri).is_none()
 }
 
@@ -892,7 +908,7 @@ pub(super) const ABSENT_OBJECT_CODES: &[&str] =
 /// ([`resolve_output_bucket`]) and the `GetObject` a vocabulary's file is read with
 /// ([`resolve_vocabulary_file`]) answer an absent address the same way, so what "it is
 /// not there" means cannot differ between them.
-pub(super) fn object_is_absent<E>(
+pub fn object_is_absent<E>(
     error: &::aws_sdk_s3::error::SdkError<
         E,
         ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,

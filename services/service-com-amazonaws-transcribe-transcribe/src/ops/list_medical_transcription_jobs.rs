@@ -226,6 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             |message| -> Self::Error {
                 ListMedicalTranscriptionJobsErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         message: Some(message),
                     },
                 )

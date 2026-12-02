@@ -195,6 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // entity that "doesn't exist", and the one its recorded not-found
             // responses carry — not the modelled `NotFoundException`.
             return Err(GetVocabularyErrorModeled::BadRequestException(BadRequestException {
+                reason: None,
                 message: Some(crate::state::not_found_message(
                     crate::state::KIND_VOCABULARY,
                 )),

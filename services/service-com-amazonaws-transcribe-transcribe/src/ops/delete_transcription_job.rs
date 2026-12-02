@@ -196,6 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             else {
                 return Err(DeleteTranscriptionJobErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         message: Some(crate::state::not_found_message(crate::state::KIND_JOB)),
                     },
                 )
@@ -209,6 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !crate::state::is_terminal_job_status(&record.status) {
                 return Err(DeleteTranscriptionJobErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         // The job families' own fixed sentence for that condition: it
                         // names neither the job asked about nor the status it is in
                         // (`crate::state::not_deletable_message`).

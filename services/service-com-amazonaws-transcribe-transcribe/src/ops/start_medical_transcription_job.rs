@@ -566,6 +566,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// pass one or more validation tests".
 fn bad_request(message: &str) -> StartMedicalTranscriptionJobError {
     StartMedicalTranscriptionJobErrorModeled::BadRequestException(BadRequestException {
+        reason: None,
         message: Some(message.to_string()),
     })
     .into()

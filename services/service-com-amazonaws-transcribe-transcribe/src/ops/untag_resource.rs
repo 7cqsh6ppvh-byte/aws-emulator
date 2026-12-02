@@ -169,6 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(resource) = crate::state::parse_resource_arn(&input.resource_arn) else {
             return Err(UntagResourceErrorModeled::BadRequestException(
                 BadRequestException {
+                    reason: None,
                     message: Some(format!(
                         "The ResourceArn {} is not an Amazon Transcribe resource ARN. \
                          Specify an ARN of the form \
@@ -193,6 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Region or account — is this service's `BadRequestException`, named by the
             // resource KIND the ARN's type segment denotes.
             return Err(UntagResourceErrorModeled::BadRequestException(BadRequestException {
+                reason: None,
                 message: Some(crate::state::not_found_message(crate::state::resource_kind(
                     &resource.resource_type,
                 ))),

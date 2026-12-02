@@ -71,6 +71,7 @@ pub fn account_not_authorized_in(region: &str) -> Option<BadRequestException> {
         return None;
     }
     Some(BadRequestException {
+        reason: None,
         message: Some(ACCOUNT_NOT_AUTHORIZED.to_string()),
     })
 }

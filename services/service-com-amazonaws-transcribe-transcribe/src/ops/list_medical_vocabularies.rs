@@ -203,6 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.minted_sequences(FAMILY),
             |message| -> Self::Error {
                 ListMedicalVocabulariesErrorModeled::BadRequestException(BadRequestException {
+                    reason: None,
                     message: Some(message),
                 })
                 .into()

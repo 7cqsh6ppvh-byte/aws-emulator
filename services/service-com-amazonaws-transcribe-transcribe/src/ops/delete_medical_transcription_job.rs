@@ -191,6 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteMedicalTranscriptionJobErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         // A job this Region never started is this service's
                         // `BadRequestException` — the shape whose documentation covers
                         // an entity that "doesn't exist" — exactly as
@@ -211,6 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteMedicalTranscriptionJobErrorModeled::BadRequestException(
                     BadRequestException {
+                        reason: None,
                         // The job families' own fixed sentence for that condition
                         // (`crate::state::not_deletable_message`): it names neither the
                         // job asked about nor the status it is in.

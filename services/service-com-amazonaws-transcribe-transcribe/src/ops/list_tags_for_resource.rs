@@ -168,6 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(resource) = crate::state::parse_resource_arn(&input.resource_arn) else {
             return Err(ListTagsForResourceErrorModeled::BadRequestException(
                 BadRequestException {
+                    reason: None,
                     message: Some(format!(
                         "The ResourceArn {} is not an Amazon Transcribe resource ARN. \
                          Specify an ARN of the form \
@@ -196,6 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // said so differently would tell the caller what another account holds.
             return Err(ListTagsForResourceErrorModeled::BadRequestException(
                 BadRequestException {
+                    reason: None,
                     message: Some(crate::state::not_found_message(
                         crate::state::resource_kind(&resource.resource_type),
                     )),

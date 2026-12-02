@@ -139,7 +139,10 @@ pub fn narrowed_identified_language(
 
 /// The primary language subtag of a language tag: everything before its first `-`
 /// (RFC 5646 §2.2.1, the shape every code of the modelled catalog follows).
-fn primary_subtag(tag: &str) -> &str {
+///
+/// `pub` so the SYNCHRONOUS transcription path narrows a tag the same way
+/// (`crate::ops::transcribe_audio`).
+pub fn primary_subtag(tag: &str) -> &str {
     tag.split('-').next().unwrap_or(tag)
 }
 

@@ -390,6 +390,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// traits cannot express.
 fn bad_request(message: &str) -> UpdateVocabularyError {
     UpdateVocabularyErrorModeled::BadRequestException(BadRequestException {
+        reason: None,
         message: Some(message.to_string()),
     })
     .into()

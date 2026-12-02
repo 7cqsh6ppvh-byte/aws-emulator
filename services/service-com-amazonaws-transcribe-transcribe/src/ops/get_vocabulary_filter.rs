@@ -185,6 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // with `BadRequestException`, not the modelled `NotFoundException`.
             return Err(GetVocabularyFilterErrorModeled::BadRequestException(
                 BadRequestException {
+                    reason: None,
                     message: Some(crate::state::not_found_message(
                         crate::state::KIND_VOCABULARY_FILTER,
                     )),
