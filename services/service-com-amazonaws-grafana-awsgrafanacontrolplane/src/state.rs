@@ -158,6 +158,12 @@ pub const WORKSPACE_CREATING: &str = "CREATING";
 /// association is in flight.
 pub const WORKSPACE_UPGRADING: &str = "UPGRADING";
 
+/// `WorkspaceStatus$VERSION_UPDATING` ("Workspace version is being updated"):
+/// the status a workspace carries while an accepted move to another Grafana
+/// version is in flight — the work `UpdateWorkspaceConfiguration`'s
+/// `grafanaVersion` member starts.
+pub const WORKSPACE_VERSION_UPDATING: &str = "VERSION_UPDATING";
+
 /// The `WorkspaceStatus` values naming work on a workspace that is still IN
 /// FLIGHT: the statuses a `202 Accepted` leaves the workspace in, each of which
 /// the clock owes a further change out of.
@@ -172,7 +178,7 @@ pub const IN_FLIGHT_WORKSPACE_STATUSES: &[&str] = &[
     WORKSPACE_DELETING,
     WORKSPACE_UPDATING,
     WORKSPACE_UPGRADING,
-    "VERSION_UPDATING",
+    WORKSPACE_VERSION_UPDATING,
 ];
 
 /// The `resourceType` a `ResourceNotFoundException` or a `ConflictException`

@@ -4,8 +4,10 @@
 //!
 //! Replaces the `OverridableConfigurationJson` document the workspace record carries,
 //! and may move it to a later Grafana version. Accepted (HTTP 202), not finished: the
-//! workspace reports `UPDATING` until the clock owes it `ACTIVE` again, exactly as
-//! `UpdateWorkspace` leaves it.
+//! workspace carries the `WorkspaceStatus` value NAMING the work this call started
+//! until the clock owes it `ACTIVE` again — `VERSION_UPDATING` when the call moved the
+//! workspace's Grafana version, and `UPDATING` otherwise, exactly as `UpdateWorkspace`
+//! leaves it.
 //!
 //! ## Shape of an operation
 //!
@@ -228,14 +230,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         workspace.configuration = input.configuration;
-        // "If not specified, keeps the current version of the workspace."
+        // "If not specified, keeps the current version of the workspace" — and a request
+        // naming the version the workspace already runs moves it nowhere either, so
+        // neither starts version work.
+        let version_moved = input
+            .grafana_version
+            .as_deref()
+            .is_some_and(|requested| requested != workspace.grafana_version);
         if let Some(requested) = input.grafana_version {
             workspace.grafana_version = requested;
         }
         workspace.modified = now;
-        // Accepted, not applied: the workspace restarts with the new configuration, so
-        // it reports `UPDATING` until the clock owes it `ACTIVE`.
-        workspace.status = crate::state::WORKSPACE_UPDATING.to_string();
+        // Accepted, not applied: the workspace restarts with the new configuration, so it
+        // carries the status NAMING the work this call started until the clock owes it
+        // `ACTIVE`. A version move is work `WorkspaceStatus` names a value of its own for
+        // — `VERSION_UPDATING`, "Workspace version is being updated" — and a change to
+        // the configuration document alone is not, so that one falls back to the
+        // progressive value for a change in flight, `UPDATING` ("Workspace is being
+        // updated").
+        workspace.status = if version_moved {
+            crate::state::WORKSPACE_VERSION_UPDATING
+        } else {
+            crate::state::WORKSPACE_UPDATING
+        }
+        .to_string();
         workspace.pending = Some(crate::state::PendingTransition {
             due: now + crate::state::LIFECYCLE_TRANSITION,
             owed: crate::state::OwedChange::Status(crate::state::WORKSPACE_ACTIVE.to_string()),

@@ -35,6 +35,15 @@ mod permissions;
 #[path = "state_roundtrip/workspace_license.rs"]
 mod workspace_license;
 
+/// The same contract driven through the operations that start ASYNCHRONOUS work on a
+/// workspace: each writes the `WorkspaceStatus` value naming the work it started onto the
+/// record, and every read of the workspace reports exactly that value.
+///
+/// A CHILD module of this suite for the reason [`permissions`] is one: this crate still
+/// declares each suite by hand in `tests/all.rs`, which a fix may not edit.
+#[path = "state_roundtrip/workspace_in_flight_status.rs"]
+mod workspace_in_flight_status;
+
 /// A probe type owned by this test. `state::<T>()` is keyed by TYPE, so a test can use
 /// its own without touching `ComAmazonawsGrafanaAwsgrafanacontrolplaneState`.
 #[derive(Default)]
