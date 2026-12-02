@@ -23,8 +23,11 @@
 //!   listing names is a store a request may be addressed to, and one it leaves out is one
 //!   that resolution refuses.
 //!
-//! A value the modelled `@length`/`@pattern` refuse is a `ValidationException`, never a
-//! not-found.
+//! A value the modelled `@length`/`@pattern` refuses is a `ValidationException`, never a
+//! not-found — and so is every other refusal a request earns on its own face: those are
+//! answered BEFORE the identity store beside them is resolved, so the request-only
+//! refusal is the answer whether or not the identifier names a store the account has
+//! ([`a_request_only_refusal_is_the_answer_whatever_identity_store_a_request_names`]).
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: the FORM
 //! of the identifier (`d-` + 10 hex or a UUID, bare or as the store's ARN, in either
@@ -1267,4 +1270,225 @@ async fn list_identity_stores_reports_the_stores_identity_center_answers() {
         "case \"a decided account\": expected a store the account does not have to be \
          absent, got {listed:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// WHEN the identity store is resolved: only after the request itself is answered.
+// ---------------------------------------------------------------------------
+
+/// A `ResourceId` the modelled pattern admits that no create of this suite minted, so a
+/// request naming it is well formed and names no group
+/// (`smithy_query(query="shape",shape="ResourceId")`).
+const ABSENT_GROUP_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+/// The same for a user, so an `UpdateUser` row names a well-formed user id as well.
+const ABSENT_USER_ID: &str = "22222222-3333-4444-5555-666666666666";
+
+/// The HTTP status the modelled `ValidationException` declares
+/// (`smithy_query(query="shape",shape="ValidationException")`: `@httpError(400)`), which
+/// is what a request refused on its own face answers with.
+const VALIDATION_STATUS: u16 = 400;
+
+/// `body` addressed to the identity store `store`, so one row's body is sent to several
+/// stores.
+fn addressed(body: &Value, store: &str) -> Value {
+    let mut addressed = body.clone();
+    addressed["IdentityStoreId"] = json!(store);
+    addressed
+}
+
+/// The names this API reserves for identities, read from the crate's own catalog
+/// (`identitystore::state::RESERVED_IDENTITY_NAMES`) rather than restated here: the rows
+/// below send the LAST of them, which the suites that pin the reserved-name rule itself
+/// do not cite.
+fn reserved_identity_name() -> &'static str {
+    identitystore::state::RESERVED_IDENTITY_NAMES
+        .last()
+        .copied()
+        .expect("this API reserves at least one identity name")
+}
+
+/// A refusal every part of which the REQUEST shows is answered from the request alone —
+/// before the `IdentityStoreId` beside it is resolved — so the request-only refusal is
+/// the answer whether or not that identifier names a store this emulator serves, and
+/// only a request with no such defect reaches resolution at all.
+///
+/// Rows are the operations of this service that HAVE such a refusal: the two listings'
+/// unsearchable `Filters` attribute path, the two alternate-identifier lookups' paths,
+/// the two creates' reserved identity names and the two updates' unownable attribute
+/// paths. Columns are the stores of the rule above — the store this emulator serves and
+/// three forms of a store it does not (another account's, by `d-` id and by UUID, in
+/// both partition spellings the modelled pattern admits). The control column is what
+/// keeps the table from passing by default: the SAME body without the request-only
+/// defect is refused for the identity store's own sake, naming `IDENTITY_STORE`.
+#[tokio::test]
+async fn a_request_only_refusal_is_the_answer_whatever_identity_store_a_request_names() {
+    let router = emulator();
+
+    // (operation, the defect, the body carrying it, the same body without it). Every
+    // body is addressed by `addressed`, so the store is the column and the request-only
+    // defect is the row.
+    let rows: Vec<(&str, &str, Value, Value)> = vec![
+        (
+            "ListGroups",
+            "a Filters AttributePath this listing does not search",
+            json!({ "Filters": [{ "AttributePath": "UserName", "AttributeValue": "alpha" }] }),
+            json!({ "Filters": [{ "AttributePath": "DisplayName", "AttributeValue": "alpha" }] }),
+        ),
+        (
+            "ListUsers",
+            "a Filters AttributePath this listing does not search",
+            json!({ "Filters": [{ "AttributePath": "DisplayName", "AttributeValue": "alpha" }] }),
+            json!({ "Filters": [{ "AttributePath": "UserName", "AttributeValue": "alpha" }] }),
+        ),
+        (
+            "GetGroupId",
+            "a UniqueAttribute AttributePath that identifies no group",
+            json!({
+                "AlternateIdentifier": {
+                    "UniqueAttribute": { "AttributePath": "userName", "AttributeValue": "alpha" }
+                }
+            }),
+            json!({
+                "AlternateIdentifier": {
+                    "UniqueAttribute": {
+                        "AttributePath": "displayName", "AttributeValue": "alpha"
+                    }
+                }
+            }),
+        ),
+        (
+            "GetUserId",
+            "a UniqueAttribute AttributePath that identifies no user",
+            json!({
+                "AlternateIdentifier": {
+                    "UniqueAttribute": {
+                        "AttributePath": "displayName", "AttributeValue": "alpha"
+                    }
+                }
+            }),
+            json!({
+                "AlternateIdentifier": {
+                    "UniqueAttribute": { "AttributePath": "userName", "AttributeValue": "alpha" }
+                }
+            }),
+        ),
+        (
+            "CreateGroup",
+            "a DisplayName this API reserves",
+            json!({ "DisplayName": reserved_identity_name() }),
+            json!({ "DisplayName": "a-group-no-store-holds" }),
+        ),
+        (
+            "CreateUser",
+            "a UserName this API reserves",
+            json!({ "UserName": reserved_identity_name() }),
+            json!({ "UserName": "a-user-no-store-holds" }),
+        ),
+        (
+            "UpdateGroup",
+            "an AttributePath an update does not own",
+            json!({
+                "GroupId": ABSENT_GROUP_ID,
+                "Operations": [{ "AttributePath": "externalIds", "AttributeValue": "issuer" }],
+            }),
+            json!({
+                "GroupId": ABSENT_GROUP_ID,
+                "Operations": [{ "AttributePath": "description", "AttributeValue": "a value" }],
+            }),
+        ),
+        (
+            "UpdateUser",
+            "an AttributePath an update does not own",
+            json!({
+                "UserId": ABSENT_USER_ID,
+                "Operations": [{ "AttributePath": "revision", "AttributeValue": "7" }],
+            }),
+            json!({
+                "UserId": ABSENT_USER_ID,
+                "Operations": [{ "AttributePath": "displayName", "AttributeValue": "a value" }],
+            }),
+        ),
+    ];
+
+    // The stores a row is sent to that this emulator does NOT serve: the ARN form is the
+    // one that carries the owning account, so each of these names another account's
+    // store, in both identifier forms and in a second partition spelling.
+    let unserved = [
+        ("another account's store, by id", MISSING_STORE.to_string()),
+        (
+            "another account's store, by UUID",
+            store_arn("aws", OTHER_ACCOUNT, UUID_FORM),
+        ),
+        (
+            "another account's store, in another partition",
+            store_arn("aws-us-gov", OTHER_ACCOUNT, "d-00ff00ff00"),
+        ),
+    ];
+
+    for (operation, defect, invalid, valid) in &rows {
+        let operation = *operation;
+        // Against the store this emulator serves, the defect is the syntax error it is...
+        refused(
+            &router,
+            operation,
+            addressed(invalid, STORE),
+            VALIDATION_STATUS,
+            "ValidationException",
+            &format!("{operation}: {defect}, against the store this emulator serves"),
+        )
+        .await;
+
+        for (store_case, store) in &unserved {
+            // ...and the SAME refusal is the answer when the identifier beside it names
+            // no store this emulator serves: the request is answered before any store is
+            // resolved.
+            refused(
+                &router,
+                operation,
+                addressed(invalid, store),
+                VALIDATION_STATUS,
+                "ValidationException",
+                &format!("{operation}: {defect}, against {store_case}"),
+            )
+            .await;
+            // The store really is one this emulator does not serve, so the row above is
+            // not passing by default.
+            let refusal = refused(
+                &router,
+                operation,
+                addressed(valid, store),
+                NOT_FOUND,
+                "ResourceNotFoundException",
+                &format!("{operation}: no request-only defect, against {store_case}"),
+            )
+            .await;
+            assert_eq!(
+                refusal["ResourceType"].as_str(),
+                Some("IDENTITY_STORE"),
+                "case {operation:?}: expected {store_case} to be reported as the missing \
+                 identity store, got {refusal}"
+            );
+        }
+    }
+
+    // None of those refusals wrote anything: the store this emulator serves still holds
+    // no group and no user, so a create refused from the request alone stored nothing and
+    // recorded no store either.
+    let case = "a request-only refusal stores nothing";
+    for (operation, member) in [("ListGroups", "Groups"), ("ListUsers", "Users")] {
+        let listed = ok(
+            &router,
+            operation,
+            json!({ "IdentityStoreId": STORE }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            listed[member].as_array().map(Vec::len),
+            Some(0),
+            "case {case:?}: expected {operation} to report nothing in the served store, \
+             got {listed}"
+        );
+    }
 }
