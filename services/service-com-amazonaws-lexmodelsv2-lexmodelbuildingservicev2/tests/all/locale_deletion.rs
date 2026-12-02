@@ -18,7 +18,16 @@
 //!   another locale of the same bot, keep everything defined in them, and the id is free
 //!   to be created again as a locale holding nothing but the fallback intent;
 //! * a triple the store holds no locale under is refused with the error this operation's
-//!   model declares, and removes nothing.
+//!   model declares, and removes nothing;
+//! * and the same rule one level down, for the resources a locale is torn down through:
+//!   each of `DeleteSlot`, `DeleteSlotType` and `DeleteIntent` removes the record its
+//!   path names — with everything defined inside it — and answers its modelled success
+//!   status, so from then on the resource is one this service does not hold: every read
+//!   of it answers the modelled `ResourceNotFoundException` (HTTP 404, the shape named in
+//!   `x-amzn-errortype`, the service's one fixed sentence for a resource it cannot find),
+//!   the listing of its container no longer names it, and the name it held is free again.
+//!   A delete refused instead — a slot type a slot of the locale still elicits values for
+//!   — changes nothing, which is what makes the ORDER of a tear-down observable.
 
 use serde_json::Value;
 use serde_json::json;
@@ -27,8 +36,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::bot_lifecycle::{call, emulator, error_code, member, text};
 use crate::bot_locale::{host_bot, locale_body, locale_uri, locales_uri};
-use crate::intents_and_builds::{create_intent, intent_body, intent_uri};
-use crate::slot_type::{create_slot_type, slot_type_body, slot_type_uri};
+use crate::intents_and_builds::{create_intent, intent_body, intent_uri, intents_uri};
+use crate::slot_type::{
+    create_slot_type, host_locale, slot_type_body, slot_type_uri, slot_types_uri,
+};
 use crate::slots::{slot_body, slot_uri, slots_uri};
 
 /// Everything one locale was populated with, each under the id it was stored as: a
@@ -500,4 +511,596 @@ async fn a_delete_of_a_locale_the_store_does_not_hold_is_refused_and_removes_not
         true,
     )
     .await;
+}
+
+// --- the resources a locale is torn down through -----------------------------------
+//
+// `DeleteBotLocale` above removes the container; these drive the deletes a client tears
+// the locale down WITH — `DeleteSlot`, `DeleteSlotType` and `DeleteIntent` — and the read
+// that follows each of them.
+
+/// The locale every tear-down row is authored in.
+const TORN_DOWN_LOCALE: &str = "en_US";
+/// The name of the custom slot type the authored locale holds.
+const TORN_DOWN_SLOT_TYPE_NAME: &str = "Colour";
+/// The values that slot type resolves.
+const TORN_DOWN_SLOT_TYPE_VALUES: [&str; 2] = ["amber", "teal"];
+/// The name of the intent the authored locale holds.
+const TORN_DOWN_INTENT_NAME: &str = "OrderPizza";
+/// The name of the one slot of that intent, which elicits the slot type above.
+const TORN_DOWN_SLOT_NAME: &str = "Size";
+
+/// One locale authored as a client authors one before tearing it down: a custom slot
+/// type, an intent, and a slot of that intent eliciting values for that slot type — so
+/// the slot type is IN USE when the tear-down starts, which is what fixes the order the
+/// deletes have to be made in.
+#[derive(Debug)]
+struct Authored {
+    bot_id: String,
+    slot_type_id: String,
+    intent_id: String,
+    slot_id: String,
+}
+
+impl Authored {
+    fn locale_address(&self) -> String {
+        locale_uri(&self.bot_id, "DRAFT", TORN_DOWN_LOCALE)
+    }
+
+    fn slot_type_address(&self) -> String {
+        slot_type_uri(
+            &self.bot_id,
+            "DRAFT",
+            TORN_DOWN_LOCALE,
+            &self.slot_type_id,
+        )
+    }
+
+    fn intent_address(&self) -> String {
+        intent_uri(&self.bot_id, "DRAFT", TORN_DOWN_LOCALE, &self.intent_id)
+    }
+
+    fn slot_address(&self) -> String {
+        slot_uri(
+            &self.bot_id,
+            "DRAFT",
+            TORN_DOWN_LOCALE,
+            &self.intent_id,
+            &self.slot_id,
+        )
+    }
+}
+
+/// Author that locale on a bot of its own and answer what it holds.
+async fn authored_locale(router: &MultiServiceRouter, bot_name: &str) -> Authored {
+    let bot_id = host_locale(router, bot_name, TORN_DOWN_LOCALE).await;
+    let values: Vec<Value> = TORN_DOWN_SLOT_TYPE_VALUES
+        .iter()
+        .map(|value| json!({ "sampleValue": { "value": value } }))
+        .collect();
+    let slot_type_id = create_slot_type(
+        router,
+        &bot_id,
+        TORN_DOWN_LOCALE,
+        &slot_type_body(
+            TORN_DOWN_SLOT_TYPE_NAME,
+            json!({ "slotTypeValues": values }),
+        ),
+    )
+    .await;
+    let intent_id = create_intent(
+        router,
+        &bot_id,
+        TORN_DOWN_LOCALE,
+        &intent_body(TORN_DOWN_INTENT_NAME, json!({})),
+    )
+    .await;
+    let (status, created) = call(
+        router,
+        "PUT",
+        &slots_uri(&bot_id, "DRAFT", TORN_DOWN_LOCALE, &intent_id),
+        Some(slot_body(
+            TORN_DOWN_SLOT_NAME,
+            json!({ "slotTypeId": slot_type_id }),
+        )),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected CreateSlot to answer 200, got {status} {created:?}"
+    );
+    Authored {
+        bot_id,
+        slot_type_id,
+        intent_id,
+        slot_id: text(&created, "slotId"),
+    }
+}
+
+/// Dispatch one read and hand back its status, the error shape the answer names in
+/// `x-amzn-errortype` — the header an SDK resolves an error from, which [`call`] drops —
+/// and its parsed body.
+async fn read_naming_error_shape(
+    router: &MultiServiceRouter,
+    uri: &str,
+) -> (u16, Option<String>, Value) {
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header("host", "models-v2-lex.us-east-1.amazonaws.com")
+        .header(
+            "authorization",
+            "AWS4-HMAC-SHA256 \
+             Credential=AKIDEXAMPLE/20260101/us-east-1/lex/aws4_request, \
+             SignedHeaders=host, Signature=0000",
+        )
+        .body(bytes::Bytes::new())
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    // `x-amzn-errortype` may carry `shape`, `ns#shape` or `shape:url`, so what is
+    // asserted is the shape it names.
+    let shape = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(|raw| {
+            raw.rsplit('#')
+                .next()
+                .unwrap_or(raw)
+                .split(':')
+                .next()
+                .unwrap_or(raw)
+                .to_string()
+        });
+    let body = response.body();
+    let parsed = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(body).unwrap_or(Value::Null)
+    };
+    (status, shape, parsed)
+}
+
+/// Assert a read of a resource this control plane no longer holds is refused the one way
+/// every read of this service refuses one: the modelled 404, the shape named in the
+/// envelope and in `x-amzn-errortype`, and the sentence that carries no part of the
+/// request.
+async fn assert_reported_absent(
+    router: &MultiServiceRouter,
+    case: &str,
+    what: &str,
+    uri: &str,
+) {
+    let (status, shape, body) = read_naming_error_shape(router, uri).await;
+    assert_eq!(
+        (
+            status,
+            shape.as_deref(),
+            error_code(&body),
+            text(&body, "message"),
+        ),
+        (
+            404,
+            Some("ResourceNotFoundException"),
+            "ResourceNotFoundException",
+            state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        "case {case:?}: reading the {what} this service no longer holds must be refused \
+         404 ResourceNotFoundException with its one fixed sentence, got {status} {shape:?} \
+         {body:?}"
+    );
+}
+
+/// Assert a read reports a resource that IS there, and answer what it reported.
+async fn assert_reported_present(
+    router: &MultiServiceRouter,
+    case: &str,
+    what: &str,
+    uri: &str,
+) -> Value {
+    let (status, described) = call(router, "GET", uri, None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: reading the {what} that is still there must answer 200, got \
+         {status} {described:?}"
+    );
+    described
+}
+
+/// The ids one listing of a container reports, off `summaries[].id_member`.
+async fn listed_ids_of(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    uri: &str,
+    summaries: &str,
+    id_member: &str,
+) -> Vec<String> {
+    let (status, listed) = call(router, "POST", uri, Some(json!({}))).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected {operation} to answer 200, got {status} {listed:?}"
+    );
+    member(&listed, summaries)
+        .as_array()
+        .map(|entries| entries.iter().map(|entry| text(entry, id_member)).collect())
+        .unwrap_or_default()
+}
+
+/// Which resource of the authored locale a row deletes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TornDown {
+    Slot,
+    SlotType,
+    Intent,
+}
+
+/// One row of the tear-down table.
+#[derive(Debug, Clone, Copy)]
+struct TearDown {
+    what: &'static str,
+    resource: TornDown,
+    /// Does the delete carry `skipResourceInUseCheck=true`?
+    skip_in_use_check: bool,
+    /// Is the slot deleted first, so a slot type delete is not refused as in use?
+    delete_the_slot_first: bool,
+}
+
+/// The rows differ in WHICH resource of the locale is deleted, how deep in the request
+/// path it sits, whether the delete has to remove resources defined inside the record,
+/// and — for the slot type, the one delete with a parameter — whether the request skips
+/// the in-use check.
+fn tear_down_cases() -> [TearDown; 4] {
+    [
+        TearDown {
+            what: "the slot of an intent",
+            resource: TornDown::Slot,
+            skip_in_use_check: false,
+            delete_the_slot_first: false,
+        },
+        TearDown {
+            what: "the slot type, once the only slot eliciting it is gone",
+            resource: TornDown::SlotType,
+            skip_in_use_check: false,
+            delete_the_slot_first: true,
+        },
+        TearDown {
+            what: "the slot type, skipping the in-use check while a slot elicits it",
+            resource: TornDown::SlotType,
+            skip_in_use_check: true,
+            delete_the_slot_first: false,
+        },
+        TearDown {
+            what: "the intent, with the slot defined inside it",
+            resource: TornDown::Intent,
+            skip_in_use_check: false,
+            delete_the_slot_first: false,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_delete_of_a_locale_resource_makes_every_later_read_of_it_report_it_absent() {
+    let router = emulator();
+
+    for (index, row) in tear_down_cases().iter().enumerate() {
+        let case = row.what;
+        let authored = authored_locale(&router, &format!("TornDownBot{index}")).await;
+
+        if row.delete_the_slot_first {
+            let (status, deleted) = call(&router, "DELETE", &authored.slot_address(), None).await;
+            assert_eq!(
+                (status, deleted.clone()),
+                (204, Value::Null),
+                "case {case:?}: expected DeleteSlot to answer 204 with no body, got {status} \
+                 {deleted:?}"
+            );
+            assert_reported_absent(&router, case, "slot", &authored.slot_address()).await;
+        }
+
+        let address = match row.resource {
+            TornDown::Slot => authored.slot_address(),
+            TornDown::SlotType if row.skip_in_use_check => {
+                format!("{}?skipResourceInUseCheck=true", authored.slot_type_address())
+            }
+            TornDown::SlotType => authored.slot_type_address(),
+            TornDown::Intent => authored.intent_address(),
+        };
+        let (status, deleted) = call(&router, "DELETE", &address, None).await;
+        assert_eq!(
+            (status, deleted.clone()),
+            (204, Value::Null),
+            "case {case:?}: deleting {case} must answer 204 with no body, got {status} \
+             {deleted:?}"
+        );
+
+        match row.resource {
+            TornDown::Slot => {
+                assert_reported_absent(&router, case, "slot", &authored.slot_address()).await;
+                let listed = listed_ids_of(
+                    &router,
+                    case,
+                    "ListSlots",
+                    &slots_uri(&authored.bot_id, "DRAFT", TORN_DOWN_LOCALE, &authored.intent_id),
+                    "slotSummaries",
+                    "slotId",
+                )
+                .await;
+                assert!(
+                    !listed.contains(&authored.slot_id),
+                    "case {case:?}: ListSlots must not name the deleted slot {}, got {listed:?}",
+                    authored.slot_id
+                );
+                // The intent that held it and the slot type it elicited are records of
+                // their own, so the delete leaves both.
+                assert_reported_present(&router, case, "intent", &authored.intent_address()).await;
+                assert_reported_present(
+                    &router,
+                    case,
+                    "slot type",
+                    &authored.slot_type_address(),
+                )
+                .await;
+            }
+            TornDown::SlotType => {
+                assert_reported_absent(&router, case, "slot type", &authored.slot_type_address())
+                    .await;
+                let listed = listed_ids_of(
+                    &router,
+                    case,
+                    "ListSlotTypes",
+                    &slot_types_uri(&authored.bot_id, "DRAFT", TORN_DOWN_LOCALE),
+                    "slotTypeSummaries",
+                    "slotTypeId",
+                )
+                .await;
+                assert!(
+                    !listed.contains(&authored.slot_type_id),
+                    "case {case:?}: ListSlotTypes must not name the deleted slot type {}, got \
+                     {listed:?}",
+                    authored.slot_type_id
+                );
+                assert_reported_present(&router, case, "intent", &authored.intent_address()).await;
+                if row.skip_in_use_check {
+                    // A delete that skipped the check removed the slot TYPE, not the slot
+                    // that elicited it: the slot is a record of its own and still names it.
+                    let slot =
+                        assert_reported_present(&router, case, "slot", &authored.slot_address())
+                            .await;
+                    assert_eq!(
+                        text(&slot, "slotTypeId"),
+                        authored.slot_type_id,
+                        "case {case:?}: the slot that survives still names the slot type it \
+                         was created with, got {slot:?}"
+                    );
+                }
+            }
+            TornDown::Intent => {
+                assert_reported_absent(&router, case, "intent", &authored.intent_address()).await;
+                let listed = listed_ids_of(
+                    &router,
+                    case,
+                    "ListIntents",
+                    &intents_uri(&authored.bot_id, "DRAFT", TORN_DOWN_LOCALE),
+                    "intentSummaries",
+                    "intentId",
+                )
+                .await;
+                assert!(
+                    !listed.contains(&authored.intent_id),
+                    "case {case:?}: ListIntents must not name the deleted intent {}, got \
+                     {listed:?}",
+                    authored.intent_id
+                );
+                // "A slot is defined inside one intent": the slot goes with the intent.
+                assert_reported_absent(
+                    &router,
+                    case,
+                    "slot of the deleted intent",
+                    &authored.slot_address(),
+                )
+                .await;
+                // The slot type is a resource of the LOCALE, so it stays.
+                assert_reported_present(
+                    &router,
+                    case,
+                    "slot type",
+                    &authored.slot_type_address(),
+                )
+                .await;
+            }
+        }
+
+        // Whatever the row deleted, the locale that held it is still there.
+        assert_reported_present(&router, case, "bot locale", &authored.locale_address()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_locale_is_torn_down_in_dependency_order_and_each_read_follows_its_delete() {
+    let case = "a slot type in use, then the slot, the slot type and the intent";
+    let router = emulator();
+    let authored = authored_locale(&router, "OrderedTearDownBot").await;
+
+    // A slot type a slot of the locale still elicits values for cannot be deleted without
+    // `skipResourceInUseCheck`: the refusal is the modelled ConflictException, worded
+    // around the slot type id the request carried.
+    let (status, refused) = call(&router, "DELETE", &authored.slot_type_address(), None).await;
+    let in_use = state::resource_in_use_in_locale(
+        state::IN_USE_SLOT_TYPE_LABEL,
+        &authored.slot_type_id,
+        state::IN_USE_SLOTS_LABEL,
+    );
+    assert_eq!(
+        (status, error_code(&refused), text(&refused, "message")),
+        (409, "ConflictException", in_use.clone()),
+        "case {case:?}: deleting a slot type a slot elicits must be refused 409 \
+         ConflictException stating {in_use:?}, got {status} {refused:?}"
+    );
+
+    // The refusal changed nothing: the slot type keeps the values it was created with,
+    // the slot keeps eliciting it, and both are still readable.
+    let slot_type =
+        assert_reported_present(&router, case, "refused slot type", &authored.slot_type_address())
+            .await;
+    let values: Vec<String> = member(&slot_type, "slotTypeValues")
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| text(&member(entry, "sampleValue"), "value"))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        values,
+        TORN_DOWN_SLOT_TYPE_VALUES.map(str::to_string).to_vec(),
+        "case {case:?}: a refused delete leaves the slot type's values alone, got \
+         {values:?}"
+    );
+    let slot = assert_reported_present(&router, case, "slot", &authored.slot_address()).await;
+    assert_eq!(
+        text(&slot, "slotTypeId"),
+        authored.slot_type_id,
+        "case {case:?}: a refused delete leaves the slot eliciting the slot type, got \
+         {slot:?}"
+    );
+
+    // Now the tear-down in dependency order: each delete answers 204, and the read that
+    // follows it reports a resource this service does not hold.
+    for (what, address) in [
+        ("slot", authored.slot_address()),
+        ("slot type", authored.slot_type_address()),
+        ("intent", authored.intent_address()),
+    ] {
+        let (status, deleted) = call(&router, "DELETE", &address, None).await;
+        assert_eq!(
+            (status, deleted.clone()),
+            (204, Value::Null),
+            "case {case:?}: deleting the {what} must answer 204 with no body, got {status} \
+             {deleted:?}"
+        );
+        assert_reported_absent(&router, case, what, &address).await;
+        // A record that is gone cannot be deleted a second time.
+        let (status, again) = call(&router, "DELETE", &address, None).await;
+        assert_eq!(
+            (status, error_code(&again)),
+            (412, "PreconditionFailedException"),
+            "case {case:?}: deleting the {what} that is already gone must be refused, got \
+             {status} {again:?}"
+        );
+    }
+
+    // The locale that held them is still there, holding nothing but the fallback intent
+    // Amazon Lex added as it was created.
+    let locale =
+        assert_reported_present(&router, case, "emptied bot locale", &authored.locale_address())
+            .await;
+    for (counted, expected) in [("intentsCount", 1), ("slotTypesCount", 0)] {
+        assert_eq!(
+            member(&locale, counted),
+            Value::from(expected),
+            "case {case:?}: the emptied locale must report {counted} {expected}, got \
+             {locale:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_name_a_delete_freed_is_authored_again_under_a_new_id() {
+    let case = "re-authoring what the tear-down removed";
+    let router = emulator();
+    let authored = authored_locale(&router, "ReauthoredBot").await;
+
+    for (what, address) in [
+        ("slot", authored.slot_address()),
+        ("slot type", authored.slot_type_address()),
+        ("intent", authored.intent_address()),
+    ] {
+        let (status, deleted) = call(&router, "DELETE", &address, None).await;
+        assert_eq!(
+            (status, deleted.clone()),
+            (204, Value::Null),
+            "case {case:?}: deleting the {what} must answer 204, got {status} {deleted:?}"
+        );
+    }
+
+    // The names the removed records held are free: the same names are authored again, and
+    // each new record is one of its own, with a new id and a read that reports it.
+    let slot_type_id = create_slot_type(
+        &router,
+        &authored.bot_id,
+        TORN_DOWN_LOCALE,
+        &slot_type_body(TORN_DOWN_SLOT_TYPE_NAME, json!({})),
+    )
+    .await;
+    assert_ne!(
+        slot_type_id, authored.slot_type_id,
+        "case {case:?}: the re-authored slot type is a new record, not the one deleted"
+    );
+    let intent_id = create_intent(
+        &router,
+        &authored.bot_id,
+        TORN_DOWN_LOCALE,
+        &intent_body(TORN_DOWN_INTENT_NAME, json!({})),
+    )
+    .await;
+    assert_ne!(
+        intent_id, authored.intent_id,
+        "case {case:?}: the re-authored intent is a new record, not the one deleted"
+    );
+    let (status, created) = call(
+        &router,
+        "PUT",
+        &slots_uri(&authored.bot_id, "DRAFT", TORN_DOWN_LOCALE, &intent_id),
+        Some(slot_body(
+            TORN_DOWN_SLOT_NAME,
+            json!({ "slotTypeId": slot_type_id }),
+        )),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the slot name must be free to author again, got {status} \
+         {created:?}"
+    );
+    let slot_id = text(&created, "slotId");
+    assert_ne!(
+        slot_id, authored.slot_id,
+        "case {case:?}: the re-authored slot is a new record, not the one deleted"
+    );
+
+    for (what, address) in [
+        (
+            "re-authored slot type",
+            slot_type_uri(&authored.bot_id, "DRAFT", TORN_DOWN_LOCALE, &slot_type_id),
+        ),
+        (
+            "re-authored intent",
+            intent_uri(&authored.bot_id, "DRAFT", TORN_DOWN_LOCALE, &intent_id),
+        ),
+        (
+            "re-authored slot",
+            slot_uri(
+                &authored.bot_id,
+                "DRAFT",
+                TORN_DOWN_LOCALE,
+                &intent_id,
+                &slot_id,
+            ),
+        ),
+    ] {
+        assert_reported_present(&router, case, what, &address).await;
+    }
+
+    // And what the tear-down removed stays removed: re-authoring did not bring back the
+    // ids the deleted records carried.
+    for (what, address) in [
+        ("deleted slot type", authored.slot_type_address()),
+        ("deleted intent", authored.intent_address()),
+        ("deleted slot", authored.slot_address()),
+    ] {
+        assert_reported_absent(&router, case, what, &address).await;
+    }
 }
