@@ -52,6 +52,73 @@ pub fn tags_growth(
         .count()
 }
 
+/// The tag-key namespace reserved for the tags AWS generates itself, which a caller may
+/// not write into.
+///
+/// Source: the `@pattern` of `com.amazonaws.connect#TagKey`, the shape every tag map's
+/// key and every tag-key list's member targets —
+/// `^(?!aws:)[\p{L}\p{Z}\p{N}_.:/=+\-@]*$` (`smithy_query(query="shape",shape="TagKey")`)
+/// — whose leading negative lookahead excludes exactly this prefix, so the model itself
+/// states the namespace is not the caller's.
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// Whether `key` lies inside the namespace [`RESERVED_TAG_KEY_PREFIX`] keeps, matched
+/// WITHOUT regard to ASCII case — the way the refusal of this class states the rule, so
+/// `aws:`, `AWS:` and `Aws:` are one namespace and not three. A key that merely begins
+/// with those letters without the `:` (`awsx:`) is outside it and is the caller's to use.
+///
+/// TOTAL over every string a request can carry: the leading bytes are taken with `get`,
+/// which answers `None` for a key shorter than the prefix or one whose first bytes are a
+/// multi-byte character, rather than slicing and panicking on either.
+pub fn is_reserved_tag_key(key: &str) -> bool {
+    key.get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX))
+}
+
+/// What this service answers when a request names a tag key inside
+/// [`RESERVED_TAG_KEY_PREFIX`]: a FIXED sentence, naming neither the key nor the member it
+/// arrived under, so every refusal of this class reads the same.
+pub const RESERVED_TAG_KEY_MESSAGE: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+
+/// The wire error code the tier that judges this service's tag keys answers such a
+/// refusal under. No shape of this model carries that name, which is what
+/// [`crate::scaffolded::Scaffolded::wire_coded`] exists for.
+pub const RESERVED_TAG_KEY_CODE: &str = "BadRequestException";
+
+/// The HTTP status that code is answered at: the request is the caller's to fix.
+pub const RESERVED_TAG_KEY_STATUS: u16 = 400;
+
+/// Refuse the request when any key of `tags` is one the caller may not supply, and write
+/// nothing: the one tag-key check of this crate, so every operation whose request carries
+/// a caller-supplied tag map — a create's `Tags` as much as `TagResource`'s `tags` —
+/// judges one rule and answers one sentence.
+///
+/// The keys are judged from the REQUEST's own content alone, so a caller reaches this
+/// refusal before any resource is resolved and before any tag is stored: one reserved key
+/// refuses the WHOLE request, leaving every other key of the same map unapplied.
+///
+/// A map KEY never reaches the framework's constraint walk (it is captured as the path
+/// segment of the entry's value rather than validated as a leaf of its own), and the
+/// engine behind `@pattern` has no look-around to apply that expression's leading negative
+/// lookahead with, so this rule reaches no request unless it is applied here.
+pub fn reject_reserved_tag_keys<E>(
+    tags: Option<&HashMap<String, String>>,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    let reserved = tags
+        .into_iter()
+        .flatten()
+        .any(|(key, _)| is_reserved_tag_key(key));
+    if reserved {
+        return Err(crate::scaffolded::Scaffolded::wire_coded(
+            RESERVED_TAG_KEY_CODE,
+            RESERVED_TAG_KEY_STATUS,
+            RESERVED_TAG_KEY_MESSAGE,
+        ));
+    }
+    Ok(())
+}
+
 /// Where in this store the record an ARN names lives: the kind of resource, and the
 /// identifier (or pair of identifiers) it is keyed by.
 ///

@@ -90,13 +90,18 @@ pub use instance_attributes::{
     LIST_INSTANCE_ATTRIBUTES_MAX_RESULTS_MIN, OUTBOUND_CALLS_ATTRIBUTE,
 };
 
-/// The tagging plane's lookup from a resource ARN to the tag map that resource carries:
-/// one concern of its own, so its own file. Most of it extends
-/// [`ComAmazonawsConnectAmazonconnectserviceState`]; the bound a tag map is held to, and
-/// how the growth of one is measured, are re-exported so a handler reaches them through
-/// `crate::state` like everything else here.
+/// The tagging plane's lookup from a resource ARN to the tag map that resource carries,
+/// and the rule every caller-supplied tag key is held to: one concern of its own, so its
+/// own file. Most of the lookup extends
+/// [`ComAmazonawsConnectAmazonconnectserviceState`]; the bound a tag map is held to, how
+/// the growth of one is measured, and the reserved-key rule are re-exported so a handler
+/// reaches them through `crate::state` like everything else here.
 mod tagging;
-pub use tagging::{tags_growth, TAGS_PARAMETER, TAGS_PER_RESOURCE_MAXIMUM};
+pub use tagging::{
+    is_reserved_tag_key, reject_reserved_tag_keys, tags_growth, RESERVED_TAG_KEY_CODE,
+    RESERVED_TAG_KEY_MESSAGE, RESERVED_TAG_KEY_PREFIX, RESERVED_TAG_KEY_STATUS, TAGS_PARAMETER,
+    TAGS_PER_RESOURCE_MAXIMUM,
+};
 
 /// The form a phone-number member must have, and why this service checks it rather
 /// than the request boundary: one concern of its own, so its own file, re-exported so

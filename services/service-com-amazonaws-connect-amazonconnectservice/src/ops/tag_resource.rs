@@ -14,8 +14,10 @@
 //! does not have is added, a key it does have takes the request's value, and a key the
 //! request does not name keeps the value it had. The map a resource carries is held to the
 //! maximum the `TagMap` every read reports it through declares, so a request whose new
-//! keys would push it past that is refused as the invalid parameter it is. An ARN no
-//! stored resource carries is this service's single 404.
+//! keys would push it past that is refused as the invalid parameter it is. A request
+//! naming a key inside the namespace AWS keeps for its own tags
+//! (`crate::state::reject_reserved_tag_keys`) is refused whole, before anything is
+//! resolved or written. An ARN no stored resource carries is this service's single 404.
 //!
 //! ## Shape of an operation
 //!
@@ -178,6 +180,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // INPUT first, state second. A tag key inside the namespace AWS keeps for its own
+        // tags is not a key this request may write, and the whole request is refused for
+        // it: none of its keys is applied, not even the legal ones beside the reserved
+        // one. The check is the crate's single one
+        // (`crate::state::reject_reserved_tag_keys`), judged from the request alone, so it
+        // runs before the ARN is resolved and before any stored map is touched.
+        crate::state::reject_reserved_tag_keys(Some(&input.tags))?;
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::InternalServiceException(InternalServiceException {
                 message: Some("the Amazon Connect store is unavailable".to_string()),
