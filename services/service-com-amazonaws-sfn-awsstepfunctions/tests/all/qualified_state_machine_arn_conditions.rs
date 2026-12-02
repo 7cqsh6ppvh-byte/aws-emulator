@@ -16,8 +16,9 @@
 //! 2. a LISTING is the one reading of such an ARN that is not about the record it
 //!    resolves to: it reports the executions ATTRIBUTED to the reference, so a version
 //!    or alias the store holds nothing for answers an empty page rather than a refusal
-//!    — while an ARN whose STATE MACHINE the store holds nothing for is refused under
-//!    rule 1, qualified or not;
+//!    — while an ARN whose STATE MACHINE the store holds nothing for is refused naming
+//!    that state machine's own UNQUALIFIED ARN, since the state machine is the resource
+//!    such a listing reports missing;
 //! 3. `PublishStateMachineVersion` publishes "a version from the current revision of a
 //!    state machine", which neither a version nor an alias is: such an ARN is a defect
 //!    in the request, reported as `InvalidArn` naming the qualifier suffix.
@@ -212,13 +213,26 @@ async fn listing_a_dangling_reference_answers_an_empty_page() {
 
     // And the state machine itself answering for nothing, which IS the refusal — read
     // through an unqualified ARN and through a qualified one, so the rule is the state
-    // machine's rather than the qualifier's.
+    // machine's rather than the qualifier's, and the ARN the refusal names is that state
+    // machine's own: a listing scoped by a qualifier resolves to the state machine the
+    // reference belongs to, so what answers for nothing — and what is quoted — is the
+    // UNQUALIFIED ARN.
     let absent = format!("{machine}-never-created");
-    for (case, arn) in [
-        ("an unqualified ARN that names nothing", absent.clone()),
+    for (case, arn, named) in [
+        (
+            "an unqualified ARN that names nothing",
+            absent.clone(),
+            absent.clone(),
+        ),
         (
             "a version of a state machine that names nothing",
             format!("{absent}:1"),
+            absent.clone(),
+        ),
+        (
+            "an alias of a state machine that names nothing",
+            format!("{absent}:live"),
+            absent.clone(),
         ),
     ] {
         let (status, body) = emulator
@@ -231,7 +245,7 @@ async fn listing_a_dangling_reference_answers_an_empty_page() {
             "case {case:?}: expected 400 StateMachineDoesNotExist, got {status} {code} with body \
              {body:?}"
         );
-        let expected = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, &arn);
+        let expected = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, &named);
         assert_eq!(
             body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),

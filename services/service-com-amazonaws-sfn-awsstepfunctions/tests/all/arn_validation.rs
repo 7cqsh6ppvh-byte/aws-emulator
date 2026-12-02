@@ -367,21 +367,21 @@ async fn a_malformed_arn_reports_the_component_that_failed() {
             "DescribeStateMachine",
             "stateMachineArn",
             format!("{prefix}:stateMachine:"),
-            format!("Invalid ARN stateMachine name: {prefix}:stateMachine:"),
+            format!("Resource path not valid: {prefix}:stateMachine:"),
         ),
         (
             "an execution ARN with no execution name",
             "StopExecution",
             "executionArn",
             format!("{prefix}:execution:arn-shape"),
-            "Invalid ARN execution resource: execution:arn-shape".to_string(),
+            format!("Resource path not valid: {prefix}:execution:arn-shape"),
         ),
         (
             "a map run ARN with no resource",
             "ListExecutions",
             "mapRunArn",
             format!("{prefix}:mapRun"),
-            "Invalid ARN mapRun resource: mapRun".to_string(),
+            format!("Resource path not valid: {prefix}:mapRun"),
         ),
     ];
 

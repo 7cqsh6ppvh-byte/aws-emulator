@@ -524,7 +524,7 @@ async fn an_arn_that_names_no_version_is_invalid_arn() {
         (
             "a state machine ARN with no name",
             format!("{prefix}:stateMachine::1"),
-            format!("Invalid ARN stateMachine name: {prefix}:stateMachine::1"),
+            format!("Resource path not valid: {prefix}:stateMachine::1"),
         ),
         (
             "a labeled ARN qualified with a version",
@@ -550,9 +550,12 @@ async fn an_arn_that_names_no_version_is_invalid_arn() {
             ),
         ),
         (
+            // Two qualifier fields are a resource path no state machine ARN writes, so
+            // the ARN reading reports the PATH rather than the version it could not read
+            // out of it.
             "a version qualified again",
             format!("{machine}:1:2"),
-            format!("Invalid ARN stateMachine version: {machine}:1:2"),
+            format!("Resource path not valid: {machine}:1:2"),
         ),
     ];
 

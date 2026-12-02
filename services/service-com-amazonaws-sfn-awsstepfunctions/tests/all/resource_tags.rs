@@ -603,12 +603,12 @@ async fn an_unusable_arn_reports_the_condition_it_failed() {
         (
             "a taggable resource type with no name",
             format!("{prefix}:stateMachine:"),
-            format!("Invalid Arn: 'Invalid ARN stateMachine name: {prefix}:stateMachine:'"),
+            format!("Invalid Arn: 'Resource path not valid: {prefix}:stateMachine:'"),
         ),
         (
             "an activity ARN with no name",
             format!("{prefix}:activity:"),
-            "Invalid Arn: 'Invalid ARN activity resource: activity:'".to_string(),
+            format!("Invalid Arn: 'Resource path not valid: {prefix}:activity:'"),
         ),
         (
             "a state machine ARN of another region",

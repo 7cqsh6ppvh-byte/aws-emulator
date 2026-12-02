@@ -3385,6 +3385,22 @@ impl Interpreter<'_> {
         // each of those sets its own ([`super::map_items`]).
         self.probing = None;
         let (processor, distributed) = map_processor(name, state).map_err(|failure| failure.at(at))?;
+        // "ExecutionType — the execution type [...] its child workflow executions run
+        // as": the children of a Distributed Map run as the type that member names, and
+        // as the type of the state machine the processor is written in where it names
+        // none — the same resolution `DescribeStateMachine` reports for the labeled
+        // state machine ARN of this `Map` state. It is what the resource type of each
+        // child's own ARN is ([`super::super::child_execution_arn`]). The two values the
+        // language defines are matched exactly, which is all a definition can carry: a
+        // value outside them is refused when the definition is created
+        // ([`super::diagnose`]).
+        let express_children = processor
+            .get("ProcessorConfig")
+            .and_then(|config| config.get("ExecutionType"))
+            .and_then(Value::as_str)
+            .map_or(self.express, |named| {
+                named == super::super::STATE_MACHINE_TYPE_EXPRESS
+            });
         let (processor_states, processor_start) =
             states_of(processor, &format!("the 'ItemProcessor' of state '{name}'"))
                 .map_err(|failure| failure.at(at))?;
@@ -3601,6 +3617,7 @@ impl Interpreter<'_> {
                 },
                 language,
                 distributed,
+                express_children,
                 batched: batcher.is_some(),
                 concurrency,
                 tolerated_count,

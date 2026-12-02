@@ -2861,37 +2861,31 @@ pub enum TaggableResource {
 /// The taggable resource `arn` names, read as an ARN of this service in
 /// `endpoint_region`, or the message the modelled `InvalidArn` carries.
 pub fn read_taggable_arn(arn: &str, endpoint_region: &str) -> Result<TaggableResource, String> {
-    let resource = states_arn_resource(arn, endpoint_region)?;
+    let (region, resource) = states_arn_fields(arn)?;
     let mut parts = resource.splitn(3, ':');
     let kind = parts.next().unwrap_or_default();
     if kind == STATE_MACHINE_RESOURCE {
-        return Ok(TaggableResource::StateMachine(state_machine_resource(
-            arn, &mut parts,
-        )?));
+        resource_path(arn, resource)?;
+        let parsed = state_machine_resource(&mut parts);
+        arn_within_region(arn, region, endpoint_region)?;
+        return Ok(TaggableResource::StateMachine(parsed));
     }
     if kind != ACTIVITY_RESOURCE {
         return Err(resource_type_not_valid_message(kind));
     }
-    Ok(TaggableResource::Activity(activity_resource(
-        resource, &mut parts,
-    )?))
+    resource_path(arn, resource)?;
+    let name = activity_resource(&mut parts);
+    arn_within_region(arn, region, endpoint_region)?;
+    Ok(TaggableResource::Activity(name))
 }
 
 /// The activity NAME the remaining resource fields name, shared by the readers that
 /// accept an activity ARN.
-fn activity_resource<'a>(
-    resource: &str,
-    parts: &mut impl Iterator<Item = &'a str>,
-) -> Result<String, String> {
-    let name = parts.next().unwrap_or_default();
-    // An activity ARN carries no qualifier: only versions and aliases of a state
-    // machine do.
-    if name.is_empty() || parts.next().is_some() {
-        return Err(invalid_arn_message(format!(
-            "Invalid ARN {ACTIVITY_RESOURCE} resource: {resource}"
-        )));
-    }
-    Ok(name.to_string())
+///
+/// Infallible: that the path an `activity` ARN writes is one non-empty field is judged
+/// before this reads it ([`resource_path`]), so there is nothing left here to refuse.
+fn activity_resource<'a>(parts: &mut impl Iterator<Item = &'a str>) -> String {
+    parts.next().unwrap_or_default().to_string()
 }
 
 /// Whether `arn` is an activity ARN of this service, in WHATEVER region it names.
@@ -2909,13 +2903,16 @@ pub fn names_an_activity(arn: &str) -> bool {
 /// The activity NAME `arn` names, read as an activity ARN of this service in
 /// `endpoint_region`, or the message the modelled `InvalidArn` carries.
 pub fn read_activity_arn(arn: &str, endpoint_region: &str) -> Result<String, String> {
-    let resource = states_arn_resource(arn, endpoint_region)?;
+    let (region, resource) = states_arn_fields(arn)?;
     let mut parts = resource.splitn(3, ':');
     let kind = parts.next().unwrap_or_default();
     if kind != ACTIVITY_RESOURCE {
         return Err(resource_type_not_valid_message(kind));
     }
-    activity_resource(resource, &mut parts)
+    resource_path(arn, resource)?;
+    let name = activity_resource(&mut parts);
+    arn_within_region(arn, region, endpoint_region)?;
+    Ok(name)
 }
 
 /// `ResourceNotFound`'s condition, as its message spells it, for
@@ -3888,6 +3885,35 @@ pub fn express_execution_arn(
     )
 }
 
+/// The ARN of one CHILD workflow execution a Distributed Map state's Map Run started.
+///
+/// A child workflow execution is an execution of the Map Run's own child state machine,
+/// which the Map state's `label` identifies, so its ARN carries that label beside the
+/// state machine's name (`<stateMachineName>/<label>`) — the same field the Map Run's
+/// own ARN carries ([`map_run_arn`]) and the same field the labeled state machine ARN
+/// does ([`map_run_identity::labeled_state_machine_arn`]).
+///
+/// Its RESOURCE TYPE is the one the workflow type those children run as is named by,
+/// exactly as a start of the state machine itself mints: an EXPRESS child is named by
+/// the `express` ARN carrying the run's own id ([`EXPRESS_EXECUTION_RESOURCE`]), which
+/// is what identifies one run of a workflow whose names can be reused, and a STANDARD
+/// child by the `execution` ARN its name determines. `express_id` is that run id, for a
+/// child that runs as an EXPRESS workflow and `None` for one that runs as a STANDARD
+/// one.
+pub fn child_execution_arn(
+    region: &str,
+    state_machine_name: &str,
+    label: &str,
+    execution_name: &str,
+    express_id: Option<&str>,
+) -> String {
+    let labeled = format!("{state_machine_name}/{label}");
+    match express_id {
+        Some(id) => express_execution_arn(region, &labeled, execution_name, id),
+        None => execution_arn(region, &labeled, execution_name),
+    }
+}
+
 /// The region field of `arn`, or the emulator's default region when `arn` carries
 /// none.
 ///
@@ -3932,177 +3958,6 @@ pub fn declared_text(document: &serde_json::Value, member: &str) -> Option<Strin
         .and_then(serde_json::Value::as_str)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
-}
-
-/// The message the modelled `InvalidArn` carries for `diagnosis`, the ARN component
-/// that failed validation.
-///
-/// Step Functions wraps every ARN diagnosis in this envelope — `Invalid Arn:
-/// '<diagnosis>'` — and the diagnosis is built from the request: `Invalid ARN
-/// prefix: <value>` for text that does not begin with `arn:`, `Expected the ARN
-/// <arn> to be within region (<region>).` for an ARN of another region. Every
-/// refusal in this module goes through here, so one envelope serves every operation.
-pub fn invalid_arn_message(diagnosis: String) -> String {
-    format!("Invalid Arn: '{diagnosis}'")
-}
-
-/// What the modelled `InvalidArn` says about an ARN an operation needs a VERSION
-/// qualifier on and which carries none.
-///
-/// RECORDED text: where the ARN is well formed but names the state machine itself
-/// rather than one of its versions, the service does not state the generic ARN
-/// diagnosis ([`invalid_arn_message`]) — it names the one thing the ARN is missing,
-/// in a sentence of its own, followed by the ARN the request sent. The condition is
-/// about the QUALIFIER rather than about the ARN's shape, which is why it is worded
-/// here and not through the envelope every other ARN diagnosis is wrapped in.
-pub fn missing_version_qualifier_message(arn: &str) -> String {
-    format!("Arn missing version qualifier: {arn}")
-}
-
-/// What the modelled `InvalidArn` says about an ARN an operation needs UNQUALIFIED and
-/// which carries a version or alias qualifier.
-///
-/// RECORDED text, and the counterpart of [`missing_version_qualifier_message`], worded
-/// for the same reason and in the same place: the ARN is well formed, so what the
-/// refusal names is the QUALIFIER SUFFIX the operation cannot take, followed by the ARN
-/// the request sent, rather than the generic ARN diagnosis every other refusal about an
-/// ARN's shape is wrapped in. An operation whose subject is the state machine itself —
-/// the one record with a current revision to publish from — takes neither reference to
-/// it, and the ARN is what is wrong with such a request rather than a resource it could
-/// not find.
-pub fn unexpected_qualifier_message(arn: &str) -> String {
-    format!("State machine ARN must not have a qualifier suffix: {arn}")
-}
-
-/// What the modelled `InvalidArn` says about an ARN whose RESOURCE TYPE is not one
-/// the operation reading it accepts.
-///
-/// RECORDED text (`sfn.express-sync-failure-returns-a-result-not-an-error-with-billing-details`
-/// records `Invalid Arn: 'Resource type not valid in this context: express'` for a
-/// synchronous Express execution ARN handed to `GetExecutionHistory`): the service
-/// states that the type the ARN names is not valid HERE — it does not name the type
-/// the operation wanted — and the one value in the sentence is that type, read off
-/// the ARN the request carried. ONE construction, so every reader of an ARN in this
-/// service words that refusal the same way, whichever resource type it accepts.
-pub fn resource_type_not_valid_message(kind: &str) -> String {
-    invalid_arn_message(format!("Resource type not valid in this context: {kind}"))
-}
-
-/// The resource portion of `arn`, which must be the ARN of a resource of THIS
-/// service in `endpoint_region`, or the message the modelled `InvalidArn` carries.
-///
-/// Step Functions validates an ARN BEFORE it looks the resource up, so a
-/// syntactically wrong ARN, an ARN of another service and an ARN of another region
-/// are each the client ARN error rather than a resource that could not be found. An
-/// ARN is six colon-delimited fields, the last of which carries the colons of the
-/// resource itself; the checks run in the order the fields are written, so the
-/// diagnosis names the FIRST component that failed.
-///
-/// The account field is deliberately not checked: no operation here is scoped by
-/// account, and the emulator serves one account.
-fn states_arn_resource<'a>(arn: &'a str, endpoint_region: &str) -> Result<&'a str, String> {
-    let Some(fields) = arn.strip_prefix("arn:") else {
-        return Err(invalid_arn_message(format!("Invalid ARN prefix: {arn}")));
-    };
-    // A field the ARN stops short of reads as empty, so the checks below judge the
-    // fields in the order they are written and the resource's own presence last.
-    let mut fields = fields.splitn(5, ':');
-    let partition = fields.next().unwrap_or_default();
-    let service = fields.next().unwrap_or_default();
-    let region = fields.next().unwrap_or_default();
-    let _account = fields.next().unwrap_or_default();
-    let resource = fields.next();
-    if partition.is_empty() {
-        return Err(invalid_arn_message(format!("Invalid ARN partition: {arn}")));
-    }
-    if service != ARN_SERVICE {
-        return Err(invalid_arn_message(format!(
-            "Invalid ARN service: {service}, expected {ARN_SERVICE}"
-        )));
-    }
-    // A regional endpoint serves only its own region's resources: an ARN naming
-    // another region is a defect in the REQUEST, not a resource that is absent here.
-    if region != endpoint_region {
-        return Err(invalid_arn_message(format!(
-            "Expected the ARN {arn} to be within region ({endpoint_region})."
-        )));
-    }
-    resource.ok_or_else(|| {
-        invalid_arn_message(format!(
-            "Invalid ARN: expected 6 colon-delimited fields in {arn}"
-        ))
-    })
-}
-
-/// The state machine `name[/label][:qualifier]` the remaining resource fields name,
-/// shared by the readers that accept a state machine ARN.
-fn state_machine_resource<'a>(
-    arn: &str,
-    parts: &mut impl Iterator<Item = &'a str>,
-) -> Result<StateMachineArn, String> {
-    let name = parts.next().unwrap_or_default();
-    if name.is_empty() {
-        return Err(invalid_arn_message(format!(
-            "Invalid ARN {STATE_MACHINE_RESOURCE} name: {arn}"
-        )));
-    }
-    Ok(StateMachineArn {
-        name: name.to_string(),
-        qualifier: parts.next().map(str::to_string),
-    })
-}
-
-/// The state machine `arn` names, read as an ARN of this service in
-/// `endpoint_region`, or the message the modelled `InvalidArn` carries.
-pub fn read_state_machine_arn(arn: &str, endpoint_region: &str) -> Result<StateMachineArn, String> {
-    let resource = states_arn_resource(arn, endpoint_region)?;
-    let mut parts = resource.splitn(3, ':');
-    let kind = parts.next().unwrap_or_default();
-    if kind != STATE_MACHINE_RESOURCE {
-        return Err(resource_type_not_valid_message(kind));
-    }
-    state_machine_resource(arn, &mut parts)
-}
-
-/// The `(stateMachineName, executionName)` `arn` names, read as an execution ARN of
-/// this service in `endpoint_region`, or the message the modelled `InvalidArn`
-/// carries.
-pub fn read_execution_arn(arn: &str, endpoint_region: &str) -> Result<(String, String), String> {
-    let resource = states_arn_resource(arn, endpoint_region)?;
-    let mut parts = resource.splitn(3, ':');
-    let kind = parts.next().unwrap_or_default();
-    if kind != EXECUTION_RESOURCE {
-        return Err(resource_type_not_valid_message(kind));
-    }
-    let state_machine = parts.next().unwrap_or_default();
-    let execution = parts.next().unwrap_or_default();
-    if state_machine.is_empty() || execution.is_empty() {
-        return Err(invalid_arn_message(format!(
-            "Invalid ARN {EXECUTION_RESOURCE} resource: {resource}"
-        )));
-    }
-    Ok((state_machine.to_string(), execution.to_string()))
-}
-
-/// Reads `arn` as a Map Run ARN of this service in `endpoint_region`, answering the
-/// message the modelled `InvalidArn` carries when it is not one.
-///
-/// A Map Run ARN is `mapRun:<stateMachineName>/<label>:<id>` ([`map_run_arn`]), so
-/// only its resource type and a non-empty remainder are judged here: the ARN names
-/// one record in the store, which the caller looks up by the whole ARN.
-pub fn read_map_run_arn(arn: &str, endpoint_region: &str) -> Result<(), String> {
-    let resource = states_arn_resource(arn, endpoint_region)?;
-    let mut parts = resource.splitn(2, ':');
-    let kind = parts.next().unwrap_or_default();
-    if kind != MAP_RUN_RESOURCE {
-        return Err(resource_type_not_valid_message(kind));
-    }
-    if parts.next().is_none_or(str::is_empty) {
-        return Err(invalid_arn_message(format!(
-            "Invalid ARN {MAP_RUN_RESOURCE} resource: {resource}"
-        )));
-    }
-    Ok(())
 }
 
 /// The region this request was signed for, from its SigV4 credential scope; the
@@ -4921,6 +4776,10 @@ pub mod xray_tracing;
 mod pagination;
 mod routing_rules;
 mod map_run_records;
+/// How an ARN of this service is READ — the one reading every operation addresses its
+/// resource through — and what a refusal about one says.
+mod arn_reading;
+pub use arn_reading::*;
 pub use map_run_records::*;
 pub use routing_rules::*;
 pub use pagination::*;

@@ -450,7 +450,7 @@ async fn a_malformed_or_foreign_arn_is_invalid_arn() {
         (
             "a state machine ARN with no name",
             format!("{prefix}:stateMachine:"),
-            format!("Invalid ARN stateMachine name: {prefix}:stateMachine:"),
+            format!("Resource path not valid: {prefix}:stateMachine:"),
         ),
         (
             "an ARN of another region",

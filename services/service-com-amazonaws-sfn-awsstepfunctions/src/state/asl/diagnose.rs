@@ -2717,6 +2717,24 @@ fn diagnose_task_resource(
         ));
         return;
     }
+    // An AWS SDK integration's `Resource` names a service and an action of that
+    // service's API, and a pair that names no API of that family names no task Amazon
+    // Web Services would run for ANY execution's data — so it is a defect of the
+    // submitted document rather than work to report at the state
+    // ([`crate::state::integration::names_a_published_sdk_api`] is the one reading of
+    // that question, and says what it is read from). Reported under the code every
+    // defect of the language's SCHEMA is reported under, and located at the member that
+    // named the work.
+    if let Some((service, api)) = crate::state::integration::aws_sdk_pair(resource) {
+        if !crate::state::integration::names_a_published_sdk_api(service, api) {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(here, &format!("/{RESOURCE_MEMBER}")),
+                unrecognized_resource_message(resource),
+            ));
+            return;
+        }
+    }
     if !into.express() {
         return;
     }
@@ -2749,6 +2767,26 @@ fn diagnose_task_resource(
 fn invalid_resource_message(resource: &str) -> String {
     format!(
         "The value of the '{RESOURCE_MEMBER}' field is invalid: '{}'",
+        echoed(resource)
+    )
+}
+
+/// What a diagnostic says about a `Resource` whose AWS SDK integration pair names no API
+/// of that family.
+///
+/// RECORDED text (`sfn-create-state-machine-rejects-unknown-aws-sdk-operation#task#2`
+/// records `SCHEMA_VALIDATION_FAILED: The resource provided <resource> is not recognized.
+/// The value is not a valid resource ARN, or the resource is not available in this
+/// region. at <location>` for `arn:aws:states:::aws-sdk:<service>:<action>` naming an
+/// action that service does not have): the service states the `Resource` the definition
+/// wrote, unquoted, and then the two sentences — one that it is not recognized, one
+/// naming the two reasons it may not be. The only value in it is the caller's own
+/// `Resource`, clipped by [`echoed`] exactly as every other value a sentence here quotes
+/// is.
+fn unrecognized_resource_message(resource: &str) -> String {
+    format!(
+        "The resource provided {} is not recognized. The value is not a valid resource ARN, or \
+         the resource is not available in this region.",
         echoed(resource)
     )
 }

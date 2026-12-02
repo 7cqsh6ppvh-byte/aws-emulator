@@ -451,11 +451,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
         let Some(machine) = store.state_machines.get(&reference.state_machine_arn) else {
+            // What this refusal reports missing is the STATE MACHINE, so it names that
+            // state machine's own ARN: a listing scoped by a version or alias ARN
+            // resolves to the state machine the reference belongs to, and the resource
+            // that answers for nothing is that state machine rather than the qualifier
+            // the caller appended — which is why the ARN quoted is the reference's
+            // UNQUALIFIED one and not the ARN as submitted. (A refusal about the
+            // REFERENCE itself names the reference, which is what the operations that
+            // act on one report: `crate::state::absent_reference_condition`.)
             return Err(ListExecutionsErrorModeled::StateMachineDoesNotExist(
                 StateMachineDoesNotExist {
                     message: Some(crate::state::resource_error_message(
                         crate::state::STATE_MACHINE_DOES_NOT_EXIST,
-                        state_machine_arn,
+                        &reference.state_machine_arn,
                     )),
                 },
             )

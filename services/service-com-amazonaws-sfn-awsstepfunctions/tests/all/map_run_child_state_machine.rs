@@ -359,8 +359,8 @@ async fn a_map_run_reports_the_label_of_the_child_state_machine_it_executed() {
         // started names the state machine the run itself reports having EXECUTED — the
         // labeled ARN, one string for the one state machine — through both reads.
         let first = &listed[0];
-        let ran = string(first, "stateMachineArn");
         let map_run_arn = string(first, "mapRunArn");
+        let ran = string(first, "stateMachineArn");
         let children = emulator
             .ok("ListExecutions", &json!({ "mapRunArn": &map_run_arn }))
             .await;

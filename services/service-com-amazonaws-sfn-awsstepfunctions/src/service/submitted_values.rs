@@ -87,13 +87,29 @@ pub(super) struct QuotingSubmittedValues<Op> {
     /// BEHIND this wrapper — `Op`'s own, or (for an operation already wrapped in another
     /// layer, which is no longer an [`Operation`]) the one named to [`Self::over`].
     restate: Restate,
+    /// The modelled operation behind this wrapper, by name: which member a request of it
+    /// names its resource ARN in is read off it ([`super::arn_syntax`]).
+    operation_name: &'static str,
 }
 
 /// How a wrapper restates the clauses that refuse one request: the collecting walk bound
 /// to one operation's input schema, followed by the two restoring rules
 /// ([`quoting_submitted_values`]).
 type Restate =
-    fn(&dyn ::smithy_server_runtime::ServerHttpProtocol, &RtRequest) -> Option<Vec<Violation>>;
+    fn(&dyn ::smithy_server_runtime::ServerHttpProtocol, &RtRequest) -> Option<Refusing>;
+
+/// What refuses ONE request: every violation its modelled constraints earned, with the
+/// value half of each clause put back as the request carried it, and whether putting one
+/// back changed a clause at all.
+///
+/// Both are carried because the two stages this layer runs read different halves: the ARN
+/// screen is about the VALUES, whichever clause reports them, while the wording stage is
+/// this layer's business only where a clause it restated would otherwise render the
+/// framework's own text ([`QuotingSubmittedValues::run`]).
+struct Refusing {
+    violations: Vec<Violation>,
+    restated: bool,
+}
 
 impl<Op: Operation> QuotingSubmittedValues<Op> {
     /// Wrap one operation, already constructed from the shared engine.
@@ -101,6 +117,7 @@ impl<Op: Operation> QuotingSubmittedValues<Op> {
         Self {
             operation,
             restate: quoting_submitted_values::<Op>,
+            operation_name: Op::NAME,
         }
     }
 }
@@ -117,6 +134,7 @@ impl<Op> QuotingSubmittedValues<Op> {
         Self {
             operation,
             restate: quoting_submitted_values::<S>,
+            operation_name: S::NAME,
         }
     }
 }
@@ -141,10 +159,26 @@ where
                 Some(protocol) => (self.restate)(protocol, req),
                 None => (self.restate)(svc.definition().protocol(), req),
             };
-            if let Some(violations) = restated {
-                if let Some(stated) =
-                    super::validation::refused(&Refusal::Invalid(violations.clone()))
-                {
+            if let Some(Refusing { violations, restated }) = restated {
+                // The ARN screen first: a member this operation names an ARN in that is
+                // not a well-formed ARN of this service is the modelled `InvalidArn`,
+                // whatever modelled bound the same value also falls outside of
+                // ([`super::arn_syntax`]). It is asked of EVERY refusal this layer
+                // collected, not only of one whose clause it restates, because the
+                // order the two are screened in is not a property of how a clause
+                // renders.
+                let stated =
+                    super::arn_syntax::invalid_arn_refusal(self.operation_name, &violations)
+                        .or_else(|| {
+                            restated
+                                .then(|| {
+                                    super::validation::refused(&Refusal::Invalid(
+                                        violations.clone(),
+                                    ))
+                                })
+                                .flatten()
+                        });
+                if let Some(stated) = stated {
                     return svc.definition().refusal_response(
                         ::aws_smithy_schema_server::ProtocolError::Invalid(violations),
                         Some(stated),
@@ -164,9 +198,8 @@ where
 }
 
 /// The violations `req` earns from `Op`'s own modelled constraints, with the value half of
-/// each clause put back as the request carried it — or `None` when no clause of the
-/// refusal states one, which is every refusal this layer changes nothing about and every
-/// request that breaks no constraint at all.
+/// each clause put back as the request carried it — or `None` when the request breaks no
+/// constraint at all.
 ///
 /// Both restoring rules are applied to every violation, and each is a no-op for a clause
 /// it is not about: the whole-value rule touches only a clause whose stored text IS the
@@ -176,13 +209,16 @@ where
 fn quoting_submitted_values<Op: Operation>(
     protocol: &dyn ::smithy_server_runtime::ServerHttpProtocol,
     req: &RtRequest,
-) -> Option<Vec<Violation>> {
+) -> Option<Refusing> {
     let found = ::service_common::validation::refusing_violations_with_declared_echoes_over::<Op>(
         protocol,
         req,
         MAX_ECHO_POSITIONS,
     );
-    let mut restated_a_clause = false;
+    if found.is_empty() {
+        return None;
+    }
+    let mut restated = false;
     let mut violations: Vec<Violation> = Vec::with_capacity(found.len());
     for (violation, echo) in found {
         let quoted = quoting_the_whole_submitted_value(
@@ -190,9 +226,12 @@ fn quoting_submitted_values<Op: Operation>(
             &echo,
         );
         if quoted.value != violation.value {
-            restated_a_clause = true;
+            restated = true;
         }
         violations.push(quoted);
     }
-    restated_a_clause.then_some(violations)
+    Some(Refusing {
+        violations,
+        restated,
+    })
 }

@@ -2234,6 +2234,11 @@ struct MapPlan<'a> {
     language: &'static str,
     /// Whether the processor declares `"Mode": "DISTRIBUTED"`.
     distributed: bool,
+    /// Whether the child workflow executions this state's items run as are EXPRESS
+    /// workflows: what `ProcessorConfig.ExecutionType` names, and the type of the state
+    /// machine the processor is written in where it names none. It is what the resource
+    /// type of each child's own ARN is ([`super::super::child_execution_arn`]).
+    express_children: bool,
     /// Whether the state declares an `ItemBatcher`, so each of `items` is a BATCH of
     /// items rather than one item: what an iteration reports as the count it processed
     /// is read off the batch then ([`super::item_batcher::item_count`]).

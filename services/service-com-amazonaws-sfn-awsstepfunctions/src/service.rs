@@ -137,6 +137,10 @@ pub mod identity_authorization;
 /// tests.
 pub mod request_conditions;
 
+/// WHEN an ARN member's syntax is judged: ahead of the modelled constraints of the
+/// request it sits in, which is the order the service screens the two in.
+pub(crate) mod arn_syntax;
+
 /// How this service words the input-constraint refusals the framework hands
 /// back — the one formatter every operation's boundary validation reaches.
 /// How this service words a boundary refusal, and which members it states no value

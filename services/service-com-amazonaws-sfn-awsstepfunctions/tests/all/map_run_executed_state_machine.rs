@@ -11,7 +11,10 @@
 //! machine, so every report of one names the SAME ARN: `ListExecutions`' and
 //! `DescribeExecution`'s `stateMachineArn` for a child and the `$$.StateMachine.Id` the
 //! child's own states read are one string, the one `ListMapRuns` reports for its Map Run —
-//! which is what lets a client join a Map Run to the executions it dispatched
+//! which is what lets a client join a Map Run to the executions it dispatched. A child's own
+//! execution ARN is minted under that same labeled resource, under the resource type of the
+//! workflow type its processor runs children as — `express` for an EXPRESS child, with the
+//! run's own id after its name, and `execution` for a STANDARD one
 //! (`tests/all/map_run_child_state_machine.rs` is the suite for what the label addresses).
 //!
 //! The table below spans what the rule generalises over: whether the Map state declares
@@ -76,6 +79,11 @@ struct Row {
     /// The `Label` of each Map state that starts a Map Run, in entry order; `None` for a
     /// state that declares none, whose label the service generates.
     labels: &'static [Option<&'static str>],
+    /// Whether each of those runs starts its children as EXPRESS workflow executions, in
+    /// the same order: the `ExecutionType` its processor names, and the parent state
+    /// machine's own type for a processor that names none (every row here is created as
+    /// the default STANDARD type).
+    express_children: &'static [bool],
     /// Which of those Map states' processors write [`OBSERVED`] themselves, as positions
     /// in `labels`: the state machine each child of THAT state read through
     /// `$$.StateMachine.Id`. Every row fans out over one such state, the innermost one,
@@ -89,18 +97,21 @@ fn rows() -> Vec<Row> {
             case: "a declared Label, EXPRESS children, two items",
             definition: top_level(Some("fanout"), Some("EXPRESS"), 2),
             labels: &[Some("fanout")],
+            express_children: &[true],
             observing: &[0],
         },
         Row {
             case: "no declared Label, STANDARD children, three items",
             definition: top_level(None, Some("STANDARD"), 3),
             labels: &[None],
+            express_children: &[false],
             observing: &[0],
         },
         Row {
             case: "a processor that names no ExecutionType, one item",
             definition: top_level(Some("plain"), None, 1),
             labels: &[Some("plain")],
+            express_children: &[false],
             observing: &[0],
         },
         Row {
@@ -110,6 +121,7 @@ fn rows() -> Vec<Row> {
                 processor(Some("EXPRESS"))
             ),
             labels: &[Some("in-branch")],
+            express_children: &[true],
             observing: &[0],
         },
         Row {
@@ -119,6 +131,7 @@ fn rows() -> Vec<Row> {
                 processor(Some("EXPRESS"))
             ),
             labels: &[Some("outer"), None],
+            express_children: &[false, true],
             // The outer state's processor runs the inner `Map`, so the children that
             // write what they ran under are the INNER state's.
             observing: &[1],
@@ -251,10 +264,19 @@ async fn a_map_run_names_the_processor_it_executed_and_its_children_the_state_ma
         // The children of every Map Run agree with it, through both reads and through
         // what each of them recorded for itself.
         let mut recorded: Vec<String> = Vec::new();
-        for map_run in &listed {
+        for (map_run, express) in listed.iter().zip(row.express_children) {
             let map_run_arn = string(map_run, "mapRunArn");
+            let label = map_run_label(case, &map_run_arn);
             // The one string this Map Run and its children must both name.
             let ran = string(map_run, "stateMachineArn");
+            // A child's own execution ARN is minted under that same labeled resource,
+            // under the resource type of the workflow type the processor runs children
+            // as: an `express` ARN, which carries the run's own id after the execution's
+            // name, for an EXPRESS child, and an `execution` ARN for a STANDARD one.
+            let resource = match express {
+                true => "express",
+                false => "execution",
+            };
             for child in &children(&emulator, case, &map_run_arn).await {
                 assert_eq!(
                     string(child, "stateMachineArn"),
@@ -263,6 +285,33 @@ async fn a_map_run_names_the_processor_it_executed_and_its_children_the_state_ma
                      is the one its Map Run executed, got {child:?}"
                 );
                 let child_arn = string(child, "executionArn");
+                // The child's ARN is where the label lives for an execution, so the one
+                // value that is NOT a plain state machine ARN is not this report.
+                let opening =
+                    format!("arn:aws:states:{REGION}:{ACCOUNT}:{resource}:{name}/{label}:");
+                assert!(
+                    child_arn.starts_with(&opening),
+                    "case {case:?}: expected a child execution ARN under {opening:?}, got \
+                     {child_arn:?}"
+                );
+                // An EXPRESS child's ARN carries its run id after its name, which is what
+                // tells two runs of one name apart; a STANDARD child's own name is the
+                // last field of its ARN.
+                let fields = child_arn[opening.len()..].split(':').count();
+                let expected_fields = match express {
+                    true => 2,
+                    false => 1,
+                };
+                assert_eq!(
+                    fields, expected_fields,
+                    "case {case:?}: expected {expected_fields} field(s) after {opening:?}, \
+                     got {child_arn:?}"
+                );
+                // What a READ of a child answers does not depend on the workflow type it
+                // ran as: "executions of an EXPRESS state machine aren't supported by
+                // DescribeExecution unless a Map Run dispatched them", and every child
+                // here was dispatched by one — so each answers for itself under the ARN
+                // the listing named, whichever resource type that ARN carries.
                 let described = emulator
                     .ok("DescribeExecution", &json!({ "executionArn": &child_arn }))
                     .await;
@@ -274,13 +323,6 @@ async fn a_map_run_names_the_processor_it_executed_and_its_children_the_state_ma
                     (Some(ran.as_str()), Some(map_run_arn.as_str())),
                     "case {case:?}: the describe of a child names the state machine it \
                      ran and the Map Run that dispatched it, got {described:?}"
-                );
-                // A child's own execution ARN is minted under that same labeled
-                // resource, which is what its state machine ARN qualifies.
-                assert!(
-                    child_arn.contains(&format!(":execution:{name}/")),
-                    "case {case:?}: expected a child execution ARN under the labelled \
-                     resource, got {child_arn:?}"
                 );
                 if let Some(output) = described.get("output").and_then(Value::as_str) {
                     let parsed: Value = serde_json::from_str(output).unwrap_or_else(|error| {

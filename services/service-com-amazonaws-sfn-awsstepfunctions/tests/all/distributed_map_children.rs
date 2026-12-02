@@ -472,13 +472,14 @@ async fn a_distributed_map_starts_one_child_execution_per_item() {
                     Some(ran.as_str()),
                     Some(1),
                 ),
-                "case {case:?}: a listed child names its Map Run, the state machine \
-                 the Map Run runs and the items it processed, got {child:?}"
+                "case {case:?}: a listed child names its Map Run, the child state machine \
+                 the Map Run executed and the items it processed, got {child:?}"
             );
-            // "The name of the execution": the last field of its own ARN.
+            // "The name of the execution": a field of its own ARN, which carries the
+            // run's own id after it for a child that ran as an EXPRESS workflow.
             let name = string(child, "name");
             assert!(
-                arn.ends_with(&format!(":{name}")),
+                arn.split(':').any(|field| field == name),
                 "case {case:?}: a child's ARN carries its name, got {arn} for {name}"
             );
 

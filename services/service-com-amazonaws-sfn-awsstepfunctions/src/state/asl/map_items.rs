@@ -722,10 +722,19 @@ impl Interpreter<'_> {
         // parent's context.
         let child = plan.distributed.then(|| {
             let name = self.fresh_child_name();
-            let arn = super::super::execution_arn(
+            // The child runs the Map Run's own child state machine, as the workflow type
+            // the processor names, so its ARN carries that state machine's label and the
+            // resource type of that workflow type — an EXPRESS child the `express` one,
+            // with the run's own id after its name
+            // ([`super::super::child_execution_arn`]). The id is drawn from the same
+            // generator the name is, which is what tells two runs of one name apart.
+            let express_id = plan.express_children.then(|| self.fresh_child_name());
+            let arn = super::super::child_execution_arn(
                 &self.region,
-                &format!("{}/{}", self.machine_name, plan.label),
+                &self.machine_name,
+                plan.label,
                 &name,
+                express_id.as_deref(),
             );
             (name, arn)
         });

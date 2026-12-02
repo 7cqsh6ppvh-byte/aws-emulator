@@ -4778,3 +4778,8 @@ pub use parameter_members::*;
 /// naming one is judged against at create time.
 mod resource_form;
 pub use resource_form::*;
+
+/// Whether an AWS SDK family `Resource` names an API that family publishes, which a
+/// definition naming one is judged against at create time beside the form above.
+mod published_sdk_apis;
+pub use published_sdk_apis::*;
