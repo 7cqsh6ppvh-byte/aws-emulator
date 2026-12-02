@@ -242,23 +242,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
 
-            // A create never replaces content: a path the asset already holds a file
-            // at conflicts with the current state of the asset, and the file plane's
-            // own update is what changes a stored file. This is the most specific
-            // thing that can be wrong with the request, so it is answered before the
-            // rules about what the ASSET can hold.
+            // A create never replaces content, so a path the asset already holds a
+            // file at is a path this request should not have named: the `path` member
+            // is what is wrong with it, which is what an invalid request reports, and
+            // the refusal points the caller at the operation that does replace a
+            // stored file's contents. This is the most specific thing that can be
+            // wrong with the request, so it is answered before the rules about what
+            // the ASSET can hold.
             if asset.files.contains_key(&input.path) {
-                return Err(CreateAssetFileErrorModeled::ConflictException(
-                    ConflictException {
-                        message: crate::state::asset_file_exists_message(&input.path),
-                        // `ConflictException$reason` is "absent when no specific
-                        // reason applies", and the one reason the model declares
-                        // (`ConflictExceptionReason`) is about a chat execution,
-                        // not a file that already exists.
-                        reason: None,
-                    },
-                )
-                .into());
+                // The file an item is ENTERED through is spoken of as the item's own,
+                // so a refusal about that path names the item the entry point
+                // describes rather than the file alone.
+                let on_item_type = asset
+                    .is_entry_point(&input.path)
+                    .then_some(asset.asset_type.as_str());
+                return Err(invalid_path(crate::state::asset_file_exists_message(
+                    &input.path,
+                    on_item_type,
+                )));
             }
 
             // An asset that holds exactly ONE file has no room for a second: that

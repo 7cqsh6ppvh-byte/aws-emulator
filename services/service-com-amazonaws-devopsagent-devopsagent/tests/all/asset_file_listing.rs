@@ -181,6 +181,47 @@ pub(crate) fn asset_file_uri(space: &str, asset: &str, wire_path: &str) -> Strin
     format!("{}/{wire_path}", files_uri(space, asset))
 }
 
+/// Read one file of an asset, asserting a 200, and return the `file` it reports.
+///
+/// The shared read-back every suite of the file plane proves a write through.
+pub(crate) async fn read_file(
+    router: &MultiServiceRouter,
+    space: &str,
+    asset: &str,
+    wire_path: &str,
+    case: &str,
+) -> Value {
+    let (status, body) = call(router, "GET", &asset_file_uri(space, asset, wire_path), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 reading {wire_path:?}, got {status}: {body}"
+    );
+    body["file"].clone()
+}
+
+/// The revision `GetAsset` reports the asset is at.
+pub(crate) async fn asset_version(
+    router: &MultiServiceRouter,
+    space: &str,
+    asset: &str,
+    case: &str,
+) -> i64 {
+    let (status, body) = call(
+        router,
+        "GET",
+        &format!("/asset/agent-space/{space}/assets/{asset}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from GetAsset, got {status}: {body}"
+    );
+    body["asset"]["version"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("case {case:?}: no asset version in {body}"))
+}
+
 /// List one asset's files, asserting a 200, and return the response body.
 pub(crate) async fn list_files(
     router: &MultiServiceRouter,

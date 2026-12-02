@@ -94,6 +94,12 @@ fn not_attachable(policy_arn: &str) -> String {
     format!("Policy {policy_arn} does not exist or is not attachable.")
 }
 
+/// The `NoSuchEntityException` sentence IAM refuses a READ of a policy it resolves nothing
+/// under with — the read states the absence in its own words, not the attachment's.
+fn not_found(policy_arn: &str) -> String {
+    format!("Policy {policy_arn} was not found.")
+}
+
 /// Attach the published policy `policy_arn` to the role `role_name` through IAM itself,
 /// asserting the attachment succeeded: a grant a client cannot attach is a role it cannot
 /// build.
@@ -250,19 +256,24 @@ async fn an_unpublished_arn_cannot_be_put_on_an_operator_role() {
             .await
             .err()
             .unwrap_or_else(|| {
-                panic!(
-                    "case {policy_arn:?}: the catalog publishes no policy under this ARN, so a \
-                     read of it must be refused"
-                )
+                panic!("case {policy_arn:?}: an ARN AWS publishes no policy under must not read")
             });
-        let code = error
-            .as_service_error()
+        let service_error = error.as_service_error();
+        let code = service_error
             .and_then(::aws_sdk_iam::error::ProvideErrorMetadata::code)
             .unwrap_or_default();
         assert_eq!(
             code, "NoSuchEntity",
             "case {policy_arn:?}: expected NoSuchEntity from the read, got {code:?} with \
              {error:?}"
+        );
+        let message = service_error
+            .and_then(::aws_sdk_iam::error::ProvideErrorMetadata::message)
+            .unwrap_or_default();
+        assert_eq!(
+            message,
+            not_found(policy_arn),
+            "case {policy_arn:?}: expected the read's own sentence, got {message:?}"
         );
 
         // And the attachment resolves the ARN the same way, so no role can be built to carry
@@ -276,9 +287,7 @@ async fn an_unpublished_arn_cannot_be_put_on_an_operator_role() {
             .await
             .err()
             .unwrap_or_else(|| {
-                panic!(
-                    "case {policy_arn:?}: an ARN AWS publishes no policy under must not attach"
-                )
+                panic!("case {policy_arn:?}: an ARN AWS publishes no policy under must not attach")
             });
         let service_error = error.as_service_error();
         let code = service_error

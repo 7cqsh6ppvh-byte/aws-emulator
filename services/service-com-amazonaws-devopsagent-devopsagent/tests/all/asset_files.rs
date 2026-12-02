@@ -482,8 +482,8 @@ async fn an_asset_of_one_file_and_a_single_document_type_takes_no_other_file() {
         }
 
         // A create that names a path the asset already holds a file at is the
-        // more specific condition, so it conflicts rather than reporting the
-        // asset's shape — whatever its content arrived as.
+        // more specific condition, so it reports the file that is already there
+        // rather than the asset's shape — whatever its content arrived as.
         if let Some(existing) = holds.first() {
             let (status, conflict) = call(
                 &router,
@@ -493,14 +493,23 @@ async fn an_asset_of_one_file_and_a_single_document_type_takes_no_other_file() {
             )
             .await;
             assert_eq!(
-                status, 409,
-                "case {case:?} re-creating {existing:?}: expected 409, got {status}: {conflict}"
+                status, 400,
+                "case {case:?} re-creating {existing:?}: expected 400, got {status}: {conflict}"
             );
             assert_eq!(
                 error_code(&conflict),
-                "ConflictException",
+                "ValidationException",
                 "case {case:?} re-creating {existing:?}: refusal answered {:?}",
                 error_code(&conflict)
+            );
+            assert_eq!(
+                error_message(&conflict),
+                format!(
+                    "File '{existing}' already exists. \
+                     Use UpdateAssetFile to replace its contents."
+                ),
+                "case {case:?} re-creating {existing:?}: refusal said {:?}",
+                error_message(&conflict)
             );
 
             let (status, fetched) =
@@ -530,7 +539,7 @@ async fn an_asset_of_one_file_and_a_single_document_type_takes_no_other_file() {
 }
 
 /// RULE: a create refuses what it cannot persist — a path the asset already holds
-/// a file at conflicts with the asset's current state (HTTP 409), a value that
+/// a file at is a path the request should not have named (HTTP 400), a value that
 /// names no file of the asset is invalid (HTTP 400), an asset that does not exist
 /// is missing (HTTP 404) and an agent space the caller cannot reach is refused
 /// before anything inside it is looked up (HTTP 403).
@@ -560,16 +569,16 @@ async fn create_asset_file_refuses_what_it_cannot_persist() {
             space.clone(),
             asset.clone(),
             "taken.md".to_string(),
-            409,
-            "ConflictException",
+            400,
+            "ValidationException",
         ),
         (
             "path already taken by a bundled file",
             space.clone(),
             asset.clone(),
             "bundled.md".to_string(),
-            409,
-            "ConflictException",
+            400,
+            "ValidationException",
         ),
         (
             "path that walks out of the asset",
@@ -625,7 +634,7 @@ async fn create_asset_file_refuses_what_it_cannot_persist() {
         );
     }
 
-    // The conflict names the path the asset already holds a file at, so the caller
+    // The refusal names the path the asset already holds a file at, so the caller
     // can tell it from a path that is merely invalid.
     let (_, conflict) = call(
         &router,
@@ -636,8 +645,8 @@ async fn create_asset_file_refuses_what_it_cannot_persist() {
     .await;
     assert_eq!(
         error_message(&conflict),
-        "Path 'taken.md' already exists for CREATE",
-        "the conflict said {:?}",
+        "File 'taken.md' already exists. Use UpdateAssetFile to replace its contents.",
+        "the refusal said {:?}",
         error_message(&conflict)
     );
 
@@ -708,7 +717,7 @@ async fn repeating_a_client_token_reports_the_first_file() {
     }
 
     // A different token at the same path is a second create of a path that is
-    // already taken, so it conflicts rather than replaying.
+    // already taken, so it is refused as invalid rather than replaying.
     let (status, conflict) = call(
         &router,
         "POST",
@@ -717,8 +726,14 @@ async fn repeating_a_client_token_reports_the_first_file() {
     )
     .await;
     assert_eq!(
-        status, 409,
-        "case \"fresh token, taken path\": expected 409, got {status}: {conflict}"
+        status, 400,
+        "case \"fresh token, taken path\": expected 400, got {status}: {conflict}"
+    );
+    assert_eq!(
+        error_message(&conflict),
+        "File 'token.md' already exists. Use UpdateAssetFile to replace its contents.",
+        "case \"fresh token, taken path\": refusal said {:?}",
+        error_message(&conflict)
     );
 
     // And at a path of its own it creates a file.

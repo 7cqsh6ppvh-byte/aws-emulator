@@ -9,35 +9,11 @@
 //! cases read an asset's content back through.
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
 use crate::asset_file_listing::{
-    asset_file_uri, call, create_asset_of_type, create_space, error_code, error_message, list_files,
-    new_router, paths, zip_bundle,
+    asset_file_uri, asset_version, call, create_asset_of_type, create_space, error_code,
+    error_message, list_files, new_router, paths, zip_bundle,
 };
-
-/// The revision `GetAsset` reports the asset is at.
-async fn asset_version(
-    router: &MultiServiceRouter,
-    space: &str,
-    asset: &str,
-    case: &str,
-) -> i64 {
-    let (status, body) = call(
-        router,
-        "GET",
-        &format!("/asset/agent-space/{space}/assets/{asset}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected 200 from GetAsset, got {status}: {body}"
-    );
-    body["asset"]["version"]
-        .as_i64()
-        .unwrap_or_else(|| panic!("case {case:?}: no asset version in {body}"))
-}
 
 /// One asset a created file is added to: its type, the metadata that type is named
 /// by, the content it was created from and the paths that content materialised.
@@ -232,8 +208,8 @@ async fn further_files_are_taken_and_each_create_mints_the_next_revision() {
             );
         }
 
-        // A path the asset already holds a file at is taken: the create conflicts
-        // with the asset's current state and mints no revision.
+        // A path the asset already holds a file at is taken: the create reports the
+        // file that is already there and mints no revision.
         let taken = added[0].0;
         let (status, conflict) = call(
             &router,
@@ -243,14 +219,22 @@ async fn further_files_are_taken_and_each_create_mints_the_next_revision() {
         )
         .await;
         assert_eq!(
-            status, 409,
-            "case {case:?} re-creating {taken:?}: expected 409, got {status}: {conflict}"
+            status, 400,
+            "case {case:?} re-creating {taken:?}: expected 400, got {status}: {conflict}"
         );
         assert_eq!(
             error_code(&conflict),
-            "ConflictException",
+            "ValidationException",
             "case {case:?} re-creating {taken:?}: refusal answered {:?}",
             error_code(&conflict)
+        );
+        assert_eq!(
+            error_message(&conflict),
+            format!(
+                "File '{taken}' already exists. Use UpdateAssetFile to replace its contents."
+            ),
+            "case {case:?} re-creating {taken:?}: refusal said {:?}",
+            error_message(&conflict)
         );
         assert_eq!(
             asset_version(&router, &space, &asset, case).await,

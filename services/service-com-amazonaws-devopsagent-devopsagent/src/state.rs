@@ -116,6 +116,16 @@ pub struct AssetTypeRule {
     /// is belongs to the TYPE, which is what the refusal of a further file
     /// reports ([`asset_type_holds_one_file_message`]).
     pub holds_one_file: bool,
+    /// The path an item of this type is ENTERED through, for a type whose item is
+    /// a bundle: the document that describes the item and points at the files
+    /// beside it ([`SKILL_BUNDLE_ENTRY_POINT`]).
+    ///
+    /// A type whose item is a single document is entered nowhere in particular —
+    /// the one file it holds IS the item — so it names no entry point. Which path
+    /// an item is entered through belongs to the TYPE, which is why a refusal that
+    /// speaks about that file names the type's own item
+    /// ([`asset_file_exists_message`]).
+    pub bundle_entry_point: Option<&'static str>,
 }
 
 /// The asset types whose requirements this service enforces, each with the
@@ -138,6 +148,7 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
         // is known by and the kinds of agent it is offered to.
         described_metadata: &["name", "agent_types"],
         holds_one_file: false,
+        bundle_entry_point: Some(SKILL_BUNDLE_ENTRY_POINT),
     },
     AssetTypeRule {
         asset_type: "artifact",
@@ -147,6 +158,7 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
         // listed under. A description the caller sends with one is not stored.
         described_metadata: &["title"],
         holds_one_file: true,
+        bundle_entry_point: None,
     },
     AssetTypeRule {
         asset_type: "attachment",
@@ -156,6 +168,7 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
         // the file attached.
         described_metadata: &["filename"],
         holds_one_file: true,
+        bundle_entry_point: None,
     },
 ];
 
@@ -214,6 +227,15 @@ pub const CLIENT_TOKEN_REUSED_MESSAGE: &str =
 /// cannot know an open `AssetType` value has.
 pub fn asset_type_holds_one_file(asset_type: &str) -> bool {
     asset_type_rule(asset_type).is_some_and(|rule| rule.holds_one_file)
+}
+
+/// The path an item of `asset_type` is entered through
+/// ([`AssetTypeRule::bundle_entry_point`]), for a type whose item is a bundle.
+///
+/// A type this table knows nothing about has no entry point this service can know
+/// about, so no path of its assets is treated as one.
+pub fn asset_type_entry_point(asset_type: &str) -> Option<&'static str> {
+    asset_type_rule(asset_type).and_then(|rule| rule.bundle_entry_point)
 }
 
 /// The refusal message for an asset whose metadata omits a field its type requires.
@@ -766,13 +788,24 @@ pub fn asset_type_holds_one_file_message(asset_type: &str) -> String {
 /// The refusal message a file create answers with when the asset already holds a
 /// file at the path the request names.
 ///
-/// The same form as [`asset_file_path_absent_message`], because it is the same kind
-/// of fact about the same member: the path the request named, in quotes, the state
-/// it is in, and the operation it was named for. Its only variable part is the
-/// path, taken verbatim from the request; it names neither the asset nor the
-/// content either side holds.
-pub fn asset_file_exists_message(path: &str) -> String {
-    format!("Path '{path}' already exists for CREATE")
+/// The sentence states the file the request named, in quotes, that it is already
+/// there, and the operation that replaces the contents of a stored file — the
+/// remedy, because a create never replaces content. `on_item_type` is the asset's
+/// own type when the occupied path is the file an item of that type is ENTERED
+/// through ([`asset_type_entry_point`]), in which case the sentence says which item
+/// the file already exists ON; otherwise it states the file alone. Its variable
+/// parts are the path, taken verbatim from the request, and that type, read off the
+/// stored asset: neither the asset's identifier nor the content either side holds is
+/// named.
+pub fn asset_file_exists_message(path: &str, on_item_type: Option<&str>) -> String {
+    match on_item_type {
+        Some(item) => format!(
+            "File '{path}' already exists on this {item}. Use UpdateAssetFile to replace its contents."
+        ),
+        None => {
+            format!("File '{path}' already exists. Use UpdateAssetFile to replace its contents.")
+        }
+    }
 }
 
 /// The refusal message an asset operation answers with when the content it would
@@ -1414,6 +1447,16 @@ impl AssetRecord {
     /// same way.
     pub fn holds_one_file(&self) -> bool {
         self.content_is_one_file && asset_type_holds_one_file(&self.asset_type)
+    }
+
+    /// Whether `path` is the file this asset is ENTERED through: the entry point of
+    /// an item of its type ([`asset_type_entry_point`]).
+    ///
+    /// Which path that is belongs to the asset's type, so this is the one reading of
+    /// it: a refusal about the entry point of an item names the item itself, rather
+    /// than the file alone ([`asset_file_exists_message`]).
+    pub fn is_entry_point(&self, path: &str) -> bool {
+        asset_type_entry_point(&self.asset_type) == Some(path)
     }
 
     /// The bytes of content this asset currently holds, across all of its files.
