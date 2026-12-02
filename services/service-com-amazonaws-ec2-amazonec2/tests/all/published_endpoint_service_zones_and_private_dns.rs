@@ -25,7 +25,8 @@
 //! The table spans what the rules generalise over: Regions with three, four and six zones and
 //! one whose zone letters are not the first three of the alphabet; services from each of the
 //! three name families Amazon Web Services publishes endpoint services under (`com.amazonaws`,
-//! `aws.api` and `api.aws`), a service whose label is DOTTED (whose host form reverses it), a
+//! `aws.api` and `api.aws`), services whose label is DOTTED (whose host form reverses it),
+//! including the two planes of a service published per plane, a
 //! service published with no private DNS name at all, and a gateway service.
 
 use smithy_server_runtime::MultiServiceRouter;
@@ -65,6 +66,18 @@ const ROWS: &[Row] = &[
         "ap-northeast-1",
         "com.amazonaws.ap-northeast-1.ecr.dkr",
         Some("dkr.ecr.ap-northeast-1.amazonaws.com"),
+    ),
+    // One plane of a service published per plane: the plane's label is the leftmost label of
+    // the host that plane answers on.
+    (
+        "us-west-2",
+        "com.amazonaws.us-west-2.deadline.management",
+        Some("management.deadline.us-west-2.amazonaws.com"),
+    ),
+    (
+        "us-east-1",
+        "com.amazonaws.us-east-1.deadline.scheduling",
+        Some("scheduling.deadline.us-east-1.amazonaws.com"),
     ),
     // The AWS IoT Core data plane publishes no default public DNS name.
     ("us-west-2", "com.amazonaws.us-west-2.iot.data", None),

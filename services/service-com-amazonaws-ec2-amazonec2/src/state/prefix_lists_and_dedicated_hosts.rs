@@ -2881,6 +2881,14 @@ pub(super) fn endpoint_service_offering(label: &str) -> EndpointServiceOffering 
 /// "Gateway endpoints" page names (Amazon S3 and Amazon DynamoDB). Sorted by label, which
 /// [`endpoint_services_in_region`] relies on for the order it reports in.
 ///
+/// ONE ENTRY PER PUBLISHED ENDPOINT SERVICE, not per service: a service whose API is split
+/// over planes publishes an endpoint service for EACH plane, under the dotted label of that
+/// plane (`<service>.<plane>`, whose host form is that plane's own hostname —
+/// [`endpoint_service_dns_label`]), and a plane missing from this catalogue is a published
+/// service a consumer is told does not exist. So every plane the guide lists is listed here,
+/// and a label nothing publishes is still absent, that being the one thing
+/// [`INVALID_SERVICE_NAME`] is for.
+///
 /// Every Region offers every entry: which Regions a given service has reached is a fact of
 /// that service's own rollout, which neither this model nor a request carries and this
 /// emulator holds no copy of, so nothing here distinguishes Regions by catalog.
@@ -2896,6 +2904,7 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "aps-workspaces", types: INTERFACE_ONLY },
     AwsEndpointService { label: "appconfig", types: INTERFACE_ONLY },
     AwsEndpointService { label: "appconfigdata", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "appflow", types: INTERFACE_ONLY },
     AwsEndpointService { label: "application-autoscaling", types: INTERFACE_ONLY },
     AwsEndpointService { label: "appmesh-envoy-management", types: INTERFACE_ONLY },
     AwsEndpointService { label: "apprunner", types: INTERFACE_ONLY },
@@ -2906,6 +2915,7 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "auditmanager", types: INTERFACE_ONLY },
     AwsEndpointService { label: "autoscaling", types: INTERFACE_ONLY },
     AwsEndpointService { label: "autoscaling-plans", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "b2bi", types: INTERFACE_ONLY },
     AwsEndpointService { label: "backup", types: INTERFACE_ONLY },
     AwsEndpointService { label: "batch", types: INTERFACE_ONLY },
     AwsEndpointService { label: "bedrock", types: INTERFACE_ONLY },
@@ -2914,6 +2924,8 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "bedrock-runtime", types: INTERFACE_ONLY },
     AwsEndpointService { label: "braket", types: INTERFACE_ONLY },
     AwsEndpointService { label: "cassandra", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "cleanrooms", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "cloudcontrolapi", types: INTERFACE_ONLY },
     AwsEndpointService { label: "clouddirectory", types: INTERFACE_ONLY },
     AwsEndpointService { label: "cloudformation", types: INTERFACE_ONLY },
     AwsEndpointService { label: "cloudhsmv2", types: INTERFACE_ONLY },
@@ -2935,10 +2947,18 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "comprehend", types: INTERFACE_ONLY },
     AwsEndpointService { label: "comprehendmedical", types: INTERFACE_ONLY },
     AwsEndpointService { label: "config", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "connect-campaigns", types: INTERFACE_ONLY },
     AwsEndpointService { label: "databrew", types: INTERFACE_ONLY },
     AwsEndpointService { label: "dataexchange", types: INTERFACE_ONLY },
     AwsEndpointService { label: "datasync", types: INTERFACE_ONLY },
     AwsEndpointService { label: "datazone", types: INTERFACE_ONLY },
+    // The two API planes of AWS Deadline Cloud, each published as an endpoint service of its
+    // own: the MANAGEMENT plane a farm, queue, fleet or licence endpoint is administered
+    // through, and the SCHEDULING plane a worker takes its assignments from. A render farm
+    // with no route to the internet reaches each through an interface endpoint of its own,
+    // which is why both labels are here rather than one plain `deadline` label.
+    AwsEndpointService { label: "deadline.management", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "deadline.scheduling", types: INTERFACE_ONLY },
     AwsEndpointService { label: "dms", types: INTERFACE_ONLY },
     AwsEndpointService { label: "drs", types: INTERFACE_ONLY },
     AwsEndpointService { label: "ds", types: INTERFACE_ONLY },
@@ -2964,10 +2984,21 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "email-smtp", types: INTERFACE_ONLY },
     AwsEndpointService { label: "emr-containers", types: INTERFACE_ONLY },
     AwsEndpointService { label: "emr-serverless", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "entityresolution", types: INTERFACE_ONLY },
     AwsEndpointService { label: "events", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "evidently", types: INTERFACE_ONLY },
+    // The DATA plane an Amazon CloudWatch Evidently evaluation is served from, published
+    // beside the `evidently` control-plane service.
+    AwsEndpointService { label: "evidently-dataplane", types: INTERFACE_ONLY },
     AwsEndpointService { label: "execute-api", types: INTERFACE_ONLY },
     AwsEndpointService { label: "finspace", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "fis", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "forecast", types: INTERFACE_ONLY },
+    // The QUERY plane of Amazon Forecast, published beside the `forecast` one.
+    AwsEndpointService { label: "forecastquery", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "frauddetector", types: INTERFACE_ONLY },
     AwsEndpointService { label: "fsx", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "geo", types: INTERFACE_ONLY },
     AwsEndpointService { label: "git-codecommit", types: INTERFACE_ONLY },
     AwsEndpointService { label: "glue", types: INTERFACE_ONLY },
     AwsEndpointService { label: "grafana", types: INTERFACE_ONLY },
@@ -2986,23 +3017,43 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "iotsitewise.api", types: INTERFACE_ONLY },
     // The DATA plane of AWS IoT SiteWise, published beside its API service.
     AwsEndpointService { label: "iotsitewise.data", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "kafka", types: INTERFACE_ONLY },
     AwsEndpointService { label: "kendra", types: INTERFACE_ONLY },
     AwsEndpointService { label: "kinesis-firehose", types: INTERFACE_ONLY },
     AwsEndpointService { label: "kinesis-streams", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "kinesisanalytics", types: INTERFACE_ONLY },
     AwsEndpointService { label: "kms", types: INTERFACE_ONLY },
     // The FIPS 140 endpoint of AWS KMS, which the guide publishes beside the plain `kms` one.
     AwsEndpointService { label: "kms-fips", types: INTERFACE_ONLY },
     AwsEndpointService { label: "lakeformation", types: INTERFACE_ONLY },
     AwsEndpointService { label: "lambda", types: INTERFACE_ONLY },
     AwsEndpointService { label: "license-manager", types: INTERFACE_ONLY },
+    // The user-subscription API of AWS License Manager, published beside the plain
+    // `license-manager` one.
+    AwsEndpointService { label: "license-manager-user-subscriptions", types: INTERFACE_ONLY },
     AwsEndpointService { label: "logs", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "lookoutequipment", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "lookoutmetrics", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "lookoutvision", types: INTERFACE_ONLY },
     AwsEndpointService { label: "macie2", types: INTERFACE_ONLY },
     AwsEndpointService { label: "memory-db", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "mgn", types: INTERFACE_ONLY },
+    // The model-building API of Amazon Lex V2, published beside its runtime below.
+    AwsEndpointService { label: "models-v2-lex", types: INTERFACE_ONLY },
     AwsEndpointService { label: "monitoring", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "mq", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "omics", types: INTERFACE_ONLY },
     AwsEndpointService { label: "personalize", types: INTERFACE_ONLY },
+    // Performance Insights, which the guide publishes under the `pi` label the API uses.
+    AwsEndpointService { label: "pi", types: INTERFACE_ONLY },
     AwsEndpointService { label: "pinpoint", types: INTERFACE_ONLY },
+    // Amazon EventBridge Pipes, published under its own label beside the `events` one of the
+    // event bus API.
+    AwsEndpointService { label: "pipes", types: INTERFACE_ONLY },
     AwsEndpointService { label: "polly", types: INTERFACE_ONLY },
     AwsEndpointService { label: "profile", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "proton", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "qbusiness", types: INTERFACE_ONLY },
     AwsEndpointService { label: "qldb.session", types: INTERFACE_ONLY },
     AwsEndpointService { label: "quicksight", types: INTERFACE_ONLY },
     AwsEndpointService { label: "ram", types: INTERFACE_ONLY },
@@ -3011,15 +3062,25 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "rds-data", types: INTERFACE_ONLY },
     AwsEndpointService { label: "redshift", types: INTERFACE_ONLY },
     AwsEndpointService { label: "redshift-data", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "refactor-spaces", types: INTERFACE_ONLY },
     AwsEndpointService { label: "rekognition", types: INTERFACE_ONLY },
     AwsEndpointService { label: "resource-groups", types: INTERFACE_ONLY },
     AwsEndpointService { label: "route53resolver", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "rum", types: INTERFACE_ONLY },
+    // The DATA plane a CloudWatch RUM web client posts to, published beside the `rum` API
+    // service.
+    AwsEndpointService { label: "rum-dataplane", types: INTERFACE_ONLY },
+    // The runtime of Amazon Lex V2, published beside its model-building API above.
+    AwsEndpointService { label: "runtime-v2-lex", types: INTERFACE_ONLY },
     AwsEndpointService { label: "s3", types: GATEWAY_AND_INTERFACE },
     AwsEndpointService { label: "s3express", types: INTERFACE_ONLY },
     AwsEndpointService { label: "sagemaker.api", types: INTERFACE_ONLY },
     // The runtime of the Amazon SageMaker feature store, published beside the control-plane
     // `sagemaker.api` and the inference `sagemaker.runtime` services.
     AwsEndpointService { label: "sagemaker.featurestore-runtime", types: INTERFACE_ONLY },
+    // The metrics plane of Amazon SageMaker, published beside its control plane and its
+    // inference runtime.
+    AwsEndpointService { label: "sagemaker.metrics", types: INTERFACE_ONLY },
     AwsEndpointService { label: "sagemaker.runtime", types: INTERFACE_ONLY },
     AwsEndpointService { label: "scheduler", types: INTERFACE_ONLY },
     // The Amazon EventBridge schema registry, which the guide publishes under its own label
@@ -3027,16 +3088,23 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "schemas", types: INTERFACE_ONLY },
     AwsEndpointService { label: "secretsmanager", types: INTERFACE_ONLY },
     AwsEndpointService { label: "securityhub", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "securitylake", types: INTERFACE_ONLY },
     AwsEndpointService { label: "serverlessrepo", types: INTERFACE_ONLY },
     AwsEndpointService { label: "servicecatalog", types: INTERFACE_ONLY },
+    // The AppRegistry API of AWS Service Catalog, published beside the plain
+    // `servicecatalog` one.
+    AwsEndpointService { label: "servicecatalog-appregistry", types: INTERFACE_ONLY },
     AwsEndpointService { label: "servicediscovery", types: INTERFACE_ONLY },
     AwsEndpointService { label: "servicequotas", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "signer", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "sms-voice", types: INTERFACE_ONLY },
     AwsEndpointService { label: "snow-device-management", types: INTERFACE_ONLY },
     AwsEndpointService { label: "sns", types: INTERFACE_ONLY },
     AwsEndpointService { label: "sqs", types: INTERFACE_ONLY },
     AwsEndpointService { label: "ssm", types: INTERFACE_ONLY },
     AwsEndpointService { label: "ssm-contacts", types: INTERFACE_ONLY },
     AwsEndpointService { label: "ssm-incidents", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "ssm-sap", types: INTERFACE_ONLY },
     AwsEndpointService { label: "ssmmessages", types: INTERFACE_ONLY },
     AwsEndpointService { label: "states", types: INTERFACE_ONLY },
     AwsEndpointService { label: "storagegateway", types: INTERFACE_ONLY },
@@ -3055,9 +3123,14 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "transcribestreaming", types: INTERFACE_ONLY },
     AwsEndpointService { label: "transfer", types: INTERFACE_ONLY },
     AwsEndpointService { label: "translate", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "verifiedpermissions", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "voiceid", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "vpc-lattice", types: INTERFACE_ONLY },
     AwsEndpointService { label: "waf-regional", types: INTERFACE_ONLY },
     AwsEndpointService { label: "wisdom", types: INTERFACE_ONLY },
     AwsEndpointService { label: "workspaces", types: INTERFACE_ONLY },
+    // AWS WorkSpaces Secure Browser, published beside the `workspaces` one.
+    AwsEndpointService { label: "workspaces-web", types: INTERFACE_ONLY },
     AwsEndpointService { label: "xray", types: INTERFACE_ONLY },
 ];
 

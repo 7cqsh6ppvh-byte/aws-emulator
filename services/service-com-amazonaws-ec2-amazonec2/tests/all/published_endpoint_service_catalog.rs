@@ -4,21 +4,27 @@
 //! speaks: `ec2Query` — an `application/x-www-form-urlencoded` POST answered with XML
 //! (README.md / OPERATIONS.md "Wire protocol").
 //!
-//! THE RULE: every Amazon Web Services service that publishes an interface endpoint service
-//! is in each Region's catalogue under `com.amazonaws.<region>.<label>`, so
-//! `DescribeVpcEndpointServices` answers it with a `ServiceDetail` whose name echoes the
-//! request, whose type is `Interface` and whose Availability Zones are the Region's own, and
-//! `CreateVpcEndpoint` creates an interface endpoint to it. `InvalidServiceName` is reserved
-//! for a label no service publishes — so a request listing several published names resolves
-//! all of them, and one mixing a published name with a label nothing publishes is refused
-//! whole, naming the value at fault.
+//! THE RULE: each Region's catalogue holds ONE ENTRY PER ENDPOINT SERVICE Amazon Web Services
+//! publishes, not one per service — a service whose API is split over planes publishes an
+//! endpoint service for EACH plane, under that plane's own label
+//! (`com.amazonaws.<region>.<service>.<plane>`) — so `DescribeVpcEndpointServices` answers any
+//! published name with a `ServiceDetail` whose name echoes the request, whose type is
+//! `Interface` and whose Availability Zones are the Region's own, and `CreateVpcEndpoint`
+//! creates an interface endpoint to it. `InvalidServiceName` is reserved for a name no
+//! published endpoint service has — a plane nothing publishes, the bare label of an API that is
+//! published per plane, or a label of no service at all — so a request listing several
+//! published names resolves all of them, and one mixing a published name with such a name is
+//! refused whole, naming the value at fault.
 //!
 //! The rows span what the rule generalises over: which service's label, whether the label is
-//! plain or dotted, which Region the call asks about (and so how many zones the service is
-//! reported in), one name per request against several at once, and the read path against the
-//! create path. Each label's source is the Amazon Web Services PrivateLink User Guide's list
-//! of the services that integrate with PrivateLink, the same source the Region's catalogue is
-//! built from.
+//! plain or dotted, whether a sibling plane of the same service is published beside it, which
+//! Region the call asks about (and so how many zones the service is reported in), one name per
+//! request against every plane of one service at once, and the read path against the create
+//! path. Each label's source is the Amazon Web Services PrivateLink User Guide's list of the
+//! services that integrate with PrivateLink, the same source the Region's catalogue is built
+//! from. What a reported service publishes as its default public DNS name — including the host
+//! form of a dotted plane label — is the sibling suite
+//! [`super::published_endpoint_service_zones_and_private_dns`]'s rule.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -35,10 +41,11 @@ type Row = (&'static str, &'static str);
 
 /// Published labels the catalogue has to hold, each asked for in a Region of its own so the
 /// rows differ in the number of zones the service is reported in too. `imagebuilder` is EC2
-/// Image Builder's; `codestar-connections.api`, `iotsitewise.data` and
-/// `sagemaker.featurestore-runtime` are dotted labels; `elasticbeanstalk-health`, `kms-fips`
-/// and `transcribestreaming` sit beside a plainer label of the same service; `schemas` and
-/// `servicequotas` are labels the issue did not cite.
+/// Image Builder's; `codestar-connections.api`, `iotsitewise.data`,
+/// `sagemaker.featurestore-runtime`, `sagemaker.metrics` and the two AWS Deadline Cloud planes
+/// are dotted plane labels; `elasticbeanstalk-health`, `kms-fips`, `transcribestreaming` and
+/// `forecastquery` sit beside a plainer label of the same service; `schemas`, `servicequotas`,
+/// `mq` and `vpc-lattice` are labels no issue cited.
 const ROWS: &[Row] = &[
     ("us-east-1", "imagebuilder"),
     ("eu-west-1", "imagebuilder"),
@@ -51,12 +58,37 @@ const ROWS: &[Row] = &[
     ("us-east-1", "schemas"),
     ("eu-west-1", "servicequotas"),
     ("us-west-2", "transcribestreaming"),
+    // The two API planes of AWS Deadline Cloud, each published on its own: a request naming
+    // either resolves it, in any Region.
+    ("us-west-2", "deadline.management"),
+    ("eu-west-1", "deadline.scheduling"),
+    ("ap-northeast-1", "deadline.management"),
+    ("us-east-1", "sagemaker.metrics"),
+    ("eu-west-1", "forecastquery"),
+    ("us-east-1", "mq"),
+    ("us-west-2", "vpc-lattice"),
 ];
 
 /// The services a build network with no route to the internet reaches EC2 Image Builder and
-/// its build instance's agents through: the names the one request below lists together.
+/// its build instance's agents through: the names one request below lists together.
 const PRIVATE_BUILD_NETWORK_LABELS: &[&str] =
     &["imagebuilder", "ssm", "ssmmessages", "ec2messages", "logs"];
+
+/// Every API plane a render farm with no route to the internet reaches AWS Deadline Cloud
+/// through: the management plane a farm, queue, fleet or licence endpoint is administered
+/// through, and the scheduling plane a worker takes its assignments from.
+const DEADLINE_PLANE_LABELS: &[&str] = &["deadline.management", "deadline.scheduling"];
+
+/// The groups of published names one request lists together, by what the group is.
+const REQUEST_GROUPS: &[(&str, &[&str])] = &[
+    ("the private build network's services", PRIVATE_BUILD_NETWORK_LABELS),
+    ("every Deadline Cloud API plane", DEADLINE_PLANE_LABELS),
+];
+
+/// Values no published endpoint service is named by, each refused the same way: a plane of a
+/// service published per plane that it has no API for, the BARE label of such a service, and a
+/// label of no service at all.
+const UNPUBLISHED_LABELS: &[&str] = &["deadline.not-a-plane", "deadline", "not-a-published-service"];
 
 /// The endpoint service name of `label` in `region`, as Amazon Web Services spells it.
 fn service_name(region: &str, label: &str) -> String {
@@ -171,37 +203,45 @@ async fn a_published_service_is_in_the_regions_endpoint_service_catalogue() {
 }
 
 /// A request listing several published names resolves every one of them, rather than losing
-/// the lot to one name the catalogue happens not to hold.
+/// the lot to one name the catalogue happens not to hold — and every reported service carries
+/// the zones a client intersects with the Region's own to pick where to put its endpoints.
 #[tokio::test]
 async fn a_request_naming_several_published_services_resolves_all_of_them() {
     let router = emulator().0;
 
     for region in ["us-east-1", "eu-west-1"] {
-        let names: Vec<String> = PRIVATE_BUILD_NETWORK_LABELS
-            .iter()
-            .map(|label| service_name(region, label))
-            .collect();
-        let case = format!("the private build network's services in {region}");
-        let requested: Vec<&str> = names.iter().map(String::as_str).collect();
-        let body = ok(&case, &router, region, &indexed("ServiceName", &requested)).await;
+        for (group, labels) in REQUEST_GROUPS {
+            let names: Vec<String> = labels
+                .iter()
+                .map(|label| service_name(region, label))
+                .collect();
+            let case = format!("{group} in {region}");
+            let requested: Vec<&str> = names.iter().map(String::as_str).collect();
+            let body = ok(&case, &router, region, &indexed("ServiceName", &requested)).await;
 
-        let details = reported_details(&case, &body);
-        let reported: Vec<String> = details
-            .iter()
-            .map(|(name, _, _)| name.clone())
-            .collect();
-        for name in &names {
+            let details = reported_details(&case, &body);
+            let reported: Vec<String> = details.iter().map(|(name, _, _)| name.clone()).collect();
+            for name in &names {
+                assert!(
+                    reported.contains(name),
+                    "case {case:?}: expected {name} among the reported services, got {reported:?}"
+                );
+            }
+            // Every reported service carries the zones that make the request answerable: the
+            // check that picks a zone offering all of them intersects these lists.
+            let region_zones = zone_names_of_region(&case, &router, region).await;
+            let mut usable = region_zones.clone();
+            for (name, _, zones) in &details {
+                assert!(
+                    !zones.is_empty(),
+                    "case {case:?}: {name} must report the zones it is available in, got {body}"
+                );
+                usable.retain(|zone| zones.contains(zone));
+            }
             assert!(
-                reported.contains(name),
-                "case {case:?}: expected {name} among the reported services, got {reported:?}"
-            );
-        }
-        // Every reported service carries the zones that make the request answerable: the
-        // check that picks a zone offering all of them intersects these lists.
-        for (name, _, zones) in &details {
-            assert!(
-                !zones.is_empty(),
-                "case {case:?}: {name} must report the zones it is available in, got {body}"
+                !usable.is_empty(),
+                "case {case:?}: expected a zone offering every requested service out of \
+                 {region_zones:?}, got none from {body}"
             );
         }
     }
@@ -241,7 +281,12 @@ async fn an_interface_endpoint_is_created_to_a_published_service() {
         super::ec2_query::element(&body, "subnetId").expect("a created subnet reports its id")
     };
 
-    for label in ["imagebuilder", "schemas"] {
+    for label in [
+        "imagebuilder",
+        "schemas",
+        "deadline.management",
+        "deadline.scheduling",
+    ] {
         let name = service_name(region, label);
         let case = format!("an interface endpoint to {name}");
         let (status, body) = call(
@@ -284,36 +329,38 @@ async fn an_interface_endpoint_is_created_to_a_published_service() {
     }
 }
 
-/// A label no service publishes is still refused, with the code and the sentence EC2 words
-/// that refusal in — and a request mixing one with published names is refused whole.
+/// A name no published endpoint service has is still refused, with the code and the sentence
+/// EC2 words that refusal in — and a request mixing one with published names is refused whole.
 #[tokio::test]
 async fn a_label_no_service_publishes_is_refused() {
     let router = emulator().0;
     let region = "us-east-1";
 
-    let unpublished = service_name(region, "not-a-published-service");
     let published = service_name(region, "imagebuilder");
-    for requested in [
-        vec![unpublished.as_str()],
-        vec![published.as_str(), unpublished.as_str()],
-        vec![unpublished.as_str(), published.as_str()],
-    ] {
-        let case = format!("{requested:?}");
-        let (status, body) =
-            call(&router, region, ACTION, &indexed("ServiceName", &requested)).await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with body {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "InvalidServiceName",
-            "case {case:?}: expected InvalidServiceName, got {body}"
-        );
-        assert_eq!(
-            error_message(&body),
-            format!("The Vpc Endpoint Service '{unpublished}' does not exist"),
-            "case {case:?}: the refusal names the value at fault, got {body}"
-        );
+    for label in UNPUBLISHED_LABELS {
+        let unpublished = service_name(region, label);
+        for requested in [
+            vec![unpublished.as_str()],
+            vec![published.as_str(), unpublished.as_str()],
+            vec![unpublished.as_str(), published.as_str()],
+        ] {
+            let case = format!("{requested:?}");
+            let (status, body) =
+                call(&router, region, ACTION, &indexed("ServiceName", &requested)).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidServiceName",
+                "case {case:?}: expected InvalidServiceName, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!("The Vpc Endpoint Service '{unpublished}' does not exist"),
+                "case {case:?}: the refusal names the value at fault, got {body}"
+            );
+        }
     }
 }
