@@ -141,18 +141,40 @@ impl Statement {
 
     /// Record what this statement's execution produced: its outcome falls due at
     /// the instant the execution finished, which is `now`.
-    pub(super) fn apply(&mut self, execution: Execution, now: Instant, now_wall: SystemTime) {
+    pub(super) fn apply(&mut self, mut execution: Execution, now: Instant, now_wall: SystemTime) {
+        // The same record either way, written in one place: an execution the
+        // caller still holds is what a running batch reports its statements
+        // from ([`Self::apply_reported`]), so a field added to [`Execution`]
+        // cannot be recorded by one path and forgotten by the other.
+        self.apply_reported(&mut execution, now, now_wall);
+    }
+
+    /// Write this statement's record from an execution the caller still HOLDS:
+    /// what a batch reports for one of its statements while the batch itself is
+    /// still running ([`super::batch_progress`]), and what
+    /// [`Self::apply`] records a finished submission from.
+    ///
+    /// The rows the statement produced are MOVED onto the record, so they are
+    /// held in one place: the execution the batch goes on to report carries them
+    /// no longer, and the submission's own completion leaves this statement as
+    /// this call left it.
+    pub(super) fn apply_reported(
+        &mut self,
+        execution: &mut Execution,
+        now: Instant,
+        now_wall: SystemTime,
+    ) {
         self.terminal_status = execution.status;
-        self.error = execution.error;
+        self.error = execution.error.clone();
         self.duration_nanos = execution.duration_nanos;
         self.has_result_set = execution.has_result_set;
         self.result_rows = execution.result_rows;
         self.result_size = execution.result_size;
         // The query the warehouse ran it as, taken off the execution before the
-        // handle onto that execution is dropped below.
+        // handle onto that execution is dropped.
         self.redshift_query_id = execution.redshift_query_id;
-        self.result = execution.result;
-        self.retained_bytes = execution.retained_bytes;
+        self.result = execution.result.take();
+        self.retained_bytes = std::mem::take(&mut execution.retained_bytes);
         self.due_at = Some(now);
         self.completed_at = now_wall;
         self.interrupt = None;

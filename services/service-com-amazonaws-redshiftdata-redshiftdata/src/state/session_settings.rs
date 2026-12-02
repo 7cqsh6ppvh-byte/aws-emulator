@@ -171,6 +171,47 @@ pub const QUERY_GROUP_PARAMETER: &str = "query_group";
 /// The parameter whose value configures the workload manager's queues.
 pub const WLM_CONFIGURATION_PARAMETER: &str = "wlm_json_configuration";
 
+/// The parameter whose value is the SEARCH PATH: the schemas an unqualified name
+/// is resolved through, in the order they are looked in.
+pub const SEARCH_PATH_PARAMETER: &str = "search_path";
+
+/// The search path entry that stands for a schema named after the SESSION USER
+/// rather than for a schema of its own, as the published default `$user, public`
+/// writes it.
+const USER_SCHEMA_ENTRY: &str = "$user";
+
+/// The schema at the front of the search path `path` names that the database
+/// HOLDS — what `CURRENT_SCHEMA` answers — and `None` when it holds none of
+/// them.
+///
+/// Source: PostgreSQL's `current_schema`, which Amazon Redshift's is derived
+/// from — "the first schema in the search path" — and its search-path rules:
+/// `$user` stands for a schema named after the session user, and a schema the
+/// database does not hold is skipped, because the path says where to LOOK and
+/// not what exists. `holds` is the database's own catalogue of schemas, so what
+/// is answered is a schema that is really there.
+///
+/// `user` is the database user the statement runs as, which is what `$user`
+/// resolves to.
+pub fn current_schema(
+    path: &str,
+    user: &str,
+    holds: impl Fn(&str) -> bool,
+) -> Option<String> {
+    path.split(',')
+        .map(|entry| entry.trim().trim_matches('"'))
+        .map(|entry| {
+            if entry.eq_ignore_ascii_case(USER_SCHEMA_ENTRY) {
+                user
+            } else {
+                entry
+            }
+        })
+        .filter(|schema| !schema.is_empty())
+        .find(|schema| holds(schema))
+        .map(str::to_string)
+}
+
 /// How many parameters ONE connection may hold a session value for. A caller
 /// sets them one statement at a time under names it chooses, so the map is
 /// bounded like every other map this service grows on request.
@@ -619,4 +660,64 @@ pub fn query_slot_count(session: &SessionSettings, applied: &BTreeMap<String, St
         .trim()
         .parse()
         .unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The current schema is the first schema of the search path the database
+    /// HOLDS, with `$user` standing for a schema named after the session user.
+    ///
+    /// The rows differ in what the path names and in which of those schemas the
+    /// database holds: the published default with and without a schema of the
+    /// user's own, a path of one schema, a path whose first entries name schemas
+    /// that are not there, a quoted entry, and a path naming nothing the
+    /// database holds at all.
+    #[test]
+    fn the_current_schema_is_the_first_schema_of_the_path_the_database_holds() {
+        let cases = [
+            ("the published default", "$user, public", "awsuser", &["public"][..], Some("public")),
+            (
+                "the published default, with a schema of the user's own",
+                "$user, public",
+                "awsuser",
+                &["public", "awsuser"],
+                Some("awsuser"),
+            ),
+            ("one schema", "sales", "awsuser", &["public", "sales"], Some("sales")),
+            (
+                "a first entry the database does not hold",
+                "nosuch, sales, public",
+                "awsuser",
+                &["public", "sales"],
+                Some("sales"),
+            ),
+            (
+                "a quoted entry",
+                "\"sales\", public",
+                "awsuser",
+                &["public", "sales"],
+                Some("sales"),
+            ),
+            (
+                "a path naming nothing the database holds",
+                "nosuch, neither",
+                "awsuser",
+                &["public"],
+                None,
+            ),
+            ("an empty path", "", "awsuser", &["public"], None),
+        ];
+        for (case, path, user, held, expected) in cases {
+            let resolved = current_schema(path, user, |schema| {
+                held.iter().any(|name| name.eq_ignore_ascii_case(schema))
+            });
+            assert_eq!(
+                resolved.as_deref(),
+                expected,
+                "case {case}: expected {expected:?}, got {resolved:?}"
+            );
+        }
+    }
 }

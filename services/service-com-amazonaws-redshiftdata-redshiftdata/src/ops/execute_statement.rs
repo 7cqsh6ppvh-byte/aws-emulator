@@ -338,6 +338,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if warehouse.resolution == crate::state::warehouse::TargetResolution::Absent {
             return Err(validation(ABSENT_ENDPOINT_MESSAGE));
         }
+        // A database a statement DROPPED is none of the warehouse's any more,
+        // even though the control plane that provisioned it goes on reporting
+        // it: the drop happened on the warehouse, and this service's catalogue
+        // is what records it (`state::database_catalogue`).
+        let warehouse =
+            warehouse.without_dropped(&state.lock().dropped_databases(&connection.target));
 
         // The parameter values that warehouse's ENGINE is running with, read
         // from the same owner in the same round: a statement that reports a
@@ -406,20 +412,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resolve_session(&state, session)?;
         }
 
+        // The Region this request was signed for: the Region the statement runs
+        // in, and the one a secret it authenticates with is resolved in.
+        let request_region = crate::state::warehouse::request_region(ctx);
+
+        // The database USER this statement runs as: the one the submission named,
+        // or — for a submission authenticating with Secrets Manager — the user
+        // the secret it names holds ([`crate::state::secret_user`]). Resolved
+        // here for the same reason the rest of the facts are, and read by the
+        // session functions the statement may call.
+        let database_user =
+            crate::state::secret_user::database_user(ctx, &connection, &request_region).await;
+
         // What the statement may reach BEYOND its own database: Amazon S3, IAM
         // and the Data Catalog as this engine holds them, together with the
         // facts about the warehouse it runs on. Resolved here, because the
         // execution runs on a blocking pool where there is no request to ask
         // anything over.
         let facts = crate::state::data_plane::StatementFacts {
-            region: crate::state::warehouse::request_region(ctx),
+            region: request_region.clone(),
             warehouse: connection
                 .target
                 .cluster_identifier()
                 .or_else(|| connection.target.workgroup_name())
                 .unwrap_or_default(),
             database: connection.database.clone(),
-            user: connection.db_user.clone().unwrap_or_default(),
+            user: database_user,
             // Filled in below from the record this submission is accepted as:
             // the backend process a statement runs under is the one the service
             // reports for it.
@@ -444,7 +462,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ran on: recorded with the statement, because an event about it is
             // published in that Region, names that principal and names that
             // warehouse, and the task that publishes it has no request.
-            region: crate::state::warehouse::request_region(ctx),
+            region: request_region.clone(),
             principal: crate::state::statement_events::submitting_principal(),
             resource_arn: warehouse.arn.clone(),
             // "If no format is specified, the default is JSON."

@@ -72,6 +72,14 @@ pub struct TargetFacts {
     /// and for one whose owner could not be asked — nothing is invented from
     /// silence.
     pub provisioned_databases: Vec<String>,
+    /// The databases of the warehouse a statement has DROPPED, as this service's
+    /// own catalogue records them ([`super::database_catalogue`]).
+    ///
+    /// Held BESIDE the owner's answer rather than subtracted from it, because
+    /// the two say different things: what the owner provisioned is what it
+    /// answered, and whether it answered at all is what decides a database this
+    /// service knows nothing about. Every reader below takes these out.
+    pub dropped_databases: Vec<String>,
     /// The ARN of the warehouse itself — the address a statement that ran on it
     /// is reported against. A provisioned cluster's ARN is a documented function
     /// of its identifier, Region and account ([`cluster_arn`]); a serverless
@@ -95,6 +103,7 @@ impl TargetFacts {
         Self {
             resolution,
             provisioned_databases: Vec::new(),
+            dropped_databases: Vec::new(),
             arn: None,
             slices: super::storage_blocks::cluster_slices(None, 0),
         }
@@ -106,11 +115,52 @@ impl TargetFacts {
         self
     }
 
-    /// Whether the warehouse was provisioned with a database of this name.
-    pub fn provisions_database(&self, database: &str) -> bool {
-        self.provisioned_databases
+    /// The same facts, carrying the databases this service's catalogue records
+    /// as DROPPED.
+    ///
+    /// A `DROP DATABASE` that ran on the warehouse took the database away, and
+    /// the control plane that provisioned it goes on reporting it — so every
+    /// surface that answers from these facts answers from them AFTER this: the
+    /// catalogue the Data API lists, the resolution of a statement's `Database`
+    /// and the catalogue readers all stop naming a database a statement dropped
+    /// (see [`super::database_catalogue`], which holds that record).
+    #[must_use]
+    pub fn without_dropped(mut self, dropped: &[String]) -> Self {
+        self.dropped_databases = dropped.to_vec();
+        self
+    }
+
+    /// Every database of this warehouse the Data API's catalogue holds: the ones
+    /// this emulator opened because a statement ran on them (`held`) and the
+    /// ones its owner provisioned it with, less the ones a statement dropped —
+    /// in name order, each name once.
+    ///
+    /// The one list every surface answers from, so that what `ListDatabases`
+    /// enumerates and what a statement's `Database` resolves against cannot
+    /// disagree.
+    #[must_use]
+    pub fn catalogue(&self, held: Vec<String>) -> Vec<String> {
+        let mut names = catalogue_databases(held, &self.provisioned_databases);
+        names.retain(|name| !self.was_dropped(name));
+        names
+    }
+
+    /// Whether a statement has dropped the database `database` of this
+    /// warehouse.
+    fn was_dropped(&self, database: &str) -> bool {
+        self.dropped_databases
             .iter()
-            .any(|provisioned| provisioned == database)
+            .any(|dropped| dropped == database)
+    }
+
+    /// Whether the warehouse was provisioned with a database of this name, and
+    /// no statement has dropped it.
+    pub fn provisions_database(&self, database: &str) -> bool {
+        !self.was_dropped(database)
+            && self
+                .provisioned_databases
+                .iter()
+                .any(|provisioned| provisioned == database)
     }
 
     /// Whether the owner's answer DECIDES that the warehouse has no database of
@@ -123,10 +173,15 @@ impl TargetFacts {
     /// service's own catalogue of the warehouse names
     /// ([`ComAmazonawsRedshiftdataRedshiftdataState::database_names`]), which are
     /// databases of it too: a caller that created one may run statements in it.
+    ///
+    /// A database a statement DROPPED is decided ABSENT, which is why the test
+    /// above is on the owner's own answer: the owner answered, so the catalogue
+    /// is known, and the drop took the database out of it.
     pub fn decides_database_absent(&self, held: &[String], database: &str) -> bool {
         self.resolution == TargetResolution::Exists
             && !self.provisioned_databases.is_empty()
-            && !catalogue_databases(held.to_vec(), &self.provisioned_databases)
+            && !self
+                .catalogue(held.to_vec())
                 .iter()
                 .any(|name| name == database)
     }
@@ -467,6 +522,10 @@ async fn describe_cluster(
                 .filter_map(::aws_sdk_redshift::types::Cluster::db_name)
                 .map(str::to_string)
                 .collect(),
+            // What the owner answered; the drops this service records are taken
+            // out of it by the operation that read these facts
+            // ([`TargetFacts::without_dropped`]).
+            dropped_databases: Vec::new(),
             arn,
             slices: answer
                 .clusters()
@@ -532,6 +591,9 @@ async fn describe_workgroup(
     TargetFacts {
         resolution: resolved.resolution,
         provisioned_databases,
+        // As for a cluster: what the owner answered, with the drops this service
+        // records taken out by the operation that read these facts.
+        dropped_databases: Vec::new(),
         arn,
         // Redshift Serverless publishes no node type for a workgroup's compute,
         // so its slices are at the published floor.

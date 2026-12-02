@@ -147,9 +147,28 @@ pub fn assert_verdict(row: &PatienceRow, described: &Value) {
                  {described}",
                 row.label
             );
-            let error = described["Error"].as_str().unwrap_or_default();
+            // The engine's own reason belongs to the QUERY it stopped: a single
+            // statement reports it for itself, and a batch — which is not a
+            // query — names the query of it that failed, whose own record
+            // carries the reason.
+            let mut reasons: Vec<String> = vec![described["Error"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase()];
+            reasons.extend(
+                described["SubStatements"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|sub| {
+                        sub["Error"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_ascii_lowercase()
+                    }),
+            );
             assert!(
-                error.to_ascii_lowercase().contains("interrupt"),
+                reasons.iter().any(|reason| reason.contains("interrupt")),
                 "case {}: the engine's own interruption must say why it stopped, got {described}",
                 row.label
             );

@@ -581,8 +581,9 @@ async fn the_string_functions_answer_what_redshift_documents() {
     )
     .await;
     assert_eq!(
-        message, "field position must be greater than zero",
-        "expected the message the function refuses a position below one with, got {message:?}"
+        message, "ERROR: field position must be greater than zero",
+        "expected the message the function refuses a position below one with, under the severity \
+         every statement error of this engine carries, got {message:?}"
     );
 }
 

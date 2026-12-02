@@ -142,6 +142,18 @@ pub mod date_parts;
 /// which the cluster parameter `enable_case_sensitive_identifier` decides.
 pub mod identifier_case;
 
+/// The engine's refusal of a statement, worded as the data warehouse words it.
+pub mod engine_messages;
+
+/// The data warehouse's own TYPE SYSTEM: which types a statement may name.
+pub mod data_types;
+
+/// The database user a submission authenticating with Secrets Manager runs as.
+pub mod secret_user;
+
+/// A batch's per-statement progress, reported while the batch is still running.
+pub mod batch_progress;
+
 /// The data warehouse TYPES the engine does not carry — the geometric types and
 /// the currency type — implemented and registered on every connection.
 pub mod warehouse_types;
@@ -184,6 +196,9 @@ mod result_size;
 /// The statement record one submission keeps, and the reads of it the Data
 /// API's operations answer from.
 mod statement_record;
+/// The WAREHOUSE's catalogue of databases: the ones this emulator holds, the
+/// ones its owner provisioned, and the ones a statement dropped.
+mod database_catalogue;
 pub use statement_record::*;
 pub use column_metadata::*;
 pub use connections::*;
@@ -1363,6 +1378,12 @@ pub struct Execution {
     /// call and for the same reason: the connection registry lives beside the
     /// catalogue, under the state lock, and not in the engine.
     connection: ConnectionOutcome,
+    /// Whether this outcome has ALREADY been recorded on the statement it
+    /// belongs to, which is what a batch reporting the progress it makes
+    /// through its statements does ([`batch_progress`]): the submission's own
+    /// completion then leaves that statement as the execution left it rather
+    /// than applying one outcome twice.
+    reported: bool,
 }
 
 /// What one statement did to the CONNECTION it ran on: the temporary relations
@@ -1384,19 +1405,30 @@ struct ConnectionOutcome {
 
 /// What one statement does to the WAREHOUSE's catalogue of databases.
 ///
-/// A `CREATE DATABASE` adds a database to the warehouse. That is not work for
-/// the engine the statement runs on — that engine IS one database — so the
-/// statement is carried out where the catalogue lives, under the state lock that
-/// holds it, and the statement reports what the catalogue answered. `DROP
-/// DATABASE` is NOT handled here: this emulator's catalogue holds the databases
-/// the warehouse's own control plane provisioned beside the ones callers
-/// created, and it cannot drop what it does not own, so the statement is left to
-/// the engine, which refuses it.
+/// A `CREATE DATABASE` adds a database to the warehouse and a `DROP DATABASE`
+/// takes one out of it. Neither is work for the engine the statement runs on —
+/// that engine IS one database — so both are carried out where the catalogue
+/// lives, under the state lock that holds it, and the statement reports what the
+/// catalogue answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CatalogueEffect {
     /// Add a database of this name to the warehouse.
     CreateDatabase(String),
+    /// Remove the database of this name from the warehouse, with everything it
+    /// holds.
+    DropDatabase {
+        /// The database to drop.
+        name: String,
+        /// `IF EXISTS`: dropping one the warehouse has none of is not an error.
+        if_exists: bool,
+    },
 }
+
+/// How the data warehouse states that a `DROP DATABASE` names the database the
+/// connection running it is open on, as PostgreSQL — the engine Amazon
+/// Redshift's is derived from — words it, and as Amazon Redshift's own `DROP
+/// DATABASE` documents the restriction ("you can't drop the current database").
+const CURRENT_DATABASE_DROP_MESSAGE: &str = "ERROR: cannot drop the currently open database";
 
 impl Execution {
     /// A statement that produced nothing because the engine refused it, with
@@ -1415,6 +1447,7 @@ impl Execution {
             retained_bytes: 0,
             catalogue: Vec::new(),
             connection: ConnectionOutcome::default(),
+            reported: false,
         }
     }
 
@@ -1438,6 +1471,7 @@ impl Execution {
             retained_bytes: 0,
             catalogue: Vec::new(),
             connection: ConnectionOutcome::default(),
+            reported: false,
         }
     }
 
@@ -1462,6 +1496,9 @@ impl Execution {
         // created inside that transaction is not there either, and a lock it
         // took went with the transaction that held it.
         self.connection = ConnectionOutcome::default();
+        // This is a DIFFERENT outcome from the one already reported for the
+        // statement, so the statement's record is written again from it.
+        self.reported = false;
     }
 }
 
@@ -1562,7 +1599,10 @@ impl ExecutionFailure {
     /// reaches a caller.
     fn message(&self) -> String {
         let reported = match self {
-            Self::Engine(error) => scrub_paths(&error.to_string()),
+            // The engine's own verdict, in the warehouse's words
+            // ([`engine_messages`]): a client classifies a statement's failure
+            // by reading this sentence.
+            Self::Engine(error) => engine_messages::reported(error),
             Self::Bound(message) | Self::Catalogue(message) | Self::Warehouse(message) => {
                 message.clone()
             }
@@ -1673,7 +1713,11 @@ fn note_committed_work(database: &mut Database, scope: &ConnectionScope, executi
 /// `timeout` bounds the WHOLE batch rather than each statement: each statement
 /// is given what is left of it, so a batch of forty statements cannot outlast
 /// the request that is waiting for it.
-// Eight arguments, because a batch runs under everything a single statement runs
+///
+/// `progress` is where the batch reports WHICH of its statements it has reached
+/// while it is still running ([`batch_progress`]), so a caller polling it sees
+/// the statements it has finished and the one the engine is running.
+// Nine arguments, because a batch runs under everything a single statement runs
 // under plus the mode its statements share: each one is a separate decision of
 // the submission (its connection, its bounds, its data plane), and grouping them
 // into a struct here would only move the same list one level out.
@@ -1687,6 +1731,7 @@ pub fn run_batch_on(
     bound: &ExecutionBound,
     scope: &ConnectionScope,
     plane: &data_plane::DataPlane,
+    progress: Option<&batch_progress::BatchProgress>,
 ) -> Vec<Execution> {
     let mut database = handle
         .lock()
@@ -1706,7 +1751,7 @@ pub fn run_batch_on(
     let mut opened_here = false;
     if transactional {
         if let Err(error) = database.connection.execute_batch("BEGIN") {
-            let message = scrub_paths(&error.to_string());
+            let message = engine_messages::reported(&error);
             let mut executions: Vec<Execution> = sqls
                 .iter()
                 .map(|_| Execution::failed(message.clone()))
@@ -1738,14 +1783,24 @@ pub fn run_batch_on(
         held: &mut held,
         plane,
     };
-    for sql in sqls {
+    for (index, sql) in sqls.iter().enumerate() {
         run.timeout = deadline.saturating_duration_since(Instant::now());
+        // The engine is about to run this statement of the batch, which is what
+        // a caller polling the batch reads as the statement it has reached.
+        if let Some(progress) = progress {
+            progress.started(index);
+        }
         // Each statement of a batch is a query of its own on the warehouse, so
         // each one keeps the identifier the database gave it: that id is what
         // the database's query log holds the statement's row under, so the
         // statement and that log name one query.
-        let execution = run_sql(&mut database, sql, parameters, Binding::Referenced, &mut run);
+        let mut execution = run_sql(&mut database, sql, parameters, Binding::Referenced, &mut run);
         let failed = execution.status == StatementStatus::Failed;
+        // The engine has finished with it, so what it produced is reported now
+        // rather than only when the whole batch stops.
+        if let Some(progress) = progress {
+            progress.stopped(index, &mut execution);
+        }
         executions.push(execution);
         // Everything this transaction did is about to be rolled back, so there
         // is nothing left for its remaining statements to do.
@@ -1763,7 +1818,7 @@ pub fn run_batch_on(
             // The transaction could not be closed, so nothing it held landed:
             // every statement that had succeeded is reported as failed with the
             // engine's message rather than as work that was committed.
-            let message = scrub_paths(&error.to_string());
+            let message = engine_messages::reported(&error);
             for execution in &mut executions {
                 execution.mark_uncommitted(&message);
             }
@@ -1833,7 +1888,7 @@ fn run_sql(
     ) {
         // The bound is what makes an abandoned statement stop; a statement that could
         // only run without it does not run at all.
-        return Execution::failed(scrub_paths(&error.to_string()));
+        return Execution::failed(engine_messages::reported(&error));
     }
 
     let started = Instant::now();
@@ -1921,6 +1976,7 @@ fn run_sql(
             retained_bytes: retained,
             catalogue,
             connection,
+            reported: false,
         },
         Ok(Produced::Affected(rows)) => Execution {
             status: StatementStatus::Finished,
@@ -1938,6 +1994,7 @@ fn run_sql(
             retained_bytes: 0,
             catalogue,
             connection,
+            reported: false,
         },
         Err(failure) => Execution {
             status: StatementStatus::Failed,
@@ -1959,6 +2016,7 @@ fn run_sql(
             // an earlier statement of the text created is there, and a lock it
             // took is held.
             connection,
+            reported: false,
         },
     }
 }
@@ -2127,6 +2185,25 @@ fn carry_out(
         .then(|| identifier_case::respell(sql))
         .flatten();
     let read: &str = respelled.as_deref().unwrap_or(sql);
+    // The niladic SESSION functions read the session THIS statement runs in, so
+    // they are bound to it before the statement runs ([`functions::Session`]):
+    // the user the submission's authorization resolved to, the database it runs
+    // in, and the schema at the front of the search path in force on its
+    // connection. A binding the engine would not take would leave the PREVIOUS
+    // statement's session registered — another submission's — so the statement
+    // fails with the engine's own message for it rather than reading a session
+    // that is not its own.
+    functions::bind_session(
+        &database.connection,
+        &functions::Session {
+            // A submission whose authorization method resolved to no database
+            // user at all established none, which the functions answer NULL
+            // for rather than naming a user nobody authenticated as.
+            user: non_empty(Some(&plane.facts.user)),
+            database: non_empty(Some(&plane.facts.database)),
+            schema: session_schema(database, plane, effects.scope.key()),
+        },
+    )?;
     let translated = redshift_sql::translate(
         read,
         &database.schemas,
@@ -2215,6 +2292,33 @@ fn reads_identifier_case(
     identifier_case::case_sensitive(session, &plane.facts.settings)
 }
 
+/// The schema at the front of the SEARCH PATH in force on the connection a
+/// statement runs on, which is what `CURRENT_SCHEMA` answers for it, and `None`
+/// when the database holds none of the schemas that path names.
+///
+/// A READ of that connection's parameters, like [`reads_identifier_case`]: a
+/// connection that has set none is read as holding none rather than having an
+/// entry written for it by the statement that looked. Which of the schemas the
+/// path names is the current one is the DATABASE's own catalogue's answer, so a
+/// `SET search_path` on this connection moves it and a schema the database does
+/// not hold is not it.
+fn session_schema(
+    database: &Database,
+    plane: &data_plane::DataPlane,
+    connection: &str,
+) -> Option<String> {
+    let unset = session_settings::SessionSettings::default();
+    let session = database.settings.get(connection).unwrap_or(&unset);
+    let path = session_settings::in_force(
+        session_settings::SEARCH_PATH_PARAMETER,
+        session,
+        &plane.facts.settings,
+    );
+    session_settings::current_schema(&path, &plane.facts.user, |schema| {
+        redshift_sql::holds_schema(&database.schemas, schema)
+    })
+}
+
 /// Do what the statement `translated` reads as asks for. The one caller is
 /// [`carry_out`], which decides from the same value what the statement changes.
 #[allow(clippy::too_many_arguments)]
@@ -2286,6 +2390,20 @@ fn carry_out_translated(
             effects.catalogue.push(CatalogueEffect::CreateDatabase(name));
             Ok(Produced::Affected(0))
         }
+        redshift_sql::Translated::DropDatabase { names, if_exists } => {
+            for name in names {
+                effects
+                    .catalogue
+                    .push(CatalogueEffect::DropDatabase { name, if_exists });
+            }
+            Ok(Produced::Affected(0))
+        }
+        // A statement the warehouse refuses before it runs reports what the
+        // warehouse refused it with, under the severity every statement error
+        // of this engine carries.
+        redshift_sql::Translated::Refused(message) => Err(ExecutionFailure::Warehouse(
+            engine_messages::warehouse_wording(&message),
+        )),
         // "BEGIN … There is no effect on any transaction that is already in
         // progress", and a `COMMIT` or `ROLLBACK` outside a transaction is
         // likewise answered with a warning rather than an error — so a control
@@ -3570,6 +3688,17 @@ pub struct ComAmazonawsRedshiftdataRedshiftdataState {
     /// are opened on first use and closed again when nothing has used them: a
     /// database a caller created does not stop existing because it went idle.
     catalogue: HashMap<String, BTreeSet<String>>,
+    /// The databases each warehouse NO LONGER holds because a statement dropped
+    /// them, by the same key and likewise in name order.
+    ///
+    /// A `DROP DATABASE` has to be RECORDED and not only removed from
+    /// [`Self::catalogue`]: the control plane that provisioned a database goes
+    /// on reporting it, and the Data API's catalogue is where the drop
+    /// happened — so this is what every surface of this service takes out of
+    /// the owner's answer ([`database_catalogue`]). An entry goes when a
+    /// database of that name is created again, and the whole map is bounded by
+    /// [`MAX_CATALOGUE_DATABASES`] as the catalogue itself is.
+    dropped: HashMap<String, BTreeSet<String>>,
     /// The next submission sequence number.
     next_seq: u64,
     /// The next session sequence number.
@@ -4027,137 +4156,6 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
             .map(|open| std::sync::Arc::clone(&open.handle))
     }
 
-    /// The names of the databases of `target` this emulator HOLDS, in name
-    /// order.
-    ///
-    /// One part of the warehouse's catalogue: a database is held here because a
-    /// statement ran against it (see [`Self::reserve_database`]), while the
-    /// database the warehouse was PROVISIONED with belongs to the control plane
-    /// that owns the warehouse — [`warehouse::catalogue_databases`] is where the
-    /// two become the one list `ListDatabases` enumerates.
-    ///
-    /// A reporting enumeration, so it opens nothing: a read that opened a
-    /// database would add one to the warehouse every later caller then found
-    /// there.
-    pub fn database_names(&self, target: &ConnectionTarget) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .warehouse_handles(target)
-            .into_iter()
-            .map(|(database, _handle)| database)
-            .collect();
-        names.extend(
-            self.catalogue
-                .get(&target.key())
-                .into_iter()
-                .flatten()
-                .cloned(),
-        );
-        names.sort();
-        names.dedup();
-        names
-    }
-
-    /// Record the databases the warehouse's own control plane reports it was
-    /// provisioned with, so this service's catalogue of that warehouse names
-    /// every database of it: the ones it was created with and the ones callers
-    /// have created since.
-    ///
-    /// Best effort by design: a catalogue already at
-    /// [`MAX_CATALOGUE_DATABASES`] records nothing more, and a provisioned
-    /// database is a database of the warehouse whether or not it was recorded —
-    /// its owner is what says so.
-    pub fn hold_databases(&mut self, target: &ConnectionTarget, provisioned: &[String]) {
-        for database in provisioned {
-            if self.holds_database(target, database) || self.catalogued() >= MAX_CATALOGUE_DATABASES
-            {
-                continue;
-            }
-            self.catalogue
-                .entry(target.key())
-                .or_default()
-                .insert(database.clone());
-        }
-    }
-
-    /// Whether this service's catalogue of `target` names a database of this
-    /// name: one it holds an engine for, or one its catalogue records.
-    pub fn holds_database(&self, target: &ConnectionTarget, database: &str) -> bool {
-        self.databases
-            .contains_key(&target.database_key(database))
-            || self
-                .catalogue
-                .get(&target.key())
-                .is_some_and(|names| names.contains(database))
-    }
-
-    /// How many databases the catalogue names across every warehouse — what
-    /// [`MAX_CATALOGUE_DATABASES`] bounds.
-    fn catalogued(&self) -> usize {
-        self.catalogue.values().map(BTreeSet::len).sum()
-    }
-
-    /// Carry out what each of a submission's statements asked of the
-    /// WAREHOUSE's catalogue of databases, and report each statement as the
-    /// catalogue answered it.
-    ///
-    /// Applied HERE, under the state lock that holds the catalogue, because the
-    /// engine a statement runs on is one database and has no notion of the
-    /// warehouse's others — and applied before the statement's outcome is
-    /// materialised, so no caller reads a `CREATE DATABASE` as FINISHED before
-    /// the database it creates is in the catalogue.
-    fn apply_catalogue(
-        &mut self,
-        target: &ConnectionTarget,
-        executions: Vec<Execution>,
-    ) -> Vec<Execution> {
-        executions
-            .into_iter()
-            .map(|mut execution| {
-                let effects = std::mem::take(&mut execution.catalogue);
-                if execution.status != StatementStatus::Finished {
-                    return execution;
-                }
-                for effect in &effects {
-                    if let Err(message) = self.apply_effect(target, effect) {
-                        let mut refused = Execution::failed(message);
-                        // The statement ran for as long as it ran, whatever the
-                        // catalogue then answered.
-                        refused.duration_nanos = execution.duration_nanos;
-                        return refused;
-                    }
-                }
-                execution
-            })
-            .collect()
-    }
-
-    /// Carry out ONE catalogue effect, or report the message the data warehouse
-    /// refuses it with.
-    fn apply_effect(
-        &mut self,
-        target: &ConnectionTarget,
-        effect: &CatalogueEffect,
-    ) -> Result<(), String> {
-        match effect {
-            CatalogueEffect::CreateDatabase(name) => {
-                if self.holds_database(target, name) {
-                    return Err(format!("ERROR: database \"{name}\" already exists"));
-                }
-                if self.catalogued() >= MAX_CATALOGUE_DATABASES {
-                    return Err(format!(
-                        "ERROR: database limit exceeded: this emulator's warehouses hold at most \
-                         {MAX_CATALOGUE_DATABASES} databases between them"
-                    ));
-                }
-                self.catalogue
-                    .entry(target.key())
-                    .or_default()
-                    .insert(name.clone());
-                Ok(())
-            }
-        }
-    }
-
     /// Resolve the database a submission will run on, opening and confining it on
     /// first use, and report the `RedshiftPid` of its connection and the
     /// submission's place in that database's queue.
@@ -4389,18 +4387,23 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
     /// the engine was abandoned, so whatever it managed to report is not an
     /// outcome the caller may read as this statement's.
     pub fn complete(&mut self, id: &str, executions: Vec<Execution>) {
-        let Some(target) = self
+        let Some((target, connected)) = self
             .statements
             .get(id)
             .filter(|statement| !statement.status.is_terminal())
-            .map(|statement| statement.target.clone())
+            .map(|statement| {
+                (
+                    statement.target.clone(),
+                    statement.database.clone().unwrap_or_default(),
+                )
+            })
         else {
             return;
         };
         // What a statement asked of the warehouse's catalogue is carried out
         // before its outcome is materialised, and the statement reports what the
         // catalogue answered.
-        let executions = self.apply_catalogue(&target, executions);
+        let executions = self.apply_catalogue(&target, &connected, executions);
         // And what its statements did to their CONNECTION: the temporary
         // relations they created are the connection's from here on, and the
         // locks they took are held against the other connections — both
@@ -4447,6 +4450,12 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
             for (sub_statement, execution) in
                 statement.sub_statements.iter_mut().zip(executions)
             {
+                // A statement the running batch already reported is left as the
+                // execution left it: applying the same outcome again would
+                // write what that report already moved onto the record.
+                if execution.reported {
+                    continue;
+                }
                 sub_statement.apply(execution, now, now_wall);
             }
             statement.apply(outcome, now, now_wall);
@@ -4668,11 +4677,11 @@ fn batch_outcome(executions: &[Execution]) -> Execution {
     };
     Execution {
         status,
-        // The engine's own message from the statement that failed — never a
-        // message this service wrote about the batch.
-        error: executions
-            .iter()
-            .find_map(|execution| execution.error.clone()),
+        // WHICH of its statements failed, which is what a batch has to report
+        // instead of one statement's engine message: a batch is not itself a
+        // query, so it has no message of its own, and each statement of it
+        // reports the engine's own words for itself.
+        error: failed_sub_queries(executions),
         duration_nanos: executions.iter().fold(0_i64, |total, execution| {
             total.saturating_add(execution.duration_nanos)
         }),
@@ -4692,7 +4701,29 @@ fn batch_outcome(executions: &[Execution]) -> Execution {
         // Nor to the connection they all ran on: each statement of the batch
         // reports what it did to that connection.
         connection: ConnectionOutcome::default(),
+        // The batch's own outcome is recorded by the completion that computes
+        // it, never while the batch is still running.
+        reported: false,
     }
+}
+
+/// The `Error` a BATCH reports: the statements of it the engine REFUSED, by the
+/// 1-based position each was submitted at — `Failed SubQueries: [2]` — and
+/// `None` for a batch none of whose statements failed.
+///
+/// A batch is one submission of several queries and is not a query itself, so it
+/// has no engine message of its own to report: what it reports is which of its
+/// queries failed, and the caller reads the engine's own words for one of them
+/// from that statement's own record (`SubStatements`, or `DescribeStatement` on
+/// its `<batch id>:<n>`).
+fn failed_sub_queries(executions: &[Execution]) -> Option<String> {
+    let failed: Vec<String> = executions
+        .iter()
+        .enumerate()
+        .filter(|(_, execution)| execution.status == StatementStatus::Failed)
+        .map(|(index, _)| (index + 1).to_string())
+        .collect();
+    (!failed.is_empty()).then(|| format!("Failed SubQueries: [{}]", failed.join(", ")))
 }
 
 /// The batch `Id` and the 1-based statement number an `Id` of the form

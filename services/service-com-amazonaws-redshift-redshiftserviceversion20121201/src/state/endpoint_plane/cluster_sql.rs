@@ -500,6 +500,23 @@ impl SqlDialect for ClusterSql {
                      serves the database the cluster was created with"
                 ),
             )),
+            // And nothing here can take a database away either, for the same
+            // reason: the databases of the warehouse are the warehouse's.
+            Translated::DropDatabase { names, .. } => DialectReading::Refused(EngineError::new(
+                EngineErrorKind::FeatureNotSupported,
+                format!(
+                    "database \"{}\" cannot be dropped on this connection: this endpoint serves \
+                     the database the cluster was created with",
+                    names.first().cloned().unwrap_or_default()
+                ),
+            )),
+            // A statement naming a TYPE this warehouse does not define names no
+            // type at all, so there is nothing to run: it is refused with the
+            // sentence the warehouse refuses it with.
+            Translated::Refused(message) => DialectReading::Refused(EngineError::new(
+                EngineErrorKind::UndefinedType,
+                message,
+            )),
             // "BEGIN … There is no effect on any transaction that is already in
             // progress", and a `COMMIT` or `ROLLBACK` outside a transaction is
             // likewise answered with a warning rather than an error — so a
@@ -647,46 +664,37 @@ fn is_iam_database_user(user: &str) -> bool {
 /// not READ under, from what the engine behind this endpoint wrote for the same
 /// refusal.
 ///
-/// Source: the sentences PostgreSQL — which this warehouse is derived from and
-/// whose wire it speaks — words these refusals with, and the classes its
-/// "Appendix A. Error Codes" gives them: a relation, a column, a function or an
-/// index the database does not hold (`undefined_table`, `undefined_column`,
-/// `undefined_function`, `undefined_object`), and a statement whose text it
-/// could not read (`syntax_error`), which names the token it stopped at.
+/// The re-wording itself lives in ONE place
+/// (`::service_com_amazonaws_redshiftdata_redshiftdata::state::engine_messages`,
+/// which the Data API reports a statement's failure from as well); this adds the
+/// CLASS this wire carries beside the sentence.
 ///
-/// The name and the token are the ones the ENGINE named for the same refusal —
-/// the client's own, read out of its own statement. A sentence of any other
-/// shape is left as the engine wrote it rather than re-worded into a sentence
-/// about something this emulator did not read.
+/// Source for the classes: PostgreSQL's "Appendix A. Error Codes", whose wire
+/// this warehouse speaks — a relation, a column, a function or an index the
+/// database does not hold (`undefined_table`, `undefined_column`,
+/// `undefined_function`, `undefined_object`), a relation a statement would
+/// create a second of (`duplicate_table`), and a statement whose text it could
+/// not read (`syntax_error`), which names the token it stopped at.
+///
+/// A condition this wire carries no class for is left as the engine wrote it
+/// rather than re-worded into a sentence about something this emulator did not
+/// read.
 fn warehouse_sentence(engine_message: &str) -> Option<(&'static str, String)> {
-    let named = |prefix: &str| -> Option<String> {
-        engine_message
-            .strip_prefix(prefix)
-            .map(|named| named.trim().to_string())
-            .filter(|named| !named.is_empty())
+    use ::service_com_amazonaws_redshiftdata_redshiftdata::state::engine_messages::{
+        worded, Condition,
     };
-    if let Some(relation) = named("no such table:") {
-        return Some(("42P01", format!("relation \"{relation}\" does not exist")));
-    }
-    if let Some(relation) = named("no such view:") {
-        return Some(("42P01", format!("relation \"{relation}\" does not exist")));
-    }
-    if let Some(column) = named("no such column:") {
-        return Some(("42703", format!("column \"{column}\" does not exist")));
-    }
-    if let Some(function) = named("no such function:") {
-        return Some(("42883", format!("function {function} does not exist")));
-    }
-    if let Some(index) = named("no such index:") {
-        return Some(("42704", format!("index \"{index}\" does not exist")));
-    }
-    // `near "<token>": syntax error`, which is where the engine stopped reading.
-    let token = engine_message
-        .strip_prefix("near ")
-        .and_then(|rest| rest.strip_suffix(": syntax error"))
-        .map(str::trim)
-        .filter(|token| !token.is_empty())?;
-    Some(("42601", format!("syntax error at or near {token}")))
+    let (condition, sentence) = worded(engine_message);
+    let sqlstate = match condition {
+        Condition::UndefinedTable => "42P01",
+        Condition::UndefinedColumn => "42703",
+        Condition::UndefinedFunction => "42883",
+        Condition::UndefinedIndex => "42704",
+        Condition::Syntax => "42601",
+        // "relation \"x\" already exists": PostgreSQL's `duplicate_table`.
+        Condition::DuplicateTable => "42P07",
+        Condition::Unworded => return None,
+    };
+    Some((sqlstate, sentence))
 }
 
 /// The `SQLSTATE` Amazon Redshift reports its own "Invalid operation" refusals

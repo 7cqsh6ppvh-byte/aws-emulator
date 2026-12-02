@@ -355,6 +355,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if warehouse.resolution == crate::state::warehouse::TargetResolution::Absent {
             return Err(validation(ABSENT_ENDPOINT_MESSAGE));
         }
+        // A database a statement DROPPED is none of the warehouse's any more,
+        // for the reason `ExecuteStatement` states where it takes the same
+        // record out of the owner's answer.
+        let warehouse =
+            warehouse.without_dropped(&state.lock().dropped_databases(&connection.target));
 
         // The parameter values that warehouse's ENGINE is running with, read
         // from the same owner in the same round, for the same reasons
@@ -429,18 +434,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resolve_session(&state, session)?;
         }
 
+        // The Region this request was signed for: the Region the batch runs in,
+        // and the one a secret it authenticates with is resolved in.
+        let request_region = crate::state::warehouse::request_region(ctx);
+
+        // The database USER the batch's statements run as: the one the
+        // submission named, or — for a submission authenticating with Secrets
+        // Manager — the user the secret it names holds
+        // ([`crate::state::secret_user`]).
+        let database_user =
+            crate::state::secret_user::database_user(ctx, &connection, &request_region).await;
+
         // What the batch's statements may reach BEYOND their own database, and
         // the facts about the warehouse they run on — resolved here for the same
         // reason `ExecuteStatement` resolves them here.
         let facts = crate::state::data_plane::StatementFacts {
-            region: crate::state::warehouse::request_region(ctx),
+            region: request_region.clone(),
             warehouse: connection
                 .target
                 .cluster_identifier()
                 .or_else(|| connection.target.workgroup_name())
                 .unwrap_or_default(),
             database: connection.database.clone(),
-            user: connection.db_user.clone().unwrap_or_default(),
+            user: database_user,
             pid: 0,
             // The shape of the warehouse's compute, as its own control plane
             // reports it: how many slices a table it stores is spread over.
@@ -469,7 +485,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // recorded with the submission for the same reason one statement's
             // are — an event about it is published by the transaction, which
             // has no request.
-            region: crate::state::warehouse::request_region(ctx),
+            region: request_region.clone(),
             principal: crate::state::statement_events::submitting_principal(),
             resource_arn: warehouse.arn.clone(),
             // "If no format is specified, the default is JSON."
@@ -681,6 +697,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(state) = crate::state::service_state(&*running) {
                     state.lock().start(&started);
                 }
+                // Where the batch reports WHICH of its statements it has
+                // reached, so a caller polling it sees the statements it has
+                // finished and the one being run ([`state::batch_progress`]).
+                let progress =
+                    crate::state::batch_progress::BatchProgress::of(&*running, &started);
                 crate::state::run_batch_on(
                     &handle,
                     &sqls,
@@ -690,6 +711,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &bound,
                     &scope,
                     &plane,
+                    progress.as_ref(),
                 )
             })
             .await

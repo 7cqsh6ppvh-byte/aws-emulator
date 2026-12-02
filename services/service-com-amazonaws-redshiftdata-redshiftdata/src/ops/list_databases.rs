@@ -253,14 +253,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if facts.resolution == crate::state::warehouse::TargetResolution::Absent {
             return Err(validation(ABSENT_ENDPOINT_MESSAGE));
         }
+        // A database a statement DROPPED is none of the warehouse's any more,
+        // even though the control plane that provisioned it goes on reporting
+        // it: the drop happened on the warehouse, and this service's catalogue
+        // is what records it (`state::database_catalogue`).
+        let facts = facts.without_dropped(&state.lock().dropped_databases(&connection.target));
 
         // The databases of the warehouse the request addressed, in name order
         // so that paging walks a stable sequence: the ones this emulator holds
         // because a statement ran against them, together with the ones its
-        // owner provisioned it with. This read opens none of them.
+        // owner provisioned it with, less the ones a statement dropped. This
+        // read opens none of them.
         let held = state.lock().database_names(&connection.target);
-        let databases =
-            crate::state::warehouse::catalogue_databases(held, &facts.provisioned_databases);
+        let databases = facts.catalogue(held);
 
         // The list is read through a connection to ONE of those databases, and
         // a database the warehouse does not hold cannot be connected to: the

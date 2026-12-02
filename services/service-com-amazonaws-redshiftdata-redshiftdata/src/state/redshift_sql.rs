@@ -23,7 +23,21 @@
 //!   has no notion of, is applied to that catalogue instead
 //!   ([`Translated::CreateSchema`], [`Translated::DropSchema`]), and one about the
 //!   WAREHOUSE's catalogue of databases to the catalogue that holds those
-//!   ([`Translated::CreateDatabase`]);
+//!   ([`Translated::CreateDatabase`], [`Translated::DropDatabase`]);
+//! * a relation a statement DEFINES is addressed exactly as one it reads is, so
+//!   the schema qualifier of a name a `CREATE`, `ALTER` or `DROP` names is merged
+//!   into the engine name that schema's relations are held under
+//!   ([`merge_named_relations`]) — unmerged, the engine would read that qualifier
+//!   as naming a database;
+//! * a niladic SESSION function is written as a bare name in this dialect
+//!   (`current_user`), which the engine reads as a column: it is re-spelled as
+//!   the call its implementation is registered under ([`SESSION_FUNCTIONS`], and
+//!   [`super::functions::bind_session`] for the session it reads);
+//! * a statement whose CAST names a TYPE the warehouse's type system does not
+//!   define asks for a value of a type that does not exist, so it is REFUSED
+//!   rather than run ([`Translated::Refused`], [`super::data_types`]): the
+//!   engine would read an unknown type name as an affinity and answer a value of
+//!   a type the warehouse cannot hold;
 //! * `LOCK` asks for a lock on tables in a mode ([`Translated::Lock`]): the
 //!   relations it names are resolved — a `LOCK` on a table that does not exist
 //!   is an error on the real service too — and a lock taken inside an open
@@ -125,6 +139,20 @@ pub enum Translated {
         /// The database to create.
         name: String,
     },
+    /// Remove databases from the WAREHOUSE's catalogue — the same catalogue
+    /// [`Translated::CreateDatabase`] adds to, and not this engine's to run
+    /// either.
+    DropDatabase {
+        /// The databases to drop, in the order the statement names them.
+        names: Vec<String>,
+        /// `IF EXISTS`: dropping one that is not there is not an error.
+        if_exists: bool,
+    },
+    /// A statement the data warehouse REFUSES before it runs, carrying the
+    /// SENTENCE it refuses it with (without the severity each surface adds): a
+    /// statement naming a type the warehouse does not define names no type at
+    /// all, so there is nothing for the engine to run.
+    Refused(String),
     /// A transaction-control statement, which the data warehouse answers with a
     /// WARNING rather than an error when there is nothing for it to do — a
     /// `BEGIN` inside a transaction, a `COMMIT` or `ROLLBACK` outside one.
@@ -231,6 +259,12 @@ pub fn translate(
     if let Some(catalogue) = catalogue_statement(statement) {
         return catalogue;
     }
+    // A statement naming a TYPE the warehouse does not define names no type at
+    // all: the warehouse refuses it instead of running it, because no value of
+    // such a type can be produced ([`super::data_types`]).
+    if let Some(undefined) = undefined_type(statement) {
+        return Translated::Refused(super::data_types::undefined_type_message(&undefined));
+    }
     // A statement that CREATES a temporary relation is renamed first, so the
     // walk below does not read the name it creates as a reference to a relation
     // the connection already holds.
@@ -239,11 +273,20 @@ pub fn translate(
     // the name the warehouse answers such a column under; it is read off the
     // projection BEFORE the walk below re-spells it as the type's constructor.
     let named = name_warehouse_type_columns(statement);
+    // And a projected SESSION function is named after the function, which is the
+    // name the warehouse answers it under, read off the projection before the
+    // walk re-spells the name as the call that reads it.
+    let named_session = name_session_function_columns(statement);
     let mut rewriter = Rewriter {
         schemas,
         temp: *temp,
-        changed: created.is_some() || named,
+        changed: false,
     };
+    // The relation a DDL statement NAMES carries its schema qualifier too: the
+    // relation it creates, alters or drops is held under the same engine name a
+    // reference to it resolves to.
+    let merged = merge_named_relations(statement, &rewriter);
+    rewriter.changed = created.is_some() || named || named_session || merged;
     let _walked = statement.visit(&mut rewriter);
     // The relations are named as the ENGINE holds them from here on, which is
     // what the join planning below reads their declarations under.
@@ -293,6 +336,172 @@ fn create_temp_relation(statement: &mut Statement, temp: &TempRelations<'_>) -> 
         temp.engine_name(&relation),
     ))];
     Some(relation)
+}
+
+/// Merge the SCHEMA QUALIFIER of every relation a DDL statement NAMES into the
+/// engine name that schema's relations are held under, and report whether any
+/// name changed.
+///
+/// A relation a statement creates, alters or drops is addressed exactly as one
+/// it reads is: `<schema>.<relation>` is the schema's relation. The names a
+/// statement READS are merged by the walk over it ([`Rewriter`]), which reaches
+/// the relations an expression and a `FROM` clause reference; the name a
+/// statement DEFINES is not a reference and is not among them, so it is merged
+/// here. Left to the engine without this, the qualifier would address a
+/// database — which is what the engine reads a dotted name in a definition as —
+/// rather than the schema the statement named.
+fn merge_named_relations(statement: &mut Statement, rewriter: &Rewriter<'_>) -> bool {
+    let mut changed = false;
+    for name in defined_relations(statement) {
+        let [first, second] = name.0.as_slice() else {
+            continue;
+        };
+        let (Some(schema), Some(relation)) = (first.as_ident(), second.as_ident()) else {
+            continue;
+        };
+        let Some(merged) = rewriter.merged(schema, relation) else {
+            continue;
+        };
+        name.0 = vec![ObjectNamePart::Identifier(merged)];
+        changed = true;
+    }
+    changed
+}
+
+/// The relations a statement DEFINES rather than references: the ones it
+/// creates, alters or drops. Empty for every other statement, whose relations
+/// are all references.
+fn defined_relations(statement: &mut Statement) -> Vec<&mut ObjectName> {
+    match statement {
+        Statement::CreateTable(create) => vec![&mut create.name],
+        Statement::CreateView { name, .. } => vec![name],
+        Statement::AlterTable { name, .. } => vec![name],
+        Statement::Drop { names, .. } => names.iter_mut().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The type a statement CASTS to that the warehouse does not define, as the
+/// statement wrote it, or `None` when every type it casts to is one the
+/// warehouse has ([`super::data_types`]).
+///
+/// The target of a cast is where a statement asks for a value OF a type, which
+/// is what the engine would otherwise answer with a value of a type the
+/// warehouse cannot hold; a type named in a column declaration is the engine's
+/// to take (see that module's scope).
+fn undefined_type(statement: &Statement) -> Option<String> {
+    let mut types = CastTypes { undefined: None };
+    let _walked = statement.visit(&mut types);
+    types.undefined
+}
+
+/// The first type a statement CASTS to that the warehouse does not define.
+struct CastTypes {
+    undefined: Option<String>,
+}
+
+impl Visitor for CastTypes {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        let Expr::Cast { data_type, .. } = expr else {
+            return ControlFlow::Continue(());
+        };
+        let written = data_type.to_string();
+        if super::data_types::defines(&written) {
+            return ControlFlow::Continue(());
+        }
+        self.undefined = Some(written);
+        ControlFlow::Break(())
+    }
+}
+
+/// The niladic SESSION functions of this dialect: the ones a statement writes
+/// as a bare name, with no argument list at all, and whose value is a fact about
+/// the session the statement runs in rather than about the data.
+///
+/// Source: the Amazon Redshift *Database Developer Guide*'s "Information and
+/// access functions" and "System information functions" — `CURRENT_USER`
+/// ("returns the user name of the current 'effective' user of the database"),
+/// `SESSION_USER` ("returns the user name of the user who is connected to the
+/// database"), `CURRENT_DATABASE` ("returns the name of the database where you
+/// are currently connected") and `CURRENT_SCHEMA` ("returns the name of the
+/// schema at the front of the search path"). Each is also callable with an empty
+/// argument list, which is the spelling the implementations behind them are
+/// registered under ([`super::functions`]), so a bare name is re-spelled as that
+/// call.
+pub(super) const SESSION_FUNCTIONS: &[&str] = &[
+    "current_user",
+    "session_user",
+    "current_database",
+    "current_schema",
+];
+
+/// The session function a bare name spells, in the spelling its implementation
+/// is registered under; `None` for every other name.
+fn session_function(name: &str) -> Option<&'static str> {
+    SESSION_FUNCTIONS
+        .iter()
+        .copied()
+        .find(|function| name.eq_ignore_ascii_case(function))
+}
+
+/// The session function an expression written as a bare name names: an unquoted
+/// identifier, or a function the parser read as carrying no argument list at
+/// all. A QUOTED name is an identifier that happens to be spelled like the
+/// function, never the function.
+fn named_session_function(expr: &Expr) -> Option<&'static str> {
+    match expr {
+        Expr::Identifier(ident) if ident.quote_style.is_none() => session_function(&ident.value),
+        Expr::Function(function) if matches!(function.args, FunctionArguments::None) => {
+            session_function(&function.name.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The call that reads a session function's value: `<function>()`, which is the
+/// spelling the implementation behind it is registered under.
+///
+/// Built by READING the call with the same parser this module reads the
+/// statement with, as every other re-spelling here is.
+fn session_function_call(expr: &Expr) -> Option<Expr> {
+    let function = named_session_function(expr)?;
+    Parser::new(&RedshiftSqlDialect {})
+        .try_with_sql(&format!("{function}()"))
+        .ok()?
+        .parse_expr()
+        .ok()
+}
+
+/// Name one projection after the SESSION FUNCTION it reads, when that
+/// projection names no column of its own, and report whether any did.
+///
+/// The warehouse answers such a column under the FUNCTION's own name, where the
+/// engine would name it after the call this module re-spells it as. A projection
+/// that already carries an alias keeps it: the caller named that column.
+fn name_session_function_columns(statement: &mut Statement) -> bool {
+    let Statement::Query(query) = statement else {
+        return false;
+    };
+    let SetExpr::Select(select) = query.body.as_mut() else {
+        return false;
+    };
+    let mut named = false;
+    for item in &mut select.projection {
+        let SelectItem::UnnamedExpr(expr) = item else {
+            continue;
+        };
+        let Some(function) = named_session_function(expr) else {
+            continue;
+        };
+        *item = SelectItem::ExprWithAlias {
+            expr: expr.clone(),
+            alias: Ident::new(function),
+        };
+        named = true;
+    }
+    named
 }
 
 /// Re-spell every TYPED LITERAL of a warehouse type the engine does not carry
@@ -656,6 +865,14 @@ impl VisitorMut for Rewriter<'_> {
     }
 
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
+        // A niladic SESSION function is written as a bare name in this dialect
+        // and read through the call its implementation is registered under
+        // ([`super::functions`]), so the name is re-spelled as that call.
+        if let Some(call) = session_function_call(expr) {
+            *expr = call;
+            self.changed = true;
+            return ControlFlow::Continue(());
+        }
         // A value of a warehouse type the engine does not carry — a geometric
         // type or the currency type — is constructed by the implementation
         // registered for that type ([`warehouse_types`]), so a cast to one of
@@ -911,6 +1128,16 @@ fn catalogue_statement(statement: &Statement) -> Option<Translated> {
         }),
         Statement::CreateDatabase { db_name, .. } => Some(Translated::CreateDatabase {
             name: object_name(db_name)?,
+        }),
+        // And the statement that takes a database back OUT of that catalogue.
+        Statement::Drop {
+            object_type: ObjectType::Database,
+            if_exists,
+            names,
+            ..
+        } => Some(Translated::DropDatabase {
+            names: names.iter().filter_map(object_name).collect(),
+            if_exists: *if_exists,
         }),
         // `BEGIN`/`START TRANSACTION`, with whatever isolation level or
         // read/write mode it names: the engine's transactions are

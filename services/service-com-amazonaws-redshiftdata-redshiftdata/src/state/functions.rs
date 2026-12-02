@@ -5,12 +5,18 @@
 //!
 //! The Data API runs whatever SQL its data warehouse accepts, and a Redshift
 //! statement reaches for Redshift's function library: `MD5` and the `SHA`
-//! family, `LEFT`/`RIGHT`/`REPEAT`, `LEN`, `STRPOS`, `SPLIT_PART`, `INITCAP`,
-//! `BTRIM`, `NVL`. The engine behind this service implements the SQL core and
-//! its own function set, so each function named here is COMPUTED — hashed,
-//! sliced, counted — by an implementation installed on the connection before
-//! any caller SQL reaches it, never pretended at by rewriting the call into
-//! something else.
+//! family, `LEFT`/`RIGHT`/`REPEAT`, `LPAD`/`RPAD`, `LEN`, `STRPOS`,
+//! `SPLIT_PART`, `INITCAP`, `BTRIM`, `NVL`. The engine behind this service
+//! implements the SQL core and its own function set, so each function named here
+//! is COMPUTED — hashed, sliced, padded, counted — by an implementation
+//! installed on the connection before any caller SQL reaches it, never pretended
+//! at by rewriting the call into something else.
+//!
+//! The niladic SESSION functions are here too ([`bind_session`]), and they are
+//! bound per STATEMENT rather than once per connection: what `CURRENT_USER`
+//! reads is the database user the submission running authenticated as, so the
+//! value is the statement's own session and not a value fixed when the
+//! connection was opened.
 //!
 //! Each one follows the function it emulates: a `NULL` argument makes the result
 //! `NULL` (the whole family is strict), a character count is counted in
@@ -86,6 +92,19 @@ pub fn install(connection: &Connection) -> Result<()> {
     connection.create_scalar_function("repeat", 2, pure, repeated)?;
     // "REPLICATE … is a synonym of the REPEAT function."
     connection.create_scalar_function("replicate", 2, pure, repeated)?;
+    // "LPAD … Returns a string of a fixed length, appending blanks or, where a
+    // pad string is given, characters of it to the LEFT of the string; a string
+    // longer than that length is truncated on the right." `RPAD` is the same
+    // function on the other side. Each ARITY is registered on its own, so a call
+    // with any other number of arguments is the engine's own refusal.
+    connection.create_scalar_function("lpad", 2, pure, |ctx| padded(ctx, Side::Left, None))?;
+    connection.create_scalar_function("lpad", 3, pure, |ctx| {
+        padded(ctx, Side::Left, Some(2))
+    })?;
+    connection.create_scalar_function("rpad", 2, pure, |ctx| padded(ctx, Side::Right, None))?;
+    connection.create_scalar_function("rpad", 3, pure, |ctx| {
+        padded(ctx, Side::Right, Some(2))
+    })?;
     connection.create_scalar_function("reverse", 1, pure, |ctx| {
         Ok(text_argument(ctx, 0)?.map(|text| text.chars().rev().collect::<String>()))
     })?;
@@ -151,6 +170,54 @@ pub fn install(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// What a statement's SESSION is: the facts the niladic session functions
+/// report about the connection the statement runs on.
+///
+/// A fact the submission did not ESTABLISH is `None`, and the function that
+/// reports it then answers NULL: nothing is invented for a session that has no
+/// such fact.
+#[derive(Debug, Clone, Default)]
+pub struct Session {
+    /// The database USER the statement runs as, which `CURRENT_USER` and
+    /// `SESSION_USER` report: the user the submission's authorization method
+    /// resolved to, and `None` when it resolved to none.
+    pub user: Option<String>,
+    /// The database the statement runs in, which `CURRENT_DATABASE` reports.
+    pub database: Option<String>,
+    /// The schema at the front of the search path, which `CURRENT_SCHEMA`
+    /// reports, and `None` when the database holds none of the schemas that
+    /// path names — which is what `CURRENT_SCHEMA` answers for one.
+    pub schema: Option<String>,
+}
+
+/// Bind the niladic SESSION functions on `connection` to the session `session`
+/// describes.
+///
+/// Called before each statement runs, because the session is the STATEMENT's
+/// and not the connection's: two submissions against one database authenticate
+/// as themselves, so what `CURRENT_USER` reads is what the submission running
+/// resolved to. Registering a function again replaces the implementation
+/// registered for it, which is how the binding moves.
+///
+/// Not declared deterministic, for the same reason the clock above is not: the
+/// value is a fact about the session rather than of the arguments.
+pub fn bind_session(connection: &Connection, session: &Session) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8;
+    // Each value is what that function answers, and `None` is the NULL the
+    // function answers when the submission established no such fact: a
+    // database user its authorization method resolved to none for, or a search
+    // path naming no schema the database holds.
+    for (function, value) in [
+        ("current_user", session.user.clone()),
+        ("session_user", session.user.clone()),
+        ("current_database", session.database.clone()),
+        ("current_schema", session.schema.clone()),
+    ] {
+        connection.create_scalar_function(function, 0, flags, move |_ctx| Ok(value.clone()))?;
+    }
+    Ok(())
+}
+
 /// Which end of a string [`sliced`] keeps.
 #[derive(Debug, Clone, Copy)]
 enum Side {
@@ -193,6 +260,67 @@ fn repeated(ctx: &Context<'_>) -> Result<Option<String>> {
         )));
     }
     Ok(Some(text.repeat(times)))
+}
+
+/// The character a pad whose argument the call leaves out appends: "LPAD …
+/// pad … The default is a space."
+const DEFAULT_PAD: &str = " ";
+
+/// `LPAD`/`RPAD`: "return a string of a fixed length, appending blanks or
+/// characters of the pad string to the left (or the right) of the string; a
+/// string longer than the requested length is truncated."
+///
+/// The length is counted in CHARACTERS, as every length of this family is, and
+/// a length at or below zero asks for the empty string. `pad` is the index of
+/// the pad argument, and `None` for the arity that names none. A pad that is
+/// the empty string cannot lengthen anything, so the string is returned cut to
+/// the length asked for — which is what padding with nothing leaves.
+fn padded(ctx: &Context<'_>, side: Side, pad: Option<usize>) -> Result<Option<String>> {
+    let (Some(text), Some(length)) = (text_argument(ctx, 0)?, integer_argument(ctx, 1)?) else {
+        return Ok(None);
+    };
+    let fill = match pad {
+        None => DEFAULT_PAD.to_string(),
+        Some(index) => match text_argument(ctx, index)? {
+            None => return Ok(None),
+            Some(fill) => fill,
+        },
+    };
+    let wanted = usize::try_from(length.max(0)).unwrap_or(0);
+    let ceiling = usize::try_from(super::MAX_VALUE_BYTES).unwrap_or(usize::MAX);
+    // A value never carries fewer bytes than characters, so a length past the
+    // ceiling is refused before anything is built; what the ceiling bounds is
+    // the result's own BYTES, as it does for every other value, so the result
+    // is measured once it is.
+    if wanted > ceiling {
+        return Err(too_big(ceiling));
+    }
+    let held: Vec<char> = text.chars().take(wanted).collect();
+    let mut padding: String = String::new();
+    if !fill.is_empty() {
+        padding = fill
+            .chars()
+            .cycle()
+            .take(wanted.saturating_sub(held.len()))
+            .collect();
+    }
+    let held: String = held.into_iter().collect();
+    let padded = match side {
+        Side::Left => format!("{padding}{held}"),
+        Side::Right => format!("{held}{padding}"),
+    };
+    if padded.len() > ceiling {
+        return Err(too_big(ceiling));
+    }
+    Ok(Some(padded))
+}
+
+/// The engine error a padded string too big for the engine's value ceiling
+/// reports, worded in the unit that ceiling is in.
+fn too_big(ceiling: usize) -> Error {
+    failed(format!(
+        "string or blob too big: a padded string may not exceed {ceiling} bytes"
+    ))
 }
 
 /// `STRPOS`/`CHARINDEX`: the 1-based character position of `substring` in

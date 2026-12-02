@@ -522,15 +522,24 @@ async fn a_failing_statement_rolls_a_transaction_back_and_only_a_transaction() {
                 case.label,
                 index + 1
             );
-            if failed {
-                assert_eq!(
-                    described["Error"], sub["Error"],
-                    "case {}: the batch reports the failing statement's own error, got \
-                     {described}",
-                    case.label
-                );
-            }
         }
+
+        // A batch is not a query, so what IT reports is which of its queries
+        // failed — by the position each was submitted at — rather than one
+        // statement's engine message, which that statement reports for itself.
+        let failed_positions: Vec<String> = case
+            .statuses
+            .iter()
+            .enumerate()
+            .filter(|(_, status)| **status == "FAILED")
+            .map(|(index, _)| (index + 1).to_string())
+            .collect();
+        assert_eq!(
+            described["Error"].as_str(),
+            Some(format!("Failed SubQueries: [{}]", failed_positions.join(", ")).as_str()),
+            "case {}: the batch names the queries of it that failed, got {described}",
+            case.label
+        );
 
         // A batch that did not finish successfully has no result set to fetch.
         let (status, refused) = emulator
@@ -613,9 +622,9 @@ async fn batch_parameters_are_bound_to_the_statements_that_reference_them() {
 // ---------------------------------------------------------------------------
 
 /// A batch nobody waited for walks the lifecycle its transaction walks —
-/// `STARTED` while the engine runs it, with every statement of it still
-/// `SUBMITTED` until the transaction reports; cancelling it stops the whole
-/// batch, and one statement of a batch cannot be cancelled on its own.
+/// `STARTED` while the engine runs it, with each statement of it reporting how
+/// far that transaction has got; cancelling it stops the whole batch, and one
+/// statement of a batch cannot be cancelled on its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unwaited_batch_is_submitted_while_its_transaction_runs() {
     let emulator = Emulator::new();
@@ -645,8 +654,9 @@ async fn an_unwaited_batch_is_submitted_while_its_transaction_runs() {
     let pending_subs = sub_statements(&pending);
     assert_eq!(
         statuses_of(&pending_subs),
-        ["SUBMITTED", "SUBMITTED"],
-        "a batch's statements share its timeline: {pending}"
+        ["STARTED", "SUBMITTED"],
+        "the statement the engine is running reports STARTED and the one the batch has not \
+         reached is still SUBMITTED: {pending}"
     );
 
     // One statement of a batch is not a query that can be cancelled on its own.

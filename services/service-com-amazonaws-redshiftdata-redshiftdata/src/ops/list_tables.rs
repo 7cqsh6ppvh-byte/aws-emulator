@@ -271,6 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if facts.resolution == crate::state::warehouse::TargetResolution::Absent {
             return Err(validation(ABSENT_ENDPOINT_MESSAGE));
         }
+        // A database a statement DROPPED is none of the warehouse's any more,
+        // even though the control plane that provisioned it goes on reporting
+        // it: the drop happened on the warehouse, and this service's catalogue
+        // is what records it (`state::database_catalogue`).
+        let facts = facts.without_dropped(&state.lock().dropped_databases(&connection.target));
 
         let schema_pattern = non_empty(input.schema_pattern.as_ref());
         let table_pattern = non_empty(input.table_pattern.as_ref());
