@@ -13,12 +13,11 @@
 //! its stored name, type and value, in the order the insight holds them — rendering
 //! each value with the markup the field carries when the request asks for HTML content
 //! and as plain content otherwise; the insight is addressed by the ENTITY and the id
-//! together, and the read refuses what that address resolves NOTHING for — an entity this
+//! together, and only the ENTITY half is this read's requirement — an entity this
 //! account does not hold is the ONE missing resource naming neither half of the address,
-//! and so is an id the ACCOUNT-wide entity selects no insight under, that account being no
-//! resource of this service; while an id a resolvable DOMAIN holds no insight under is this
-//! read's own 200, carrying the one field the service states about an insight's details,
-//! exactly as an insight the service has raised no detail field for is detailed; and
+//! while an id an entity that DID resolve holds no insight under is this read's own 200,
+//! carrying the one field the service states about an insight's details, exactly as an
+//! insight the service has raised no detail field for is detailed; and
 //! nothing is written.
 //!
 //! So the assertions span a SET of inputs rather than one call: a table of fields
@@ -47,7 +46,6 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 use super::domain_lifecycle::{
     create_baseline, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
-use super::insight_address_resolution::RESOURCE_NOT_FOUND;
 use super::insights::refused;
 
 /// One row of the detail-field table: the field's name, its type, its plain value and
@@ -212,44 +210,21 @@ pub(crate) fn domain_entity(name: &str) -> Value {
 /// `ops::types`' `INSIGHT_ENTITY_TYPE_VALUES`, which the rows that use it assert.
 pub(crate) const ACCOUNT_ENTITY_TYPE: &str = "Account";
 
-/// Whether `entity` names that account-wide set.
-pub(crate) fn account_wide(entity: &Value) -> bool {
-    entity["Type"].as_str() == Some(ACCOUNT_ENTITY_TYPE)
-}
-
 /// What a detail read whose id selects NO insight of `entity` must answer — the crate's ONE
 /// statement of that rule, so no suite pins its own:
 ///
-/// * an entity naming a DOMAIN this account holds has resolved the resource the read reports
-///   on, so the read is answered 200 with the one field the service states about an
-///   insight's details ([`guidance`]);
-/// * the ACCOUNT-wide entity names no resource of this service at all — every request is
-///   made for that account — so the insight its id selects is the only resource such an
-///   address names, and an id selecting none is the missing resource, answered the one way
-///   this service answers those ([`super::missing_resource_status::assert_missing_resource`])
-///   and carrying no detailed view.
+/// the ENTITY half is the requirement of this read and the id half only SELECTS, so an
+/// entity that RESOLVED — a domain this account holds, or the account itself — has resolved
+/// what the read reports on and is answered 200 with the one field the service states about
+/// an insight's details ([`guidance`]), whichever well-formed id it names. `entity` is taken
+/// so a caller states which address it read, and so a row naming an entity that does not
+/// resolve is a row of another rule.
 pub(crate) fn assert_unselected_id(answer: &Answer, case: &str, entity: &Value) {
-    if account_wide(entity) {
-        super::missing_resource_status::assert_missing_resource(answer, case);
-        assert_eq!(
-            message_of(answer),
-            RESOURCE_NOT_FOUND,
-            "case {case}: expected the fixed missing-resource sentence, got {:?}",
-            answer.body
-        );
-        assert!(
-            answer.body["Fields"].is_null(),
-            "case {case}: a refused read carries no detailed view, got {:?}",
-            answer.body
-        );
-        return;
-    }
+    assert!(
+        entity["Type"].is_string(),
+        "case {case}: the row must name an entity type, got {entity:?}"
+    );
     guidance(answer, case);
-}
-
-/// The `message` an answer states, or the empty string where it states none.
-fn message_of(answer: &Answer) -> &str {
-    answer.body["message"].as_str().unwrap_or_default()
 }
 
 /// `POST /2021-01-01/opensearch/insight-details` with `body`.
@@ -610,10 +585,8 @@ async fn an_id_the_entity_selects_no_insight_under_is_answered_by_what_its_addre
                 let case = format!("DescribeInsightDetails({entity:?}, {unheld:?}, {extra:?})");
                 let answer =
                     describe_insight(&emulator, entity.clone(), unheld, extra.clone()).await;
-                // What the address RESOLVED decides it: a read scoped to a domain this
-                // account holds is detailed with the guidance, while the account-wide
-                // entity names no resource but the insight its id selects, so an id
-                // selecting none is the missing resource.
+                // What the address RESOLVED decides it: every entity here resolves, so the
+                // read is detailed with the guidance whichever of them it named.
                 assert_unselected_id(&answer, &case, entity);
             }
         }

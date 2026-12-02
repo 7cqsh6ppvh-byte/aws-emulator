@@ -189,6 +189,10 @@ mod published_credential;
 /// and the per-item answer each action earns.
 mod bulk;
 
+/// The MULTI-GET API: the documents one request reads by id, each answered exactly as a
+/// single-document read answers it.
+mod multi_get;
+
 /// The PARTIAL-DOCUMENT UPDATE: the `doc` object a caller sends instead of the whole
 /// document, merged onto the one the index holds — the rule the update API and a bulk
 /// `update` action share.
@@ -1798,6 +1802,12 @@ fn serve_resolved(
         [index, "_bulk"] if !reserved(index) => {
             bulk::bulk_request(domain, request, Some(index), now)
         }
+        // The MULTI-GET API, and its index-scoped form, for the same reason: the reserved
+        // segment names the API before any index-level arm could read it as an index.
+        ["_mget"] => multi_get::multi_get_request(domain, request, None, files),
+        [index, "_mget"] if !reserved(index) => {
+            multi_get::multi_get_request(domain, request, Some(index), files)
+        }
         // The alias actions, and the per-index spellings of the same.
         ["_aliases"] => aliases::alias_actions(domain, request),
         ["_alias"] => aliases::index_alias_request(domain, request, None, None),
@@ -3377,28 +3387,58 @@ fn read_document(
     id: &str,
     files: &state::analysis::PackageFiles,
 ) -> RtResponse {
+    match document_read(domain, request, index_name, id, files) {
+        Read::Found(view) => ok(&view),
+        Read::Missing(view) => rendered(404, &view),
+        Read::NoIndex => index_not_found(index_name),
+        Read::Blocked(refusal) => refusal.response(),
+    }
+}
+
+/// What a REALTIME READ of ONE document comes to, apart from how it is rendered.
+///
+/// Held as a value because the same read is answered two ways — as the whole answer to
+/// `GET /{index}/_doc/{id}`, and as ONE document of a MULTI-GET answer, which is 200
+/// however its documents fared ([`multi_get`]) — so neither can report a document, or the
+/// condition that stopped one being reported, differently from the other.
+enum Read {
+    /// The document the index holds, as a read reports it.
+    Found(Value),
+    /// The id the index holds no document under, or whose document the caller's own
+    /// visibility does not admit — reported as the same `found: false` view either way, so
+    /// a document a narrowing hides is indistinguishable from one that is not there.
+    Missing(Value),
+    /// The index the cluster does not hold.
+    NoIndex,
+    /// A READ block the index carries ([`state::index_blocks`]).
+    Blocked(Refusal),
+}
+
+/// The read of one document: which of [`Read`] it is, and the view where there is one.
+fn document_read(
+    domain: &Domain,
+    request: &Request<'_>,
+    index_name: &str,
+    id: &str,
+    files: &state::analysis::PackageFiles,
+) -> Read {
     let Some(index) = domain.indexes.get(index_name) else {
-        return index_not_found(index_name);
+        return Read::NoIndex;
     };
     // An index a client has READ-blocked answers no read of its documents, by id or by
     // query ([`state::index_blocks`]).
     if let Some(block) = state::index_blocks::in_force(index, state::index_blocks::Level::Read) {
-        return Refusal::of_blocked(index_name, block).response();
+        return Read::Blocked(Refusal::of_blocked(index_name, block));
     }
-    let missing = || {
-        rendered(
-            404,
-            &json!({ "_index": index_name, "_id": id, "found": false }),
-        )
-    };
+    let missing = || json!({ "_index": index_name, "_id": id, "found": false });
     let Some(document) = index.documents.get(id) else {
-        return missing();
+        return Read::Missing(missing());
     };
     let visibility = visible_to(domain, request, index_name);
     if !admits_document(index, &visibility, files, id, &document.source) {
-        return missing();
+        return Read::Missing(missing());
     }
-    ok(&json!({
+    Read::Found(json!({
         "_index": index_name,
         "_id": id,
         "_version": document.version,

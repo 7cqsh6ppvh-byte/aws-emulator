@@ -16,10 +16,9 @@
 //! operation that takes one — one this account holds nothing for is the modelled missing
 //! resource. The id half is a requirement of an operation that ACTS on the insight it names
 //! (`InsightFeedback` rates "an EXISTING insight", so an id that selects none leaves nothing
-//! to rate) and of an address whose only resource it is: the ACCOUNT-wide entity names no
-//! resource of this service, so an id selecting no insight of the account is that same
-//! missing resource, while `DescribeInsightDetails` scoped to a DOMAIN this account holds has
-//! resolved what it reports on and answers every id inside the modelled `GUID` form 200 with
+//! to rate) and of nothing else: `DescribeInsightDetails` REPORTS, so an address whose entity
+//! resolved — a DOMAIN this account holds, or the account itself — has resolved what it
+//! reports on and answers every id inside the modelled `GUID` form 200 with
 //! its `@required` `Fields` — the insight's stored fields where one was raised under that id,
 //! and the single informational field the service states about an insight's details
 //! otherwise.
@@ -163,10 +162,9 @@ async fn an_id_that_selects_no_insight_is_answered_by_what_its_address_resolves(
                 );
                 let answer =
                     describe_insight(&emulator, entity.clone(), &unraised, rendering).await;
-                // The informational view where the address resolved a domain — the ONE
-                // field the service states about an insight's details, whose wording
-                // `tests/all/insight_details.rs` pins — and the missing resource where the
-                // insight its id selects was the only resource the address named.
+                // The informational view: the address resolved its entity, so the read is
+                // detailed with the ONE field the service states about an insight's details,
+                // whose wording `tests/all/insight_details.rs` pins.
                 assert_unselected_id(&answer, &case, &entity);
             }
         }

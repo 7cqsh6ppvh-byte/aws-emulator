@@ -11,10 +11,10 @@
 //!
 //! The rule under test: a detail read reports on an insight of the address it names, and
 //! refuses what that address resolves NOTHING for — against a store that holds no insight at
-//! all, EVERY detail read scoped to a DOMAIN this account holds is answered 200 with the one
-//! field the service states about an insight's details, whichever well-formed id it names,
-//! while a read of the ACCOUNT-wide entity resolves nothing until an insight does (the
-//! account itself is no resource of this service) and is the missing resource. Nothing else
+//! all, EVERY detail read whose ENTITY resolves (a DOMAIN this account holds, or the account
+//! itself) is answered 200 with the one
+//! field the service states about an insight's details, whichever well-formed id it names.
+//! Nothing else
 //! is changed by that: an entity whose type is outside `InsightEntityType`, an `Account`
 //! entity naming another account and a `DomainName` this account holds no domain under are
 //! refused as the malformed requests and missing resources they are, and a read writes

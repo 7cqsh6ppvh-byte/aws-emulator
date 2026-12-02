@@ -84,10 +84,11 @@
 //! alone once it has several.
 //!
 //! Two things about the message as a WHOLE are the service's too: the order the clauses
-//! are stated in ([`STATED_FIRST`]), and one refusal that replaces the report entirely —
+//! are stated in ([`STATED_FIRST`]), and two refusals that replace the report entirely —
 //! a request whose IAM role ARN cannot be read as one is answered with
-//! [`invalid_role_arn`] and no constraint report at all, because that check runs before
-//! the input's constraints are reported on.
+//! [`invalid_role_arn`], and one whose DOMAIN ARN cannot be read as one with
+//! [`invalid_domain_arn`], each with no constraint report at all, because both checks run
+//! before the input's constraints are reported on.
 //!
 //! Every refusal of this service is worded by ONE function, [`worded`] — the boundary's
 //! refusal, a constraint a HANDLER checks ([`constraint_report`]) and the input an
@@ -467,6 +468,50 @@ fn leaf_member(path: &str) -> &str {
 /// past.
 fn invalid_role_arn(role_arn: &str) -> String {
     format!("Invalid Role Arn : {role_arn}")
+}
+
+/// The members this model types as a DOMAIN ARN, as the validation path spells them.
+///
+/// `smithy_query(query="operation", operation="…")` reports `DomainArn` as the target of
+/// `CompareDomainConfiguration`'s `SourceDomainArn` and `TargetDomainArn`,
+/// `CreateVpcEndpoint`'s `DomainArn`, and the `PeerDomainArn` every replication operation
+/// takes (`AddReplicationPeer`, `RemoveReplicationPeer`, `FailoverReplication`,
+/// `SwitchoverReplication`) — so the set is the model's rather than one operation's, and a
+/// member this model adds with that target is added here.
+const DOMAIN_ARN_MEMBERS: &[&str] = &[
+    "sourceDomainArn",
+    "targetDomainArn",
+    "domainArn",
+    "peerDomainArn",
+];
+
+/// The domain ARN a request carried, when what the boundary refused is a VALUE one of
+/// those members held.
+///
+/// `None` where no such member offended, and where the member offended by being ABSENT:
+/// a violation carries no value for a member the request omitted
+/// ([`Violation::value`]), and what the service states about a member it was not given is
+/// that the member is required — not that nothing is a domain ARN.
+fn unreadable_domain_arn(violations: &[Violation]) -> Option<&str> {
+    violations
+        .iter()
+        .filter(|violation| DOMAIN_ARN_MEMBERS.contains(&leaf_member(&violation.path)))
+        .find_map(|violation| violation.value.as_deref())
+}
+
+/// The refusal of a request whose domain ARN is not a domain ARN.
+///
+/// This service reads a domain-ARN member AS a domain ARN before it reports on the input's
+/// constraints — the check is the service's own, over the form a domain ARN has
+/// (`arn:aws*:*:*:*:domain/*`) rather than over the expression the model declares — so the
+/// answer names the value the request carried and states no constraint report at all, for
+/// the reason [`invalid_role_arn`] states none: the step that refused never got as far as
+/// the input's other members.
+fn invalid_domain_arn(domain_arn: &str) -> String {
+    format!(
+        "Invalid domain ARN format. Expected domain ARN (arn:aws*:*:*:*:domain/*) but \
+         received: {domain_arn}. "
+    )
 }
 
 /// The `ValidationException` message for ONE constraint a HANDLER found broken — a
@@ -946,9 +991,10 @@ pub(crate) fn published_pattern_report(path: &str, value: &str, expression: &str
 /// on this service's `restJson1` protocol — carrying [`envelope`]'s message, so the code
 /// a client branches on travels with the message it is given.
 ///
-/// What the message states is decided in five steps, in this order: a request whose IAM
-/// role ARN cannot be read as one is answered with [`invalid_role_arn`] alone, because
-/// that step runs before the input's constraints are reported on; the instance-type value
+/// What the message states is decided in six steps, in this order: a request whose IAM
+/// role ARN cannot be read as one is answered with [`invalid_role_arn`] alone, and one
+/// whose DOMAIN ARN cannot be read as one with [`invalid_domain_arn`] alone, because both
+/// steps run before the input's constraints are reported on; the instance-type value
 /// set is stated as the catalog the service publishes
 /// ([`in_published_instance_types`]); every enumerated type's
 /// value set the walk reported is stated in the order this service states it
@@ -970,6 +1016,12 @@ pub(super) fn aws_validation_refusal(refusal: &Refusal) -> Option<Refused> {
         return Some(Refused {
             code: VALIDATION_EXCEPTION.to_owned(),
             message: invalid_role_arn(role_arn),
+        });
+    }
+    if let Some(domain_arn) = unreadable_domain_arn(violations) {
+        return Some(Refused {
+            code: VALIDATION_EXCEPTION.to_owned(),
+            message: invalid_domain_arn(domain_arn),
         });
     }
     worded(

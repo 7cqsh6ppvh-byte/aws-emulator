@@ -168,6 +168,11 @@ pub const ACTION_ANALYZE: &str = "indices:admin/analyze";
 /// The action a read of one document by its id asks for.
 pub const ACTION_GET_DOCUMENT: &str = "indices:data/read/get";
 
+/// The action a read of SEVERAL documents by their ids asks for — the action the engine's
+/// own multi-get API is registered under, and one the `get` and `read` action groups
+/// carry beside the single-document read ([`super::fgac_permissions`]).
+pub const ACTION_MULTI_GET: &str = "indices:data/read/mget";
+
 /// The action deleting one document asks for.
 pub const ACTION_DELETE_DOCUMENT: &str = "indices:data/write/delete";
 

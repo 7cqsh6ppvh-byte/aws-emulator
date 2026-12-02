@@ -20,13 +20,12 @@
 //! refused as ONE missing resource, on the status this service answers that shape on and
 //! with a sentence that names neither half of the address, identically from both
 //! operations — that part of the rule belongs to the address, not to the operation. The ID
-//! half is resolved by what the OPERATION does with it and by what else the address names:
+//! half is resolved by what the OPERATION does with it:
 //! `InsightFeedback` rates "an
 //! EXISTING insight", so an id the entity holds no insight under leaves nothing to rate
-//! and is the same missing resource, and so is an id the ACCOUNT-wide entity selects no
-//! insight under — the account is no resource of this service, so that insight is the only
-//! resource such an address names — while `DescribeInsightDetails` scoped to a DOMAIN this
-//! account holds has resolved what it REPORTS on and answers every id inside the modelled
+//! and is the same missing resource, while `DescribeInsightDetails` REPORTS: an address
+//! whose entity resolved — a DOMAIN this account holds, or the account itself — has resolved
+//! what the read reports on and answers every id inside the modelled
 //! `GUID` form with its
 //! `@required` `Fields` — the stored fields where an insight was raised under that id, and
 //! the service's own guidance about an insight's details otherwise. Neither operation
@@ -39,7 +38,8 @@
 //! each end of the modelled length) with three kinds of id half (the id the entity holds,
 //! ids no entity holds, and the held id of the OTHER domain), each sent to both
 //! operations; plus the `Account` entity `DescribeInsightDetails` also admits, named both
-//! ways the model allows; plus the positive control, the one address that does resolve.
+//! ways the model allows, whose entity resolves and whose ids therefore report; plus the
+//! positive control, the one address that does resolve.
 
 use std::time::SystemTime;
 
@@ -48,7 +48,8 @@ use serde_json::{json, Value};
 use super::control_plane_refusal_wording::message;
 use super::domain_lifecycle::{create_baseline, error_code, Answer, Emulator};
 use super::insight_details::{
-    describe_insight, domain_entity, guid, raise_on_domain, record, ACCOUNT_ENTITY_TYPE,
+    assert_unselected_id, describe_insight, domain_entity, guid, raise_on_domain, record,
+    ACCOUNT_ENTITY_TYPE,
 };
 use super::insight_feedback::{feedback, submission};
 use super::insights::{insights, list};
@@ -274,16 +275,15 @@ async fn an_id_the_entity_holds_no_insight_under_is_detailed_and_refused_by_the_
 }
 
 #[tokio::test]
-async fn an_account_entity_requires_the_id_half_it_is_the_only_resource_of() {
+async fn an_account_entity_reaches_every_insight_the_account_holds() {
     let emulator = given_two_domains().await;
 
     // `DescribeInsightDetails` also takes an `Account` entity — "the account's own
     // insights and those of every domain it holds" — named both ways the model allows,
     // since `Value` is optional and the only account served is the one the request was made
-    // for. The account itself is no resource of this service, so the insight the id selects
-    // is the ONLY resource such an address names: the insights of both domains are reached
-    // through it, and an id no insight was raised under resolves nothing at all and is the
-    // same missing resource an unresolvable entity is.
+    // for. The entity resolves either way, so the insights of both domains are reached
+    // through it, and an id no insight was raised under is reported on as the informational
+    // read it is rather than refused.
     for entity in [
         json!({"Type": ACCOUNT_ENTITY_TYPE}),
         json!({"Type": ACCOUNT_ENTITY_TYPE, "Value": engine::emulator_account_id()}),
@@ -302,18 +302,7 @@ async fn an_account_entity_requires_the_id_half_it_is_the_only_resource_of() {
         for unheld in unheld_ids() {
             let case = format!("DescribeInsightDetails({entity:?}, {unheld})");
             let answer = describe_insight(&emulator, entity.clone(), &unheld, json!({})).await;
-            assert_missing_resource(&answer, &case);
-            assert_eq!(
-                message(&answer),
-                RESOURCE_NOT_FOUND,
-                "case {case}: expected the fixed missing-resource sentence, got {:?}",
-                answer.body
-            );
-            assert!(
-                answer.body["Fields"].is_null(),
-                "case {case}: a refused read carries no detailed view, got {:?}",
-                answer.body
-            );
+            assert_unselected_id(&answer, &case, &entity);
         }
     }
 }

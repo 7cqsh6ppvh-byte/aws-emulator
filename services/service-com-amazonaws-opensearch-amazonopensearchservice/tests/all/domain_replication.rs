@@ -37,6 +37,7 @@ use serde_json::{json, Value};
 use super::domain_lifecycle::{
     error_code, poll_until, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
+use super::domain_arn_refusals::not_a_domain_arn;
 use super::domain_rest_data_plane::rest_prefixed;
 
 /// The error code every refused input of this service travels under.
@@ -1196,10 +1197,11 @@ async fn compare_takes_every_supported_category_and_refuses_any_other() {
     );
 }
 
-/// RULE: a side of the comparison must BE a domain ARN — the constraint the model declares
-/// for `DomainArn`, refused at the request boundary naming the member — and a well-formed ARN
-/// naming a domain this account does not hold is refused naming which SIDE it was, with the
-/// source resolved first.
+/// RULE: a side of the comparison must BE a domain ARN — a value that is not one is refused
+/// with the service's own domain-ARN sentence, naming the form a domain ARN has and the value
+/// the request sent, and with no constraint report at all — and a well-formed ARN naming a
+/// domain this account does not hold is refused naming which SIDE it was, with the source
+/// resolved first.
 #[tokio::test]
 async fn compare_refuses_a_side_that_is_not_a_domain_arn_before_resolving_either() {
     let emulator = Emulator::new();
@@ -1245,9 +1247,10 @@ async fn compare_refuses_a_side_that_is_not_a_domain_arn_before_resolving_either
                 answer.body
             );
             let message = answer.body["message"].as_str().unwrap_or_default();
-            assert!(
-                message.contains(&format!("at '{member}'")) && message.contains("constraint:"),
-                "case {case}: expected the constraint refusal to name {member}, got {message:?}"
+            assert_eq!(
+                message,
+                not_a_domain_arn(sent),
+                "case {case}: expected the service's domain-ARN sentence, got {message:?}"
             );
         }
     }
