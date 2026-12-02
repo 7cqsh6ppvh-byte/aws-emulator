@@ -66,7 +66,12 @@ pub(crate) async fn ecr(
 }
 
 /// The repository Amazon ECR holds under `name`, or `None` when it holds none.
-async fn repository(router: &MultiServiceRouter, name: &str) -> Option<Value> {
+///
+/// Shared with the suites beside this one that read a declared repository back out of the
+/// private registry (`ecr_repository_in_place_updates.rs`), for the same reason [`ecr`] is:
+/// one reader of that registry's repository record, so the suites cannot drift from each
+/// other.
+pub(crate) async fn repository(router: &MultiServiceRouter, name: &str) -> Option<Value> {
     let (status, body) = ecr(
         router,
         "DescribeRepositories",
@@ -413,7 +418,11 @@ async fn a_policy_granting_to_a_role_the_stack_creates_is_set_on_the_repository(
 ///
 /// `extra` is whatever else the stack operation states beside its template — the stack's own
 /// `Tags`, for a case about what CloudFormation gives the resources it creates.
-async fn deploy_until_settled(
+///
+/// Shared with the suites beside this one that deploy an `AWS::ECR::Repository`
+/// (`ecr_repository_in_place_updates.rs`): one deployment harness for the registry's types,
+/// so the suites cannot come to wait for a stack differently.
+pub(crate) async fn deploy_until_settled(
     case: &str,
     router: &MultiServiceRouter,
     name: &str,
@@ -785,7 +794,9 @@ async fn deleting_the_stack_deletes_the_repository_it_created() {
 /// Deploy `template` on the stack `name` as an UPDATE and answer the status it SETTLES on,
 /// through the suite-wide waiter — the companion of [`deploy_until_settled`] for the second
 /// deployment of one stack, taking the same `extra` members beside the template.
-async fn update_until_settled(
+///
+/// Shared with the suites beside this one, as [`deploy_until_settled`] is.
+pub(crate) async fn update_until_settled(
     case: &str,
     router: &MultiServiceRouter,
     name: &str,
@@ -935,7 +946,14 @@ async fn a_changed_lifecycle_policy_is_applied_to_the_repository_the_stack_alrea
 
 /// The resource-based policy Amazon ECR holds for `name`, or the refusal code it answers
 /// with — the companion of [`lifecycle_policy`] for the type's other policy document.
-async fn repository_policy(router: &MultiServiceRouter, name: &str) -> Result<Value, String> {
+///
+/// Shared with the suites beside this one for the same reason [`repository`] is
+/// (`ecr_repository_in_place_updates.rs` reads the policy an update left on the repository):
+/// one reader of that document, so the suites cannot drift from each other.
+pub(crate) async fn repository_policy(
+    router: &MultiServiceRouter,
+    name: &str,
+) -> Result<Value, String> {
     let (status, body) = ecr(
         router,
         "GetRepositoryPolicy",
