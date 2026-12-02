@@ -196,15 +196,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // `resourceArn` is documented as "The Amazon Resource Name (ARN) of the
-        // resource that you want to apply the tags to", so it resolves through the
-        // ARN — the one address a group has in this service (`crate::state`).
-        let group = store.group_mut(&input.resource_arn, &region).ok_or_else(|| {
-            // A tagging call is served by the tagging frontend, whose absent-resource
-            // answer is 404 `NotFoundException` rather than this service's own
-            // modelled `ResourceNotFoundException`; see
-            // `crate::state::TAGGING_RESOURCE_NOT_FOUND`.
-            crate::scaffolded::Scaffolded::not_found(crate::state::TAGGING_RESOURCE_NOT_FOUND)
-        })?;
+        // resource that you want to apply the tags to" — the ARN alone, unlike the
+        // `{identifier}` members, which document the group's name beside it — so it
+        // resolves through the ARN lookup (`crate::state`).
+        let group = store
+            .group_by_arn_mut(&input.resource_arn, &region)
+            .ok_or_else(|| {
+                // A tagging call is served by the tagging frontend, whose absent-resource
+                // answer is 404 `NotFoundException` rather than this service's own
+                // modelled `ResourceNotFoundException`; see
+                // `crate::state::TAGGING_RESOURCE_NOT_FOUND`.
+                crate::scaffolded::Scaffolded::not_found(crate::state::TAGGING_RESOURCE_NOT_FOUND)
+            })?;
 
         // Tagging is additive and per key: a key the resource already carries takes the
         // new value, every other stored key is left alone. The resulting size is counted

@@ -14,10 +14,11 @@
 //! the same stored state, whichever of them carried the call.
 //!
 //! Rows differ along what decides the answer: how the identifier fails to resolve (a
-//! bare label the modelled pattern admits, an ARN differing from the stored one in one
-//! field) versus whether a document is stored, including rows where a document IS
+//! bare label no stored group carries as its name, an ARN differing from the stored one
+//! in one field) versus whether a document is stored, including rows where a document IS
 //! stored but the identifier still resolves nothing, which is what pins the ORDER of
-//! the two steps.
+//! the two steps, and rows addressed by the group's NAME, the second address the
+//! `{identifier}` member documents.
 
 use std::sync::Arc;
 
@@ -223,7 +224,13 @@ fn cases() -> Vec<Case> {
             what: "the group's own name, with a document stored",
             identifier: |_| GROUP_NAME.to_string(),
             document: Some(SMALLEST),
-            stops_at: StopsAt::AbsentGroup,
+            stops_at: StopsAt::StoredDocument,
+        },
+        Case {
+            what: "the group's own name, carrying no document",
+            identifier: |_| GROUP_NAME.to_string(),
+            document: None,
+            stops_at: StopsAt::AbsentPolicy,
         },
         Case {
             what: "the group's own bare id, with a document stored",

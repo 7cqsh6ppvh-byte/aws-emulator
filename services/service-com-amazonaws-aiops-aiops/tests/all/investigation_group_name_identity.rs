@@ -1,25 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for WHAT a group's NAME addresses when it travels as an
-//! `{identifier}`: nothing.
+//! `{identifier}`: the group that carries it.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`,
 //! restJson1 serialization, the modelled-constraint walk and the handlers — so what is
 //! asserted is what a signed AWS SDK request observes.
 //!
-//! The rule under test: a group is addressed by its ARN alone, so a bare label — the
-//! label a stored group carries as its name included — is a well-formed identifier that
-//! resolves no group and is answered with the modelled `ResourceNotFoundException`
-//! (404). The modelled pattern
-//! (`smithy_query(query="shape",shape="InvestigationGroupIdentifier")`) admits the bare
-//! label beside the ARN (`^(?:[\-_A-Za-z0-9]{1,512}|arn:...:investigation-group\/[A-Za-z0-9]{16})$`),
-//! which is a well-formedness rule and not an address.
+//! The rule under test: a group is addressed by either form its `{identifier}` member
+//! documents — "Specify either the name or the ARN of the investigation group …"
+//! (`smithy_query(query="doc",shape="GetInvestigationGroupRequest",member="identifier")`)
+//! — which is what the modelled pattern
+//! (`smithy_query(query="shape",shape="InvestigationGroupIdentifier")`) admits side by
+//! side (`^(?:[\-_A-Za-z0-9]{1,512}|arn:...:investigation-group\/[A-Za-z0-9]{16})$`): a
+//! stored group's NAME addresses it, and a label that is no stored group's name is
+//! answered with the modelled `ResourceNotFoundException` (404).
 //!
 //! The rule is tabulated across the six identifier operations in
-//! `investigation_group_identifier_forms.rs`; this suite pins the IDENTITY side of it:
-//! no label addresses the record however it is derived from the name, the ARN addresses
-//! the record that carries it NOW, and a refused label lookup changes nothing a later
-//! caller sees.
+//! `investigation_group_identifier_forms.rs`; this suite pins the IDENTITY side of it: a
+//! name is matched in full and case-sensitively, so no neighbour of the name addresses
+//! the record, each form addresses the record that carries it NOW, and a refused label
+//! lookup changes nothing a later caller sees.
 
 use std::sync::Arc;
 
@@ -201,13 +202,11 @@ struct Label {
     derive: fn(&str) -> String,
 }
 
-/// The labels every row is probed with: the stored name itself and the neighbours of it
-/// a caller might try instead. None of them is an ARN, so none addresses the group.
+/// The NEIGHBOURS of the stored name every row is probed with: the labels a caller might
+/// try instead of it. A name is matched in full and byte for byte, so none of these
+/// addresses the group — except where a derivation happens to reproduce the name itself,
+/// which the probe loop skips because that label IS the name.
 const LABELS: &[Label] = &[
-    Label {
-        case: "the stored name itself",
-        derive: |name| name.to_string(),
-    },
     Label {
         case: "the name upper-cased",
         derive: |name| name.to_uppercase(),
@@ -244,11 +243,11 @@ const LABELS: &[Label] = &[
     },
 ];
 
-/// No bare label addresses a group, however it relates to the group's own name: the
-/// stored name and every neighbour of it report the modelled 404, while the group's ARN
-/// reports the group throughout.
+/// The group's own NAME addresses it, and no neighbour of that name does: each
+/// neighbour reports the modelled 404, while both documented forms report the group
+/// throughout.
 #[tokio::test]
-async fn a_name_addresses_no_group_however_it_is_formed() {
+async fn a_name_addresses_its_group_and_no_neighbour_of_it_does() {
     for (index, name) in NAMES.iter().enumerate() {
         let router = emulator();
         let region = region(index);
@@ -261,8 +260,22 @@ async fn a_name_addresses_no_group_however_it_is_formed() {
             "case {name:?}: the ARN must address the group, got {status} / {body:?}"
         );
 
+        // The stored name addresses the identical record.
+        let (status, by_name) = get_group(&router, &region, name).await;
+        assert_eq!(
+            (status, &by_name),
+            (200, &body),
+            "case {name:?}: the stored name must address the same record as the ARN, \
+             got {status} / {by_name:?}"
+        );
+
         for Label { case, derive } in LABELS {
             let probe = derive(name);
+            // A derivation that reproduces the name IS the name, which the row above
+            // already asserts addresses the group.
+            if probe == *name {
+                continue;
+            }
             let case = format!("{name:?} probed by {case} ({probe:?})");
             let (status, answer) = get_group(&router, &region, &probe).await;
             assert_eq!(
@@ -283,11 +296,12 @@ async fn a_name_addresses_no_group_however_it_is_formed() {
     }
 }
 
-/// A group's ARN addresses the record that carries it NOW: once the group is deleted the
-/// ARN addresses nothing, and a group created afterwards with the same name is a new
-/// record with a new ARN — which the old ARN, and the name, do not address.
+/// Each documented form addresses the record that carries it NOW: once the group is
+/// deleted neither its ARN nor its name addresses anything, and a group created
+/// afterwards with the same name is a new record with a new ARN — which the name
+/// addresses and the old ARN does not.
 #[tokio::test]
-async fn an_arn_addresses_the_record_that_carries_it_now() {
+async fn each_form_addresses_the_record_that_carries_it_now() {
     for (index, name) in NAMES.iter().enumerate() {
         let router = emulator();
         let region = region(index);
@@ -314,6 +328,13 @@ async fn an_arn_addresses_the_record_that_carries_it_now() {
             "case {name:?}: the deleted group's ARN addresses nothing, \
              got {status} / {absent:?}"
         );
+        let (status, absent) = get_group(&router, &region, name).await;
+        assert_eq!(
+            (status, error_code(&absent).as_str()),
+            (404, RESOURCE_NOT_FOUND),
+            "case {name:?}: the deleted group's name addresses nothing either, \
+             got {status} / {absent:?}"
+        );
 
         let second = create_ok(&router, &region, name).await;
         assert_ne!(
@@ -335,20 +356,20 @@ async fn an_arn_addresses_the_record_that_carries_it_now() {
         );
         let (status, by_name) = get_group(&router, &region, name).await;
         assert_eq!(
-            (status, error_code(&by_name).as_str()),
-            (404, RESOURCE_NOT_FOUND),
-            "case {name:?}: the reused name addresses nothing either, \
+            (status, &by_name),
+            (200, &body),
+            "case {name:?}: the reused name must address the new record, \
              got {status} / {by_name:?}"
         );
     }
 }
 
 /// A refused label lookup changes nothing a later caller sees: the group still reads
-/// back byte for byte through its ARN, the Region still holds exactly the one group it
-/// held, and the Region's single group slot is still taken — so nothing was minted,
-/// moved or reclaimed by the refusals.
+/// back byte for byte through both of its addresses, the Region still holds exactly the
+/// one group it held, and the Region's single group slot is still taken — so nothing was
+/// minted, moved or reclaimed by the refusals.
 #[tokio::test]
-async fn a_refused_name_lookup_changes_nothing_a_later_caller_sees() {
+async fn a_refused_label_lookup_changes_nothing_a_later_caller_sees() {
     for (index, name) in NAMES.iter().enumerate() {
         let router = emulator();
         let region = region(index);
@@ -360,23 +381,27 @@ async fn a_refused_name_lookup_changes_nothing_a_later_caller_sees() {
             "case {name:?}: the ARN must read the group, got {status} / {first:?}"
         );
 
-        // Four refused reads through the name, each interleaved with a read through the
-        // ARN that must report the same record, byte for byte.
+        // Refused reads through a label no group carries as its name, each interleaved
+        // with reads through both documented forms, which must report the same record
+        // byte for byte.
+        let unknown = format!("{name}X");
         for round in 0..2 {
-            let (status, refused) = get_group(&router, &region, name).await;
+            let (status, refused) = get_group(&router, &region, &unknown).await;
             assert_eq!(
                 (status, error_code(&refused).as_str()),
                 (404, RESOURCE_NOT_FOUND),
-                "case {name:?} round {round}: the name must resolve nothing, \
+                "case {name:?} round {round}: {unknown:?} must resolve nothing, \
                  got {status} / {refused:?}"
             );
-            let (status, again) = get_group(&router, &region, &arn).await;
-            assert_eq!(
-                (status, &again),
-                (200, &first),
-                "case {name:?} round {round}: a read must report the identical record, \
-                 got {status} / {again:?}"
-            );
+            for (form, identifier) in [("the ARN", arn.as_str()), ("the name", *name)] {
+                let (status, again) = get_group(&router, &region, identifier).await;
+                assert_eq!(
+                    (status, &again),
+                    (200, &first),
+                    "case {name:?} round {round}: a read through {form} must report the \
+                     identical record, got {status} / {again:?}"
+                );
+            }
         }
 
         // The listing still reports exactly that one group.

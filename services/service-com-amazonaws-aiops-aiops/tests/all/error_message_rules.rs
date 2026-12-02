@@ -565,8 +565,8 @@ async fn an_absent_policy_on_a_group_that_exists_is_a_different_resource() {
 
     // Rows: the same GET policy call against the same group at three points in that
     // group's life, so what the 404 reports tracks the STORE and not the request. The
-    // group is addressed by the ARN its create handed back, the only identifier that
-    // resolves it.
+    // group is addressed by the ARN its create handed back; its name addresses the same
+    // record.
     let (status, code, before) = call(
         &router,
         "GET",
@@ -610,8 +610,8 @@ async fn an_absent_policy_on_a_group_that_exists_is_a_different_resource() {
     let arn = arn_of(&router, "policy-probe").await;
     let policy_uri = format!("/investigationGroups/{}/policy", label(&arn));
 
-    // A bare label is not an address in this service, so the same call through the
-    // group's own name reports the GROUP absent even now that the group exists.
+    // The group's own NAME is an address too, so the same call through it now resolves
+    // the group and reports the POLICY — the other of the two resources — absent.
     let (status, code, by_name) = call(
         &router,
         "GET",
@@ -625,8 +625,8 @@ async fn an_absent_policy_on_a_group_that_exists_is_a_different_resource() {
         "case \"addressed by the bare name\": expected a 404, got {by_name:?}"
     );
     assert_eq!(
-        by_name, group_absent,
-        "case \"addressed by the bare name\": expected {group_absent:?}, got {by_name:?}"
+        by_name, policy_absent,
+        "case \"addressed by the bare name\": expected {policy_absent:?}, got {by_name:?}"
     );
 
     let (status, code, after_create) = call(&router, "GET", &policy_uri, None).await;

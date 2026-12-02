@@ -17,9 +17,10 @@
 //! 2. A group's encryption configuration is always reported: omitting it on the
 //!    create selects the Amazon Web Services owned key, and that is what a read
 //!    reports.
-//! 3. A group is addressed by its ARN alone; every other identifier the modelled
-//!    pattern admits — the group's own name included — resolves to nothing, on every
-//!    operation that takes one. (The full table lives in
+//! 3. A group is addressed by the two forms its `{identifier}` member documents — its
+//!    name and its ARN; every other identifier the modelled pattern admits resolves to
+//!    nothing, on every operation that takes one, and the tagging operations'
+//!    `resourceArn` takes the ARN alone. (The full table lives in
 //!    `investigation_group_identifier_forms.rs`.)
 //! 4. A resource policy document must be a JSON policy document; one that is not is
 //!    refused and not attached.
@@ -677,16 +678,16 @@ async fn an_omitted_encryption_configuration_reads_back_as_the_aws_owned_key() {
     }
 }
 
-/// A group is addressed by its ARN — the one address this service resolves. Every
-/// OTHER identifier the modelled `InvestigationGroupIdentifier` pattern admits reaches
-/// the handler and resolves nothing: the bare-label alternative is a well-formedness
-/// rule, not an address, so the service reports the group absent for it.
+/// A group is addressed by the two forms its `{identifier}` member documents — its ARN
+/// and its name. Every OTHER identifier the modelled `InvestigationGroupIdentifier`
+/// pattern admits reaches the handler and resolves nothing, so the service reports the
+/// group absent for it.
 ///
-/// Rows differ along the identifier FORM (the group's own bare id, the label the group
-/// carries as its NAME, and a label nothing carries) and, for the ARN form, along which
-/// single ARN field is changed; they are asserted against every operation that takes an
-/// identifier. The tagging operations' `resourceArn` resolves the same way, so a bare
-/// form never addresses a tag set either.
+/// Rows differ along the identifier FORM (the group's own bare id, and a label no group
+/// carries as its name) and, for the ARN form, along which single ARN field is changed;
+/// they are asserted against every operation that takes an identifier. The tagging
+/// operations' `resourceArn` documents the ARN alone, so the group's NAME never
+/// addresses a tag set either.
 #[tokio::test]
 async fn an_identifier_that_is_not_the_groups_arn_resolves_nothing() {
     let router = emulator();
@@ -700,7 +701,6 @@ async fn an_identifier_that_is_not_the_groups_arn_resolves_nothing() {
 
     let unresolvable = [
         ("the group's own bare id", id.clone()),
-        ("the group's own name", name.to_string()),
         ("a label nothing carries", "no-such-group".to_string()),
         ("an id-shaped label nothing carries", "A".repeat(16)),
         (
@@ -804,6 +804,23 @@ async fn an_identifier_that_is_not_the_groups_arn_resolves_nothing() {
                  got {answer:?}"
             );
         }
+    }
+
+    // The group's own NAME addresses the group on every `{identifier}` operation, but
+    // never a tag set: `resourceArn` documents the ARN alone, so the tagging frontend
+    // reports its own not-found for it.
+    for (operation, method, template, body, expected_code) in &operations {
+        if !template.starts_with("/tags/") {
+            continue;
+        }
+        let case = format!("{operation} addressed by the group's own name");
+        let uri = template.replace("{}", &label(name));
+        let (status, answer) = call(&router, method, &uri, body.as_ref()).await;
+        assert_eq!(
+            (status, error_code(&answer).as_str()),
+            (404, *expected_code),
+            "case {case:?}: expected 404 {expected_code}, got {status} / {answer:?}"
+        );
     }
 
     // The ARN still resolves, so the 404s above are about the identifier form and not

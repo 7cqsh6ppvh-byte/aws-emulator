@@ -255,8 +255,8 @@ async fn deleting_a_policy_removes_the_stored_document_and_keeps_the_group() {
     for (index, document) in documents.iter().enumerate() {
         let name = format!("delete-policy-{index}");
         let arn = create_ok(&router, &region(index), &name).await;
-        // The ARN is the identifier form that resolves the group, and so the one every
-        // row here addresses; the bare-label form has its own suite
+        // The ARN is the identifier form every row here addresses; the NAME form the
+        // member documents beside it has its own suite
         // (`investigation_group_identifier_forms.rs`).
         let identifier = arn.clone();
         let case = format!("{name} ({} byte document)", document.len());
@@ -358,15 +358,14 @@ async fn deleting_a_policy_that_is_not_there_is_the_absent_resource_it_names() {
         "the two conditions must be distinguishable, got {group_absent:?} for both"
     );
 
-    // Rows: identifiers that resolve to no group at all — the bare-label forms the
-    // modelled pattern admits beside the ARN (the group's own id, the label it carries
-    // as its name, a label nothing carries) and ARNs that differ from a stored one in
-    // exactly one field.
+    // Rows: identifiers that resolve to no group at all — bare labels that are neither
+    // a stored group's name nor anything else this service addresses (the group's own
+    // id, a label nothing carries) and ARNs that differ from a stored one in exactly
+    // one field.
     let arn = create_ok(&router, REGION, "policy-bearer").await;
     let id = id_of(&arn);
     for (form, identifier) in [
         ("the group's own bare id", id.clone()),
-        ("the group's own name", "policy-bearer".to_string()),
         ("a name no group carries", "no-such-group".to_string()),
         ("an id no group carries", "A".repeat(16)),
         (
@@ -405,11 +404,12 @@ async fn deleting_a_policy_that_is_not_there_is_the_absent_resource_it_names() {
     }
 
     // A group that exists and carries no document — never put, and already deleted —
-    // reports the POLICY absent instead, addressed by the ARN, the one identifier form
-    // that resolves it.
-    {
-        let identifier = arn.clone();
-        let case = "never put, via the arn";
+    // reports the POLICY absent instead, addressed by either form the member documents:
+    // its ARN and its name.
+    for (case, identifier) in [
+        ("never put, via the arn", arn.clone()),
+        ("never put, via the name", "policy-bearer".to_string()),
+    ] {
         let (status, code, body) = delete_policy(&router, &identifier).await;
         assert_eq!(
             (status, code.as_str()),
@@ -421,6 +421,10 @@ async fn deleting_a_policy_that_is_not_there_is_the_absent_resource_it_names() {
             policy_absent,
             "case {case}: expected the policy reported absent, got {body:?}"
         );
+    }
+
+    {
+        let identifier = arn.clone();
 
         let case = "deleted twice, via the arn";
         let (status, code, put) = put_policy(&router, &identifier, r#"{"Version":"2012-10-17"}"#).await;

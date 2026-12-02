@@ -16,10 +16,10 @@
 //!    the modelled `InvestigationGroupArn`
 //!    (`smithy_query(query="shape",shape="InvestigationGroupArn")`). The same
 //!    `state::is_group_id` judgement decides whether an ARN addresses a group
-//!    (`GetInvestigationGroup`) and, through it, every identifier this service
-//!    resolves. A `nextToken` is NOT judged that way: a resume position is resolved
-//!    against the store, so id-shaped text no group carries addresses nothing there
-//!    either and the listing refuses it.
+//!    (`GetInvestigationGroup`) and, through it, the ARN form of every identifier this
+//!    service resolves. A `nextToken` is NOT judged that way: a resume position is
+//!    resolved against the store, so id-shaped text no group carries addresses nothing
+//!    there either and the listing refuses it.
 
 use std::sync::Arc;
 
