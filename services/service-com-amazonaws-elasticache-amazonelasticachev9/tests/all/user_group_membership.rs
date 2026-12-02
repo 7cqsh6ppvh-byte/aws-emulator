@@ -234,8 +234,8 @@ pub async fn poll_user_group_status(
 }
 
 /// Wait out the span this service publishes for a user group's transition, so
-/// the clock owes it its next status. Only the test waits; nothing sleeps in a
-/// handler.
+/// the clock owes it its next status. Only the test waits here; no MUTATING call
+/// of this service sleeps for a span it scheduled.
 pub fn wait_out_the_transition() {
     assert!(
         PAST_TRANSITION > state::CLUSTER_TRANSITION,

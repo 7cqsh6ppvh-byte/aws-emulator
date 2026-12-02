@@ -12,7 +12,14 @@
 //! record is settled again by the time the next request arrives, so a mutation AWS refuses
 //! is accepted, and a client's guard against that refusal is never exercised.
 //!
-//! Nothing here touches the store and nothing sleeps: every row is two or three ordinary
+//! The caller that does NOT meet that phase is a REPORT: it answers once the change the
+//! clock already owes has fallen due ([`state::settled_report_instant`]), so a client
+//! polling a status converges on the read that follows the mutating call. The rows below
+//! therefore hold the outstanding change out of reach for the read that observes the phase,
+//! and the gate rows — where the next call is a MUTATION, which waits for nothing — are
+//! what assert the span itself.
+//!
+//! Nothing here sleeps: every row is two or three ordinary
 //! `awsQuery` calls in a row, through the same router the production emulator mounts. The
 //! rows span what the rule generalises over — WHICH resource (cache cluster, replication
 //! group, serverless cache, user group, snapshot), WHICH phase (being created, changed,
@@ -24,7 +31,7 @@
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-use crate::harness::{assert_refusal, params, poll_until, Emulator, Reply, REGION};
+use crate::harness::{assert_refusal, hold_pending_changes, params, poll_until, Emulator, Reply, REGION};
 
 /// The cache node type every row creates with: the smallest the catalog publishes.
 const NODE_TYPE: &str = "cache.t3.micro";
@@ -98,8 +105,8 @@ async fn available_group(emulator: &Emulator, case: &str, id: &str, extra: &[(&s
 
 /// One phase row: the call that starts work on a resource, where its answer carries the
 /// resource's status and the transient value it must report there, and the read that
-/// FOLLOWS it — which must report the same transient value, because the span the clock owes
-/// the change out-lasts that read.
+/// FOLLOWS it — which must report the same transient value, because the change the clock
+/// owes is still outstanding when it answers.
 struct Phase {
     case: &'static str,
     start: &'static str,
@@ -113,7 +120,8 @@ struct Phase {
     read_path: &'static str,
 }
 
-/// Drive one row: the starting call, then the read that follows it with nothing in between.
+/// Drive one row: the starting call, then the read that follows it with the change the
+/// clock owes still outstanding.
 async fn assert_phase_outlasts_the_next_call(emulator: &Emulator, phase: &Phase) {
     let started = emulator.call(phase.start, &phase.start_request).await;
     assert_eq!(
@@ -131,6 +139,12 @@ async fn assert_phase_outlasts_the_next_call(emulator: &Emulator, phase: &Phase)
         started.text(phase.status_path)
     );
 
+    // The change the clock owes is held out of reach for the read that follows: a REPORT is
+    // the one caller that waits an outstanding change out
+    // ([`state::settled_report_instant`]), so what it answers inside the phase is asserted
+    // on a change the clock has not made due. The span itself is what the gate rows below
+    // assert, where the next call is a mutation.
+    hold_pending_changes(emulator);
     let read = emulator.call(phase.read, &phase.read_request).await;
     assert_eq!(
         read.status, 200,
@@ -140,7 +154,8 @@ async fn assert_phase_outlasts_the_next_call(emulator: &Emulator, phase: &Phase)
     assert_eq!(
         read.text(phase.read_path),
         Some(phase.transient),
-        "case {:?}: the {} issued straight after {} must still report {:?}, got {:?} in {}",
+        "case {:?}: the {} issued after {} while the change is still outstanding must report \
+         {:?}, got {:?} in {}",
         phase.case,
         phase.read,
         phase.start,
@@ -630,7 +645,10 @@ async fn a_migration_in_flight_closes_the_gates_that_follow_it() {
             state::STATUS_MODIFYING
         ),
     );
-    // Nothing of the group went: it is still there, and still migrating.
+    // Nothing of the group went: it is still there, and still migrating. What the clock
+    // owes the group is held out of reach for that read, because a report answers once an
+    // outstanding change has fallen due ([`state::settled_report_instant`]).
+    hold_pending_changes(&emulator);
     let described = emulator
         .call(
             "DescribeReplicationGroups",

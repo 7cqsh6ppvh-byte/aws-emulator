@@ -120,6 +120,11 @@ async fn a_delete_is_refused_in_every_state_it_is_not_accepted_in() {
             // The teardown is only BEGUN by the call: the cluster is reported
             // `deleting` while it runs, and the removal is what the clock owes
             // — reached by looking again rather than by waiting a fixed time.
+            // The removal is held out of reach for the read that observes the
+            // teardown, because a report waits an OUTSTANDING change out
+            // (`state::settled_report_instant`), and released again for the
+            // reads that wait the removal out.
+            hold_pending_changes(&emulator);
             let tearing_down = describe_cluster(&emulator, &id).await;
             assert_eq!(
                 tearing_down.text("CacheClusterStatus"),
@@ -128,6 +133,7 @@ async fn a_delete_is_refused_in_every_state_it_is_not_accepted_in() {
                 tearing_down.status,
                 tearing_down.body
             );
+            release_pending_changes(&emulator);
             let gone = poll_until(
                 &emulator,
                 REGION,
@@ -275,6 +281,11 @@ async fn a_second_test_failover_on_the_same_shard_is_refused_while_the_first_is_
             "case {case:?}: the first TestFailover must be accepted, got {} {}",
             accepted.status, accepted.body
         );
+        // The change the clock owes the GROUP is held out of reach while this row is about
+        // what the service answers WHILE the replacement runs: a report waits an
+        // OUTSTANDING change out (`state::settled_report_instant`), so the read below
+        // would otherwise carry the group's own transition through.
+        hold_pending_changes(&emulator);
         let after_first = members(&emulator, case, id).await;
 
         // The work the accepted call started is still being carried out, so the
@@ -302,8 +313,11 @@ async fn a_second_test_failover_on_the_same_shard_is_refused_while_the_first_is_
 
         // The conflict is waited out by retrying the call itself: it is answered
         // for as long as the work runs, and never with the group's own state
-        // refusal, until the retry is accepted. The loop looks again until that
-        // condition holds rather than for a fixed time.
+        // refusal, until the retry is accepted. The group's own transition falls
+        // due again first — only the SHARD's work is what the retry waits on —
+        // and the loop looks again until that condition holds rather than for a
+        // fixed time.
+        release_pending_changes(&emulator);
         let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
         loop {
             let retried = test_failover(&emulator, id, node_group_id).await;

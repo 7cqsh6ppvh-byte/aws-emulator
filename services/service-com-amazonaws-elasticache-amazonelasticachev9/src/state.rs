@@ -7,12 +7,15 @@
 //! one AWS documents: [`CLUSTER_TRANSITION`] and its siblings compress what
 //! ElastiCache takes minutes over into a few seconds, long enough that a caller
 //! acting straight after the starting call still meets the resource in its
-//! transient phase and the state gates that phase carries. No call waits for such
-//! a span: the due instant is stored on the record and whichever later call reads
-//! it materialises what the clock owed. The span is this emulator's deliberate
-//! choice, stated here beside the durations it does take from AWS — a maintenance
-//! window's minimum, a snapshot's retention, a reservation's term — which are
-//! kept as the service publishes them.
+//! transient phase and the state gates that phase carries. No call waits for a
+//! span it has itself scheduled: the due instant is stored on the record, a
+//! MUTATING call answers from the record as it stands, and a REPORT answers once
+//! the change the clock already owes has fallen due and materialises it — see
+//! [`settled_report_instant`], which is how a client polling a lifecycle status
+//! converges on the read that follows the mutating call. The span is this
+//! emulator's deliberate choice, stated here beside the durations it does take
+//! from AWS — a maintenance window's minimum, a snapshot's retention, a
+//! reservation's term — which are kept as the service publishes them.
 //!
 //! The cache cluster is ElastiCache's primary resource: `CreateCacheCluster`
 //! mints one, `DescribeCacheClusters` reports it, `ModifyCacheCluster` changes
@@ -218,6 +221,7 @@ mod serverless_caches;
 mod migrations;
 mod network_types;
 mod settle_wait;
+pub use settle_wait::*;
 mod snapshots;
 mod service_updates;
 pub use service_updates::*;
@@ -449,23 +453,24 @@ pub fn maintenance_window_refusal(value: &str) -> Option<String> {
 /// `rebooting cluster nodes` after a reboot) before the clock owes it
 /// `available`.
 ///
-/// The span has to OUTLAST the call that follows the one that started the work.
-/// A client that creates a cluster and acts on it straight away — a delete, a
-/// reboot, a modify, a second create under the same id — is the case every
-/// lifecycle state gate of this service exists for, and a span shorter than one
-/// request round trip makes every one of those gates unreachable: the record is
-/// already settled by the time the next request arrives, so the refusal AWS
+/// The span has to OUTLAST the MUTATING call that follows the one that started
+/// the work. A client that creates a cluster and acts on it straight away — a
+/// delete, a reboot, a modify, a second create under the same id — is the case
+/// every lifecycle state gate of this service exists for, and a span shorter than
+/// one request round trip makes every one of those gates unreachable: the record
+/// is already settled by the time the next request arrives, so the refusal AWS
 /// serves for a resource that is still being worked on can never be observed.
 /// A few seconds is therefore the floor, and the spans ElastiCache really takes
 /// (minutes) are compressed to it so a client that waits for a resource to
-/// settle converges in one or two polls rather than in minutes.
+/// settle converges in one poll rather than in minutes.
 ///
 /// A handler samples one instant and uses it for the whole call, so inside the
 /// call that schedules the transition the record still carries the transient
 /// status — which is what that call answers with. The due instant is stored on
-/// the record and materialised by whichever later call reads it; nothing of this
-/// service sleeps for a transition it has scheduled, and a record whose due
-/// instant has been moved out (a test holding a resource in its transient phase)
+/// the record: no call waits for a span it has itself scheduled, a REPORT answers
+/// once an outstanding change has fallen due and materialises it
+/// ([`settled_report_instant`]), and a record whose due instant has been moved out
+/// (a test holding a resource in its transient phase) is waited for by nobody and
 /// is still reported, and still gated, as the status it carries.
 pub const CLUSTER_TRANSITION: Duration = Duration::from_secs(3);
 
@@ -475,8 +480,8 @@ pub const CLUSTER_TRANSITION: Duration = Duration::from_secs(3);
 ///
 /// The same span, for the same reason, as [`CLUSTER_TRANSITION`]: a client that
 /// takes a snapshot and acts on it — or on the cluster it was taken of — straight
-/// away reads it still in its transient status, so the refusals that phase carries
-/// are reachable, and a client waiting for it to settle converges in a poll or two.
+/// away meets it still in its transient status, so the refusals that phase carries
+/// are reachable, and a client waiting for it to settle converges in one poll.
 pub const SNAPSHOT_TRANSITION: Duration = CLUSTER_TRANSITION;
 
 /// How long the TEARDOWN a `DeleteReplicationGroup` began takes: the span the group and the

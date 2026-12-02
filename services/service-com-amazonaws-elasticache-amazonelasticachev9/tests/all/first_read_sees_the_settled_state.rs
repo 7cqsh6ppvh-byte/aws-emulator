@@ -6,7 +6,7 @@
 //! status the service documents for that phase, and the change the clock owes it is
 //! materialised by whichever later call reads the record — so the first read taken after
 //! that change falls due reports the settled state (a status, or, for a removal, the
-//! resource's absence) without any call having waited for it.
+//! resource's absence) with nothing left for the client to wait out.
 //!
 //! The rows span what the rule generalises over: WHICH resource (cache cluster, replication
 //! group, serverless cache, user group, RBAC user, snapshot, snapshot copy, Global

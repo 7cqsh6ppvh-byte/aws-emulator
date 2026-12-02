@@ -30,7 +30,8 @@
 //! Every assertion goes over the wire through the same router the production emulator mounts.
 
 use crate::harness::{
-    assert_refusal, params, poll_until, release_pending_changes, Emulator, Reply, REGION,
+    assert_refusal, hold_pending_changes, params, poll_until, release_pending_changes, Emulator,
+    Reply, REGION,
 };
 
 /// The primary replication group every test here builds its datastore around.
@@ -194,16 +195,20 @@ async fn a_description_change_is_applied_as_the_modify_answers() {
             row.answered_status,
             modified.body
         );
-        // The change is readable at once either way, and the status the FIRST read reports is
-        // the one the call answered: a change the service applied as it answered leaves the
-        // datastore settled, so a client needs no second read before its next call.
+        // The change is readable at once either way, and the status the read reports while
+        // the work is still OUTSTANDING is the one the call answered: a change the service
+        // applied as it answered leaves the datastore settled, so a client needs no second
+        // read before its next call. What the clock still owes is held out of reach for that
+        // read, because a report answers once an outstanding change has fallen due
+        // (`state::settled_report_instant`).
+        hold_pending_changes(&emulator);
         let read = emulator
             .call("DescribeGlobalReplicationGroups", &datastore_report())
             .await;
         assert_eq!(
             read.text(row.read_back),
             Some(row.expected),
-            "case {:?}: the first read must report {} {:?}, got {}",
+            "case {:?}: that read must report {} {:?}, got {}",
             row.case,
             row.read_back,
             row.expected,
@@ -212,7 +217,7 @@ async fn a_description_change_is_applied_as_the_modify_answers() {
         assert_eq!(
             read.text("GlobalReplicationGroup/Status"),
             Some(row.answered_status),
-            "case {:?}: the first read must report the datastore {:?}, got {}",
+            "case {:?}: that read must report the datastore {:?}, got {}",
             row.case,
             row.answered_status,
             read.body

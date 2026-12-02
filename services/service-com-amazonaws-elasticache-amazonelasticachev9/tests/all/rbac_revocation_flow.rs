@@ -8,8 +8,8 @@
 //! STARTS work answers with the transient status the service documents for that phase and the
 //! clock owes the record its settled state a span later, so a REPORT issued inside the span
 //! answers from the record as it stands while the FIRST report issued once the change is due
-//! answers with the settled one — nothing of this service sleeps for a span it scheduled, and
-//! no client has to read twice after the clock has carried a record. The membership that
+//! answers with the settled one — no MUTATING call of this service sleeps for a span it
+//! scheduled, and no client has to read twice after the clock has carried a record. The membership that
 //! settled change leaves is then the ONE membership both planes judge by: the control plane
 //! reports it, and the RESP server behind the address `NodeGroup$PrimaryEndpoint` publishes
 //! admits exactly the users in it — a withdrawn member's credential is refused `WRONGPASS`

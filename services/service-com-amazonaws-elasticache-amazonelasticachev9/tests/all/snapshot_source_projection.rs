@@ -29,7 +29,7 @@
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-use crate::harness::{params, release_pending_changes, Emulator, Reply};
+use crate::harness::{hold_pending_changes, params, release_pending_changes, Emulator, Reply};
 
 /// The source a row snapshots, with the form pairs it is created with.
 #[derive(Debug, Clone, Copy)]
@@ -519,7 +519,10 @@ async fn a_snapshot_of_a_replication_group_is_refused_by_whether_the_group_can_b
 
     // Once the clock owes it `available`, the same call is accepted — and the
     // group answers `snapshotting` while the snapshot is being taken, which is
-    // one of `ReplicationGroup$Status`'s own values.
+    // one of `ReplicationGroup$Status`'s own values. What the clock owes the
+    // group from that call is held out of reach for the read below, because a
+    // report answers once an outstanding change has fallen due
+    // (`state::settled_report_instant`).
     release_pending_changes(&emulator);
     let taken = emulator
         .call(
@@ -535,6 +538,7 @@ async fn a_snapshot_of_a_replication_group_is_refused_by_whether_the_group_can_b
         "case a settled group: expected HTTP 200, got {} {}",
         taken.status, taken.body
     );
+    hold_pending_changes(&emulator);
     let described = emulator
         .call(
             "DescribeReplicationGroups",

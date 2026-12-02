@@ -15,8 +15,8 @@
 //! restores exactly the access it gave the first time. Each of those calls answers with the
 //! transient status the service documents for that phase, a report arriving while the clock
 //! still owes the settled one answers from the record as it stands, and the FIRST report
-//! issued once that change is due carries it — nothing of this service sleeps for a span it
-//! scheduled, and no client has to read twice.
+//! issued once that change is due carries it — no MUTATING call of this service sleeps for a
+//! span it scheduled, and no client has to read twice.
 //!
 //! The rows span what the rule generalises over: WHICH modelled form the detachment takes
 //! (`UserGroupIdsToRemove` naming the group, and `RemoveUserGroups` removing whatever is

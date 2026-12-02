@@ -5,7 +5,9 @@
 //! it with the modelled fault, its `awsQuery` code and its sentence.
 //!
 //! The rule under test: while this service still owes a resource the transition a call
-//! scheduled, every read of that resource reports the transient status the record carries,
+//! scheduled, every read of that resource reports the transient status the record carries
+//! (a report waits an outstanding change out before it answers, so what is asserted here is
+//! a change the clock has NOT made due),
 //! each operation the model gates on that resource's state is refused with its state fault
 //! — naming the resource the request addressed and the status the store holds for it — and
 //! the refusal leaves the resource exactly where it was; once the transition falls due the
@@ -22,10 +24,10 @@
 //! and [`crate::first_read_sees_the_settled_state`] (the settled value is reported once it
 //! falls due) assert the two halves this one joins: the gates themselves.
 //!
-//! Nothing here sleeps for a span or asserts on the wall clock. Each row reads the
-//! transient status over the wire straight after the call that started the work, then holds
-//! the change the clock owes out of reach ([`hold_pending_changes`]) so what the GATE
-//! answers does not depend on how fast the host runs, and reaches the settled resource by
+//! Nothing here sleeps for a span or asserts on the wall clock. Each row holds the change
+//! the clock owes out of reach ([`hold_pending_changes`]) once the call that started the
+//! work has answered, so neither the transient status it then reads over the wire nor what
+//! the GATE answers depends on how fast the host runs, and reaches the settled resource by
 //! looking again until it is there ([`poll_until`]) rather than by waiting a fixed time.
 
 use crate::harness::{
@@ -236,13 +238,18 @@ async fn a_gated_mutation_is_refused_while_the_resource_is_still_being_created()
 
     for row in &rows {
         let created = accepted(&emulator, row.case, row.create, &row.create_request).await;
-        // The create itself reports the transient status, and so does the read that
-        // follows it with nothing in between: the window out-lasts a client's first poll.
+        // The change the create left the clock owing is held out of reach from here: this
+        // row is about the WINDOW that create opened, and a report answers once an
+        // OUTSTANDING change has fallen due (`state::settled_report_instant`), so what the
+        // reads below answer is asserted on a change the clock has not made due rather
+        // than on how fast the host runs.
+        hold_pending_changes(&emulator);
         let first = emulator.call(row.read, &row.read_request).await;
         assert_eq!(
             first.text(row.status_path),
             Some(row.transient),
-            "case {:?}: the {} issued straight after {} must report {:?}, got {:?} in {}",
+            "case {:?}: the {} issued inside the window {} opened must report {:?}, got {:?} \
+             in {}",
             row.case,
             row.read,
             row.create,
@@ -251,9 +258,8 @@ async fn a_gated_mutation_is_refused_while_the_resource_is_still_being_created()
             first.body
         );
 
-        // From here the row is about the GATE rather than about the span, so the change the
-        // clock owes is held out of reach and nothing the row asserts depends on timing.
-        hold_pending_changes(&emulator);
+        // The gate belonging to that window refuses with the modelled fault, naming the
+        // resource the request addressed and the status the store holds for it.
         let refused = emulator.call(row.gated, &row.gated_request).await;
         assert_refusal(row.case, &refused, 400, row.code, &row.message);
 
@@ -494,18 +500,22 @@ async fn an_immediate_scale_out_is_observable_while_it_runs_and_converges_on_the
         modified.text("CacheClusterStatus"),
         modified.body
     );
+    // The change the clock owes is held out of reach from here, so what a read answers
+    // inside the window the change opened is about the WINDOW and not about how fast the
+    // host runs: a report answers once an OUTSTANDING change has fallen due
+    // (`state::settled_report_instant`).
+    hold_pending_changes(&emulator);
     let polled = emulator.call("DescribeCacheClusters", &read).await;
     assert_eq!(
         polled.text("CacheClusterStatus"),
         Some("modifying"),
-        "the first poll after an immediate change must report the cluster modifying, got {:?} \
-         in {}",
+        "a poll inside the window an immediate change opened must report the cluster \
+         modifying, got {:?} in {}",
         polled.text("CacheClusterStatus"),
         polled.body
     );
 
     // The window gates a reboot, and the refusal leaves the change running.
-    hold_pending_changes(&emulator);
     let rebooted = emulator
         .call(
             "RebootCacheCluster",
@@ -688,9 +698,11 @@ async fn a_teardown_is_observable_before_the_name_answers_its_not_found_fault() 
         .await;
 
         // The delete only BEGINS the teardown: it answers with the resource in its leaving
-        // status, and the read that follows it reports the record as it stands rather than
-        // the resource's absence — which is what lets a client log what it took away, and
-        // tell "the delete has begun" from "this name was never mine".
+        // status, and a read taken while the removal is still OUTSTANDING reports the record
+        // as it stands rather than the resource's absence — which is what lets a client log
+        // what it took away, and tell "the delete has begun" from "this name was never
+        // mine". The removal is held out of reach for that read, because a report answers
+        // once an outstanding change has fallen due (`state::settled_report_instant`).
         let deleted = accepted(&emulator, row.case, row.delete, &row.delete_request).await;
         assert_eq!(
             deleted.text(row.delete_status_path),
@@ -702,11 +714,13 @@ async fn a_teardown_is_observable_before_the_name_answers_its_not_found_fault() 
             deleted.text(row.delete_status_path),
             deleted.body
         );
+        hold_pending_changes(&emulator);
         let polled = emulator.call(row.read, &row.read_request).await;
         assert_eq!(
             (polled.status, polled.text(row.status_path)),
             (200, Some(row.deleting)),
-            "case {:?}: the {} issued straight after {} must still report {:?}, got {} {}",
+            "case {:?}: the {} issued inside the teardown {} began must still report {:?}, \
+             got {} {}",
             row.case,
             row.read,
             row.delete,

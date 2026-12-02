@@ -103,8 +103,9 @@ pub const TEST_FAILOVER_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// before a subsequent call can be made". The SPAN is this emulator's chosen one
 /// — the same [`CLUSTER_TRANSITION`] every transient phase of this service is
 /// held for, long enough that a caller acting straight after the accepted call
-/// meets the refusal — and nothing sleeps for it: the instant it falls due is
-/// stored on the group ([`ReplicationGroupRecord::test_failovers_in_flight`]).
+/// meets the refusal — and no MUTATING call sleeps for it: the instant it falls
+/// due is stored on the group
+/// ([`ReplicationGroupRecord::test_failovers_in_flight`]).
 /// Being that same span, the shard stops refusing a test exactly as the group
 /// settles back out of the status the replacement runs in, so a caller retrying
 /// the call is answered either the shard's own conflict or the acceptance,

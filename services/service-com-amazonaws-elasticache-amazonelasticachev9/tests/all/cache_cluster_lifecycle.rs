@@ -1086,7 +1086,11 @@ async fn delete_reports_the_cluster_deleting_and_removes_it() {
 
     // The delete BEGINS the teardown: the cluster is reported `deleting` while
     // it runs, and the removal is what the clock owes — reached by looking
-    // again rather than by waiting a fixed time.
+    // again rather than by waiting a fixed time. The removal is held out of
+    // reach first, because a report waits an OUTSTANDING change out
+    // (`state::settled_report_instant`): what the teardown reports while it is
+    // still owed is asserted on a change the clock has not made due.
+    hold_pending_changes(&emulator);
     let tearing_down = describe_cluster(&emulator, "doomed").await;
     assert_eq!(
         tearing_down.text("CacheCluster/CacheClusterStatus"),
@@ -1095,6 +1099,8 @@ async fn delete_reports_the_cluster_deleting_and_removes_it() {
         tearing_down.status,
         tearing_down.body
     );
+    // Now the clock's work falls due again, and the next read carries it through.
+    release_pending_changes(&emulator);
     let gone = poll_cluster_gone(&emulator, "delete", "doomed").await;
     assert_eq!(
         gone.status, 404,

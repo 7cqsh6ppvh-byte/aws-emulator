@@ -44,7 +44,8 @@ pub const API_VERSION: &str = "2015-02-02";
 pub const TEST_NODE_TYPE: &str = "cache.t3.micro";
 
 /// Long enough past [`state::CLUSTER_TRANSITION`] that the clock owes a
-/// resource its next status; the handlers never sleep, so only the test waits.
+/// resource its next status; no mutating call of the service sleeps for a span
+/// it scheduled, so only the test waits.
 ///
 /// Derived from the span itself, so a suite that waits for a transition to fall
 /// due keeps waiting long enough when that span changes.
