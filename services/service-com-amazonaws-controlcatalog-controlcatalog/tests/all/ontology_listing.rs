@@ -24,14 +24,14 @@ use crate::control_catalog::{by_arn, drain, Emulator};
 /// Source: the published Control Catalog domain listing, as quoted in this service's
 /// issue corpus ("Asset management", "Business continuity and recovery", "Data
 /// protection", "Identity and access management", ...) and in the common-control
-/// records that name "Secure development lifecycle and change management". The last
-/// three rows are domains the ListDomains issue did not cite.
+/// records that name "Secure development lifecycle and change management", and in the
+/// recorded `ListDomains` page that names "Log monitoring and accountability".
 const PUBLISHED_DOMAIN_NAMES: [&str; 6] = [
     "Asset management",
     "Business continuity and recovery",
     "Data protection",
     "Identity and access management",
-    "Logging and monitoring",
+    "Log monitoring and accountability",
     "Secure development lifecycle and change management",
 ];
 

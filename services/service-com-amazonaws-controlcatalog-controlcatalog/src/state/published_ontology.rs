@@ -289,11 +289,13 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         "This control domain focuses on planning and preparation of procedures and resources to ensure the continued operation of critical business functions in the event of a disruption, and to facilitate the recovery of normal operations afterwards.",
         &[
             // The library publishes this objective under the identifier recorded in
-            // PUBLISHED_CATALOG_IDENTIFIERS below, under this name.
+            // PUBLISHED_CATALOG_IDENTIFIERS below, under this name and with the paragraph
+            // below, which is the library's own: a recorded response of `ListObjectives`
+            // quotes it in full.
             (
                 "crisis-and-emergency-management",
                 "Crisis and emergency management",
-                "Prepare for, declare and coordinate the response to an emergency that disrupts operations.",
+                "This control objective focuses on the development and maintenance of plans and procedures to mitigate the effects of and recover from a crisis or emergency, and ensure that critical business functions can continue.",
                 &[
                     (
                         "emergency-response-plan",
@@ -325,12 +327,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // The library publishes the restoration of a disrupted workload from the
             // copies held for that purpose as "Disaster recovery" (its published
             // identifier is recorded in PUBLISHED_CATALOG_IDENTIFIERS below), met by the
-            // common controls below; the paragraph is this table's own voice, which is all
-            // an entry whose published wording this crate does not have can carry.
+            // common controls below, and with the paragraph below, which is the library's
+            // own: a recorded response of `ListObjectives` quotes it in full.
             (
                 "disaster-recovery",
                 "Disaster recovery",
-                "Copy data so that a workload can be restored after a disruption.",
+                "This control objective focuses on the steps and technologies necessary to recover critical information resources in the event of a natural disaster, security event and/or incident, and/or system outage and ensure critical business functions can continue.",
                 &[
                     (
                         "back-up-data-on-a-defined-schedule",
@@ -459,11 +461,6 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Secure data deletion",
                         "Delete data so that it cannot be reconstructed from the media that held it.",
                     ),
-                    (
-                        "data-classification-labeling",
-                        "Data classification labeling",
-                        "Label data with its classification, so that handling rules can be applied to it.",
-                    ),
                 ],
             ),
             (
@@ -480,6 +477,26 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "data-egress-monitoring",
                         "Data egress monitoring",
                         "Monitor data leaving the environment and alert on transfers outside expected patterns.",
+                    ),
+                ],
+            ),
+            // The library publishes the classification of data and the handling that
+            // follows from it as "Data classification and handling", under the identifier
+            // recorded in PUBLISHED_CATALOG_IDENTIFIERS below: that is the name a recorded
+            // `ListObjectives` page carries for this objective of the data protection
+            // domain. It is met by the common controls this table already held for
+            // labeling data and for approving how it is shared, which are published under
+            // this objective rather than under a lifecycle or loss-prevention one. The
+            // paragraph is this table's own voice.
+            (
+                "data-classification-and-handling",
+                "Data classification and handling",
+                "Classify data by its sensitivity, and handle each class by the rules its classification carries.",
+                &[
+                    (
+                        "data-classification-labeling",
+                        "Data classification labeling",
+                        "Label data with its classification, so that handling rules can be applied to it.",
                     ),
                     (
                         "data-sharing-approval",
@@ -606,8 +623,16 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         ],
     ),
     (
+        // The library publishes the recording of activity and the accountability that
+        // rests on it as "Log monitoring and accountability", under the identifier
+        // recorded in PUBLISHED_CATALOG_IDENTIFIERS below: that is the name a recorded
+        // `ListDomains` page carries for this domain. The slug stays as it is — it never
+        // appears on the wire, and it is the hash input for the entries this table
+        // records no published identifier for. The paragraph is this table's own voice,
+        // which is all an entry whose published wording this crate does not have can
+        // carry.
         "logging-and-monitoring",
-        "Logging and monitoring",
+        "Log monitoring and accountability",
         "Controls that record and observe activity across Amazon Web Services accounts.",
         &[
             (
@@ -669,7 +694,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
     (
         "network-security",
         "Network security",
-        "Controls that separate networks, control the traffic crossing them, and protect exposed endpoints.",
+        // The library's own paragraph for this domain, in full: a recorded response of
+        // `ListDomains` quotes it, and nothing of this table's own wording is added to it.
+        "This control domain focuses on the practices and technologies used to protect computer networks from unauthorized access, attacks, and data breaches, while ensuring confidentiality, integrity, and availability of network resources.",
         &[
             (
                 "network-segmentation",
@@ -745,6 +772,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         ],
     ),
     (
+        // The library publishes this domain under this name and under the identifier
+        // recorded in PUBLISHED_CATALOG_IDENTIFIERS below; the paragraph is this table's
+        // own voice.
         "physical-security",
         "Physical security",
         "Controls that protect facilities, the equipment inside them, and the media they hold.",
@@ -1373,6 +1403,12 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     (DOMAIN, "network-security", "2oc9yao2szxsquya737481hw9"),
     (
         DOMAIN,
+        "logging-and-monitoring",
+        "996b3qixyfm57kat9vwwu8hy1",
+    ),
+    (DOMAIN, "physical-security", "bn9ck1b74fp4b4wdysq0fanpc"),
+    (
+        DOMAIN,
         "risk-management-and-security-assessments",
         "70qzkmyi2s3oxheokg6jqqiy7",
     ),
@@ -1394,6 +1430,13 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "ags5wgkyvwriix77zegtwhyo9",
     ),
     (OBJECTIVE, "change-management", "14qj3s9axkdma059lhktc14dx"),
+    // The objective the library publishes under the data protection domain for the
+    // classification of data and the handling that follows from it.
+    (
+        OBJECTIVE,
+        "data-classification-and-handling",
+        "ckq1iu6726fp2eyp3zhbctae4",
+    ),
     // The objectives the library publishes under the business continuity and recovery
     // domain.
     (OBJECTIVE, "business-continuity", "9l3arklghxiyc6ehiknf70gti"),

@@ -55,7 +55,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 15] = [
         "Session timeout enforcement",
     ),
     (
-        "Logging and monitoring",
+        "Log monitoring and accountability",
         "Monitoring and alerting",
         "Clock synchronization",
     ),

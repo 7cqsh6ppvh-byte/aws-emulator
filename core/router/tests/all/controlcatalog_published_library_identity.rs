@@ -88,7 +88,10 @@ const PUBLISHED_DOMAINS: &[PublishedDomain] = &[
     PublishedDomain {
         identifier: "884eyhr622uy73h6i1mjb9lfb",
         name: "Data protection",
-        objectives: &[],
+        objectives: &[(
+            "ckq1iu6726fp2eyp3zhbctae4",
+            "Data classification and handling",
+        )],
     },
     PublishedDomain {
         identifier: "avh1ncrx6oyndrbsv0rfywvat",
@@ -113,6 +116,16 @@ const PUBLISHED_DOMAINS: &[PublishedDomain] = &[
     PublishedDomain {
         identifier: "70qzkmyi2s3oxheokg6jqqiy7",
         name: "Risk management and security assessments",
+        objectives: &[],
+    },
+    PublishedDomain {
+        identifier: "996b3qixyfm57kat9vwwu8hy1",
+        name: "Log monitoring and accountability",
+        objectives: &[],
+    },
+    PublishedDomain {
+        identifier: "bn9ck1b74fp4b4wdysq0fanpc",
+        name: "Physical security",
         objectives: &[],
     },
 ];

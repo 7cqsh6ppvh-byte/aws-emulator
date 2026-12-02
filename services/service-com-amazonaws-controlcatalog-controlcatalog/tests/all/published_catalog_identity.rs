@@ -10,7 +10,7 @@
 //! model_path="services/service-com-amazonaws-controlcatalog-controlcatalog/smithy-model/com-amazonaws-controlcatalog-controlcatalog.json")`)
 //! — so every entry it publishes is served under the catalog's OWN opaque identifier and
 //! with the catalog's own publication instants, not under an identifier or a date of the
-//! emulator's making. Four consequences each have a test below:
+//! emulator's making. Five consequences each have a test below:
 //!
 //! 1. A domain, an objective or a common control whose published identifier the catalog
 //!    records is served under `arn:{PARTITION}:controlcatalog:::{KIND}/{IDENTIFIER}`, with
@@ -28,8 +28,10 @@
 //! 4. A published identifier is usable as the key it exists to be: a domain ARN harvested
 //!    from `ListDomains` narrows `ListObjectives` to the objectives published under that
 //!    domain.
+//! 5. The taxonomy listings carry ONE row per published entry, each describing itself: no
+//!    two rows of the taxonomy share a name or a paragraph.
 //!
-//! A fifth test covers the control side of the same rule: the Security Hub-implemented
+//! A further test covers the control side of the same rule: the Security Hub-implemented
 //! controls the catalog publishes under their `SH.` designators are served under their
 //! published control ARNs and, having been released together, with one release instant.
 //!
@@ -92,6 +94,8 @@ const ASSET_MANAGEMENT: &str = "Asset management";
 const SECURE_DEVELOPMENT_LIFECYCLE: &str = "Secure development lifecycle and change management";
 /// The name of the domain the business-continuity objectives below belong to.
 const BUSINESS_CONTINUITY_AND_RECOVERY: &str = "Business continuity and recovery";
+/// The name of the domain the data-classification objective below belongs to.
+const DATA_PROTECTION: &str = "Data protection";
 
 /// Library entries whose published identity the catalog records, spanning all three kinds
 /// the library listings serve and, within the objectives and common controls, entries under
@@ -133,7 +137,7 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
     PublishedEntry {
         kind: DOMAIN,
         identifier: "884eyhr622uy73h6i1mjb9lfb",
-        name: "Data protection",
+        name: DATA_PROTECTION,
         domain: None,
         description: Some(
             "This control domain focuses on data protection measures and practices used \
@@ -180,20 +184,41 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              regulations.",
         ),
     },
-    // Two domains the catalog names by the identifier recorded here and publishes under
-    // the name recorded here, and whose published paragraph this crate does not have (the
-    // tests below still require a description to be served).
+    // A domain the catalog names by the identifier recorded here and whose published
+    // paragraph a recorded `ListDomains` response quotes in full.
     PublishedEntry {
         kind: DOMAIN,
         identifier: "2oc9yao2szxsquya737481hw9",
         name: "Network security",
         domain: None,
-        description: None,
+        description: Some(
+            "This control domain focuses on the practices and technologies used to \
+             protect computer networks from unauthorized access, attacks, and data \
+             breaches, while ensuring confidentiality, integrity, and availability of \
+             network resources.",
+        ),
     },
+    // Three domains the catalog names by the identifier recorded here and publishes under
+    // the name recorded here, and whose published paragraph this crate does not have (the
+    // tests below still require a description to be served).
     PublishedEntry {
         kind: DOMAIN,
         identifier: "70qzkmyi2s3oxheokg6jqqiy7",
         name: "Risk management and security assessments",
+        domain: None,
+        description: None,
+    },
+    PublishedEntry {
+        kind: DOMAIN,
+        identifier: "996b3qixyfm57kat9vwwu8hy1",
+        name: "Log monitoring and accountability",
+        domain: None,
+        description: None,
+    },
+    PublishedEntry {
+        kind: DOMAIN,
+        identifier: "bn9ck1b74fp4b4wdysq0fanpc",
+        name: "Physical security",
         domain: None,
         description: None,
     },
@@ -260,9 +285,19 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         domain: Some(SECURE_DEVELOPMENT_LIFECYCLE),
         description: None,
     },
+    // The objective the catalog publishes under the data protection domain for the
+    // classification of data and the handling that follows from it: named and identified
+    // by a recorded `ListObjectives` response, which does not quote its paragraph.
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "ckq1iu6726fp2eyp3zhbctae4",
+        name: "Data classification and handling",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
     // The objectives the catalog publishes under the business continuity and recovery
-    // domain: one whose published paragraph a recorded `ListObjectives` response quotes in
-    // full, and two it names and identifies without this crate having their paragraph.
+    // domain: three whose published paragraph a recorded `ListObjectives` response quotes
+    // in full.
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "9l3arklghxiyc6ehiknf70gti",
@@ -280,14 +315,23 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "8fub2rjbldjmrseky5zqny6b0",
         name: "Disaster recovery",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "This control objective focuses on the steps and technologies necessary to \
+             recover critical information resources in the event of a natural disaster, \
+             security event and/or incident, and/or system outage and ensure critical \
+             business functions can continue.",
+        ),
     },
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "3s5p8yvz8hb972himz4wdvag5",
         name: "Crisis and emergency management",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "This control objective focuses on the development and maintenance of plans \
+             and procedures to mitigate the effects of and recover from a crisis or \
+             emergency, and ensure that critical business functions can continue.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
@@ -824,6 +868,75 @@ async fn a_published_domain_arn_filters_the_objectives_under_it() {
                 );
             }
         }
+    }
+}
+
+/// Every row the taxonomy listings serve describes ITSELF: `ListDomains` and
+/// `ListObjectives` carry one row per published entry, and no two rows of the taxonomy
+/// share a `Name` or a `Description`.
+///
+/// The model documents `DomainSummary.Description` as "The description of the domain" and
+/// `ObjectiveSummary.Description` as the description of that objective
+/// (`smithy_query(query="shape", shape="DomainSummary,ObjectiveSummary")`), so a name and a
+/// paragraph belong to the ONE entry the catalog publishes them for. A row that stands in
+/// for another — a neighbouring entry's subject served under this ARN, or one paragraph
+/// stretched over two rows — is what this test refuses, and it is the half of the rule the
+/// recorded rows above cannot cover: the table here is generated from every row the two
+/// listings return, so it spans the whole page a client reads rather than the entries whose
+/// published text this project records.
+#[tokio::test]
+async fn every_taxonomy_row_carries_its_own_name_and_description() {
+    let emulator = Emulator::new();
+
+    // (the listing the row came from, its ARN, its Name, its Description).
+    let mut rows: Vec<(&str, String, String, String)> = Vec::new();
+    for (path, items_key) in [("/domains", "Domains"), ("/objectives", "Objectives")] {
+        let listed = drain(&emulator, path, items_key, None, "{}").await;
+        assert!(
+            !listed.is_empty(),
+            "case {path}: the catalog must publish its taxonomy, got an empty page"
+        );
+        for entry in &listed {
+            let case = format!("{path} {entry:?}");
+            let field = |member: &str| {
+                at_path(entry, &[member])
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| panic!("case {case}: {member} is required on every row"))
+                    .to_string()
+            };
+            rows.push((path, field("Arn"), field("Name"), field("Description")));
+        }
+    }
+
+    // Within one listing a name identifies the entry; across the taxonomy a paragraph
+    // does, because it is written about that entry.
+    let mut by_name: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+    let mut by_description: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (path, arn, name, description) in &rows {
+        by_name
+            .entry((path, name.as_str()))
+            .or_default()
+            .push(arn.as_str());
+        by_description
+            .entry(description.as_str())
+            .or_default()
+            .push(arn.as_str());
+    }
+
+    for ((path, name), arns) in &by_name {
+        assert_eq!(
+            arns.len(),
+            1,
+            "case {path} {name:?}: one published entry carries this name, got {arns:?}"
+        );
+    }
+    for (description, arns) in &by_description {
+        assert_eq!(
+            arns.len(),
+            1,
+            "case {description:?}: a published paragraph describes the one entry it is \
+             published for, got {arns:?}"
+        );
     }
 }
 
