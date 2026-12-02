@@ -1893,29 +1893,6 @@ async fn a_target_must_be_named_by_exactly_one_accepted_form() {
     );
 }
 
-/// The operations this slice does not implement still answer HTTP 501, never an
-/// empty 200 — a client, and any check that only asserts success, must be able to
-/// tell "not written yet" from a real implementation.
-#[tokio::test]
-async fn the_operations_outside_this_slice_still_answer_501() {
-    let router = with_index("stub-bucket", "stub-index", 2, "cosine").await;
-
-    let cases: Vec<(&str, Value)> = vec![(
-        "UpdateIndexMode",
-        json!({ "vectorBucketName": "stub-bucket", "indexName": "stub-index",
-                "indexMode": "ENHANCED" }),
-    )];
-
-    for (operation, request) in cases {
-        let (status, body) = call(&router, operation, &request).await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (501, "NotImplemented"),
-            "case {operation:?}: an unimplemented operation must answer 501, got {status} {body}"
-        );
-    }
-}
-
 /// The keys every deletion case starts from, in the order a read reports them.
 const SEEDED_KEYS: [&str; 5] = ["v1", "v2", "v3", "v4", "v5"];
 

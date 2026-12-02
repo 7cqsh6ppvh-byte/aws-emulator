@@ -9,6 +9,7 @@
 //! one place a helper several operations need can live.
 
 pub mod authorization;
+pub mod index_mode;
 pub mod key_access;
 pub mod metadata_budget;
 pub mod text_search;
@@ -79,6 +80,11 @@ pub const DEFAULT_INDEX_MODE: &str = "ENHANCED";
 /// it. The other value the model's enum holds is `CLASSIC`, which "applies metadata
 /// filters during the vector search".
 pub const INDEX_MODE_ENHANCED: &str = "ENHANCED";
+
+/// The other value of the model's `IndexMode` enum: `CLASSIC` "applies metadata filters
+/// during the vector search". Which vector indexes it is open to is
+/// [`index_mode::classic_available`].
+pub const INDEX_MODE_CLASSIC: &str = "CLASSIC";
 
 /// `DistanceMetric` values, from the model's enum (`cosine`, `euclidean`).
 pub const DISTANCE_METRIC_COSINE: &str = "cosine";

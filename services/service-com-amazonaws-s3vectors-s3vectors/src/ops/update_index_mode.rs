@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateIndexMode
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateIndexMode`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateIndexMode::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: moves ONE stored vector index in [`crate::state`] to the `IndexMode` the
+//! request asks for, refusing a mode the vector bucket holding it does not admit
+//! ([`crate::state::index_mode`]). This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -79,6 +73,12 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The modelled `ValidationException` this operation refuses a bad request with, and the
+// `ValidationExceptionField` naming the input that failed: hand-authored shapes, because
+// every module under `ops/types/` is rewritten by the next model update. See
+// `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -91,9 +91,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-s3vectors-s3vectors.jso
 // here — hence the `UpdateIndexModeError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.s3vectors#UpdateIndexMode")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.s3vectors#UpdateIndexMode",
+    extra_errors = ["ValidationException", "AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum UpdateIndexModeErrorModeled {
+    ValidationException(ValidationException),
+    AccessDeniedException(AccessDeniedException),
     NotFoundException(NotFoundException),
     ServiceUnavailableException(ServiceUnavailableException),
 }
@@ -149,18 +154,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateIndexMode` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateIndexModeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateIndexModeErrorModeled::ServiceUnavailableException(
+                ServiceUnavailableException {
+                    message: crate::state::STATE_UNAVAILABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // "Specify the vector index by using its Amazon Resource Name (ARN) or both the
+        // vector bucket name and vector index name": the same two mutually exclusive
+        // selector forms every index-addressing operation takes, resolved by the one
+        // implementation they share.
+        let (bucket_name, index_name) = crate::state::resolve_index_name(
+            input.vector_bucket_name.as_deref(),
+            input.index_name.as_deref(),
+            input.index_arn.as_deref(),
+        )
+        .map_err(refusal)?;
+
+        // Who the request speaks for, resolved before this service's own store is
+        // locked, so only one store is ever held at a time.
+        let caller = crate::state::authorization::caller(&*self.engine, ctx);
+        let mut store = state.lock();
+
+        // ONE authorization decision, taken before anything is changed: the caller's own
+        // identity-based policies and the vector bucket's resource policy together, as IAM
+        // evaluates them — a deny on either side refuses, and a grant from either
+        // suffices. A principal they do not permit is refused without being told whether
+        // the index it named exists.
+        if let Some(message) =
+            crate::state::authorization::target(&store, ctx, &bucket_name, Some(&index_name))
+                .refusal(&caller, &[Self::NAME])
+        {
+            return Err(UpdateIndexModeErrorModeled::AccessDeniedException(
+                AccessDeniedException { message },
+            )
+            .into());
+        }
+
+        // The index has to exist before the mode it would be moved to is judged, and that
+        // judgement is the creation time of the vector BUCKET holding it: both read in one
+        // pass, the index's own refusal first, so an index of a bucket this account does
+        // not hold is reported absent as the INDEX the caller asked for.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateIndexMode"))
+        // "You can set the mode to ENHANCED for any vector index. You can set the mode to
+        // CLASSIC only for a vector index in a vector bucket created before September 30,
+        // 2026."
+        let bucket_created = store
+            .index(&bucket_name, &index_name)
+            .and(store.bucket(&bucket_name))
+            .map_err(refusal)?
+            .creation_time;
+        if input.index_mode == crate::state::INDEX_MODE_CLASSIC
+            && !crate::state::index_mode::classic_available(bucket_created)
+        {
+            return Err(refusal(crate::state::LookupError::invalid_request(
+                crate::state::index_mode::CLASSIC_NOT_SUPPORTED,
+            )));
+        }
+
+        // THIS index's mode and nothing else: "this operation doesn't change the default
+        // index mode of the vector bucket or the mode of other vector indexes". The model
+        // marks the operation `@idempotent`, and a request naming the mode the index
+        // already carries is exactly that — the same state, answered the same way.
+        store
+            .index_mut(&bucket_name, &index_name)
+            .map_err(refusal)?
+            .index_mode = input.index_mode;
+
+        Ok(UpdateIndexModeOutput {})
+    }
+}
+
+/// Lift a refusal from `crate::state` into this operation's modelled error channel.
+fn refusal(error: crate::state::LookupError) -> UpdateIndexModeError {
+    if error.is_not_found() {
+        UpdateIndexModeErrorModeled::NotFoundException(error.not_found_exception()).into()
+    } else {
+        UpdateIndexModeErrorModeled::ValidationException(error.validation_exception()).into()
     }
 }
