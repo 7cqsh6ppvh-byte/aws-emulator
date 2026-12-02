@@ -1,0 +1,47 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: textract.analyze-document-two-page-pdf-rejected
+Issue-Shape-Id: com.amazonaws.textract#Textract
+Issue-Key: textract.analyze-document-two-page-pdf-rejected|run#10|AssertionError|assert "SLATE" in words, f"one-page PDF read as words {words!r}"
+Issue-Commit: 05ceae8ae39335d55595076a22e081cc2f06bc7c
+
+# Textract reads no text out of an image-only (scanned) PDF: AnalyzeDocument returns 200 with DocumentMetadata.Pages 1 but zero LINE/WORD blocks
+
+> _Note: this issue was identified against the code base at commit `05ceae8ae39335d55595076a22e081cc2f06bc7c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+AnalyzeDocument
+
+## Description
+This issue reports 1 root cause in the textract service, grounded in 1 failing behavioral check.
+
+Not covered by already-filed work: the open 20261127T131328Z-textract-document-limit-refusals-and-pdf-reading-diverge.md lists textract.analyze-document-two-page-pdf-rejected among its Issue-Trace-Ids but carries NO Issue-Key (replay key) for it, and its Cause 3 describes a different emulator behaviour — every PDF refused HTTP 400 UnsupportedDocumentException on the first call. That refusal is gone: the PDF read path now exists (services/service-com-amazonaws-textract-textract/src/state/pdf.rs) and the call returns HTTP 200 with the right page count. What remains is a new, narrower defect, reported here. The other open textract issues (20261130T063509Z raster paths, 20261130T072924Z / 20261201T041926Z / 20261201T060641Z Blocks geometry and confidence, 20261201T164019Z AnalyzeExpense glyphs, 20261030T113700Z DetectDocumentText corrupt-image control) are about raster OCR output values, not about a PDF whose page content is an image, and none carries a replay key for this check.
+
+Cause 1 of 1 — a PDF whose page content is a raster image (a scanned/"image-only" PDF, with no text objects in its content stream) is parsed for page count but never rasterised, so no text is read out of it and the response carries no LINE or WORD blocks.
+AWS: Smithy (services/service-com-amazonaws-textract-textract/smithy-model/com-amazonaws-textract-textract.json): AnalyzeDocument takes Document (required) + FeatureTypes (required) and returns DocumentMetadata + Blocks (BlockList); UnsupportedDocumentException is documented "The format of the input document isn't supported. Documents for operations can be in PNG, JPEG, PDF, or TIFF format", so PDF is a supported format and a readable PDF is a 200, not a refusal. Block$Text is "The word or line of text that's recognized by Amazon Textract" and BlockType WORD is "one or more ISO basic Latin script characters that aren't separated by spaces". Recorded behavior: AnalyzeDocument with Document.Bytes holding a ONE-page PDF whose single page is a rendered raster (the page image carries drawn characters and the file contains no text-showing operators) returns HTTP 200 with DocumentMetadata.Pages 1 AND a PAGE block plus LINE/WORD blocks whose Text spells exactly the characters drawn on that page — AWS rasterises each PDF page and recognises the text off the pixels, exactly as it does for a PNG/JPEG/TIFF of the same page. The requirement is general: for any ASCII text drawn onto a PDF page, each WORD block's Text spells the characters drawn, whether the page states them as text objects or only shows them as ink. No status or error code is involved here — this is a 200 whose Blocks are wrong.
+Emulator: HTTP 200 with DocumentMetadata.Pages 1 (correct) and NO WORD blocks at all — the set of WORD Block.Text values is empty. The page is counted but its content is never read. Per the textract crate's state module docs (services/service-com-amazonaws-textract-textract/src/state.rs, lines 35-39): "bytes that are a PDF document — the pages are parsed and each one's text is read out of the text objects the document STATES it with ([pdf]), so nothing is recognised off pixels ... A page that shows no text is a page with no words, counted as a page of the document all the same". That design decision is the defect: a scanned PDF states no text objects, so the read yields nothing, while the pixels on the page carry the characters. The same read feeds the asynchronous StartDocumentAnalysis/GetDocumentAnalysis path, so a multi-page scanned PDF likewise returns pages with no words.
+Why: image-only PDFs are the dominant Textract input — every scanner, fax gateway and print-to-PDF pipeline produces them, and extracting their text is the reason a client calls Textract. The emulator answers 200 with a well-formed but EMPTY result, so the failure is silent: a client cannot distinguish "this page is blank" from "this service never looked at the page". Downstream consumers store empty extractions, forms/tables derived from the (absent) words come back empty, and nothing in the response signals that recognition never ran.
+Fix: the PDF read path in the textract crate's state module — services/service-com-amazonaws-textract-textract/src/state/pdf.rs (the per-page content read, today text-objects-only) and its caller read_content in src/state.rs — must, for a page that shows its content as a raster (image XObject / inline image) rather than as text objects, decode that raster and hand the pixels to the existing OCR module (src/state/ocr.rs) that already serves the PNG/JPEG/TIFF channel, so the page's measured characters become LINE/WORD blocks. Page counting and the DocumentMetadata already work and need no change; the synchronous handlers' refusal of a MULTI-page PDF and the Start*/Get* derivation consume the same read and need no change once a page yields words. Note that the glyph classifier this path will now share is itself the subject of open OCR issues; this cause is about the page never reaching it at all.
+Traces: textract.analyze-document-two-page-pdf-rejected.
+
+## Evidence
+Suite simparity-behavioral-aws-v1 replayed against the emulator booted from this checkout: 25/39 passed (64.1%), 9 mismatched, 5 errored, 0 skipped, 0 unloadable. bootstrap_signal false — textract answered every call. Per-service: textract 24/36 (67%), 12 failed; cloudformation__textract 0/2. Every other failure was marked OWNED by an open issue or ALREADY FILED against the unimplemented AnalyzeID stub and was skipped; this is the only unowned failure.
+
+Cause 1 (HTTP 200, Blocks diverge):
+[mismatch] textract.analyze-document-two-page-pdf-rejected — the check builds a letter-size 150 dpi page image with a caption drawn near the top, saves it as a one-page PDF with PIL (Image.save(format="PDF")), i.e. a PDF whose single page shows the caption only as a raster image, and calls AnalyzeDocument(Document={'Bytes': <that one-page PDF>}, FeatureTypes=['TABLES']).
+  Preceding assertion that PASSES: DocumentMetadata['Pages'] == 1 — the PDF is accepted and page-counted.
+  Failing assertion (check_textract_analyze_document_two_page_pdf_rejected.py line 92): assert "SLATE" in words, f"one-page PDF read as words {words!r}" where words = {b['Text'] for b in resp['Blocks'] if b['BlockType'] == 'WORD'}.
+  Expected: the caption drawn on the page appears among the WORD blocks' Text.
+  Actual:   AssertionError: one-page PDF read as words set() — the response carries no WORD blocks whatsoever.
+  'SLATE' is the string this run happens to draw; the requirement is that the WORD blocks spell whatever characters the page shows, not that one literal string appears.
+
+The check never reached its later assertions, which are therefore also blocked by this cause: the TWO-page PDF refusal ('UnsupportedDocumentException', 'Request has unsupported document format'), and StartDocumentAnalysis on the same two-page PDF in S3 reporting JobStatus SUCCEEDED with DocumentMetadata.Pages 2 and each page's drawn caption on its own Block.Page.
+
+## Steps to Reproduce
+1. Build and boot the emulator from this checkout and replay the simparity-behavioral-aws-v1 behavioral suite, textract group.
+2. Render an ASCII caption onto a letter-size raster page and save it as a ONE-page PDF with no text objects (e.g. PIL: page.save(buf, format='PDF', resolution=150.0)). Call AnalyzeDocument(Document={'Bytes': <that PDF>}, FeatureTypes=['TABLES']).
+3. Observe HTTP 200 with DocumentMetadata {'Pages': 1} and a Blocks list containing no BlockType 'WORD' (and no 'LINE') entries. AWS returns the page's recognised LINE/WORD blocks spelling the drawn caption.
+4. Vary the drawn caption to confirm the emptiness follows the PDF's lack of text objects, not the particular string, and compare against a PNG of the SAME page submitted on the inline channel, which does yield WORD blocks — showing the raster channel reaches the recogniser while the PDF channel does not.
+5. Then confirm the rest of the check's contract: a TWO-page PDF of the same kind must be refused synchronously with HTTP 400 UnsupportedDocumentException 'Request has unsupported document format', while StartDocumentAnalysis on that two-page PDF stored in S3 must reach JobStatus SUCCEEDED with DocumentMetadata.Pages 2 and page-1 / page-2 words carrying their own Block.Page.
+6. After the fix, re-replay textract.analyze-document-two-page-pdf-rejected and require it to pass end to end, including the assertions that already pass (the Pages 1 page count).
