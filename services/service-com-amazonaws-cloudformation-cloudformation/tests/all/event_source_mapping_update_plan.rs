@@ -226,7 +226,12 @@ async fn function_timeout(router: &MultiServiceRouter, case: &str, function: &st
 
 /// The `VisibilityTimeout` Amazon SQS holds for the queue called `name`, read the way a client
 /// reads it.
-async fn queue_visibility(router: &MultiServiceRouter, case: &str, name: &str) -> i64 {
+///
+/// `pub(crate)` because it is the ONE reader of that attribute in this target: a suite that
+/// asserts what reached a declared queue calls this rather than spelling the locate-then-read
+/// pair again (`obsolete_change_set_plan_is_never_applied.rs` reads the value a plan put in
+/// force through it).
+pub(crate) async fn queue_visibility(router: &MultiServiceRouter, case: &str, name: &str) -> i64 {
     let located = sqs(router, case, "GetQueueUrl", &json!({ "QueueName": name })).await;
     let url = located["QueueUrl"]
         .as_str()
