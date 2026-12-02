@@ -2,14 +2,18 @@
 
 //! `ListExecutions`: the executions of one workflow, read back over the wire.
 //!
-//! RULE: `ListExecutions` reports exactly the execution records the store holds for the
-//! workflow it names — one `ListedExecution` per record, projected from that record
+//! RULE: `ListExecutions` reports the execution records the store holds for the workflow
+//! it names that are still RUNNING — "lists all in-progress executions for the specified
+//! workflow" — one `ListedExecution` per such record, projected from that record
 //! (`ExecutionId`, `InitialFileLocation`, `ServiceMetadata` and the `ExecutionStatus`
 //! the record's custom-step callbacks make due), in `ExecutionId` order, paged through
-//! the opaque `NextToken` every `List*` of this service hands out; it echoes the
-//! `WorkflowId` it was asked about, reports a workflow that holds no execution as an
-//! empty list, changes nothing a later caller reads (the operation is `@readonly`), and
-//! refuses a `WorkflowId` the store does not hold with the modelled
+//! the opaque `NextToken` every `List*` of this service hands out. A run whose callbacks
+//! have taken it to a status it never leaves (`COMPLETED` once every custom step has
+//! reported `SUCCESS`, `EXCEPTION` once one has reported `FAILURE`) stops being listed,
+//! so a workflow whose every run has settled answers an empty list and no `NextToken`.
+//! The listing echoes the `WorkflowId` it was asked about, reports a workflow that holds
+//! no execution as an empty list, changes nothing a later caller reads (the operation is
+//! `@readonly`), and refuses a `WorkflowId` the store does not hold with the modelled
 //! `ResourceNotFoundException` and a `NextToken` it did not hand out with
 //! `InvalidNextTokenException`.
 //!
@@ -17,7 +21,8 @@
 //! holds (none, one, several, more than a page), which optional members a record carries
 //! (an S3 or an EFS file location, with and without the optional S3 members, session
 //! details with and without a `SessionId`, neither container at all), the page bound
-//! asked for, how many custom steps are pending and which outcome each one reported.
+//! asked for, how many custom steps a run holds, which outcome each one reported, and
+//! how far through its steps a run is when the listing is read.
 //!
 //! No emulated data plane uploads a file, so nothing but a seed starts an execution: the
 //! records are SEEDED into the store the handlers read
@@ -161,8 +166,13 @@ fn rows() -> Vec<Row> {
             }),
         },
         Row {
-            case: "an EFS upload whose session carries no SessionId, no pending step",
-            tokens: vec![],
+            case: "an EFS upload whose session carries no SessionId, one pending step",
+            // Every row of this table has a step still pending, because the listing
+            // reports the runs that are still going: a record whose steps have all
+            // reported is dropped from it, which
+            // [`list_executions_reports_only_the_runs_their_callbacks_leave_going`]
+            // covers.
+            tokens: vec!["step_one"],
             initial_file_location: Some(FileLocation {
                 s3_file_location: None,
                 efs_file_location: Some(EfsFileLocation {
@@ -172,8 +182,7 @@ fn rows() -> Vec<Row> {
             }),
             service_metadata: Some(session("bob@example.com", None)),
             expected: json!({
-                // A run with no custom step waits on nothing, so it is COMPLETED.
-                "Status": "COMPLETED",
+                "Status": "IN_PROGRESS",
                 "InitialFileLocation": {
                     "EfsFileLocation": {
                         "FileSystemId": "fs-01234567",
@@ -376,9 +385,9 @@ fn stored_executions(emulator: &Emulator) -> Vec<ExecutionSnapshot> {
         .collect()
 }
 
-/// Each record the store holds for the workflow is projected into one listed execution,
-/// with exactly the members the record carries — and no execution of another workflow is
-/// ever listed.
+/// Each record of a run the workflow is still going through is projected into one listed
+/// execution, with exactly the members the record carries — and no execution of another
+/// workflow is ever listed.
 #[tokio::test]
 async fn list_executions_projects_each_record_the_workflow_holds() {
     let emulator = Emulator::new();
@@ -565,67 +574,72 @@ async fn list_executions_pages_in_execution_id_order() {
     );
 }
 
-/// One row of the status table: the custom steps a seeded record is pending on, the
-/// callbacks reported against it, and the `ExecutionStatus` the listing must then report.
+/// One row of the status table: the custom steps a seeded record holds, the callbacks
+/// reported against it, and what the listing must then answer for it — the
+/// `ExecutionStatus` of a run that is still going, or NOTHING at all for one its
+/// callbacks have taken to a status it never leaves.
 struct StatusRow {
     case: &'static str,
     tokens: Vec<&'static str>,
     callbacks: Vec<(&'static str, &'static str)>,
-    expected: &'static str,
+    expected: Option<&'static str>,
 }
 
-/// Each listed execution reports the `ExecutionStatus` its OWN recorded custom-step
-/// callbacks make due: a step that reported `FAILURE` is an exception, a record whose
-/// every step has reported `SUCCESS` is completed (vacuously so for a run with no custom
-/// step, which waits on nothing), and one still waiting on a step is in progress.
+/// The listing reports the runs that are still GOING, each with the `ExecutionStatus`
+/// its OWN recorded custom-step callbacks make due, and drops a run those callbacks have
+/// settled: a record whose every step has reported `SUCCESS` is completed (vacuously so
+/// for a run with no custom step, which waits on nothing), a step that reported `FAILURE`
+/// is the exception a run ends on, and a run still waiting on a step is in progress and
+/// so still listed.
 #[tokio::test]
-async fn list_executions_reports_the_status_the_recorded_callbacks_make_due() {
+async fn list_executions_reports_only_the_runs_their_callbacks_leave_going() {
     let emulator = Emulator::new();
     let workflow_id = create_workflow(&emulator).await;
 
-    // The rows differ along how many steps are pending and which outcome each reported.
+    // The rows differ along how many steps a run holds, which outcome each one reported
+    // and how many are still pending.
     let table: Vec<StatusRow> = vec![
         StatusRow {
-            case: "no custom step is pending, so the run waits on nothing",
+            case: "no custom step at all, so the run waits on nothing",
             tokens: vec![],
             callbacks: vec![],
-            expected: "COMPLETED",
+            expected: None,
         },
         StatusRow {
             case: "one step pending, nothing reported yet",
             tokens: vec!["step_one"],
             callbacks: vec![],
-            expected: "IN_PROGRESS",
+            expected: Some("IN_PROGRESS"),
         },
         StatusRow {
             case: "two steps, only the first reported SUCCESS",
             tokens: vec!["step_one", "step_two"],
             callbacks: vec![("step_one", SUCCESS)],
-            expected: "IN_PROGRESS",
+            expected: Some("IN_PROGRESS"),
         },
         StatusRow {
             case: "every step reported SUCCESS",
             tokens: vec!["step_one", "step_two"],
             callbacks: vec![("step_one", SUCCESS), ("step_two", SUCCESS)],
-            expected: "COMPLETED",
+            expected: None,
         },
         StatusRow {
             case: "the only step reported FAILURE",
             tokens: vec!["step_one"],
             callbacks: vec![("step_one", FAILURE)],
-            expected: "EXCEPTION",
+            expected: None,
         },
         StatusRow {
             case: "one step succeeded and another failed",
             tokens: vec!["step_one", "step_two"],
             callbacks: vec![("step_one", SUCCESS), ("step_two", FAILURE)],
-            expected: "EXCEPTION",
+            expected: None,
         },
         StatusRow {
             case: "a step failed while another is still pending",
             tokens: vec!["step_one", "step_two", "step_three"],
             callbacks: vec![("step_two", FAILURE)],
-            expected: "EXCEPTION",
+            expected: None,
         },
     ];
 
@@ -636,7 +650,9 @@ async fn list_executions_reports_the_status_the_recorded_callbacks_make_due() {
         for (token, status) in &row.callbacks {
             callback(&emulator, row.case, &workflow_id, &id, token, status).await;
         }
-        expected.insert(id, row.expected.to_string());
+        if let Some(status) = row.expected {
+            expected.insert(id, status.to_string());
+        }
     }
 
     let listing = "the statuses the callbacks made due";
@@ -648,13 +664,203 @@ async fn list_executions_reports_the_status_the_recorded_callbacks_make_due() {
         let want = row.expected;
         assert_eq!(
             reported.get(&id).map(String::as_str),
-            Some(want),
-            "case {case:?}: expected {id} to report {want}, got {reported:?}"
+            want,
+            "case {case:?}: expected {id} to be answered {want:?}, got {reported:?}"
         );
     }
     assert_eq!(
         reported, expected,
-        "every seeded record must be listed with the status its callbacks make due"
+        "only the runs still going must be listed, each with the status its callbacks \
+         make due"
+    );
+
+    // A run the listing dropped is not deleted: the store still holds every seeded
+    // record, which is what answers a replay of a consumed callback token.
+    assert_eq!(
+        stored_executions(&emulator).len(),
+        table.len(),
+        "a settled run stops being listed, but its record stays in the store"
+    );
+}
+
+/// One held run of the release table: the custom steps it is waiting on and the
+/// `CustomStepStatus` each of its callbacks reports.
+struct HeldRun {
+    case: &'static str,
+    tokens: Vec<&'static str>,
+    outcome: &'static str,
+}
+
+/// A held run LEAVES the listing when the callback its LAST pending custom step is
+/// waiting on reports: every other run of the workflow stays listed, the released run is
+/// no longer described either, and once every run has reported the listing is empty under
+/// every page bound and carries no `NextToken`.
+///
+/// This is the rule a client polling "is any execution of this workflow still running?"
+/// depends on. The rows differ along how many steps hold a run back (one, two, three) and
+/// along the `CustomStepStatus` that releases it (`SUCCESS` and `FAILURE`, the enum's two
+/// values).
+#[tokio::test]
+async fn list_executions_drops_each_run_as_its_last_held_step_reports() {
+    let emulator = Emulator::new();
+    let workflow_id = create_workflow(&emulator).await;
+
+    let table: Vec<HeldRun> = vec![
+        HeldRun {
+            case: "one step, released by SUCCESS",
+            tokens: vec!["step_one"],
+            outcome: SUCCESS,
+        },
+        HeldRun {
+            case: "two steps, released as the second reports SUCCESS",
+            tokens: vec!["step_one", "step_two"],
+            outcome: SUCCESS,
+        },
+        HeldRun {
+            case: "three steps, released as the third reports SUCCESS",
+            tokens: vec!["step_one", "step_two", "step_three"],
+            outcome: SUCCESS,
+        },
+        HeldRun {
+            case: "one step, released by FAILURE",
+            tokens: vec!["step_one"],
+            outcome: FAILURE,
+        },
+    ];
+
+    let ids: Vec<String> = table
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let id = execution_id(index);
+            seed_execution(&emulator, &workflow_id, &id, &row.tokens, None, None);
+            id
+        })
+        .collect();
+
+    // Every seeded run is held, so every one is listed and in progress.
+    let case = "before any callback";
+    let body = listed(&emulator, case, json!({"WorkflowId": &workflow_id})).await;
+    assert_eq!(
+        listed_ids(case, &body),
+        ids,
+        "case {case:?}: expected every held run to be listed, got {body}"
+    );
+    assert!(
+        listed_statuses(case, &body)
+            .values()
+            .all(|status| status == "IN_PROGRESS"),
+        "case {case:?}: expected every held run to be in progress, got {body}"
+    );
+
+    // One run at a time, one step at a time: a run with a step still pending stays
+    // listed, and the one whose last step reports leaves the listing.
+    for (index, row) in table.iter().enumerate() {
+        let case = row.case;
+        let id = &ids[index];
+        for (reported, token) in row.tokens.iter().enumerate() {
+            callback(&emulator, case, &workflow_id, id, token, row.outcome).await;
+            // A `FAILURE` settles a run at once; a `SUCCESS` holds it until its last
+            // step has reported.
+            let still_held = reported + 1 < row.tokens.len() && row.outcome == SUCCESS;
+            let body = listed(&emulator, case, json!({"WorkflowId": &workflow_id})).await;
+            let listed_now = listed_ids(case, &body);
+            assert_eq!(
+                listed_now.contains(id),
+                still_held,
+                "case {case:?}: after {} of {} callbacks, expected {id} listed={still_held}, \
+                 got {listed_now:?}",
+                reported + 1,
+                row.tokens.len()
+            );
+            if still_held {
+                let statuses = listed_statuses(case, &body);
+                assert_eq!(
+                    statuses.get(id).map(String::as_str),
+                    Some("IN_PROGRESS"),
+                    "case {case:?}: expected {id} to still be in progress, got {statuses:?}"
+                );
+            }
+        }
+
+        // The runs that have not reported are untouched: exactly the rows after this one
+        // are still listed, in `ExecutionId` order.
+        let body = listed(&emulator, case, json!({"WorkflowId": &workflow_id})).await;
+        assert_eq!(
+            listed_ids(case, &body),
+            ids[index + 1..].to_vec(),
+            "case {case:?}: expected only the runs after {id} to be left, got {body}"
+        );
+
+        // The single-run reader agrees: a run that has left the listing is not described
+        // either ("this API call only returns details for in-progress workflows").
+        let described = emulator
+            .call(
+                "DescribeExecution",
+                json!({"WorkflowId": &workflow_id, "ExecutionId": id}),
+            )
+            .await;
+        assert_eq!(
+            (described.status, described.error_code().as_str()),
+            (
+                st::RESOURCE_NOT_FOUND_HTTP_STATUS,
+                "ResourceNotFoundException"
+            ),
+            "case {case:?}: expected a released run not to be described, got {} with body {}",
+            described.status,
+            described.body
+        );
+    }
+
+    // Every run has reported, so the workflow has nothing left running: the listing is
+    // empty under every page bound a client polls with, and no page follows it.
+    for max_results in [None, Some(1), Some(2), Some(1000)] {
+        let case = format!("every run released, MaxResults {max_results:?}");
+        let mut request = json!({"WorkflowId": &workflow_id});
+        if let Some(limit) = max_results {
+            request["MaxResults"] = json!(limit);
+        }
+        let body = listed(&emulator, &case, request).await;
+        assert_eq!(
+            executions_of(&case, &body),
+            Vec::<Value>::new(),
+            "case {case:?}: expected an empty listing, got {body}"
+        );
+        assert!(
+            member_of(&body, "NextToken").is_null(),
+            "case {case:?}: an empty listing hands out no NextToken, got {body}"
+        );
+    }
+
+    // What the callbacks recorded is still in the store, so a replay of a consumed token
+    // still resolves to no running execution rather than to a missing record.
+    assert_eq!(
+        stored_executions(&emulator).len(),
+        table.len(),
+        "the records stay in the store once their runs have settled"
+    );
+    let case = "a replay of a consumed token";
+    let replay = emulator
+        .call(
+            "SendWorkflowStepState",
+            json!({
+                "WorkflowId": &workflow_id,
+                "ExecutionId": &ids[0],
+                "Token": table[0].tokens[0],
+                "Status": SUCCESS,
+            }),
+        )
+        .await;
+    assert_eq!(
+        (replay.status, replay.error_code().as_str()),
+        (
+            st::RESOURCE_NOT_FOUND_HTTP_STATUS,
+            "ResourceNotFoundException"
+        ),
+        "case {case:?}: expected the replay to resolve to no running execution, got {} with \
+         body {}",
+        replay.status,
+        replay.body
     );
 }
 

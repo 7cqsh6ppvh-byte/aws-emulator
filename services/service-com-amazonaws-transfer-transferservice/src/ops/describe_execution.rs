@@ -182,10 +182,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let execution = guard.workflow_executions.get(&key).ok_or_else(not_found)?;
 
-        // "This API call only returns details for in-progress workflows": a run its
-        // callbacks have finished is reported by `ListExecutions`, not here.
+        // "This API call only returns details for in-progress workflows": a run that has
+        // reached a status it never leaves is reported by neither reader of this plane,
+        // so the status this operation reports is the one it is judged by — the same
+        // predicate `ListExecutions` scopes its listing by, read off the one derivation.
         let status = execution.reported_status();
-        if status != st::EXECUTION_STATUS_IN_PROGRESS {
+        if !st::is_running_status(status) {
             return Err(not_found());
         }
 

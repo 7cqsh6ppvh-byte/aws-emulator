@@ -427,6 +427,26 @@ fn plant_pending_execution(engine: &Arc<InMemoryEngine>, workflow_id: &str) -> (
     (execution_id, token)
 }
 
+/// The `ExecutionStatus` one planted run has reached, as the service derives it from the
+/// callbacks recorded on its steps.
+///
+/// The execution plane reports the runs a workflow is still RUNNING, so once a run has
+/// settled no modelled read of the service reports its status any more: this is the only
+/// place that status exists, not a shortcut around the wire.
+fn recorded_status(
+    engine: &Arc<InMemoryEngine>,
+    workflow_id: &str,
+    execution_id: &str,
+) -> Option<String> {
+    let state = transfer_state::service_state(&**engine)
+        .expect("the transfer service state is reachable on this engine");
+    let guard = state.lock();
+    guard
+        .workflow_executions
+        .get(&(workflow_id.to_string(), execution_id.to_string()))
+        .map(|execution| execution.reported_status().to_string())
+}
+
 /// Invoke the step target with `calls` and answer what it reported for each, in order.
 async fn invoke(router: &MultiServiceRouter, case: &str, calls: &Value) -> Vec<Value> {
     let (status, headers, payload) = lambda(
@@ -455,7 +475,9 @@ async fn invoke(router: &MultiServiceRouter, case: &str, calls: &Value) -> Vec<V
 }
 
 /// The `Status` Transfer Family reports for one run of `workflow_id`, read through that
-/// service's own listing.
+/// service's own listing — `Value::Null` when the listing does not carry that run, which
+/// is how a run it has settled reads: the listing reports the executions a workflow is
+/// still running.
 async fn listed_status(
     router: &MultiServiceRouter,
     workflow_id: &str,
@@ -717,18 +739,26 @@ async fn a_custom_step_target_reports_its_outcome_through_the_runtimes_transfer_
         );
     }
 
-    // What the callbacks RECORDED, read back through the service's own listing: the status each
-    // step reported decides the run's own.
+    // What the callbacks RECORDED: the status each step reported decides its run's own, and a
+    // run that has reached one it never leaves is no longer one of the executions the workflow
+    // is still running, so the listing drops it.
     for (case, execution_id, expected) in [
         ("the run whose step reported SUCCESS", &succeeding, COMPLETED),
         ("the run whose step reported FAILURE", &failing, EXCEPTION),
     ] {
+        let recorded = recorded_status(&engine, &workflow_id, execution_id);
+        assert_eq!(
+            recorded.as_deref(),
+            Some(expected),
+            "case {case:?}: expected the reported callback to settle the run {expected}, got \
+             {recorded:?}"
+        );
         let (status, reported) = listed_status(&router, &workflow_id, execution_id).await;
         assert_eq!(
             (status, reported.clone()),
-            (200, json!(expected)),
-            "case {case:?}: expected the run to be listed {expected}, got {status} with \
-             {reported}"
+            (200, Value::Null),
+            "case {case:?}: expected the settled run to have left the listing, got {status} \
+             with {reported}"
         );
     }
 
@@ -776,8 +806,15 @@ async fn a_custom_step_target_reports_its_outcome_through_the_runtimes_transfer_
     let (status, reported) = listed_status(&router, &workflow_id, &succeeding).await;
     assert_eq!(
         (status, reported.clone()),
-        (200, json!(COMPLETED)),
-        "case {case:?}: expected the recorded outcome to stand, got {status} with {reported}"
+        (200, Value::Null),
+        "case {case:?}: expected the settled run to stay out of the listing, got {status} with \
+         {reported}"
+    );
+    let recorded = recorded_status(&engine, &workflow_id, &succeeding);
+    assert_eq!(
+        recorded.as_deref(),
+        Some(COMPLETED),
+        "case {case:?}: expected the recorded outcome to stand, got {recorded:?}"
     );
 
     // The workflow the handler created is still the one the service holds, read where a client

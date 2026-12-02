@@ -1196,18 +1196,21 @@ async fn an_upload_starts_the_servers_workflow_whose_callback_token_is_consumed_
             "case {case:?}: a refused replay must change nothing, got {unchanged:?}"
         );
 
-        // The run now reports the status its callback made due.
-        let listed = target
-            .emulator
-            .call("ListExecutions", json!({"WorkflowId": &workflow_id}))
-            .await;
+        // The run has reached the status its callback made due, which is a status a run
+        // never leaves: the listing reports the executions a workflow is still running,
+        // so it no longer carries this one.
+        let recorded = recorded_status(&target, &workflow_id, &execution_id);
         assert_eq!(
-            member_of(&listed.get("Executions").as_array().cloned().unwrap_or_default()[0],
-                      "Status")
-            .as_str(),
+            recorded.as_deref(),
             Some(settled),
-            "case {case:?}: expected the finished run to report {settled:?}, got {}",
-            listed.body
+            "case {case:?}: expected the reported callback to settle the run {settled:?}, \
+             got {recorded:?}"
+        );
+        let still_listed = listed_execution_ids(&target, &workflow_id).await;
+        assert!(
+            !still_listed.contains(&execution_id),
+            "case {case:?}: expected a run that settled {settled:?} to stop being listed, \
+             got {still_listed:?}"
         );
     }
 }
@@ -1268,6 +1271,39 @@ fn pending_tokens(target: &Target, workflow_id: &str, execution_id: &str) -> Vec
         .into_iter()
         .filter(|(_, outcome)| outcome.is_none())
         .map(|(token, _)| token)
+        .collect()
+}
+
+/// The `ExecutionStatus` one run's recorded callbacks make due, as the store derives it.
+///
+/// The execution plane reports the runs a workflow is still RUNNING: `ListExecutions`
+/// "lists all in-progress executions for the specified workflow" and `DescribeExecution`
+/// "only returns details for in-progress workflows". So once a run has settled, NO
+/// modelled read of this service reports its status any more, and a suite that asserts
+/// which status its callbacks made due reads the record here — this is not a shortcut
+/// around the wire, it is the only place that status exists.
+fn recorded_status(target: &Target, workflow_id: &str, execution_id: &str) -> Option<String> {
+    let store = target.emulator.store();
+    let guard = store.lock();
+    guard
+        .workflow_executions
+        .get(&(workflow_id.to_string(), execution_id.to_string()))
+        .map(|execution| execution.reported_status().to_string())
+}
+
+/// The `ExecutionId`s one `ListExecutions` reports for a workflow.
+async fn listed_execution_ids(target: &Target, workflow_id: &str) -> Vec<String> {
+    let listed = target
+        .emulator
+        .call("ListExecutions", json!({"WorkflowId": workflow_id}))
+        .await;
+    listed
+        .get("Executions")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|execution| member_of(execution, "ExecutionId").as_str())
+        .map(str::to_string)
         .collect()
 }
 
@@ -1504,22 +1540,17 @@ async fn an_upload_invokes_each_custom_steps_function_with_its_callback_token() 
         let effects = step_effects(&target, case, steps, MARKER_SUFFIX).await;
 
         // ONE execution of the attached workflow, whose id every invocation was handed.
-        let listed = target
-            .emulator
-            .call("ListExecutions", json!({"WorkflowId": &workflow_id}))
-            .await;
-        let executions = listed.get("Executions").as_array().cloned().unwrap_or_default();
+        // Read where the STORE holds it: each step target reports its own outcome from
+        // inside the function, so by now the run may already have settled, and a settled
+        // run is not one of the executions the workflow is still running.
+        let started = stored_execution_ids(&target.emulator, &workflow_id);
         assert_eq!(
-            executions.len(),
+            started.len(),
             1,
-            "case {case:?}: expected the delivered file to start one execution, got {}",
-            listed.body
+            "case {case:?}: expected the delivered file to start one execution, got \
+             {started:?}"
         );
-        let execution_id = member_of(&executions[0], "ExecutionId")
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: expected an ExecutionId, got {}", listed.body))
-            .to_string();
-
+        let execution_id = started[0].clone();
         for effect in &effects {
             let recorded = &effect.recorded;
             assert_eq!(
@@ -1822,7 +1853,13 @@ async fn upload_into_custom_step_workflow(
     (target, workflow_id)
 }
 
-/// The `Status` the run reports, once it reports a terminal one.
+/// The `ExecutionStatus` the run has reached, once it has reached a terminal one.
+///
+/// Polled off the record the store holds rather than off a listing: the listing reports
+/// the executions a workflow is still RUNNING, so a run being settled shows there as the
+/// run no longer appearing — which the caller asserts — and not as a status it can read.
+/// Waits for the CONDITION (the steps' callbacks arriving), under the same generous
+/// deadline every other step effect of this suite is waited for.
 async fn poll_execution_status(
     target: &Target,
     case: &str,
@@ -1832,31 +1869,15 @@ async fn poll_execution_status(
     let started = std::time::Instant::now();
     let mut reported = String::new();
     while started.elapsed() < STEP_EFFECT_DEADLINE {
-        let listed = target
-            .emulator
-            .call("ListExecutions", json!({"WorkflowId": workflow_id}))
-            .await;
-        reported = listed
-            .get("Executions")
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|execution| member_of(execution, "ExecutionId").as_str() == Some(execution_id))
-            .map(|execution| {
-                member_of(execution, "Status")
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .unwrap_or_default();
-        if reported != IN_PROGRESS {
+        reported = recorded_status(target, workflow_id, execution_id).unwrap_or_default();
+        if !reported.is_empty() && reported != IN_PROGRESS {
             break;
         }
         tokio::time::sleep(STEP_LOOK).await;
     }
     assert!(
         !reported.is_empty(),
-        "case {case:?}: expected the run to be listed, got nothing for {execution_id}"
+        "case {case:?}: expected the store to hold the run, got nothing for {execution_id}"
     );
     reported
 }
@@ -2002,28 +2023,30 @@ async fn a_step_targets_in_order_callback_is_accepted_and_its_next_statement_run
         }
 
         // ONE execution of the attached workflow, whose steps those callbacks reported.
-        let listed = target
-            .emulator
-            .call("ListExecutions", json!({"WorkflowId": &workflow_id}))
-            .await;
-        let executions = listed.get("Executions").as_array().cloned().unwrap_or_default();
+        // Read where the STORE holds it: a run its callbacks have settled is not one of
+        // the executions the workflow is still running, so the listing has dropped it.
+        let started = stored_execution_ids(&target.emulator, &workflow_id);
         assert_eq!(
-            executions.len(),
+            started.len(),
             1,
-            "case {case:?}: expected the delivered file to start one execution, got {}",
-            listed.body
+            "case {case:?}: expected the delivered file to start one execution, got \
+             {started:?}"
         );
-        let execution_id = member_of(&executions[0], "ExecutionId")
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: expected an ExecutionId, got {}", listed.body))
-            .to_string();
+        let execution_id = started[0].clone();
 
-        // The status the run reports is the one its steps' reported outcomes make due.
+        // The status the run reports is the one its steps' reported outcomes make due,
+        // and a run that has reached it has left the listing of running executions.
         let settled = poll_execution_status(&target, case, &workflow_id, &execution_id).await;
         assert_eq!(
             settled, expected_status,
             "case {case:?}: expected a run whose {steps} step(s) reported {reported} to be \
              {expected_status}, got {settled:?}"
+        );
+        let still_listed = listed_execution_ids(&target, &workflow_id).await;
+        assert!(
+            !still_listed.contains(&execution_id),
+            "case {case:?}: expected a run that settled {settled:?} to stop being listed, \
+             got {still_listed:?}"
         );
 
         // Each token the steps were handed is consumed: it was accepted once, and the

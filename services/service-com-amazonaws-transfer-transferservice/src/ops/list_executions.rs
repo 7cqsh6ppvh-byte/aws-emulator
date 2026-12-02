@@ -2,23 +2,27 @@
 
 //! @op ListExecutions
 //!
-//! Reports the executions of ONE workflow out of this service's state: the workflow the
-//! request names is resolved first (an id the store does not hold is the modelled
-//! `ResourceNotFoundException`), then that workflow's contiguous run of the execution
-//! map is paged through the opaque `NextToken` every `List*` of this service shares.
-//! A pure read (`@readonly`): nothing here writes, and each listed execution's `Status`
-//! is derived from the record's own custom-step callbacks by
+//! Reports the executions ONE workflow is still running, out of this service's state:
+//! the workflow the request names is resolved first (an id the store does not hold is
+//! the modelled `ResourceNotFoundException`), then that workflow's contiguous run of the
+//! execution map is paged through the opaque `NextToken` every `List*` of this service
+//! shares. A pure read (`@readonly`): nothing here writes, and each listed execution's
+//! `Status` is derived from the record's own custom-step callbacks by
 //! [`crate::state::WorkflowExecution::reported_status`].
 //!
-//! EVERY stored execution of the workflow is listed, in whatever status it is in, and
-//! NOT only the ones still running — do not "fix" this back to a status filter. The
-//! model's own summary sentence says "Lists all in-progress executions for the specified
-//! workflow", but the output it models contradicts a listing that could answer only one
-//! status: `ListedExecution.Status` targets `ExecutionStatus`, whose value set is
-//! `[IN_PROGRESS, COMPLETED, EXCEPTION, HANDLING_EXCEPTION]`, so a filtered listing
-//! could never report a run that a callback has finished or failed, and the member's own
-//! doc ("Can be in progress, completed, exception encountered, or handling the
-//! exception") says a listed entry carries any of them.
+//! The listing is scoped to the runs that are still GOING — "lists all in-progress
+//! executions for the specified workflow" — so a run that has reached a status it never
+//! leaves (`COMPLETED`, once every custom step has reported `SUCCESS`; `EXCEPTION`, once
+//! one has reported `FAILURE`) stops being reported here, which is what lets a client
+//! poll this listing for "no execution of this workflow is still running". The record
+//! itself is NOT deleted: it stays in the store, where the outcome it holds is what
+//! answers a replay of its callback token. `ListedExecution.Status` still carries
+//! whichever `ExecutionStatus` the record's own callbacks make due, because a run that
+//! is still going can be inside more than one of them (`IN_PROGRESS`, and the
+//! `HANDLING_EXCEPTION` window a run spends in its `OnExceptionSteps`), and
+//! [`crate::state::WorkflowExecution::is_running`] is the ONE predicate deciding which
+//! records a reader of this plane reports — the same one `DescribeExecution` is scoped
+//! by ("this API call only returns details for in-progress workflows").
 //!
 //! ## Shape of an operation
 //!
@@ -209,9 +213,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // ONE range scan over this workflow's run of the execution map: the records to
-        // render come straight out of it, so no row is looked up a second time.
-        let stored: Vec<&st::WorkflowExecution> = guard.executions_of(&input.workflow_id).collect();
+        // ONE range scan over this workflow's run of the execution map, scoped to the
+        // runs still going: the records to render come straight out of it, so no row is
+        // looked up a second time.
+        let stored: Vec<&st::WorkflowExecution> =
+            guard.running_executions_of(&input.workflow_id).collect();
         let ids: Vec<&str> = stored
             .iter()
             .map(|execution| execution.execution_id.as_str())
@@ -230,11 +236,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // rather than an empty structure whose required members nothing filled.
                 initial_file_location: execution.initial_file_location.clone(),
                 service_metadata: execution.service_metadata.clone(),
-                // Every execution the workflow holds is listed, with the status the
-                // record is in: `ListedExecution.Status` carries the whole
-                // `ExecutionStatus` value set (`IN_PROGRESS`, `COMPLETED`, `EXCEPTION`,
-                // `HANDLING_EXCEPTION`), so a listing that could only answer
-                // `IN_PROGRESS` could never report a run a callback has finished.
+                // Every run the workflow is still going through is listed, with the
+                // status the record is in: a run that is still going can be inside more
+                // than one `ExecutionStatus` (`IN_PROGRESS`, and the
+                // `HANDLING_EXCEPTION` window of its `OnExceptionSteps`), while one that
+                // has reached a status it never leaves is not listed at all.
                 status: Some(execution.reported_status().to_string()),
             })
             .collect();

@@ -102,7 +102,7 @@ pub use tagged_resource::unknown_tagged_resource;
 /// One run of a workflow, and the store the runs live in: they are their own concern,
 /// in [`workflow_runs`], and re-exported here so every reader of this module's state
 /// names them the way it always has.
-pub use workflow_runs::WorkflowExecution;
+pub use workflow_runs::{is_running_status, WorkflowExecution};
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
