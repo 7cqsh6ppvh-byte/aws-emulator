@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: inserts a project under the environment the request names, storing the
+//! resource filters it carries in [`crate::state`] so a later read reports them. An
+//! environment no create minted is the modelled `ResourceNotFoundException`; a project
+//! name the environment already holds is the modelled `ConflictException`. An
+//! environment's project list is bounded ([`crate::state::MAX_PROJECTS_PER_ENVIRONMENT`]),
+//! past which a create that would grow it is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -154,20 +151,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProject"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateProjectErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let created = crate::state::now();
+        let mut store = state.lock();
+
+        // A project exists only under an environment, so the environment the request
+        // names is resolved first: there is nothing to insert the project into otherwise.
+        let environment = store.environment_mut(&input.environment_arn).ok_or_else(|| {
+            CreateProjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::environment_not_found_message(&input.environment_arn),
+            })
+        })?;
+        // Read before the map is borrowed for the insert below; it is what a conflict
+        // names the environment by, and how full the environment already is.
+        let environment_id = environment.id().to_string();
+        let held = environment.projects.len();
+
+        // One lookup decides both questions. A project's name is its identity within its
+        // environment, so a second create of the same name is a conflict rather than a
+        // silent overwrite of the filters the first one stored.
+        let stored = match environment.projects.entry(input.project) {
+            ::std::collections::btree_map::Entry::Occupied(taken) => {
+                return Err(CreateProjectErrorModeled::ConflictException(ConflictException {
+                    message: crate::state::project_conflict_message(
+                        &environment_id,
+                        taken.key(),
+                    ),
+                })
+                .into())
+            }
+            ::std::collections::btree_map::Entry::Vacant(free) => {
+                // The environment's project list is bounded, so a caller looping on
+                // create meets a refusal rather than this process's memory limit. Only a
+                // create that would GROW the environment is held to it, and it is judged
+                // before the insert, so a refused create stores nothing.
+                if held >= crate::state::MAX_PROJECTS_PER_ENVIRONMENT {
+                    return Err(CreateProjectErrorModeled::ValidationException(
+                        ValidationException {
+                            message: crate::state::project_quota_message(&environment_id),
+                        },
+                    )
+                    .into());
+                }
+                let name = free.key().clone();
+                free.insert(crate::state::Project {
+                    name,
+                    resource_filters: input.resource_filters,
+                    created_at: created,
+                })
+            }
+        };
+
+        // Reported from the record that was just stored, which is the same record
+        // `GetProject` and `ListProjects` read.
+        Ok(CreateProjectOutput {
+            project: Some(stored.name.clone()),
+            resource_filters: stored.resource_filters.clone(),
+        })
     }
 }

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the project from the environment the request names, so a later
+//! `GetProject` answers `ResourceNotFoundException` and `ListProjects` no longer carries
+//! it. The operation is `@idempotent`: a repeat call leaves the same state behind and
+//! answers the same confirmation. An unknown environment is the modelled
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -147,20 +143,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteProject"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteProjectErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let mut store = state.lock();
+        // The environment is the resource this request is scoped to: an environment that
+        // does not exist holds no project to delete, and no call can make it hold one, so
+        // that is reported rather than confirmed.
+        let environment = store.environment_mut(&input.environment_arn).ok_or_else(|| {
+            DeleteProjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::environment_not_found_message(&input.environment_arn),
+            })
+        })?;
+
+        // `@idempotent`: the state this call leaves behind is "the environment holds no
+        // project by that name", which is already true of a repeat call, so the repeat
+        // reports the same result as the call that removed it rather than a 404 — a client
+        // retrying a delete whose answer it never saw is not told the delete failed.
+        environment.projects.remove(&input.project);
+
+        Ok(DeleteProjectOutput {
+            message: Some(crate::state::project_deleted_message(&input.project)),
+        })
     }
 }

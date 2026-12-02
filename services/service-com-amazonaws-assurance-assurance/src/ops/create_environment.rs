@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateEnvironment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateEnvironment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateEnvironment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: mints a governance environment — its id, the ARN composed from it and
+//! its portal domain — stores it with every member the request supplied in
+//! [`crate::state`], and answers with the stored ARN. A name or a portal domain another
+//! environment already carries is the modelled `ConflictException`. The store is bounded
+//! ([`crate::state::MAX_ENVIRONMENTS`]), past which a create is refused rather than
+//! grown into.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +176,118 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateEnvironment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateEnvironmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateEnvironment"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateEnvironmentErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The region the ARN is minted in is the one the request was signed for: an
+        // environment is a regional resource.
+        let region = crate::state::request_region(ctx.parts());
+        // One instant for both stamps: an environment that has only just been created has
+        // not been updated since, so `createdAt` and `updatedAt` are equal.
+        let created = crate::state::now();
+
+        // The effective scope decides whether `organizationalUnitIds` may be set at all,
+        // so it is resolved — and that combination refused — before anything is minted or
+        // stored, leaving a refused create with the store exactly as it was.
+        let environment_scope = input
+            .environment_scope
+            .unwrap_or_else(|| crate::state::DEFAULT_ENVIRONMENT_SCOPE.to_string());
+        if input.organizational_unit_ids.is_some()
+            && environment_scope != crate::state::ORGANIZATION_ENVIRONMENT_SCOPE
+        {
+            return Err(CreateEnvironmentErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::organizational_unit_scope_message(),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+
+        // An environment's name and its portal domain each identify it to a client, so
+        // neither may be taken twice. Both are checked before an id is minted, so a
+        // refused create consumes nothing.
+        if store.environment_name_taken(&input.environment_name) {
+            return Err(CreateEnvironmentErrorModeled::ConflictException(ConflictException {
+                message: crate::state::environment_name_conflict_message(&input.environment_name),
+            })
+            .into());
+        }
+        if let Some(domain_prefix) = input.domain_prefix.as_deref() {
+            if store.domain_taken(domain_prefix) {
+                return Err(CreateEnvironmentErrorModeled::ConflictException(ConflictException {
+                    message: crate::state::domain_prefix_conflict_message(domain_prefix),
+                })
+                .into());
+            }
+        }
+
+        // The store this request would grow is bounded, so a caller looping on create
+        // meets a refusal rather than this process's memory limit. Judged before an id is
+        // minted, like the two conflicts above, so a refused create consumes nothing.
+        if store.environments_are_full() {
+            return Err(CreateEnvironmentErrorModeled::ValidationException(ValidationException {
+                message: crate::state::environment_quota_message(),
+            })
+            .into());
+        }
+
+        let (environment_id, environment_arn) = store.next_environment_identity(&region);
+        // `domainPrefix`: "If you don't specify a prefix, AWS Assurance uses the
+        // environment ID." — so the environment always has a portal domain, and that is
+        // the value the `domain` arm of `EnvironmentLookup` resolves it by.
+        let domain = input
+            .domain_prefix
+            .unwrap_or_else(|| environment_id.clone());
+
+        let environment = Environment {
+            environment_id,
+            environment_arn: environment_arn.clone(),
+            environment_name: Some(input.environment_name),
+            description: input.description,
+            domain_prefix: Some(domain.clone()),
+            operator_role: input.operator_role,
+            // `Environment$serviceRole` is "The IAM role AWS Assurance assumes to discover
+            // and evaluate the account's resources"; no member of this request names one,
+            // and reporting an ARN would name a role nothing in this account holds.
+            service_role: None,
+            kms_key_arn: input.kms_key_arn,
+            // What the request configured, reported back as the read shape
+            // (`IdentityStoreInfo`) states it. `applicationArn` is the IAM Identity Center
+            // application AWS Assurance creates for the environment — a resource of that
+            // service, which this create does not make, so no ARN is reported for it.
+            identity_store: input.identity_store.map(|config| IdentityStoreInfo {
+                application_arn: None,
+                instance_arn: Some(config.instance_arn),
+                identity_center_role: Some(config.identity_center_role),
+                // "The AWS Region of the IAM Identity Center instance": the instance was
+                // named by a request signed for this region.
+                region: Some(region.clone()),
+            }),
+            // `EnvironmentStatus` declares exactly one value, so a created environment is
+            // already in its terminal status and no later call moves it.
+            status: crate::state::STATUS_CREATED.to_string(),
+            // The three collections below are reported exactly as the request set them:
+            // an absent `regions` is "all generally available Regions in the partition"
+            // and an absent `organizationalUnitIds` is "the entire organization", neither
+            // of which an empty list would state.
+            regions: input.regions,
+            environment_scope: Some(environment_scope),
+            organizational_unit_ids: input.organizational_unit_ids,
+            // `evidenceLocation` is read-only: "To configure evidence sources, use
+            // CreateEnvironmentConnection", which a create has not done.
+            evidence_location: None,
+            tags: input.tags,
+            created_at: Some(created),
+            updated_at: Some(created),
+        };
+
+        store.insert_environment(environment, &domain);
+
+        Ok(CreateEnvironmentOutput { environment_arn })
     }
 }
