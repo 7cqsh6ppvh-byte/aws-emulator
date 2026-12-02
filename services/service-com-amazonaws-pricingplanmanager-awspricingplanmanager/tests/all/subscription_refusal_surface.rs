@@ -327,7 +327,7 @@ async fn the_arns_the_service_mints_pass_the_syntax_gate() {
     for tier in PLAN_TIERS_ASCENDING {
         let created = create(
             &router,
-            create_body("CloudFront", tier, 1, None, Some("IMMEDIATE")),
+            create_body("CloudFront", tier, 2, None, Some("IMMEDIATE")),
         )
         .await;
         let arn = created.string("arn");
@@ -375,7 +375,7 @@ async fn a_stale_if_match_is_a_validation_failure_that_echoes_the_tag() {
             let case = format!("{}/{stale:?}", operation.name);
             let created = create(
                 &router,
-                create_body("CloudFront", "BUSINESS", 1, None, operation.approval),
+                create_body("CloudFront", "BUSINESS", 2, None, operation.approval),
             )
             .await;
             let arn = created.string("arn");
@@ -494,7 +494,7 @@ async fn a_token_a_page_issued_is_still_accepted() {
     let router = router();
     // One subscription more than a page holds, so the first page carries a cursor.
     for index in 0..=LIST_PAGE_SIZE {
-        let mut body = create_body("CloudFront", "PRO", 1, None, Some("IMMEDIATE"));
+        let mut body = create_body("CloudFront", "PRO", 2, None, Some("IMMEDIATE"));
         body["clientToken"] = json!(format!("refusal-surface-{index}"));
         create(&router, body).await;
     }
@@ -687,7 +687,7 @@ async fn a_plan_the_service_does_not_offer_is_refused() {
             let created = call(
                 &router,
                 "CreateSubscription",
-                create_body(plan.family, tier, 1, None, Some("IMMEDIATE")),
+                create_body(plan.family, tier, 2, None, Some("IMMEDIATE")),
                 None,
             )
             .await;
@@ -815,7 +815,10 @@ async fn a_client_token_replayed_with_other_parameters_is_the_modelled_conflict(
     for (case, differ, expected) in rows {
         // An account of its own per row: a resource is covered by at most one subscription.
         let router = router();
-        let mut first = create_body("CloudFront", "PRO", 2, None, Some("IMMEDIATE"));
+        // Three resources, so a row that takes one off the list still names the pair the
+        // CloudFront family's composition requires: what each row weighs is the TOKEN
+        // against the request's identifying members.
+        let mut first = create_body("CloudFront", "PRO", 3, None, Some("IMMEDIATE"));
         first["clientToken"] = json!("retry-token");
         let created = create(&router, first.clone()).await;
         let arn = created.string("arn");

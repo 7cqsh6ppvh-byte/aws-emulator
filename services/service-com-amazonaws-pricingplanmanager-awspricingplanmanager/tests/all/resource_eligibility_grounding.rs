@@ -87,6 +87,12 @@ async fn a_subscription_is_created_where_no_owning_service_can_be_asked() {
     let key_value_store = format!("arn:aws:cloudfront::{ACCOUNT}:key-value-store/kvs-1");
 
     // (case, plan family, plan tier, the resources the request names)
+    //
+    // Every CloudFront row names the pair that family's composition requires — "the
+    // resources must include exactly one Amazon CloudFront distribution and exactly one WAF
+    // web ACL" — because that rule is answered out of the request alone and so holds whether
+    // or not there is a CloudFront to ask; what this suite is about is the half that needs
+    // the owning service's answer.
     let rows: [(&str, &str, &str, Vec<String>); 6] = [
         (
             "the CloudFront family over a distribution and a web ACL",
@@ -95,10 +101,10 @@ async fn a_subscription_is_created_where_no_owning_service_can_be_asked() {
             vec![distribution.clone(), web_acl.clone()],
         ),
         (
-            "the CloudFront family over a distribution alone",
+            "the CloudFront family over the pair and a hosted zone",
             "CloudFront",
             "FREE",
-            vec![distribution.clone()],
+            vec![distribution.clone(), web_acl.clone(), hosted_zone.clone()],
         ),
         (
             "the CloudFront family over two distributions and a web ACL",
@@ -113,13 +119,17 @@ async fn a_subscription_is_created_where_no_owning_service_can_be_asked() {
             "the CloudFront family over another resource of that vendor",
             "CloudFront",
             "PRO",
-            vec![key_value_store.clone(), web_acl.clone()],
+            vec![
+                key_value_store.clone(),
+                distribution.clone(),
+                web_acl.clone(),
+            ],
         ),
         (
-            "the family named in lower case, over a distribution alone",
+            "the family named in lower case",
             "cloudfront",
             "FREE",
-            vec![distribution.clone()],
+            vec![distribution.clone(), web_acl.clone()],
         ),
         (
             "another plan family over a hosted zone",

@@ -79,7 +79,7 @@ async fn a_created_subscription_reads_back_unchanged() {
             family: "CloudFront",
             tier: "PRO",
             usage_level: None,
-            resources: 1,
+            resources: 2,
             approval: Some("IMMEDIATE"),
             expected_status: "ACTIVE",
         },
@@ -254,7 +254,7 @@ async fn a_repeated_client_token_returns_the_original_subscription() {
     let router = router();
     let mut minted = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
-        let mut body = create_body("CloudFront", "PRO", index + 1, Some("IMMEDIATE"));
+        let mut body = create_body("CloudFront", "PRO", index + 2, Some("IMMEDIATE"));
         body["clientToken"] = json!(token);
 
         let first = create(&router, body.clone()).await;
@@ -327,7 +327,7 @@ async fn if_match_is_enforced_by_every_mutating_operation() {
             let router = router();
             let created = create(
                 &router,
-                create_body("CloudFront", "BUSINESS", 1, case.approval),
+                create_body("CloudFront", "BUSINESS", 2, case.approval),
             )
             .await;
             let arn = created.string("arn");
@@ -420,7 +420,7 @@ async fn update_applies_an_upgrade_now_and_schedules_a_downgrade() {
     let router = router_on(Arc::clone(&engine));
     for case in &cases {
         let label = format!("{} -> {}", case.from, case.to);
-        let mut body = create_body("CloudFront", case.from, 1, Some("IMMEDIATE"));
+        let mut body = create_body("CloudFront", case.from, 2, Some("IMMEDIATE"));
         body["usageLevel"] = json!("INITIAL");
         let created = create(&router, body).await;
         let arn = created.string("arn");
@@ -537,7 +537,7 @@ async fn an_update_is_refused_while_a_change_is_pending() {
     for pending in ["UpdateSubscription", "CancelSubscription"] {
         let created = create(
             &router,
-            create_body("CloudFront", "PREMIUM", 1, Some("IMMEDIATE")),
+            create_body("CloudFront", "PREMIUM", 2, Some("IMMEDIATE")),
         )
         .await;
         let arn = created.string("arn");
@@ -606,7 +606,7 @@ async fn cancel_schedules_for_an_active_subscription_and_deletes_a_pending_one()
     let router = router_on(Arc::clone(&engine));
     for case in &cases {
         let label = format!("{:?}/{}", case.approval, case.tier);
-        let created = create(&router, create_body("CloudFront", case.tier, 1, case.approval)).await;
+        let created = create(&router, create_body("CloudFront", case.tier, 2, case.approval)).await;
         let arn = created.string("arn");
         let etag = created.require_etag(&label);
 
@@ -740,7 +740,7 @@ async fn a_cancelled_subscription_disappears_without_another_call() {
         Case {
             family: "CloudFront",
             tier: "FREE",
-            resources: 1,
+            resources: 2,
             approval: Some("MANUAL"),
             schedules: true,
         },
@@ -754,7 +754,7 @@ async fn a_cancelled_subscription_disappears_without_another_call() {
         Case {
             family: "CloudFront",
             tier: "PREMIUM",
-            resources: 1,
+            resources: 2,
             approval: Some("MANUAL"),
             schedules: false,
         },
@@ -888,7 +888,7 @@ pub(crate) async fn poll_until_absent(
 async fn approve_activates_a_pending_subscription_once() {
     let router = router();
     for tier in ["PRO", "BUSINESS", "PREMIUM"] {
-        let created = create(&router, create_body("CloudFront", tier, 1, Some("MANUAL"))).await;
+        let created = create(&router, create_body("CloudFront", tier, 2, Some("MANUAL"))).await;
         let arn = created.string("arn");
         let etag = created.require_etag(tier);
         assert_eq!(
@@ -960,7 +960,7 @@ async fn approving_an_active_subscription_conflicts() {
     // The published tier ladder, read from the service's own catalogue rather than
     // repeated here.
     for tier in PLAN_TIERS_ASCENDING {
-        let created = create(&router, create_body("CloudFront", tier, 1, Some("IMMEDIATE"))).await;
+        let created = create(&router, create_body("CloudFront", tier, 2, Some("IMMEDIATE"))).await;
         let arn = created.string("arn");
         let etag = created.require_etag(tier);
         let answer = call(
@@ -1025,7 +1025,7 @@ async fn list_subscriptions_pages_the_whole_store_exactly_once() {
         let router = router();
         let mut expected = BTreeSet::new();
         for index in 0..total {
-            let mut body = create_body("CloudFront", "PRO", 1, Some("IMMEDIATE"));
+            let mut body = create_body("CloudFront", "PRO", 2, Some("IMMEDIATE"));
             body["clientToken"] = json!(format!("token-{index}"));
             expected.insert(create(&router, body).await.string("arn"));
         }
@@ -1118,7 +1118,7 @@ async fn list_subscriptions_pages_the_whole_store_exactly_once() {
 async fn listing_does_not_change_the_store() {
     let router = router();
     for index in 0..3 {
-        let mut body = create_body("CloudFront", "PRO", 1, Some("IMMEDIATE"));
+        let mut body = create_body("CloudFront", "PRO", 2, Some("IMMEDIATE"));
         body["clientToken"] = json!(format!("token-{index}"));
         create(&router, body).await;
     }
@@ -1345,7 +1345,7 @@ async fn a_change_whose_due_instant_has_passed_is_applied_before_the_next_answer
 
         let created = create(
             &router,
-            create_body("CloudFront", "PREMIUM", 1, Some("IMMEDIATE")),
+            create_body("CloudFront", "PREMIUM", 2, Some("IMMEDIATE")),
         )
         .await;
         let arn = created.string("arn");
@@ -1421,7 +1421,7 @@ async fn creating_past_the_subscription_quota_is_refused() {
     // and each body names resources of its own.
     let mut first_body = Value::Null;
     for index in 0..MAX_SUBSCRIPTIONS {
-        let mut body = create_body("CloudFront", "PRO", 1, Some("IMMEDIATE"));
+        let mut body = create_body("CloudFront", "PRO", 2, Some("IMMEDIATE"));
         body["clientToken"] = json!(format!("token-{index}"));
         if index == 0 {
             first_body = body.clone();
@@ -1439,7 +1439,7 @@ async fn creating_past_the_subscription_quota_is_refused() {
     let refused = call(
         &router,
         "CreateSubscription",
-        create_body("CloudFront", "PRO", 1, Some("IMMEDIATE")),
+        create_body("CloudFront", "PRO", 2, Some("IMMEDIATE")),
         None,
     )
     .await;
@@ -1473,7 +1473,7 @@ async fn creating_past_the_subscription_quota_is_refused() {
 async fn a_deleted_subscription_releases_its_client_token() {
     let router = router();
     for token in ["tok-a", "tok-b"] {
-        let mut body = create_body("CloudFront", "PRO", 1, Some("MANUAL"));
+        let mut body = create_body("CloudFront", "PRO", 2, Some("MANUAL"));
         body["clientToken"] = json!(token);
 
         let created = create(&router, body.clone()).await;
@@ -1516,7 +1516,7 @@ async fn a_page_token_survives_the_deletion_of_the_record_it_resumes_after() {
     // One full page plus one, created PENDING_APPROVAL so they can be deleted outright.
     let total = LIST_PAGE_SIZE + 1;
     for index in 0..total {
-        let mut body = create_body("CloudFront", "PRO", 1, Some("MANUAL"));
+        let mut body = create_body("CloudFront", "PRO", 2, Some("MANUAL"));
         body["clientToken"] = json!(format!("token-{index}"));
         create(&router, body).await;
     }
@@ -1659,9 +1659,9 @@ async fn associated_resources_join_the_subscription_and_read_back() {
             label: "two resources of different vendors join at once",
             family: "CloudFront",
             tier: "PRO",
-            held: vec![dist.clone()],
-            named: vec![zone.clone(), acl.clone()],
-            covering: vec![dist.clone(), zone.clone(), acl.clone()],
+            held: vec![dist.clone(), acl.clone()],
+            named: vec![zone.clone(), kvs.clone()],
+            covering: vec![dist.clone(), acl.clone(), zone.clone(), kvs.clone()],
         },
         Case {
             label: "a KeyValueStore joins a paid subscription",
@@ -1838,12 +1838,21 @@ async fn a_resource_the_tier_does_not_cover_is_refused_on_create_and_on_associat
         let refused_message =
             super::plan_tier_incompatibility_refusal::incompatible_with_tier(case.tier);
 
-        // (1) named at create time: a refused call stores no subscription at all.
+        // (1) named at create time: a refused call stores no subscription at all. The
+        // CloudFront family's composition is a rule of its own, so the body names the pair
+        // it requires beside the resources the row is about — what the row weighs is the
+        // TIER against those resources.
         let arns_before = all_arns(&router).await;
+        let required_pair = [distribution("E0TIER"), web_acl("acl-tier-create")];
+        let named_on_create: Vec<String> = required_pair
+            .iter()
+            .chain(case.named.iter())
+            .cloned()
+            .collect();
         let answered = call(
             &router,
             "CreateSubscription",
-            create_body_naming("CloudFront", case.tier, &case.named, Some("IMMEDIATE")),
+            create_body_naming("CloudFront", case.tier, &named_on_create, Some("IMMEDIATE")),
             None,
         )
         .await;
@@ -1855,7 +1864,7 @@ async fn a_resource_the_tier_does_not_cover_is_refused_on_create_and_on_associat
             );
             assert_eq!(
                 answered.body["resourceArns"],
-                json!(case.named),
+                json!(named_on_create),
                 "case {label}: the created subscription must cover the resources named, got {:?}",
                 answered.body["resourceArns"]
             );
@@ -3157,7 +3166,7 @@ async fn a_pending_change_is_cancelled_and_the_subscription_is_as_it_was() {
         let router = router_on(Arc::clone(&engine));
         let created = create(
             &router,
-            create_body("CloudFront", "PREMIUM", 1, Some("IMMEDIATE")),
+            create_body("CloudFront", "PREMIUM", 2, Some("IMMEDIATE")),
         )
         .await;
         let arn = created.string("arn");
@@ -3284,7 +3293,7 @@ async fn a_cancel_with_no_cancellable_change_is_a_validation_failure() {
     let cases = [
         Case {
             tier: "FREE",
-            resources: 1,
+            resources: 2,
             approval: None,
             subject: Subject::Untouched,
         },
@@ -3308,7 +3317,7 @@ async fn a_cancel_with_no_cancellable_change_is_a_validation_failure() {
         },
         Case {
             tier: "BUSINESS",
-            resources: 1,
+            resources: 4,
             approval: Some("IMMEDIATE"),
             subject: Subject::ChangeInProcessingWindow,
         },

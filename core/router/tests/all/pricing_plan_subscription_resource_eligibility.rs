@@ -276,6 +276,11 @@ enum Expected {
     Accepted,
     /// Refused: these ARNs, in this order, are the ones the message must list.
     Ineligible(Vec<usize>),
+    /// Refused for the SET rather than for any one resource: the request names no
+    /// resource of a kind the family's composition requires, which is answered out of the
+    /// request alone — ahead of anything CloudFront holds — with the sentence a resource
+    /// set the plan does not admit is stated in.
+    IncompatibleWithTier,
 }
 
 /// One row: the plan family, the resources the request names, and what must happen.
@@ -343,10 +348,12 @@ async fn a_cloudfront_subscription_needs_each_distribution_fronted_by_a_named_we
             expected: Expected::Ineligible(vec![0]),
         },
         Row {
+            // No web ACL is named at all, so the family's COMPOSITION refuses the set
+            // before the distribution's own association is worth asking CloudFront about.
             case: "the request names the distribution and no web ACL",
             family: CLOUDFRONT_FAMILY,
             resources: vec![bare.clone()],
-            expected: Expected::Ineligible(vec![0]),
+            expected: Expected::IncompatibleWithTier,
         },
         Row {
             case: "CloudFront holds no distribution under the id the ARN names",
@@ -443,6 +450,40 @@ async fn a_cloudfront_subscription_needs_each_distribution_fronted_by_a_named_we
                 );
                 // The effect-absent half: a refused call stores no subscription, so what
                 // the account's subscriptions cover is exactly what they covered before.
+                let covered = subscribed_resources(&router, case).await;
+                assert_eq!(
+                    covered, covered_before,
+                    "case {case:?}: a refused call must store nothing; the covered \
+                     resources were {covered_before:?} and are now {covered:?}"
+                );
+            }
+            Expected::IncompatibleWithTier => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected the call to be refused, got {status} {code} \
+                     {answered}"
+                );
+                assert_eq!(
+                    code, VALIDATION_EXCEPTION,
+                    "case {case:?}: expected {VALIDATION_EXCEPTION}, got {code} {answered}"
+                );
+                let expected_message = format!(
+                    "Resources are incompatible with plan tier '{FREE_TIER}': modify \
+                     resources or select a different tier."
+                );
+                assert_eq!(
+                    answered["message"].as_str(),
+                    Some(expected_message.as_str()),
+                    "case {case:?}: expected the message {expected_message:?}, got {answered}"
+                );
+                assert!(
+                    !answered["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .starts_with(NOT_ELIGIBLE_PREFIX),
+                    "case {case:?}: a refusal about the set must not be worded as the \
+                     per-resource one, got {answered}"
+                );
                 let covered = subscribed_resources(&router, case).await;
                 assert_eq!(
                     covered, covered_before,

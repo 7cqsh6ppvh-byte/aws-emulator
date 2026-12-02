@@ -11,6 +11,13 @@
 //! one WAF web ACL. You cannot remove these required resources."
 //! (`smithy_query(query="doc", shape="DisassociateResourcesFromSubscription")`).
 //!
+//! That composition is a rule about the SET a subscription covers, so it holds from the
+//! moment the subscription exists: the set a `CreateSubscription` request names is admitted
+//! only when it provides every kind its plan family requires ([`composition_refusal`]), the
+//! same question the set a later change would leave behind is weighed on. A record minted
+//! over a set its own family's composition does not admit would otherwise be one no change
+//! to its resources could ever be applied to.
+//!
 //! So a request that changes the set is weighed against the set it would LEAVE BEHIND
 //! rather than against the resources it names — a subscription covering two resources of a
 //! required kind may lose one of them, because what is left still satisfies the family's
@@ -119,6 +126,36 @@ fn unsatisfied_kinds(plan_family: &str, resource_arns: &[String]) -> Vec<Require
                 .any(|held| required_kind(held) == Some(*kind))
         })
         .collect()
+}
+
+/// The modelled refusal for a resource set that does not provide every kind `plan_family`'s
+/// documented composition requires, or `None` for a set that provides them all.
+///
+/// The composition is a rule about the SET a subscription covers, so it is the same question
+/// whether that set arrives whole in the request that MINTS the subscription or is the one a
+/// change to a stored subscription would leave behind ([`plan_resource_removal`]): both ask
+/// [`unsatisfied_kinds`], so a set one admits is never a set the other refuses — which is
+/// what keeps a stored subscription's resources changeable, since a record minted over a set
+/// its own family's composition does not admit could never be changed again.
+///
+/// It is refused in the same words either way: what failed is the resulting set against the
+/// plan rather than any one resource, so the sentence is the one a resource set the plan does
+/// not admit is stated with
+/// ([`super::resource_eligibility::resources_incompatible_with_plan_tier_message`]) — it
+/// names the tier and no ARN, and `resourceId`, "the identifier of the resource that failed
+/// validation", is unset for that same reason.
+pub fn composition_refusal(
+    plan_family: &str,
+    plan_tier: &str,
+    resource_arns: &[String],
+) -> Option<ValidationException> {
+    if unsatisfied_kinds(plan_family, resource_arns).is_empty() {
+        return None;
+    }
+    Some(ValidationException {
+        message: resources_incompatible_with_plan_tier_message(plan_tier),
+        resource_id: None,
+    })
 }
 
 /// Why a subscription's resource set could not be changed as a request asked.

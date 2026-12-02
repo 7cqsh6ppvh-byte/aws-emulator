@@ -223,6 +223,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateSubscriptionErrorModeled::ValidationException(refusal).into());
         }
 
+        // Every entry now names a resource, so the SET can be weighed against the
+        // COMPOSITION the plan family documents: "For subscriptions in the CloudFront plan
+        // family, the resources must include exactly one Amazon CloudFront distribution and
+        // exactly one WAF web ACL" (`resourceArns`' own doc). A set that provides no
+        // resource of a kind the family requires is a set the plan does not admit, so it is
+        // refused in those words ([`crate::state::subscription_resources`]) — and it is the
+        // same rule the stored set is held to for the rest of the subscription's life, so a
+        // record this call mints is one whose resources a later change can still be weighed
+        // against. Out of the request alone, ahead of the `clientToken` a replay carries,
+        // ahead of what another service holds and ahead of the mint: a refused call leaves
+        // nothing behind.
+        if let Some(refusal) =
+            crate::state::plan_composition_refusal(&plan_family, &plan_tier, &resource_arns)
+        {
+            return Err(CreateSubscriptionErrorModeled::ValidationException(refusal).into());
+        }
+
         // `approvalMode` targets an enum shape, so the boundary validator has already
         // refused any value the model does not declare; this arm only guards against a
         // value that got past it.

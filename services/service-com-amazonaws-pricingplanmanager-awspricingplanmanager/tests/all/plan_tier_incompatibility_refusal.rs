@@ -130,9 +130,9 @@ async fn an_association_the_tier_refuses_states_the_plan_tier_and_changes_nothin
         },
         Case {
             label: "two KeyValueStores, nothing else",
-            held: vec![distribution("E3TIERMSG")],
+            held: vec![distribution("E3TIERMSG"), web_acl("acl-tier-msg-3")],
             named: vec![key_value_store("kvs-one"), key_value_store("kvs-two")],
-            then_admitted: vec![hosted_zone("Z4TIERMSG"), web_acl("acl-tier-msg-3")],
+            then_admitted: vec![hosted_zone("Z4TIERMSG"), hosted_zone("Z5TIERMSG")],
         },
     ];
 

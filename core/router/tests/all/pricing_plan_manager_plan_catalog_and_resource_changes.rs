@@ -424,7 +424,15 @@ async fn an_update_to_an_unsold_tier_is_refused() {
         // An account of its own per row: a resource is covered by at most one subscription,
         // so rows naming the same resources are independent accounts.
         let router = router();
-        let created = create(&router, case, family, from, &[hosted_zone("Z1")]).await;
+        // Composed as the row's family requires: the CloudFront family's subscriptions
+        // "must include exactly one Amazon CloudFront distribution and exactly one WAF web
+        // ACL", while the other family's carry no such composition.
+        let held = if family.eq_ignore_ascii_case("CloudFront") {
+            vec![distribution("E1UNSOLD"), web_acl("acl-unsold")]
+        } else {
+            vec![hosted_zone("Z1")]
+        };
+        let created = create(&router, case, family, from, &held).await;
         let arn = created.string("arn");
         let etag = created.etag(case);
 

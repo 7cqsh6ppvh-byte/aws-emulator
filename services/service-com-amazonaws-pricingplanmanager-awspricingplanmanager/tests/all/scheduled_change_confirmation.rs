@@ -162,7 +162,7 @@ const CASES: &[Case] = &[
         label: "cancel a paid CloudFront subscription",
         family: "CloudFront",
         tier: "PRO",
-        resources: 1,
+        resources: 2,
         approval: Some("IMMEDIATE"),
         downgrade_to: None,
     },
@@ -178,7 +178,7 @@ const CASES: &[Case] = &[
         label: "downgrade to the bottom of the ladder",
         family: "CloudFront",
         tier: "PREMIUM",
-        resources: 1,
+        resources: 5,
         approval: Some("IMMEDIATE"),
         downgrade_to: Some("FREE"),
     },
@@ -322,7 +322,7 @@ async fn a_pending_change_carries_no_date_until_it_is_confirmed() {
 #[tokio::test]
 async fn a_pending_change_is_dated_on_the_clock_without_another_call() {
     let rows = [
-        ("CloudFront", "PREMIUM", "FREE", 1),
+        ("CloudFront", "PREMIUM", "FREE", 2),
         ("Route53", "BUSINESS", "PRO", 3),
     ];
 

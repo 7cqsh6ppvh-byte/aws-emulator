@@ -60,9 +60,6 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The region in [`AUTHORIZATION`].
 const REGION: &str = "us-west-2";
 
-/// The canonical account id every emulated ARN carries.
-const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
-
 /// One HTTP exchange: status, parsed body, the `ETag` response header and the error
 /// class the `x-amzn-errortype` header names.
 ///
@@ -188,6 +185,9 @@ pub(crate) async fn call(
 /// subscription, so two subscriptions can only ever exist side by side over resources of
 /// their own. A caller that wants the SAME request twice — an idempotent replay — sends the
 /// body this returned a second time rather than building another one.
+///
+/// The set is composed as the plan family requires ([`resource_set`]), so a body this builds
+/// is one the service admits.
 pub(crate) fn create_body(
     family: &str,
     tier: &str,
@@ -196,11 +196,7 @@ pub(crate) fn create_body(
     approval: Option<&str>,
 ) -> Value {
     let subscription = NEXT_SUBSCRIPTION.fetch_add(1, Ordering::Relaxed);
-    let resource_arns: Vec<String> = (0..resources)
-        .map(|index| {
-            format!("arn:aws:cloudfront::{ACCOUNT}:distribution/E{subscription}X{index}")
-        })
-        .collect();
+    let resource_arns = resource_set(family, subscription, resources);
     let mut body = json!({
         "planFamily": family,
         "planTier": tier,
@@ -218,6 +214,45 @@ pub(crate) fn create_body(
 /// How many `CreateSubscription` bodies this harness has built, which is what makes each
 /// one's resources its own.
 static NEXT_SUBSCRIPTION: AtomicU64 = AtomicU64::new(0);
+
+/// The plan family whose resource composition the model documents, as the `resourceArns`
+/// doc names it.
+pub(crate) const CLOUDFRONT_FAMILY: &str = "CloudFront";
+
+/// How many resources the smallest subscription of [`CLOUDFRONT_FAMILY`] covers: the
+/// documented pair — "the resources must include exactly one Amazon CloudFront distribution
+/// and exactly one WAF web ACL"
+/// (`smithy_query(query="doc",shape="CreateSubscriptionInput",member="resourceArns")`).
+pub(crate) const CLOUDFRONT_REQUIRED_RESOURCES: usize = 2;
+
+/// `count` resources of subscription number `subscription`'s own, composed as the plan
+/// `family` requires.
+///
+/// For [`CLOUDFRONT_FAMILY`] the first two are the documented pair and the rest are the
+/// optional resources that same doc names ("other supported resources, such as Amazon
+/// Route 53 hosted zones, and CloudFront KeyValueStores"), so a set of
+/// [`CLOUDFRONT_REQUIRED_RESOURCES`] or more satisfies the family's composition. A family
+/// the model documents no composition for is held to no composition, so its resources are
+/// simply distinct resources.
+fn resource_set(family: &str, subscription: u64, count: usize) -> Vec<String> {
+    if !family.eq_ignore_ascii_case(CLOUDFRONT_FAMILY) {
+        return (0..count)
+            .map(|index| distribution(&format!("E{subscription}X{index}")))
+            .collect();
+    }
+    let required = [
+        distribution(&format!("E{subscription}X0")),
+        web_acl(&format!("acl{subscription}")),
+    ];
+    required
+        .into_iter()
+        .take(count)
+        .chain(
+            (CLOUDFRONT_REQUIRED_RESOURCES..count)
+                .map(|index| hosted_zone(&format!("Z{subscription}X{index}"))),
+        )
+        .collect()
+}
 
 /// Create one subscription, asserting only that it succeeded.
 pub(crate) async fn create(router: &MultiServiceRouter, body: Value) -> Answer {
@@ -342,7 +377,7 @@ async fn date_time_members_travel_as_iso_8601_strings_on_every_read_path() {
             label: "free tier, as created",
             family: "CloudFront",
             tier: "FREE",
-            resources: 1,
+            resources: 2,
             usage_level: None,
             approval: None,
             then_update_to: None,
@@ -593,7 +628,7 @@ async fn the_entity_tag_is_the_decimal_revision_and_advances_once_per_mutation()
         let label = case.label;
         let created = create(
             &router,
-            create_body("CloudFront", case.tier, 1, None, case.approval),
+            create_body("CloudFront", case.tier, 2, None, case.approval),
         )
         .await;
         let arn = created.string("arn");
@@ -874,7 +909,7 @@ async fn the_approve_and_cancel_publishers_use_the_same_wire_form() {
     let rows = [
         ("CloudFront", "PRO", 3, Some("DEFAULT")),
         ("Route53", "PREMIUM", 10, Some("LEVEL_2")),
-        ("CloudFront", "BUSINESS", 1, None),
+        ("CloudFront", "BUSINESS", 2, None),
     ];
 
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());

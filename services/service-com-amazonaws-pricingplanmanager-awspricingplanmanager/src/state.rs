@@ -62,9 +62,9 @@ pub use requested_resources::{
 };
 
 pub use subscription_resources::{
-    is_required_resource, plan_resource_addition, plan_resource_removal,
-    resource_already_subscribed, resource_in_another_subscription, CoveredResource,
-    ResourceChangeError, ResourceChangeRefusal, RESOURCE_CHANGE_STATUS,
+    composition_refusal as plan_composition_refusal, is_required_resource, plan_resource_addition,
+    plan_resource_removal, resource_already_subscribed, resource_in_another_subscription,
+    CoveredResource, ResourceChangeError, ResourceChangeRefusal, RESOURCE_CHANGE_STATUS,
 };
 
 pub use subscription_identity::{client_token_parameters_differ, SubscriptionIdentity};

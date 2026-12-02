@@ -67,7 +67,7 @@ async fn a_cancel_refused_on_its_if_match_still_leaves_the_next_one_able_to_comp
         Case {
             family: "CloudFront",
             tier: "PREMIUM",
-            resources: 1,
+            resources: 2,
             approval: Some("IMMEDIATE"),
             status: "ACTIVE",
             schedules: true,
