@@ -2371,11 +2371,55 @@ impl ListingRefusal {
             Self::UninterpretableToken => format!(
                 "Member must be a nextToken returned by a previous {operation} call: nextToken"
             ),
-            Self::NonPositivePageSize(max_results) => format!(
-                "Member must have value greater than or equal to 1: maxResults {max_results}"
+            // A page size is a NUMBER outside the range its member declares, which is one
+            // constraint class with one sentence for the whole service — stated here the way
+            // the boundary states it rather than in a second wording of its own.
+            Self::NonPositivePageSize(max_results) => numeric_range_message(
+                PAGE_SIZE_MEMBER,
+                ViolationKind::MinValue(MIN_PAGE_SIZE.to_string()),
+                *max_results,
             ),
         }
     }
+}
+
+/// The member a page size is submitted at, as a refusal states its path.
+const PAGE_SIZE_MEMBER: &str = "maxResults";
+
+/// The smallest page size any listing of this service can serve: the `@range` minimum the
+/// model declares on the member (`smithy_query(query="operation",
+/// operation="ListDashboards,ListScheduledReports")` — `MaxResults`, range {min 1, max 100}).
+const MIN_PAGE_SIZE: i32 = 1;
+
+/// How this service states a NUMBER at `path` that is outside the range its member declares,
+/// where `kind` is the end of the range it broke and `submitted` is what the request wrote
+/// there.
+///
+/// Worded through [`crate::service::validation::refused`], the one seam this service words a
+/// boundary constraint refusal with, so a declared range applied HERE reads exactly as the
+/// same range applied by the boundary walk: the counted envelope, the clause, the member path,
+/// the requirement sentence and the class's choice about the value half all stay single-homed
+/// and cannot drift between the two layers. A caller therefore cannot tell which layer
+/// applied the range.
+fn numeric_range_message(path: &str, kind: ViolationKind, submitted: i32) -> String {
+    let violation = Violation {
+        path: path.to_string(),
+        kind,
+        // What the request submitted. The class this seam keys on decides whether the
+        // sentence states it, which is exactly why no wording is spelled here.
+        value: Some(submitted.to_string()),
+        sensitive: false,
+    };
+    crate::service::validation::refused(&::smithy_server_runtime::Refusal::Invalid(vec![
+        violation.clone(),
+    ]))
+    .map_or_else(
+        // Unreachable: an input-constraint refusal is always this service's to state. The
+        // framework's own envelope for the same violation is the fail-safe, so a refusal is
+        // never answered with an empty message.
+        || envelope(&[violation]).unwrap_or_default(),
+        |refused| refused.message,
+    )
 }
 
 /// One page of a listing over `records`, an ARN-keyed map of this service's resources.
@@ -2405,8 +2449,10 @@ pub fn listing_page<'records, R, T>(
             decode_page_token(token, resource_type).ok_or(ListingRefusal::UninterpretableToken)?,
         ),
     };
+    // The bound this guard applies is the one the refusal states ([`MIN_PAGE_SIZE`]), so the
+    // check and the sentence cannot disagree about where the range starts.
     let page_size = match usize::try_from(max_results) {
-        Ok(size) if size >= 1 => size,
+        Ok(size) if max_results >= MIN_PAGE_SIZE => size,
         _ => return Err(ListingRefusal::NonPositivePageSize(max_results)),
     };
     // Borrowed bounds, so resuming copies no ARN.

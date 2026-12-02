@@ -23,10 +23,21 @@
 //! operation="ListDashboards,ListScheduledReports,CreateDashboard")` — `MaxResults` range
 //! 1..100 on both listings, `WidgetWidth` 2..6 and `WidgetHeight` 4..10 on a widget.
 //!
+//! The rule is about the CLASS and not about the layer that applies it, so the last test
+//! varies the LAYER: the page-size range is applied once at the boundary and once more by the
+//! listing's own guard, and both have to state the one sentence. That guard is reached
+//! directly, because the boundary refuses such a page size before any handler runs.
+//!
 //! Every call goes through the real router, so what these tests assert is what an SDK
 //! client sees.
 
+use std::collections::BTreeMap;
+
 use serde_json::json;
+
+use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::state::{
+    listing_page, DASHBOARD_RESOURCE_TYPE, SCHEDULED_REPORT_RESOURCE_TYPE,
+};
 
 use super::dashboard_lifecycle::{call, error_code, router};
 use super::range_refusal_wording::{
@@ -157,6 +168,120 @@ async fn a_nested_member_outside_its_range_states_no_number_either() {
                      half, got {body}"
                 );
             }
+        }
+    }
+}
+
+/// The records a page of the shared listing guard is taken over, keyed by ARN the way every
+/// resource map of this service is. Three of them, so a page size the range admits is a page
+/// with records on it and a cursor behind it.
+fn stored_records() -> BTreeMap<String, String> {
+    (1..=3)
+        .map(|index| {
+            let arn = format!("arn:aws:bcm-dashboards::000000000000:dashboard/{index:08x}");
+            (arn.clone(), arn)
+        })
+        .collect()
+}
+
+/// The page sizes below the modelled minimum this test submits at BOTH layers: the integers
+/// just under it and the magnitude an `integer` member reaches at that end.
+const PAGE_SIZES_BELOW_THE_MINIMUM: [i32; 5] = [0, -1, -4, -1_000_000, i32::MIN];
+
+/// A page size outside the modelled range is stated with the one sentence of its class
+/// whichever LAYER refused it — the boundary walk over the wire, or the page-size guard the
+/// listings share, which applies the same `@range` minimum itself.
+///
+/// The guard is exercised directly ([`listing_page`] is the shared implementation both
+/// listings page through): the boundary refuses a page size under the minimum before any
+/// handler runs, so no request reaches it, and a sentence of its own there would be a second
+/// wording of this class waiting for the day one does. Each number submitted is read back from
+/// the boundary's own refusal of the SAME number, so the two layers are compared against each
+/// other rather than against a sentence spelled twice.
+#[tokio::test]
+async fn both_layers_applying_the_page_size_range_state_one_sentence() {
+    let router = router();
+    let records = stored_records();
+
+    // `maxResults` is the same member with the same range on both listings
+    // (`smithy_query(query="operation",operation="ListDashboards,ListScheduledReports")` —
+    // `MaxResults`, range {min 1, max 100}), and one guard serves both resource maps.
+    let listings = [
+        ("ListDashboards", DASHBOARD_RESOURCE_TYPE),
+        ("ListScheduledReports", SCHEDULED_REPORT_RESOURCE_TYPE),
+    ];
+    for (operation, resource_type) in listings {
+        for submitted in PAGE_SIZES_BELOW_THE_MINIMUM {
+            let (status, body) = call(&router, operation, &json!({"maxResults": submitted})).await;
+            assert_eq!(
+                status, 400,
+                "case {operation} maxResults {submitted}: expected HTTP 400, got {status}: {body}"
+            );
+            assert!(
+                error_code(&body).ends_with("ValidationException"),
+                "case {operation} maxResults {submitted}: expected ValidationException, got \
+                 {:?}: {body}",
+                error_code(&body)
+            );
+            let at_the_boundary = error_message(&body);
+
+            let refusal = listing_page(&records, None, submitted, resource_type, String::clone)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {operation} maxResults {submitted}: a page size under the minimum \
+                         is no page any listing can serve"
+                    )
+                });
+            let at_the_guard = refusal.message(operation);
+
+            assert_eq!(
+                at_the_guard, at_the_boundary,
+                "case {operation} maxResults {submitted}: both layers must state one sentence, \
+                 the guard stated {at_the_guard:?} and the boundary {at_the_boundary:?}"
+            );
+            assert_eq!(
+                at_the_guard,
+                one_error(&range_clause("maxResults", &at_least(1))),
+                "case {operation} maxResults {submitted}: expected the clause to name the member \
+                 and the bound alone, got {at_the_guard:?}"
+            );
+            assert!(
+                !at_the_guard.contains(VALUE_HALF_OPENING)
+                    && !at_the_guard.contains(&submitted.to_string()),
+                "case {operation} maxResults {submitted}: the refusal must state no value half, \
+                 got {at_the_guard:?}"
+            );
+        }
+
+        // The positive control: every page size the range admits is a page the guard serves,
+        // so what it refuses above is the class's own domain and not a page size.
+        for admitted in [1_i32, 2, 100] {
+            let page = listing_page(&records, None, admitted, resource_type, String::clone)
+                .unwrap_or_else(|refusal| {
+                    panic!(
+                        "case {operation} maxResults {admitted}: {admitted} is inside the range, \
+                         got {refusal:?}"
+                    )
+                });
+            let expected = usize::try_from(admitted)
+                .expect("a positive page size")
+                .min(records.len());
+            assert_eq!(
+                page.items.len(),
+                expected,
+                "case {operation} maxResults {admitted}: expected {expected} of the {} stored \
+                 records, got {:?}",
+                records.len(),
+                page.items
+            );
+            assert_eq!(
+                page.next_token.is_some(),
+                page.items.len() < records.len(),
+                "case {operation} maxResults {admitted}: a cursor is owed exactly while records \
+                 remain, got {:?}",
+                page.next_token
+            );
         }
     }
 }
