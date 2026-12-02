@@ -3,10 +3,10 @@
 //! @op SendAlexaOfferToMaster
 //!
 //! Delivers an Alexa SDP offer to the master peer of a signaling channel and answers with
-//! the master's SDP answer. The channel is resolved out of [`crate::state`]'s registry and
-//! the offer is handed to the master peer attached to that channel's WebSocket data plane
-//! ([`crate::service::wss`]) — the only source of an answer here; nothing is ever
-//! synthesised and the offer is never echoed back.
+//! an SDP answer. The channel is resolved out of [`crate::state`]'s registry and the offer is
+//! handed to the master peer attached to that channel's WebSocket data plane
+//! ([`crate::service::wss`]) — which, while one holds that socket, is the only source of this
+//! channel's answer: the offer is never echoed back.
 //!
 //! WHEN NO MASTER IS LISTENING the call is still ACCEPTED, as the operation's own docs
 //! state: "The offer is delivered as soon as the master is connected to the specified
@@ -15,9 +15,15 @@
 //! window [`DELIVERY_WAIT`] — a span this emulator chooses, held under the channel's own
 //! retention: its control-plane `SingleMasterConfiguration` `MessageTtlSeconds`, "the
 //! period of time (in seconds) a signaling channel retains undelivered messages before
-//! they are discarded", inside that member's modelled 5..120 range — and a window that
-//! passes with no answer is answered 200 with no `Answer` member.
+//! they are discarded", inside that member's modelled 5..120 range.
 //! `ResourceNotFoundException` is reserved for a channel that does not exist.
+//!
+//! A window that passes with NO MASTER PEER attached is answered by the channel's own
+//! master of record ([`crate::state::alexa_answer`], which cites the recorded steps): the
+//! call answers 200 carrying its `Answer` for a channel nobody is connected to. A master
+//! that IS attached owns that channel's answer, so one which takes the offer and stays silent
+//! (or answers another client) is answered 200 with no `Answer` member — nothing answers for
+//! a connected device.
 //!
 //! Either way the offer joins the channel's (bounded) log, carrying the answer it was
 //! served or none, and the response is read back out of that record.
@@ -118,35 +124,32 @@ const DELIVERY_WAIT: Duration = Duration::from_secs(3);
 /// reads per second.
 const REDELIVERY_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Upper bound of the modelled `@length` on the output member `Answer`
-/// (`smithy_query(query="shape", shape="Answer")`: len 1..10000), so what a master supplied
-/// is reported only when the member can carry it.
-const MAX_ANSWER_LEN: usize = 10_000;
+/// Upper bound of the modelled `@length` on the output member `Answer`, stated once for
+/// this crate by the module that builds one ([`crate::state::alexa_answer`]), so what a
+/// master supplied is reported only when the member can carry it.
+const MAX_ANSWER_LEN: usize = crate::state::alexa_answer::MAX_ANSWER_LEN;
 
-/// How many characters one base64 quantum encodes to.
-const BASE64_QUANTUM: usize = 4;
+/// How many BYTES of `MessagePayload` this route takes.
+///
+/// Not an AWS bound — a chosen one, and the clamp that has to precede the work this member
+/// drives: its own modelled maximum is not applied to a request on this endpoint
+/// ([`crate::service::unenforced_member_patterns`]), so without this the bytes one caller
+/// has this process decode, parse, queue and keep would be bounded only by the body the core
+/// accepts at all. It is what the channel's data plane can carry an offer in: the bytes one
+/// frame may carry into a peer's queue ([`crate::state::session::MAX_FRAME_BYTES`]) less the
+/// room [`FRAME_ENVELOPE_ALLOWANCE`] leaves for the frame AROUND the payload, so every offer
+/// this route accepts is one that plane can relay. Far above the member's modelled 10000
+/// characters, so no request the model admits reaches it.
+pub const MAX_RELAYED_PAYLOAD_BYTES: usize =
+    crate::state::session::MAX_FRAME_BYTES - FRAME_ENVELOPE_ALLOWANCE;
 
-/// Whether `payload` really is base64-encoded content, as `MessagePayload` documents.
+/// How many bytes the signaling FRAME around a payload is given.
 ///
-/// The codec is `aws_smithy_types::base64` — the standard-alphabet decoder the wire
-/// serializer already uses for every Smithy blob, so the alphabet checked here is exactly
-/// the one the modelled `@pattern` `^[a-zA-Z0-9+/=]+$` names (`+` and `/`, not the
-/// URL-safe `-` and `_`), and no second base64 implementation enters this crate.
-///
-/// That decoder requires a whole number of quanta, while the pattern admits `=` without
-/// mandating it — so an offer encoded WITHOUT padding is content the member allows, and
-/// the missing `=` are supplied here before decoding rather than being refused. A payload
-/// that carries `=` already STATES its own padding and is decoded exactly as given, so
-/// padding that is wrong (`eA=`, one `=` short of its single byte) is refused rather than
-/// repaired, as is padding in the middle or a last quantum holding one character.
-fn is_base64(payload: &str) -> bool {
-    if payload.contains('=') {
-        return ::aws_smithy_types::base64::decode(payload).is_ok();
-    }
-    let missing = (BASE64_QUANTUM - payload.len() % BASE64_QUANTUM) % BASE64_QUANTUM;
-    let padded = format!("{payload}{}", "=".repeat(missing));
-    ::aws_smithy_types::base64::decode(&padded).is_ok()
-}
+/// A delivered frame is a JSON object of the message type, the sender's client id, the
+/// correlation id and the payload (`crate::service::wss::delivered_frame`), so the frame is
+/// the payload plus that object; this is the room the object is left inside the frame bound
+/// above, far above what its members can hold (a client id is modelled at 256 characters).
+const FRAME_ENVELOPE_ALLOWANCE: usize = 1024;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -277,15 +280,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(SendAlexaOfferToMasterError::access_denied(refusal));
         }
 
-        // `MessagePayload` is documented as "the base64-encoded SDP offer content". The
-        // modelled pattern admits only base64's alphabet, but not every string over that
-        // alphabet decodes (a last quantum of one character, or padding in the middle), so
-        // the payload is decoded here — through [`is_base64`], the codec that pattern
-        // describes — and refused when it does not.
-        if !is_base64(&input.message_payload) {
+        // The payload is RELAYED, so the bytes this plane takes for it are bounded by what
+        // it can relay: the ceiling the channel's own socket reads one signaling message
+        // under ([`MAX_RELAYED_PAYLOAD_BYTES`]). That is this emulator's bound, not AWS's —
+        // it sits far above the member's own modelled maximum, so no request the model
+        // admits reaches it, and it is what keeps one caller from choosing how much this
+        // process parses, queues and keeps. The sentence names the ceiling and nothing of
+        // the request.
+        if input.message_payload.len() > MAX_RELAYED_PAYLOAD_BYTES {
             return Err(invalid_argument(format!(
-                "MessagePayload is not base64-encoded SDP content: {} characters that do not decode",
-                input.message_payload.len()
+                "MessagePayload is larger than the {MAX_RELAYED_PAYLOAD_BYTES} bytes a \
+                 signaling message carries"
             )));
         }
 
@@ -312,9 +317,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .session
                 .master()
                 .is_some_and(|master| master.deliver(frame.clone()));
-            (channel.message_ttl().min(DELIVERY_WAIT), frame, waiter, delivered)
+            (
+                channel.message_ttl().min(DELIVERY_WAIT),
+                frame,
+                waiter,
+                delivered,
+                channel.offers_received.saturating_add(1),
+            )
         };
-        let (window, frame, waiter, delivered) = offered;
+        let (window, frame, waiter, delivered, generation) = offered;
 
         // "The offer is delivered as soon as the master is connected… If the master is not
         // connected to the signaling channel, redelivery requests are made until the
@@ -331,12 +342,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reported as no answer rather than as a value outside the member's `@length`.
         let answer = answer.filter(|answer| (1..=MAX_ANSWER_LEN).contains(&answer.len()));
 
+        // The channel's OWN answer, built while NO lock is held: it reads the payload and
+        // this offer's position and nothing of the store, so the parse and the marshalling
+        // never run inside the critical section below ([`crate::state::alexa_answer`]).
+        // Built only when no connected master answered, so a channel with a live peer buys
+        // this work for nobody.
+        let channel_answer = match answer {
+            Some(_) => None,
+            None => Some(crate::state::answer_payload(
+                &input.message_payload,
+                generation,
+            )),
+        };
+
         // Delivered or expired, the offer joins this channel's (bounded) log carrying the
         // answer it was served, and the response is read back out of that stored record.
         let mut store = state.lock();
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(unresolved_channel)?;
+        // No master peer holds this channel's socket, so no device is there to answer: the
+        // channel answers for its own master of record, with the answer RFC 3264 builds from
+        // the offer the caller sent. A master that IS attached owns the answer, so a silent
+        // one leaves the offer unanswered.
+        let answer = match answer {
+            Some(answer) => Some(answer),
+            None if channel.session.has_master() => None,
+            None => channel_answer,
+        };
         let recorded = channel.record_offer(AlexaOffer {
             sender_client_id: input.sender_client_id.clone(),
             message_payload: input.message_payload.clone(),

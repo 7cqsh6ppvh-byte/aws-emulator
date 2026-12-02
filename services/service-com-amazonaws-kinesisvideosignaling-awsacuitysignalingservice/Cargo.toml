@@ -41,6 +41,10 @@ futures-util = { version = "0.3", default-features = false }
 # addressed by (`data_plane_addressing::listener_authority`), which is what the announced
 # signaling endpoint carries.
 service-common = { path = "../common" }
+# RFC 4566 session descriptions, built and marshalled by a maintained implementation of that
+# format rather than by hand: the answer a channel gives an Alexa offer no connected master
+# peer took is RFC 3264's answer to the offer's own description (`src/state/alexa_answer.rs`).
+sdp = "0.17"
 # The two stores the authorization gate reads (`src/state/authorization.rs`): both
 # operations model `NotAuthorizedException`, so they decide whether IAM lets the caller
 # perform the action \u2014 the SESSION a credential speaks for lives in STS's store while the
@@ -53,6 +57,9 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One integration-test target rooted at `tests/all/main.rs`: `automod` declares one module
+# per `tests/all/<name>.rs`, so a new suite is a new file and nothing else.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # IAM and the token service, mounted beside this one in the test harness: the policies a

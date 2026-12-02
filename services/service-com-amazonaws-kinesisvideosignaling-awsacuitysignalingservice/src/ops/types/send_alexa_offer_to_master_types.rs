@@ -11,14 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice.json");
 
-// `skip_validation = ["SenderClientId"]`: the same member class, and the same reason, as
-// `GetIceServerConfigRequest$ClientId` — a caller-chosen client id whose `@pattern` AWS
-// does not enforce. It names the peer an answer is routed back to and nothing here parses
-// it, and its modelled `@length` still holds.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.kinesisvideosignaling#SendAlexaOfferToMasterRequest",
-    skip_validation = ["SenderClientId"]
-)]
+// Every modelled constraint of this input is CAPTURED here, `@length` and `@pattern` alike,
+// so the boundary applies each of them. The two members whose character class AWS does not
+// apply — `SenderClientId`, a caller-chosen name of the peer an answer is routed back to,
+// and `MessagePayload`, the offer this plane relays to the master peer without reading it —
+// are relaxed by `crate::service::unenforced_member_patterns`, which serves a request whose
+// only fault is one of those expressions. They are NOT relaxed with `skip_validation`: that
+// drops every constraint of the member named, so it would drop the `@length` bounds AWS does
+// apply along with the `@pattern` it does not.
+#[smithy_macros::smithy(shape = "com.amazonaws.kinesisvideosignaling#SendAlexaOfferToMasterRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct SendAlexaOfferToMasterInput {
     pub channel_arn: String,

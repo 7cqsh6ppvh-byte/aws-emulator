@@ -23,6 +23,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
+/// The SDP answer a channel answers an Alexa offer with when no master peer took it.
+pub mod alexa_answer;
 /// Whether IAM lets a request to this data plane perform the action it asks for.
 pub mod authorization;
 /// The address the relay URIs of an issued TURN credential set name.
@@ -32,6 +34,7 @@ pub mod session;
 /// The address every channel's WebSocket data plane is reached at.
 pub mod wss_endpoint;
 
+pub use alexa_answer::answer_payload;
 pub use authorization::authorization_refusal;
 pub use relay_address::{relay_authority, relay_uris, turn_uris};
 pub use session::{Attachment, ChannelSession, PeerConnection};
@@ -55,10 +58,22 @@ pub const DEFAULT_ICE_CREDENTIAL_TTL_SECS: i32 = 300;
 /// How many Alexa SDP offers one channel's log keeps.
 ///
 /// Not an AWS quota — a chosen bound. Every `SendAlexaOfferToMaster` call appends a
-/// record holding the caller's `MessagePayload` (modelled up to 10000 characters), so
-/// without a cap a caller looping that one route grows this process without limit. At the
-/// cap the OLDEST offer is dropped: the log is a recent-delivery history, not an archive.
+/// record holding the caller's `MessagePayload`, so without a cap a caller looping that one
+/// route grows this process without limit. At the cap the OLDEST offer is dropped: the log is
+/// a recent-delivery history, not an archive.
 pub const MAX_OFFERS_PER_CHANNEL: usize = 128;
+
+/// How many BYTES of offer content one channel's log keeps.
+///
+/// Not an AWS quota — a chosen bound, and the one that bounds the log's SIZE rather than its
+/// length: the modelled maximum on `MessagePayload` is not applied to a request
+/// (`crate::service::unenforced_member_patterns`), so an offer's size is bounded by what this
+/// plane can relay rather than by the model's number
+/// (`crate::ops::send_alexa_offer_to_master`), and a count alone would leave one channel
+/// holding [`MAX_OFFERS_PER_CHANNEL`] of them. Offers are dropped oldest-first until the log
+/// fits, and the offer just taken is always kept, so a caller always reads back the offer it
+/// sent.
+pub const MAX_OFFER_LOG_BYTES: usize = 256 * 1024;
 
 /// How many signaling channels the registry holds.
 ///
@@ -339,6 +354,13 @@ pub struct SignalingChannel {
     pub ice_credential: Option<IceServerRecord>,
     /// Every Alexa SDP offer delivered to this channel, oldest first.
     pub offers: Vec<AlexaOffer>,
+    /// How many Alexa offers this channel has taken over its whole life.
+    ///
+    /// Counted past [`MAX_OFFERS_PER_CHANNEL`], which the log itself is not: the log is
+    /// bounded, so its length stops being the number of offers the channel has taken, while
+    /// the answer an offer is given carries that offer's own position
+    /// ([`alexa_answer::answer_payload`]).
+    pub offers_received: u64,
     /// How long this channel retains a message it has not delivered, in seconds: its
     /// control-plane `SingleMasterConfiguration.MessageTtlSeconds`, which is the window an
     /// undelivered offer is redelivered over.
@@ -363,6 +385,7 @@ impl SignalingChannel {
             ice_credential_ttl_secs: DEFAULT_ICE_CREDENTIAL_TTL_SECS,
             ice_credential: None,
             offers: Vec::new(),
+            offers_received: 0,
             message_ttl_secs: DEFAULT_MESSAGE_TTL_SECS,
             session: ChannelSession::default(),
         })
@@ -438,17 +461,35 @@ impl SignalingChannel {
 
     /// Append `offer` to this channel's offer log and hand back the stored record.
     ///
-    /// Bounded at [`MAX_OFFERS_PER_CHANNEL`]: the oldest offers are dropped BEFORE the
-    /// new one is stored, so repeated calls cannot grow this process without limit.
+    /// Bounded at [`MAX_OFFERS_PER_CHANNEL`] records and at [`MAX_OFFER_LOG_BYTES`] of offer
+    /// content: the oldest offers are dropped BEFORE the new one is stored and again until
+    /// the log fits its byte bound, so repeated calls cannot grow this process without limit
+    /// whatever one offer carries. The offer just taken is always kept.
     pub fn record_offer(&mut self, offer: AlexaOffer) -> &AlexaOffer {
         // One pass, as in `record_credential`: everything above the cap is dropped
         // together, oldest first.
         let over_cap = (self.offers.len() + 1).saturating_sub(MAX_OFFERS_PER_CHANNEL);
         self.offers.drain(..over_cap);
         self.offers.push(offer);
+        self.offers_received = self.offers_received.saturating_add(1);
+        // Then by SIZE, oldest first, keeping the offer just taken whatever it holds: one
+        // running total, dropped against in one pass, so the log is walked once.
+        let mut held = self.logged_bytes();
+        let mut dropped = 0;
+        while self.offers.len() - dropped > 1 && held > MAX_OFFER_LOG_BYTES {
+            held -= logged_bytes_of(&self.offers[dropped]);
+            dropped += 1;
+        }
+        self.offers.drain(..dropped);
         self.offers
             .last()
             .expect("the offer just pushed is present")
+    }
+
+    /// How many bytes of offer content this channel's log holds.
+    #[must_use]
+    pub fn logged_bytes(&self) -> usize {
+        self.offers.iter().map(logged_bytes_of).sum()
     }
 
     /// Every offer `sender_client_id` has sent to this channel, oldest first.
@@ -554,6 +595,14 @@ impl IceServerRecord {
     }
 }
 
+/// How many bytes of offer content one record holds: its payload, the answer it was served
+/// and the sender that sent it.
+fn logged_bytes_of(offer: &AlexaOffer) -> usize {
+    offer.message_payload.len()
+        + offer.answer.as_ref().map_or(0, String::len)
+        + offer.sender_client_id.len()
+}
+
 /// One Alexa SDP offer delivered to a channel's master peer.
 #[derive(Debug, Clone)]
 pub struct AlexaOffer {
@@ -563,7 +612,10 @@ pub struct AlexaOffer {
     pub message_payload: String,
     /// When the offer was delivered.
     pub received_at: SystemTime,
-    /// The SDP answer the master returned for this offer, when one was connected.
+    /// The SDP answer this offer was served: the ATTACHED master's own answer when one gave
+    /// it, else the answer the channel's master of record built for it
+    /// ([`alexa_answer::answer_payload`]), and `None` for an offer a connected master took
+    /// and never answered.
     pub answer: Option<String>,
 }
 

@@ -52,6 +52,18 @@ pub const MAX_VIEWERS_PER_CHANNEL: usize = 10;
 /// reading loses frames instead of holding the lock or growing this process.
 pub const PEER_FRAME_DEPTH: usize = 32;
 
+/// How many BYTES one frame may carry into a peer's queue.
+///
+/// Not an AWS quota — a chosen bound, and the one that makes [`PEER_FRAME_DEPTH`] a bound on
+/// MEMORY and not only on a count: a frame carries one base64 payload, and a payload's own
+/// modelled maximum is not applied to a request on this endpoint
+/// (`crate::service::unenforced_member_patterns`), so the depth alone would leave the bytes a
+/// stalled peer pins to whoever sent the frames. It is the same 16 KiB ceiling the channel's
+/// own socket reads one signaling message under (`crate::service::wss`, which states it for
+/// the socket it configures), so a frame this queue takes is one that socket can also carry;
+/// a larger one is not queued at all.
+pub const MAX_FRAME_BYTES: usize = 16 * 1024;
+
 /// How many callers may wait for an answer on ONE channel at once.
 ///
 /// Not an AWS quota — a chosen bound: each waiter is a `SendAlexaOfferToMaster` call in
@@ -88,10 +100,12 @@ impl PeerConnection {
         )
     }
 
-    /// Hand `frame` to this peer, WITHOUT awaiting: `false` when the peer has gone or is
-    /// already holding [`PEER_FRAME_DEPTH`] frames it has not read.
+    /// Hand `frame` to this peer, WITHOUT awaiting: `false` when the peer has gone, is
+    /// already holding [`PEER_FRAME_DEPTH`] frames it has not read, or the frame is larger
+    /// than [`MAX_FRAME_BYTES`] — which is what bounds the BYTES one peer's queue holds, not
+    /// only how many frames it holds.
     pub fn deliver(&self, frame: String) -> bool {
-        self.frames.try_send(frame).is_ok()
+        frame.len() <= MAX_FRAME_BYTES && self.frames.try_send(frame).is_ok()
     }
 
     /// Whether the peer's socket task is still reading this queue.

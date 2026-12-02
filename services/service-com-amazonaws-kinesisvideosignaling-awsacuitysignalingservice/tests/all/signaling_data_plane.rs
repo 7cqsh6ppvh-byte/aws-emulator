@@ -1001,23 +1001,6 @@ async fn get_ice_server_config_refuses_what_the_registry_cannot_serve() {
             code: "InvalidArgumentException",
         },
         RefusalCase {
-            case: "a Service the enum does not admit",
-            body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000000","ClientId":"viewer-1","Service":"STUN"}"#,
-            status: 400,
-            code: "InvalidArgumentException",
-        },
-        RefusalCase {
-            // The optional `Username` targets the modelled `Username` shape, which carries
-            // the same `@pattern ^[a-zA-Z0-9_.-]+$` as `ClientId`
-            // (`smithy_query(query="shape", shape="Username")`), so a label the issued
-            // `IceServer$Username` could not carry is refused at the boundary rather than
-            // reaching the credential mint.
-            case: "a Username outside the modelled pattern",
-            body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000000","ClientId":"viewer-1","Username":"op:1 x+y/z="}"#,
-            status: 400,
-            code: "InvalidArgumentException",
-        },
-        RefusalCase {
             case: "a client the channel does not admit",
             body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:channel/restricted/1700000001","ClientId":"stranger"}"#,
             status: 400,
@@ -1216,10 +1199,12 @@ async fn send_alexa_offer_to_master_answers_from_the_channel_state() {
     }
 }
 
-/// The rule, on the failing side: the channel must resolve, and `MessagePayload` must be
-/// base64-encoded content. A channel that does not resolve is the ONLY not-found here —
-/// "no master connected" is an accepted call, pinned by
-/// [`send_alexa_offer_to_master_accepts_an_offer_no_master_answers`].
+/// The rule, on the failing side: the channel must resolve. A channel that does not resolve
+/// is the ONLY not-found here — "no master connected" is an accepted call, pinned by
+/// [`send_alexa_offer_to_master_answers_for_a_channel_no_master_is_on`] — and a request the
+/// modelled input does not admit at all (a member it omits) is refused before the handler.
+/// `MessagePayload` itself is RELAYED, never parsed, so no content of it is a refusal:
+/// `crate::alexa_offer_request_validation` spans the payloads this route serves.
 #[tokio::test]
 async fn send_alexa_offer_to_master_refuses_what_it_cannot_deliver() {
     const WITH_MASTER: &str =
@@ -1241,39 +1226,6 @@ async fn send_alexa_offer_to_master_refuses_what_it_cannot_deliver() {
         RefusalCase {
             case: "a Kinesis Video ARN for a resource that is not a signaling channel",
             body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:stream/demo-stream/1","SenderClientId":"alexa-1","MessagePayload":"eA=="}"#,
-            status: 400,
-            code: "InvalidArgumentException",
-        },
-        RefusalCase {
-            case: "a payload of base64 characters that is not base64 (one quantum short)",
-            body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000000","SenderClientId":"alexa-1","MessagePayload":"A"}"#,
-            status: 400,
-            code: "InvalidArgumentException",
-        },
-        RefusalCase {
-            case: "a payload whose length is not a whole number of base64 quanta",
-            body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000000","SenderClientId":"alexa-1","MessagePayload":"AAAAA"}"#,
-            status: 400,
-            code: "InvalidArgumentException",
-        },
-        RefusalCase {
-            case: "a payload with padding in the middle",
-            body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000000","SenderClientId":"alexa-1","MessagePayload":"A=AA"}"#,
-            status: 400,
-            code: "InvalidArgumentException",
-        },
-        RefusalCase {
-            // A payload that carries `=` states its own padding, so a WRONG one is
-            // refused rather than completed: `eA=` is one `=` short of the padded
-            // encoding of its single byte, and no encoder emits it.
-            case: "a payload whose own padding is short",
-            body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000000","SenderClientId":"alexa-1","MessagePayload":"eA="}"#,
-            status: 400,
-            code: "InvalidArgumentException",
-        },
-        RefusalCase {
-            case: "a payload outside the modelled base64 pattern",
-            body: r#"{"ChannelARN":"arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000000","SenderClientId":"alexa-1","MessagePayload":"not base64!"}"#,
             status: 400,
             code: "InvalidArgumentException",
         },
@@ -1324,17 +1276,20 @@ async fn send_alexa_offer_to_master_refuses_what_it_cannot_deliver() {
     );
 }
 
-/// The rule for an offer NO master answers: the call is ACCEPTED — "the offer is delivered
+/// The rule for an offer NO master peer takes: the call is ACCEPTED — "the offer is delivered
 /// as soon as the master is connected to the specified signaling channel… If the master is
 /// not connected to the signaling channel, redelivery requests are made until the message
 /// expires" — so the channel retains it for its own `MessageTtlSeconds` window and then
-/// answers HTTP 200 with NO `Answer` member. Not-found is for a channel that does not
-/// exist, never for a channel nobody is listening on.
+/// answers HTTP 200 with the answer its own master of record built for that offer, which is
+/// the recorded answer to a call on a channel nobody is connected to. A master that IS
+/// attached owns the answer, so one taking the offer and answering somebody else leaves it
+/// unanswered. Not-found is for a channel that does not exist, never for a channel nobody is
+/// listening on.
 ///
 /// The rows differ along what is listening: nothing at all, and a master that takes the
 /// offer but answers somebody else.
 #[tokio::test]
-async fn send_alexa_offer_to_master_accepts_an_offer_no_master_answers() {
+async fn send_alexa_offer_to_master_answers_for_a_channel_no_master_is_on() {
     const SILENT: &str =
         "arn:aws:kinesisvideo:us-east-1:123456789012:channel/masterless/1700000001";
     const ANSWERS_ANOTHER: &str =
@@ -1357,14 +1312,15 @@ async fn send_alexa_offer_to_master_accepts_an_offer_no_master_answers() {
         &b64("v=0\r\na=inactive\r\n"),
     );
 
-    for (case, arn) in [
-        ("no master connected at all", SILENT),
-        ("a master that answers another client", ANSWERS_ANOTHER),
+    let offer = b64("v=0\r\na=sendrecv\r\n");
+    for (case, arn, answered_by_the_channel) in [
+        ("no master connected at all", SILENT, true),
+        ("a master that answers another client", ANSWERS_ANOTHER, false),
     ] {
         let body = serde_json::json!({
             "ChannelARN": arn,
             "SenderClientId": "alexa-unanswered",
-            "MessagePayload": b64("v=0\r\na=sendrecv\r\n"),
+            "MessagePayload": offer,
         })
         .to_string();
         let (status, answer) = call(&router, SEND_ALEXA_OFFER_TO_MASTER, &body).await;
@@ -1372,11 +1328,26 @@ async fn send_alexa_offer_to_master_accepts_an_offer_no_master_answers() {
             status, 200,
             "case {case:?}: expected HTTP 200, got {status} with {answer}"
         );
-        assert_eq!(
-            answer.get("Answer"),
-            None,
-            "case {case:?}: expected no Answer member, got {answer}"
-        );
+        let served = answer.get("Answer").and_then(serde_json::Value::as_str);
+        if answered_by_the_channel {
+            let served = served.unwrap_or_else(|| {
+                panic!("case {case:?}: expected the channel's own Answer, got {answer}")
+            });
+            assert_ne!(
+                served, offer,
+                "case {case:?}: the Answer must not be the offer echoed back"
+            );
+            assert!(
+                (1..=10_000).contains(&served.len()),
+                "case {case:?}: Answer length {} is outside the modelled 1..10000",
+                served.len()
+            );
+        } else {
+            assert_eq!(
+                served, None,
+                "case {case:?}: an attached master owns the answer, got {answer}"
+            );
+        }
 
         let state = engine.state::<SignalingState>();
         let store = state.lock();
@@ -1390,12 +1361,12 @@ async fn send_alexa_offer_to_master_accepts_an_offer_no_master_answers() {
             "case {case:?}: the accepted offer must be logged once, got {:?}",
             channel.offers
         );
+        // The response is READ BACK out of the stored record, so what the call answered and
+        // what the channel kept are one value.
         assert_eq!(
-            logged
-                .first()
-                .and_then(|offer| offer.answer.as_deref()),
-            None,
-            "case {case:?}: an offer nobody answered must record no answer, got {:?}",
+            logged.first().and_then(|offer| offer.answer.as_deref()),
+            served,
+            "case {case:?}: the logged offer must record the answer it was served, got {:?}",
             channel.offers
         );
     }
@@ -1469,8 +1440,9 @@ async fn channel_resolution_refusals_are_worded_as_the_service_words_them() {
             "Invalid Channel ARN !".to_string(),
         ),
         (
-            // Outside the modelled `@pattern` (a trailing non-digit), so the REQUEST
-            // BOUNDARY refuses it before the handler runs — and words it the same way.
+            // Inside every modelled BOUND, and the modelled `@pattern` is not applied to a
+            // request here, so the HANDLER refuses it — and words it the same way
+            // (`crate::alexa_offer_request_validation` spans that rule).
             "a channel ARN with one character appended",
             "arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000000x"
                 .to_string(),
