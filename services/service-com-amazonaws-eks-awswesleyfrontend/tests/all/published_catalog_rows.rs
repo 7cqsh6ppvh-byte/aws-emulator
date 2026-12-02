@@ -63,8 +63,10 @@ const UNPUBLISHED_TIERS: &[&str] = &["standard", "tier-8xl"];
 /// for the pod garbage collector, the horizontal pod autoscaler and the API
 /// server's event retention (`crate::state`'s `TERMINATED_POD_GC_THRESHOLD_MIN`
 /// and the constants beside it). The rows span both kinds of parameter the catalog
-/// publishes a window for — an integer and two single-unit durations — and the
-/// event-retention row is one no issue cited.
+/// publishes a window for — an integer and two single-unit durations — and both
+/// shapes a window has: one whose floor is the parameter's own default, so the
+/// published window holds one value, and the event-retention one, which a cluster
+/// may lower (a row no issue cited).
 const PUBLISHED_WINDOWS: &[(&[&str], &str, &str, &str)] = &[
     (
         &[
@@ -73,7 +75,7 @@ const PUBLISHED_WINDOWS: &[(&[&str], &str, &str, &str)] = &[
             "terminatedPodGcThreshold",
         ],
         "12500",
-        "10000",
+        "12500",
         "12500",
     ),
     (
@@ -83,7 +85,7 @@ const PUBLISHED_WINDOWS: &[(&[&str], &str, &str, &str)] = &[
             "horizontalPodAutoscalerSyncPeriod",
         ],
         "\"15s\"",
-        "\"10s\"",
+        "\"15s\"",
         "\"15s\"",
     ),
     (&["kubeApiServerConfig", "eventTtl"], "\"60m\"", "\"10m\"", "\"60m\""),
@@ -261,16 +263,11 @@ async fn every_published_version_row_publishes_the_component_windows() {
                         "case {case}: expected the published ceiling {ceiling}, got {:?}",
                         parameter["constraints"]["max"]
                     );
-                    // The floor is the smallest value a control plane may be
-                    // configured with, so it is BELOW the value a control plane
-                    // runs with unasked rather than that value repeated.
-                    assert_ne!(
-                        parameter["constraints"]["min"].to_string(),
-                        parameter["constraints"]["max"].to_string(),
-                        "case {case}: the published window's floor is the smallest value a \
-                         cluster may be configured with, not its default, got {:?}",
-                        parameter["constraints"]
-                    );
+                    // The window each row states is the one its own source states: a
+                    // parameter Amazon EKS lets a cluster change carries a floor below the
+                    // value it runs with unasked, and one it does not carries a window with
+                    // that value alone in it — which is what the two assertions above pin,
+                    // row by row, rather than a rule about every parameter.
                 }
             }
         }

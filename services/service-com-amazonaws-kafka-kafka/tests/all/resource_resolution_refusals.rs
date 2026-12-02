@@ -17,8 +17,9 @@
 //!    `CreateVpcConnection` included — the shape is this SERVICE's, so an
 //!    operation whose own union does not list it widens it in and answers the
 //!    same payload (`vpc_connection_target_resolution.rs`). Every
-//!    resource family of this service words that one sentence the same way,
-//!    whether or not this endpoint ever held one.
+//!    resource family of this service states that one sentence, whether or not
+//!    this endpoint ever held one — the replicator surface introducing it with
+//!    the member at fault, as it introduces every parameter at fault.
 //! 2. A reference is resolved BEFORE the rest of the body is read, so a request
 //!    that both names a resource this endpoint holds none of and carries a member
 //!    the service would not accept is answered about the RESOURCE.
@@ -51,11 +52,15 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The WHOLE message a refusal that resolved nothing for `member` carries: the service's one
-/// fixed sentence about the resource, for EVERY resource family of this service alike — the
-/// member at fault being reported in `invalidParameter` rather than in the sentence. Stated
-/// here rather than read from the code under test.
-fn not_found_message(_member: &str) -> String {
-    RESOURCE_NOT_FOUND.to_string()
+/// fixed sentence about the resource — behind the `Invalid parameter <member>: ` framing the
+/// REPLICATOR surface introduces every parameter at fault with (RECORDED), and alone for
+/// every other resource family of this service, whose refusals report the member in
+/// `invalidParameter` only. Stated here rather than read from the code under test.
+fn not_found_message(member: &str) -> String {
+    match member {
+        REPLICATOR_ARN_MEMBER => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
+        _ => RESOURCE_NOT_FOUND.to_string(),
+    }
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot

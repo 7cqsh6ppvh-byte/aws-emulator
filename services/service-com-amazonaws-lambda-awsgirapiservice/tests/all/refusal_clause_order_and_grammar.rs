@@ -5,10 +5,10 @@
 //!
 //! Three rules are under test, each a property of the REFUSAL rather than of one operation:
 //!
-//! 1. the clauses about ONE member are stated in the order this service's validator
-//!    evaluates that member's requirements — its `@length`/`@range` BOUND first and its
-//!    `@pattern` grammar after it — so a client that reads the first reported constraint of
-//!    a value outside both its bound and its grammar is told about the bound;
+//! 1. the clauses about ONE member state that member's `@pattern` GRAMMAR first and the
+//!    `@length`/`@range` BOUND on it after — the expression is the shape the value has to
+//!    have and every other requirement is a bound on it — so a client that reads the first
+//!    reported constraint of a value outside both is told about the grammar;
 //! 2. a member's declared `@pattern` is applied to every value, whatever regular-expression
 //!    constructs the expression is written with — a look-around included — so a value the
 //!    expression does not admit is refused with the grammar clause rather than admitted;
@@ -116,10 +116,10 @@ struct OrderCase {
 }
 
 /// RULES 1 and 2 together: a value outside BOTH one of its member's bounds and that member's
-/// grammar is refused with the bound clause first and the grammar clause second — the order
-/// this service's validator evaluates a member's requirements in — and the grammar clause is
-/// stated even where the expression carries a look-around, which is the construct the
-/// boundary's own engine cannot compile.
+/// grammar is refused with the grammar clause first and the bound clause second — the
+/// expression being the shape of the value and the bound a limit on it — and the grammar
+/// clause is stated even where the expression carries a look-around, which is the construct
+/// the boundary's own engine cannot compile.
 ///
 /// The rows span the model's own surface: the member's binding (a request body member, a
 /// member of a nested structure in the body, a URI label, a query parameter, a bound HEADER),
@@ -127,7 +127,7 @@ struct OrderCase {
 /// expression carries a look-around — which decides whether the grammar clause comes from the
 /// framework's walk or is merged in beside it.
 #[tokio::test]
-async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
+async fn a_members_grammar_clause_is_stated_before_its_bound_clause() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     given_function(&engine, &router, "clause-order").await;
@@ -161,12 +161,12 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
             body: json!({}),
             headers: vec![("x-amz-durable-execution-name", String::new())],
             clauses: vec![
+                clause("", "durableExecutionName", &grammar("[a-zA-Z0-9-_]+")),
                 clause(
                     "",
                     "durableExecutionName",
                     "Member must have length greater than or equal to 1",
                 ),
-                clause("", "durableExecutionName", &grammar("[a-zA-Z0-9-_]+")),
             ],
         },
         OrderCase {
@@ -190,12 +190,12 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
                 clause(
                     "",
                     "loggingConfig.logGroup",
-                    "Member must have length greater than or equal to 1",
+                    &grammar(r"[\.\-_/#A-Za-z0-9]+"),
                 ),
                 clause(
                     "",
                     "loggingConfig.logGroup",
-                    &grammar(r"[\.\-_/#A-Za-z0-9]+"),
+                    "Member must have length greater than or equal to 1",
                 ),
             ],
         },
@@ -216,12 +216,12 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
                 clause(
                     "lambda:GetLayerVersions",
                     "action",
-                    "Member must have length less than or equal to 22",
+                    &grammar("lambda:GetLayerVersion"),
                 ),
                 clause(
                     "lambda:GetLayerVersions",
                     "action",
-                    &grammar("lambda:GetLayerVersion"),
+                    "Member must have length less than or equal to 22",
                 ),
             ],
         },
@@ -239,12 +239,12 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
                 clause(
                     "",
                     "functionVersion",
-                    "Member must have length greater than or equal to 1",
+                    &grammar(r"(\$LATEST(\.PUBLISHED)?|[0-9]+)"),
                 ),
                 clause(
                     "",
                     "functionVersion",
-                    &grammar(r"(\$LATEST(\.PUBLISHED)?|[0-9]+)"),
+                    "Member must have length greater than or equal to 1",
                 ),
             ],
         },
@@ -260,12 +260,42 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
             body: Value::Null,
             headers: Vec::new(),
             clauses: vec![
+                clause("", "qualifier", &grammar(r"((?!^\d+$)^[0-9a-zA-Z-_]+$)")),
                 clause(
                     "",
                     "qualifier",
                     "Member must have length greater than or equal to 1",
                 ),
-                clause("", "qualifier", &grammar(r"((?!^\d+$)^[0-9a-zA-Z-_]+$)")),
+            ],
+        },
+        OrderCase {
+            // `RevisionId` is `@length(min: 36, max: 36)`,
+            // `@pattern("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")`
+            // (`smithy_query(query="operation", operation="PutResourcePolicy")`): a value one
+            // character short of the fixed length is outside the expression and under the
+            // minimum both, and it arrives in the request BODY beside a URI label.
+            label: "a resource policy's revision id, one character short, in the body",
+            method: "PUT",
+            uri: format!(
+                "/2026-07-09/resource-policy/arn:aws:lambda:{REGION}:{ACCOUNT}:function:\
+                 clause-order"
+            ),
+            body: json!({
+                "Policy": r#"{"Version":"2012-10-17","Statement":[]}"#,
+                "RevisionId": "0123abcd-4567-89ef-0123-456789abcde",
+            }),
+            headers: Vec::new(),
+            clauses: vec![
+                clause(
+                    "0123abcd-4567-89ef-0123-456789abcde",
+                    "revisionId",
+                    &grammar(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+                ),
+                clause(
+                    "0123abcd-4567-89ef-0123-456789abcde",
+                    "revisionId",
+                    "Member must have length greater than or equal to 36",
+                ),
             ],
         },
         OrderCase {
@@ -283,12 +313,12 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
                 clause(
                     &"9".repeat(129),
                     "name",
-                    "Member must have length less than or equal to 128",
+                    &grammar(r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)"),
                 ),
                 clause(
                     &"9".repeat(129),
                     "name",
-                    &grammar(r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)"),
+                    "Member must have length less than or equal to 128",
                 ),
             ],
         },

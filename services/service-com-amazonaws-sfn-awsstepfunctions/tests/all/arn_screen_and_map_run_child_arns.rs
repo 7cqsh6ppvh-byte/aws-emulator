@@ -9,12 +9,14 @@
 //! The rules under test:
 //!
 //! 1. an ARN member is read as an ARN BEFORE the modelled constraints of the request it
-//!    sits in: a value whose SHAPE is not that of an ARN of this service is the modelled
-//!    `InvalidArn` whatever bound the same value also falls outside of, and the diagnosis
-//!    is the one the ARN reading states — `Resource path not valid: <the submitted ARN>`
-//!    for a resource path the type it names does not write. A value that IS well shaped
-//!    and only breaks a bound keeps the constraint refusal, the REGION it names included:
-//!    which region an ARN belongs to is asked once the request has reached the handler;
+//!    sits in — so long as the value IS an ARN: a value carrying the ARN prefix whose
+//!    SHAPE is not that of an ARN of this service is the modelled `InvalidArn` whatever
+//!    bound the same value also falls outside of, and the diagnosis is the one the ARN
+//!    reading states — `Resource path not valid: <the submitted ARN>` for a resource path
+//!    the type it names does not write. A value that IS well shaped and only breaks a
+//!    bound keeps the constraint refusal, the REGION it names included: which region an
+//!    ARN belongs to is asked once the request has reached the handler — and so does a
+//!    value carrying no ARN prefix at all, which is no ARN to screen;
 //! 2. a `Task` state's `Resource` of the AWS SDK integration family must name an API that
 //!    family publishes — a service AWS publishes an SDK under that name, an action spelled
 //!    as an SDK operation, and (for a service whose APIs the tree states) an action that
@@ -76,9 +78,10 @@ fn past_the_bound(prefix: &str, text: &str) -> String {
 // Rule 1: the ARN is read before the bound
 // ---------------------------------------------------------------------------
 
-/// A value that is both outside the modelled `@length` bound and not a well-formed ARN of
-/// this service is the ARN refusal, with the diagnosis the ARN reading states; a value
-/// that is a well-formed ARN and only too long keeps the constraint refusal.
+/// A value that is an ARN and is both outside the modelled `@length` bound and malformed
+/// as an ARN of this service is the ARN refusal, with the diagnosis the ARN reading
+/// states; a value that is a well-formed ARN and only too long, and one that is no ARN at
+/// all, keep the constraint refusal.
 ///
 /// The rows differ along WHICH component of the ARN is wrong (the resource path, the
 /// prefix, the service, the region), along the operation and the member the value sits
@@ -117,13 +120,21 @@ async fn an_arn_is_read_before_the_modelled_bound() {
             format!("Invalid Arn: 'Resource path not valid: {prefix}:execution:screened'"),
         ),
         (
+            // No ARN prefix at all: there is no ARN to diagnose, so the bound the value
+            // breaks is the whole answer — the reading the recorded over-long `mapRunArn`
+            // and `stateMachineArn` values show.
             "an over-long value that is not an ARN at all",
             past_the_bound("", "not-an-arn-"),
+            VALIDATION_EXCEPTION,
+            String::new(),
+        ),
+        (
+            // The same value INSIDE the bound breaks no constraint, so it reaches the
+            // handler's own reader, which states the prefix diagnosis.
+            "a value that is not an ARN at all, inside the bound",
+            "not-an-arn".to_string(),
             INVALID_ARN,
-            format!(
-                "Invalid Arn: 'Invalid ARN prefix: {}'",
-                past_the_bound("", "not-an-arn-")
-            ),
+            "Invalid Arn: 'Invalid ARN prefix: not-an-arn'".to_string(),
         ),
         (
             "an over-long ARN of another service",

@@ -314,15 +314,14 @@ fn reported_resolution(
 }
 
 /// The time steps of the series, as (step start, step END), ascending: the
-/// `resolution_seconds`-long aggregation windows, aligned to UTC, that the requested
-/// period TOUCHES — from the one holding its start through the one holding its end.
+/// `resolution_seconds`-long aggregation windows, aligned to UTC, from the one the
+/// requested period STARTS in, one per whole step the period's own LENGTH holds.
 ///
-/// Both boundary instants are reported on, so a period whose bounds are a whole number of
-/// steps apart carries one step more than that number (a twenty-minute period at
-/// five-minute resolution is five steps, each five minutes past the one before it), and
-/// the shortest period of all still holds the one window its bounds sit in. The step the
-/// period's END falls in is what a caller polling for the most recent window reads its
-/// value from, so dropping it would hide exactly the bucket such a caller asks for.
+/// The count is the period over the resolution, rounded DOWN: a series reports one step per
+/// whole resolution-length stretch the period covers — 288 five-minute steps for a period
+/// of one day, four for a twenty-minute one — so a period whose length is not a whole
+/// number of steps reports the whole ones and not the part step past them, whatever the
+/// clock. The shortest period of all still holds the one window its start sits in.
 ///
 /// A step is REPORTED as the instant it begins, so the series' first instant is the one
 /// the period starts in and a step's value is the data of the window that instant opens
@@ -345,24 +344,21 @@ fn time_steps(start: DateTime, end: DateTime, resolution_seconds: i64) -> Vec<(D
     let resolution_seconds = resolution_seconds.max(1);
     let step_seconds = u64::try_from(resolution_seconds).unwrap_or(1);
     let step_nanos = crate::state::span_nanos(Duration::from_secs(step_seconds));
-    // How many steps separate the window holding the period's start from the window
-    // holding its end, measured in the one unit this service does instant arithmetic in,
-    // so a bound carrying a sub-second part is aligned and divided exactly rather than
-    // rounded first.
+    // How many WHOLE steps the period's own length holds, measured in the one unit this
+    // service does instant arithmetic in, so a bound carrying a sub-second part is divided
+    // exactly rather than rounded first.
     let first_start = crate::state::aggregation_window_start(start, resolution_seconds);
-    let last_start = crate::state::aggregation_window_start(end, resolution_seconds);
-    let spanned_steps = (crate::state::epoch_nanos(last_start)
-        - crate::state::epoch_nanos(first_start))
-        .div_euclid(step_nanos)
-        .max(0);
-    let step_count = usize::try_from(spanned_steps)
+    let length_nanos =
+        (crate::state::epoch_nanos(end) - crate::state::epoch_nanos(start)).max(0);
+    let whole_steps = length_nanos.div_euclid(step_nanos);
+    let step_count = usize::try_from(whole_steps)
         .unwrap_or(usize::MAX)
-        // The steps the longest period this operation reports over spans, which every
+        // The steps the longest period this operation reports over holds, which every
         // period it reports over fits inside.
         .min(usize::try_from(MAX_PERIOD.as_secs() / step_seconds).unwrap_or(usize::MAX))
-        // Both the window holding the start and the window holding the end are reported
-        // on, and they are the same window for a period that sits inside one.
-        .saturating_add(1);
+        // A period holding no whole step still reports the one window its own start sits
+        // in.
+        .max(1);
 
     let mut steps: Vec<(DateTime, DateTime)> = Vec::new();
     let mut step_start = first_start;

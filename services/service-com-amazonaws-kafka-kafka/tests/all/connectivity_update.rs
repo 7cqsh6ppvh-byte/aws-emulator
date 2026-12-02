@@ -512,8 +512,8 @@ async fn an_absent_cluster_gets_one_wording_from_every_operation() {
 
 /// RULE: a connectivity update is refused — changing nothing — for a `ClusterArn`
 /// this endpoint cannot parse (`BadRequestException`), for a well-formed one its
-/// region holds no cluster for (`AccessDeniedException`: the document that could
-/// grant the call lives on the target), for a cluster that is not
+/// region holds no cluster for (`NotFoundException`: the absence is reported as the
+/// absence it is), for a cluster that is not
 /// `ACTIVE`, for a `CurrentVersion` that is not the one the cluster is at, and for
 /// a request that names neither thing the operation can change.
 #[tokio::test]

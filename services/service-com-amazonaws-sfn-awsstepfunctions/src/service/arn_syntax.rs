@@ -5,13 +5,19 @@
 //!
 //! # The rule
 //!
-//! An ARN member of this service is read as an ARN BEFORE anything else about the
-//! request is reported: a value that is not a well-formed ARN of this service is the
-//! modelled `InvalidArn`, whatever bound the same value also falls outside of. An
-//! `executionArn` that is both longer than its modelled `@length` maximum and names no
-//! execution path is therefore reported as the ARN defect — the diagnosis points at the
-//! resource path rather than at the length — because the ARN screen is what the service
-//! runs first.
+//! A value an ARN member of this service carries is read as an ARN BEFORE the modelled
+//! constraints of the request it sits in are reported — so long as there is an ARN to
+//! read: a value that IS an ARN and is MALFORMED as one is the modelled `InvalidArn`,
+//! whatever bound the same value also falls outside of. An `executionArn` that is both
+//! longer than its modelled `@length` maximum and names no execution path is therefore
+//! reported as the ARN defect — the diagnosis points at the resource path rather than at
+//! the length — because the ARN screen is what the service runs first.
+//!
+//! A value carrying no ARN prefix at all is NOT screened: there is no ARN to diagnose, so
+//! what is wrong with such a value is its own bound, and the constraint clause is the
+//! whole answer ([`crate::state::states_arn_syntax`], where the recordings for both
+//! readings are cited). Inside its bound it reaches the handler, whose own reader states
+//! the prefix diagnosis.
 //!
 //! Every handler of this service already reads its ARN member that way before it
 //! resolves anything ([`crate::state::read_execution_arn`] and its siblings), so the

@@ -440,8 +440,8 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that states no token at all, which the model leaves optional and
-/// this service serves (`crate::an_idempotency_token_is_required`).
+/// `None` is the request that states no token at all, which this service refuses for that
+/// member (`crate::an_idempotency_token_is_required`).
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),

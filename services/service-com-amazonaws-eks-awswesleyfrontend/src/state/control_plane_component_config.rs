@@ -89,19 +89,21 @@ pub(super) const SERVICE_NODE_PORT_CEILING: i32 = 32_767;
 pub(super) const DEFAULT_TERMINATED_POD_GC_THRESHOLD: i32 = 12_500;
 /// The floor of the window the catalog publishes for
 /// `terminatedPodGcThreshold`: the SMALLEST threshold a control plane of a
-/// published Kubernetes version may be configured with, which sits BELOW that
-/// parameter's default. A published window states what a caller may CHOOSE, so a
-/// parameter Amazon EKS lets a cluster lower carries a floor of its own rather
-/// than a repetition of its default — the same shape the API server's event
-/// retention is published in ([`EVENT_TTL_MIN`]).
+/// published Kubernetes version may be configured with, which for this parameter
+/// is its own default — Amazon EKS publishes no lower threshold, so a caller may
+/// state the threshold the control plane already runs with and nothing else. A
+/// published window states what a caller may CHOOSE, and a parameter whose window
+/// has one value in it is published that way rather than widened to the floor of
+/// another parameter's window (the API server's event retention does let a cluster
+/// shorten its retention, [`EVENT_TTL_MIN`]).
 ///
 /// Source: the per-version control-plane configuration limits Amazon EKS
 /// publishes for the pod garbage collector. The published window is not the
-/// shape's own bound either — `TerminatedPodGcThresholdValue` is `range
-/// 1..1000000` (`smithy_query query="shape"
-/// shape="PodGcControllerConfigRequest"`), which is what the member may CARRY on
-/// the wire — nor a window derived from the component's upstream default.
-pub(super) const TERMINATED_POD_GC_THRESHOLD_MIN: i32 = 10_000;
+/// shape's own bound — `TerminatedPodGcThresholdValue` is `range 1..1000000`
+/// (`smithy_query query="shape" shape="PodGcControllerConfigRequest"`), which is
+/// what the member may CARRY on the wire — nor a window derived from the
+/// component's upstream default.
+pub(super) const TERMINATED_POD_GC_THRESHOLD_MIN: i32 = DEFAULT_TERMINATED_POD_GC_THRESHOLD;
 /// The largest threshold the same published window allows, which is the threshold
 /// a control plane runs with unasked ([`DEFAULT_TERMINATED_POD_GC_THRESHOLD`]):
 /// Amazon EKS publishes no higher threshold for these versions, so a caller may
@@ -116,15 +118,16 @@ pub(super) const TERMINATED_POD_GC_THRESHOLD_MAX: i32 = DEFAULT_TERMINATED_POD_G
 pub(super) const DEFAULT_HPA_SYNC_PERIOD: &str = "15s";
 /// The floor of the window the catalog publishes for
 /// `horizontalPodAutoscalerSyncPeriod`: the SHORTEST interval a control plane of
-/// a published Kubernetes version may be configured with, which sits below that
-/// parameter's default, exactly as the API server's event retention does
-/// ([`EVENT_TTL_MIN`]).
+/// a published Kubernetes version may be configured with, which for this
+/// parameter is its own default — as for the pod garbage collector's threshold
+/// ([`TERMINATED_POD_GC_THRESHOLD_MIN`]), Amazon EKS publishes no shorter
+/// interval.
 ///
 /// Source: the per-version control-plane configuration limits Amazon EKS
 /// publishes for the horizontal pod autoscaler. The floor is not the longer
 /// interval the member's documentation names as an example of the member's
 /// SPELLING, and not the component's upstream default either.
-pub(super) const HPA_SYNC_PERIOD_MIN: &str = "10s";
+pub(super) const HPA_SYNC_PERIOD_MIN: &str = DEFAULT_HPA_SYNC_PERIOD;
 /// The longest interval the same published window allows, which is the interval a
 /// control plane runs with unasked ([`DEFAULT_HPA_SYNC_PERIOD`]): Amazon EKS
 /// publishes no longer interval for these versions, so a caller may shorten the

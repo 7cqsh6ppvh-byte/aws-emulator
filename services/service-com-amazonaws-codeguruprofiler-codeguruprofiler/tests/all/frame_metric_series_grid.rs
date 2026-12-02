@@ -6,14 +6,13 @@
 //!
 //! The two rules every case here asserts:
 //!
-//! * A series holds one time step per aggregation window the requested period TOUCHES:
-//!   from the window holding its start through the window holding its end, so both
-//!   boundary instants are reported on and a period whose bounds are a whole number of
-//!   steps apart holds one step more than that number. The steps are the aggregation
-//!   windows of the reported resolution aligned to UTC, each reported as the instant it
-//!   begins, so a period whose bounds are not themselves window-aligned still reports on
-//!   whole windows, and a period shorter than one step reports on the one window it sits
-//!   in.
+//! * A series holds one time step per WHOLE aggregation window the requested period's own
+//!   LENGTH holds — the period over the resolution, rounded down — beginning at the window
+//!   the period STARTS in, so a period whose length is not a whole number of steps reports
+//!   the whole ones and not the part step past them. The steps are the aggregation windows
+//!   of the reported resolution aligned to UTC, each reported as the instant it begins, so a
+//!   period whose bounds are not themselves window-aligned still reports on whole windows,
+//!   and a period shorter than one step reports on the one window it sits in.
 //! * A step the group holds no metric data for keeps its position in
 //!   `frameMetricData[].values` — the list is read index by index against `endTimes` — and
 //!   carries NO value there. `AggregatedRelativeTotalTime` is the named frame's count
@@ -250,11 +249,11 @@ async fn a_series_holds_the_whole_steps_the_period_holds() {
             String::from_utf8_lossy(&answer.body)
         );
 
-        // The windows the period touches, from the one holding its start — which is the one
-        // beginning at `DAY_START`, every row's offset being shorter than its step —
-        // through the one holding its end, each reported as the instant it begins.
-        let last = (case.offset + case.length) / case.step;
-        let expected: Vec<i64> = (0..=last)
+        // The whole windows the period's own length holds, from the one its start falls in
+        // — which is the one beginning at `DAY_START`, every row's offset being shorter
+        // than its step — each reported as the instant it begins.
+        let windows = (case.length / case.step).max(1);
+        let expected: Vec<i64> = (0..windows)
             .map(|step| DAY_START + step * case.step)
             .collect();
         let reported = end_times(&answer);
@@ -300,10 +299,9 @@ struct AlignmentCase {
 }
 
 /// The alignment table. Rows differ along which step of the series holds the profile (the
-/// first, one in the middle, the last whole one, the boundary one the period's end falls
-/// in) and along what metric data that step has: a frame the profile does not hold leaves
-/// every step without data, while a thread state it never recorded is still data for the
-/// frame it does hold — the share zero.
+/// first, one in the middle, the last of them) and along what metric data that step has: a
+/// frame the profile does not hold leaves every step without data, while a thread state it
+/// never recorded is still data for the frame it does hold — the share zero.
 fn alignment_cases() -> Vec<AlignmentCase> {
     vec![
         AlignmentCase {
@@ -321,15 +319,8 @@ fn alignment_cases() -> Vec<AlignmentCase> {
             expected: Some(0.8),
         },
         AlignmentCase {
-            label: "the profile sits in the last whole step",
+            label: "the profile sits in the last step",
             step_index: 11,
-            frame_name: "A",
-            thread_states: &["RUNNABLE"],
-            expected: Some(0.8),
-        },
-        AlignmentCase {
-            label: "the profile sits in the step the period's end falls in",
-            step_index: 12,
             frame_name: "A",
             thread_states: &["RUNNABLE"],
             expected: Some(0.8),
@@ -354,11 +345,11 @@ fn alignment_cases() -> Vec<AlignmentCase> {
 #[tokio::test]
 async fn only_a_step_with_metric_data_carries_a_value() {
     let harness = Harness::new();
-    // An hour at the finest resolution, starting part-way through a window: the hour's
-    // twelve whole windows, the first of them the window `DAY_START` begins, and the
-    // window the period's end falls in.
+    // An hour at the finest resolution, starting part-way through a window: the twelve
+    // whole five-minute steps that hour holds, the first of them the window `DAY_START`
+    // begins.
     let start = DAY_START + 100;
-    let steps = usize::try_from(HOUR / FIVE_MINUTES).expect("twelve steps") + 1;
+    let steps = usize::try_from(HOUR / FIVE_MINUTES).expect("twelve steps");
 
     for (index, case) in alignment_cases().into_iter().enumerate() {
         let label = case.label;

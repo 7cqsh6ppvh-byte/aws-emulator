@@ -185,21 +185,21 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 ///
 /// It decides REPLAY and nothing else. Whether a request that states no value in
 /// the member is SERVED is decided at this service's front door: the member is
-/// `@idempotencyToken` and not `@required`, so a request that OMITS it is served and
-/// is simply not idempotent on anything, while one that STATES the member with a
-/// value of zero length states no value for the parameter at all — a parameter that
-/// is missing, refused before any handler runs in the one wording of that refusal
-/// ([`idempotency_token_required`], raised by [`crate::service::validation`]). A
-/// handler therefore sees either a token the member can carry or no member at all,
-/// and this reading is what matches the former against the record.
+/// `@idempotencyToken` and not `@required`, which is why a code-generated client
+/// fills it in — and the service REQUIRES the parameter the call is idempotent on,
+/// so a request carrying no value in the member, omitted or stated empty alike, is a
+/// parameter that is missing, refused before any handler runs in the one wording of
+/// that refusal ([`idempotency_token_required`], raised by
+/// [`crate::service::validation`]). A handler therefore sees a token the member can
+/// carry, and this reading is what matches it against the record.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.is_empty())
 }
 
 /// The `InvalidInputException` a call that takes an idempotency token answers
-/// when the request STATES that member with a value it cannot carry
-/// ([`idempotency_token_of`]).
+/// when the request carries no value in that member ([`idempotency_token_of`]) —
+/// omitting it, or stating it with a value the member cannot carry.
 ///
 /// Such a parameter is MISSING rather than carrying a value that is not valid, so
 /// the refusal is the missing-parameter wording of that error class: fixed text

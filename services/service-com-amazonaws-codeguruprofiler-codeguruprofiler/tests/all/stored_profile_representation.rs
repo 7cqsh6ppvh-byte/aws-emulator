@@ -329,9 +329,9 @@ fn metric_window_start() -> i64 {
 
 /// The values of the series `name` reports for the metric on `frame_name` over
 /// `thread_states`, having checked the datum names the metric the request asked for. The
-/// period is the one hourly window the profiles sit in, so the series reports on that
-/// window and on the one its end boundary falls in. A position carrying no value — a step
-/// with no metric data — reads back as `None`.
+/// period is the one hourly window the profiles sit in, so the series reports on that one
+/// window. A position carrying no value — a step with no metric data — reads back as
+/// `None`.
 async fn reported_series(
     harness: &Harness,
     name: &str,
@@ -416,13 +416,10 @@ async fn a_frame_metric_reads_a_stored_profile_by_the_same_rule() {
             .await;
             assert_eq!(
                 values.len(),
-                2,
+                1,
                 "case {label:?}: expected one value per reported step, got {values:?}"
             );
             assert_value(&values, 0, metric.expected, &label);
-            // The profiles sit in the first of the two windows the period touches, so the
-            // second holds no metric data.
-            assert_value(&values, 1, None, &label);
         }
     }
 }
@@ -488,10 +485,9 @@ async fn a_step_counts_every_stored_profile_whatever_it_was_announced_under() {
         let values = reported_series(&harness, name, frame_name, &["RUNNABLE"], &label).await;
         assert_eq!(
             values.len(),
-            2,
+            1,
             "case {label:?}: expected one value per reported step, got {values:?}"
         );
         assert_value(&values, 0, expected, &label);
-        assert_value(&values, 1, None, &label);
     }
 }

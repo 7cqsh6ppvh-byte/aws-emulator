@@ -95,7 +95,7 @@ fn assert_reported_absent(reply: &Reply, case: &str) {
     );
 }
 
-/// Assert `reply` refused the call as unauthorized over `resource`: the IAM sentence
+/// Assert `reply` refused the call over `resource` as unauthorized: the IAM sentence
 /// for a decision no resource-based policy allowed, naming the ARN as submitted and
 /// no member at fault.
 fn assert_refused_as_unauthorized(reply: &Reply, case: &str, resource: &str) {
@@ -217,7 +217,7 @@ fn other_cluster_mutations(version: &str) -> Vec<(&'static str, &'static str, &'
 }
 
 /// RULE: a connectivity mutation handed a well-formed cluster ARN this endpoint
-/// holds no cluster for is refused as unauthorized — whatever the body carries and
+/// holds no cluster for reports that absence — whatever the body carries and
 /// however the endpoint came to hold no cluster under it.
 #[tokio::test]
 async fn an_absent_cluster_is_reported_absent_by_a_connectivity_mutation() {

@@ -36,10 +36,10 @@ use smithy_server_runtime::MultiServiceRouter;
 /// publishes for the API server's event TTL and for the controller manager's
 /// horizontal-pod-autoscaler sync period. Both are single-unit durations
 /// (`smithy_query(query="shape", shape="KubeApiServerConfigRequest")` and
-/// `…shape="HorizontalPodAutoscalerControllerConfigRequest"`), and both are
-/// published with a floor BELOW their default: a published window states what a
-/// caller may choose, and either parameter may be shortened from the value a
-/// control plane runs with unasked.
+/// `…shape="HorizontalPodAutoscalerControllerConfigRequest"`), and the window each
+/// is published with is its own: the event retention may be SHORTENED from the
+/// value a control plane runs with unasked, while the sync period is published
+/// with that value alone in its window.
 const PUBLISHED_DURATIONS: &[(&[&str], &str, &str, &str)] = &[
     (&["kubeApiServerConfig", "eventTtl"], "60m", "10m", "60m"),
     (
@@ -49,7 +49,7 @@ const PUBLISHED_DURATIONS: &[(&[&str], &str, &str, &str)] = &[
             "horizontalPodAutoscalerSyncPeriod",
         ],
         "15s",
-        "10s",
+        "15s",
         "15s",
     ),
 ];
@@ -57,9 +57,9 @@ const PUBLISHED_DURATIONS: &[(&[&str], &str, &str, &str)] = &[
 /// The published window of each INTEGER parameter, in the same form.
 ///
 /// Source: the per-version control-plane configuration limits Amazon EKS
-/// publishes for the pod garbage collector's terminated-pod threshold. Its floor
-/// too sits below its default, and the window is NOT the range the model lets the
-/// member carry (`TerminatedPodGcThresholdValue` is `range 1..1000000`,
+/// publishes for the pod garbage collector's terminated-pod threshold. Its window
+/// holds the one value a control plane runs with unasked, and is NOT the range the
+/// model lets the member carry (`TerminatedPodGcThresholdValue` is `range 1..1000000`,
 /// `smithy_query(query="shape", shape="PodGcControllerConfigRequest")`).
 const PUBLISHED_INTEGERS: &[(&[&str], i64, i64, i64)] = &[(
     &[
@@ -68,7 +68,7 @@ const PUBLISHED_INTEGERS: &[(&[&str], i64, i64, i64)] = &[(
         "terminatedPodGcThreshold",
     ],
     12_500,
-    10_000,
+    12_500,
     12_500,
 )];
 

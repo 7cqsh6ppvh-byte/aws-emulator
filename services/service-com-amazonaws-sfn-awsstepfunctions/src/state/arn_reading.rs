@@ -27,6 +27,10 @@
 
 use super::*;
 
+/// The prefix every ARN begins with, which is what tells a value that is an ARN — and
+/// may therefore be diagnosed as a malformed one — from a value that is no ARN at all.
+const ARN_PREFIX: &str = "arn:";
+
 /// The message the modelled `InvalidArn` carries for `diagnosis`, the ARN component
 /// that failed validation.
 ///
@@ -114,7 +118,7 @@ pub fn resource_path_not_valid_message(arn: &str) -> String {
 /// The account field is deliberately not checked: no operation here is scoped by
 /// account, and the emulator serves one account.
 pub(super) fn states_arn_fields(arn: &str) -> Result<(&str, &str), String> {
-    let Some(fields) = arn.strip_prefix("arn:") else {
+    let Some(fields) = arn.strip_prefix(ARN_PREFIX) else {
         return Err(invalid_arn_message(format!("Invalid ARN prefix: {arn}")));
     };
     // A field the ARN stops short of reads as empty, so the checks below judge the
@@ -196,13 +200,23 @@ pub(super) fn resource_path(arn: &str, resource: &str) -> Result<(), String> {
 }
 
 /// Why `arn` is not a well-formed ARN of this service, whatever resource of it the ARN
-/// names; `None` for one that is.
+/// names; `None` for one that is, and `None` for a value that is no ARN at all.
 ///
 /// The whole-ARN screen: the same checks on the ARN's SHAPE the typed readers run, over
 /// the resource type the ARN itself names rather than over the one an operation expects.
 /// It is what lets that shape be screened where a request is refused before any handler
-/// runs, so a value that is both outside a modelled bound and not an ARN is reported as
-/// the ARN defect — which is the order the service screens the two in.
+/// runs, so a value that is both outside a modelled bound and MALFORMED AS AN ARN is
+/// reported as the ARN defect — which is the order the service screens those two in.
+///
+/// A value carrying no ARN PREFIX is deliberately not screened here: there is no ARN to
+/// diagnose, so what is wrong with such a value is its own bound. RECORDED
+/// (`describe-map-run-arn-length-bounds#task#2`, `states-delete-state-machine-arn-length-bounds#task#6`
+/// and `states-delete-state-machine-version-arn-length-bounds#task#5` answer an over-long
+/// value carrying no `arn:` prefix with the `@length` clause, while
+/// `describe-state-machine-for-execution-arn-length-bound#task#9` answers an over-long
+/// value that IS an ARN whose resource path names no execution with the ARN diagnosis).
+/// Inside its bound such a value still reaches the handler, whose own reader states the
+/// prefix diagnosis ([`states_arn_fields`]).
 ///
 /// The ARN's REGION is deliberately not part of it: RECORDED
 /// (`describe-state-machine-for-execution-arn-length-bound#task#8` answers an
@@ -212,6 +226,9 @@ pub(super) fn resource_path(arn: &str, resource: &str) -> Result<(), String> {
 /// the region stays the reader's own question ([`arn_within_region`]), asked once the
 /// request has reached the handler.
 pub fn states_arn_syntax(arn: &str) -> Option<String> {
+    if !arn.starts_with(ARN_PREFIX) {
+        return None;
+    }
     let (_region, resource) = match states_arn_fields(arn) {
         Ok(fields) => fields,
         Err(message) => return Some(message),

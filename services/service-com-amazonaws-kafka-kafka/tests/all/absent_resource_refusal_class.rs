@@ -21,11 +21,12 @@
 //!    as the absence it is.
 //! 2. That report is ONE answer for every resource family of this service whose
 //!    reader models it: HTTP 404 `NotFoundException` whose message is the
-//!    service's single fixed sentence — for every family alike — with the input
+//!    service's single fixed sentence — which the replicator surface introduces with
+//!    the member at fault, as it introduces every parameter at fault — with the input
 //!    member that carried the
 //!    reference named in `invalidParameter`, the member the model declares for that
 //!    attribution ("The parameter that caused the error"), and no part of the
-//!    request's own value in the text. No family states the attribution twice. (The
+//!    request's own value in the text. (The
 //!    CONFIGURATION family is the one this does not cover: its readers answer that
 //!    surface's own recorded parameter refusal, which `configuration_*` suites
 //!    pin.)
@@ -92,9 +93,13 @@ fn kafka_arn(region: &str, account: &str, resource_type: &str, name: &str, ident
 }
 
 /// The whole message a call that resolved nothing for `member` answers: the one fixed
-/// sentence, for every resource family of this service alike.
-fn absence_message(_member: &str) -> String {
-    RESOURCE_NOT_FOUND.to_string()
+/// sentence, behind the member framing on the replicator surface and alone everywhere
+/// else.
+fn absence_message(member: &str) -> String {
+    match member {
+        "replicatorArn" => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
+        _ => RESOURCE_NOT_FOUND.to_string(),
+    }
 }
 
 /// Assert `reply` reported an absence: the fixed sentence for `member` as the WHOLE

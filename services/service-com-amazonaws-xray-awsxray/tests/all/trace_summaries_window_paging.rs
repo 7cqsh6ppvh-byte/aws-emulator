@@ -12,10 +12,9 @@
 //!   ONE page carrying every trace it holds, wherever its bounds fall relative
 //!   to the top of an hour, and that page carries no `NextToken`;
 //! * `ApproximateTime` ("the start time of this page of results") is read off
-//!   the absolute hour grid rather than off the requested bounds — the hour the
-//!   step served closes in, clipped forward to that step's start, which is the
-//!   rule [`super::trace_summaries_reported_instant`] asserts — so it always
-//!   lies inside the window asked about;
+//!   the REQUESTED bounds like the steps themselves — the start of the step
+//!   served, which is the rule [`super::trace_summaries_reported_instant`]
+//!   asserts — so it always lies inside the window asked about;
 //! * a `NextToken` is due while the query has anything left to serve: the rest of
 //!   a step holding more summaries than one page carries, or the step before this
 //!   one while the window reaches into it;
@@ -39,8 +38,8 @@
 //! * and because every one of those is read from the REQUESTED window and from
 //!   the summaries it holds, translating a whole query — its window and the
 //!   traces that window covers — across an absolute hour boundary answers it
-//!   identically, member for member of the envelope, bar the one member read off
-//!   the absolute grid.
+//!   identically, member for member of the envelope, every instant in it moving
+//!   with the window.
 //!
 //! The rows differ along what the rule generalises over: the WIDTH of the window
 //! (nothing, a second, part of an hour, an hour, several hours, the widest window
@@ -125,9 +124,8 @@ struct WindowCase {
     label: &'static str,
     start: f64,
     end: f64,
-    /// `ApproximateTime` the rule requires: the hour the first page's own step
-    /// closes in, clipped forward to that step's start — which is the requested
-    /// `StartTime` for a window that holds no hour boundary at all.
+    /// `ApproximateTime` the rule requires: the START of the first page's own
+    /// step — which is the requested `StartTime` for a window served in one page.
     reported: f64,
     /// Whether the window reaches into a step before the one it ends in.
     earlier_step: bool,
@@ -167,7 +165,7 @@ fn window_cases() -> Vec<WindowCase> {
             label: "minutes wide, straddling the top of an hour",
             start: ALIGNED + HOUR - 600.0,
             end: ALIGNED + HOUR + 600.0,
-            reported: ALIGNED + HOUR,
+            reported: ALIGNED + HOUR - 600.0,
             earlier_step: false,
         },
         WindowCase {
@@ -181,14 +179,14 @@ fn window_cases() -> Vec<WindowCase> {
             label: "exactly one step, off the grid",
             start: ALIGNED + 600.0,
             end: ALIGNED + HOUR + 600.0,
-            reported: ALIGNED + HOUR,
+            reported: ALIGNED + 600.0,
             earlier_step: false,
         },
         WindowCase {
             label: "one second longer than a step",
             start: ALIGNED,
             end: ALIGNED + HOUR + 1.0,
-            reported: ALIGNED + HOUR,
+            reported: ALIGNED + 1.0,
             earlier_step: true,
         },
         WindowCase {
@@ -202,7 +200,7 @@ fn window_cases() -> Vec<WindowCase> {
             label: "several steps, off the grid",
             start: ALIGNED + 600.0,
             end: ALIGNED + 3.0 * HOUR + 600.0,
-            reported: ALIGNED + 3.0 * HOUR,
+            reported: ALIGNED + 2.0 * HOUR + 600.0,
             earlier_step: true,
         },
         WindowCase {
@@ -231,8 +229,8 @@ async fn the_first_page_serves_the_windows_last_step() {
         let at = approximate_time(&answered);
         assert!(
             at.is_some_and(|at| close(at, case.reported)),
-            "case {label:?}: expected ApproximateTime {} (the hour the first page's step closes \
-             in), got {at:?}",
+            "case {label:?}: expected ApproximateTime {} (the start of the first page's step), \
+             got {at:?}",
             case.reported
         );
         // Every bound in this table is a whole second, so the instant derived
@@ -279,13 +277,12 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
     .await;
     let (start, end) = (ALIGNED + 1_800.0, ALIGNED + 1_800.0 + 3.0 * HOUR);
 
-    // The pages, newest step first: each step's own start and the label the
-    // step's answer carries (the hour that step closes in), and the trace that
-    // step holds.
+    // The pages, newest step first: each step's own start, which is also the
+    // label the step's answer carries, and the trace that step holds.
     let expected: Vec<(f64, f64, Vec<String>)> = vec![
-        (end - HOUR, ALIGNED + 3.0 * HOUR, vec![stored[2].clone()]),
-        (end - 2.0 * HOUR, ALIGNED + 2.0 * HOUR, vec![stored[1].clone()]),
-        (end - 3.0 * HOUR, ALIGNED + HOUR, vec![stored[0].clone()]),
+        (end - HOUR, end - HOUR, vec![stored[2].clone()]),
+        (end - 2.0 * HOUR, end - 2.0 * HOUR, vec![stored[1].clone()]),
+        (end - 3.0 * HOUR, end - 3.0 * HOUR, vec![stored[0].clone()]),
     ];
 
     let mut token: Option<String> = None;
@@ -298,7 +295,7 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
         );
         assert!(
             approximate_time(&answered).is_some_and(|at| close(at, *reports)),
-            "page {page}: expected ApproximateTime {reports} (the hour that step closes in), got \
+            "page {page}: expected ApproximateTime {reports} (the start of that step), got \
              {answered:?}"
         );
         assert_eq!(
@@ -707,8 +704,8 @@ async fn a_just_accepted_trace_is_on_the_first_page_of_a_minutes_wide_window() {
     let expected = reported_instant(start, end);
     assert!(
         approximate_time(&answered).is_some_and(|at| close(at, expected)),
-        "the only page of that window is labelled {expected} — the hour it closes in, clipped to \
-         the requested StartTime {start} — got {answered:?}"
+        "the only page of that window is labelled {expected} — the requested StartTime, which is \
+         where its one step begins — got {answered:?}"
     );
 }
 
@@ -812,10 +809,9 @@ async fn the_steps_are_cut_on_the_instant_the_request_windows_on() {
 /// boundary: anchored on it, a second past it, astride it by a single second,
 /// starting exactly on it, wholly inside one hour, ending a second short of the
 /// next boundary, and inside the hour before it. Which summaries the query
-/// answers, and which page each falls on, are read from the window asked about
-/// rather than from where it sits on the grid, so every row must answer the same
-/// summaries in the same pages — the instant each page is LABELLED with is the
-/// one member read off the absolute grid
+/// answers, which page each falls on and the instant each page is LABELLED with
+/// are all read from the window asked about rather than from where it sits on the
+/// grid, so every row must answer the same summaries in the same pages
 /// ([`super::trace_summaries_reported_instant`]).
 const TRANSLATIONS: [(&str, f64); 7] = [
     ("anchored on an hour boundary", 0.0),
@@ -862,8 +858,8 @@ async fn a_translated_short_window_answers_identically_whatever_the_grid() {
         let expected = reported_instant(start, end);
         assert!(
             at.is_some_and(|at| close(at, expected)),
-            "case {label:?}: expected ApproximateTime {expected} (the hour the window closes in, \
-             clipped to its own start), got {at:?}"
+            "case {label:?}: expected ApproximateTime {expected} (the window's own start, where \
+             its one step begins), got {at:?}"
         );
     }
 }
@@ -875,9 +871,8 @@ async fn a_translated_multi_step_window_pages_identically_whatever_the_grid() {
         // One trace in each step of a three-step window, the whole query
         // translated by the case's offset: which page a trace falls on follows
         // from the window's own end, so each page carries the trace of its own
-        // step and is labelled by the hour that step closes in however many hour
-        // boundaries the
-        // window happens to cross.
+        // step and is labelled by where that step begins however many hour
+        // boundaries the window happens to cross.
         let stored = seed(
             &xray,
             &[
@@ -905,8 +900,8 @@ async fn a_translated_multi_step_window_pages_identically_whatever_the_grid() {
             let at = approximate_time(page);
             assert!(
                 at.is_some_and(|at| close(at, expected)),
-                "case {label:?}: page {index} must be labelled {expected}, the hour its step \
-                 [{step_start}, {step_end}) closes in, got {at:?}"
+                "case {label:?}: page {index} must be labelled {expected}, where its step \
+                 [{step_start}, {step_end}) begins, got {at:?}"
             );
             assert_eq!(
                 reported(page),
@@ -1145,8 +1140,8 @@ async fn a_filtered_short_window_answers_its_matches_identically() {
             let expected = reported_instant(start, end);
             assert!(
                 approximate_time(&answered).is_some_and(|at| close(at, expected)),
-                "case {case:?}: expected ApproximateTime {expected} (the hour the window closes \
-                 in, clipped to its own start), got {answered:?}"
+                "case {case:?}: expected ApproximateTime {expected} (the window's own start, \
+                 where its one step begins), got {answered:?}"
             );
 
             // The answer is a function of the window asked about and of what the

@@ -17,12 +17,11 @@
 //! RULE 2 — the idempotency token each create models (`ClientToken`, `@idempotencyToken`
 //! with `@length` 1..64 and `@pattern` `^[\u0021-\u007E]+$`:
 //! `smithy_query(query="shape", shape="ClientToken")`) is told apart by whether the request
-//! states a VALUE in it. A request that STATES the member with a value of zero length states
-//! no value for the parameter the call is idempotent ON, and
+//! states a VALUE in it. A request that carries no value in the member — OMITTING it, or
+//! stating it with a value of zero length — states no value for the parameter the call is
+//! idempotent ON, and
 //! that parameter is MISSING: the refusal is `400` `InvalidInputException` whose whole
-//! `Message` is the fixed text of that class naming the member, `ClientToken is required`. A
-//! request that OMITS the member states nothing about the token — the member is not
-//! `@required` — and is served.
+//! `Message` is the fixed text of that class naming the member, `ClientToken is required`.
 //! Its neighbour stays as it is: a value that does carry characters the member's grammar
 //! excludes is a value that is not valid, stated in AWS's constraint envelope like every
 //! other bad value (`crate::an_idempotency_token_is_required` spans the rule over every call
@@ -530,12 +529,13 @@ async fn an_idempotency_token_stating_no_value_is_refused_as_a_missing_parameter
             String::new(),
         ),
         (
-            // The member omitted states nothing about the token: `@idempotencyToken` is not
-            // `@required`, so such a create is SERVED and is simply not idempotent on one.
+            // The member omitted states no value for the parameter the call is idempotent
+            // ON either, so such a create is refused for that member exactly as one
+            // stating it empty is.
             "a bus create omitting the member altogether",
             CreateEventBus::<InMemoryEngine>::NAME,
             encoded::<CreateEventBus<InMemoryEngine>>(&bus_create("tokenless-bus", None)),
-            String::new(),
+            CLIENT_TOKEN_REQUIRED.to_string(),
         ),
     ];
 
@@ -556,18 +556,22 @@ async fn an_idempotency_token_stating_no_value_is_refused_as_a_missing_parameter
     // refusals carried are not in the store and the served ones are.
     let case = "what the refused creates left behind";
     let buses = bus_names(&wire, case).await;
-    for refused in ["empty-token-bus", "spaced-token-bus", "long-token-bus"] {
+    for refused in [
+        "empty-token-bus",
+        "spaced-token-bus",
+        "long-token-bus",
+        "tokenless-bus",
+    ] {
         assert!(
             !buses.contains(&refused.to_string()),
             "case {case:?}: the refused create of {refused:?} must mint no bus, got {buses:?}"
         );
     }
-    for served in ["usable-token-bus", "tokenless-bus"] {
-        assert!(
-            buses.contains(&served.to_string()),
-            "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
-        );
-    }
+    let served = "usable-token-bus";
+    assert!(
+        buses.contains(&served.to_string()),
+        "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
+    );
     let sources = source_names(&wire, case, &bus).await;
     assert!(
         sources.is_empty(),

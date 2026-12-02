@@ -638,9 +638,9 @@ impl<O> StatedPerOperation<O> {
 /// (`service_common::unapplied_patterns`, which reads which members carry one off this
 /// operation's own input schema) and stated together with what the walk itself found, in the
 /// order this service's validator aggregates one request's clauses in: the members as the
-/// input shape declares them, and the clauses about ONE member as they were evaluated — that
-/// member's bound requirement before its expression requirement
-/// (`service_common::unapplied_patterns::stated_together_keeping_clause_order`).
+/// input shape declares them, and the clauses about ONE member with that member's EXPRESSION
+/// requirement before the bounds on it
+/// (`service_common::unapplied_patterns::stated_together`).
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -660,7 +660,7 @@ fn stated_refusal<O: Operation>(
             // only what an input schema names (see [`crate::state::arn_member_form`]).
             |pattern| pattern == crate::state::ARN_OR_EMPTY_PATTERN,
         );
-    let violations = service_common::unapplied_patterns::stated_together_keeping_clause_order(
+    let violations = service_common::unapplied_patterns::stated_together(
         O::INPUT_SCHEMA,
         walked,
         unapplied,
@@ -685,6 +685,10 @@ fn stated_refusal<O: Operation>(
 /// envelope would quote back a token the caller cannot compose and the form a minted one
 /// has, neither of which AWS discloses.
 ///
+/// The ORDER the clauses about ONE member are stated in is this service's too: its
+/// EXPRESSION requirement before the bounds on it, which is what its recordings show for a
+/// value outside both.
+///
 /// A constraint one of a COLLECTION's elements broke is stated at the COLLECTION member,
 /// over the whole set of requirements an element of it has ([`validation`]) and quoting what
 /// that member held — which is `collections`, keyed by the member path the clause is stated
@@ -706,8 +710,14 @@ fn stated_violations(
     if let Some(opaque) = opaque_members::opaque_refusal(violations) {
         return Some(opaque);
     }
-    let restated: Vec<Violation> = violations
-        .iter()
+    // The clauses about ONE member are stated with that member's EXPRESSION requirement
+    // first and the bounds on it after — the order this service's recordings show for a
+    // value outside both — whichever collecting walk found each of them
+    // (`service_common::validation_message::in_pattern_first_order`). The MEMBERS keep the
+    // order they were collected in, so only the clauses about one member move.
+    let ordered = service_common::validation_message::in_pattern_first_order(violations);
+    let restated: Vec<Violation> = ordered
+        .into_iter()
         .enumerate()
         .map(|(position, violation)| {
             let stated = match &violation.kind {

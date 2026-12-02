@@ -5,22 +5,23 @@
 //! serves from (the shared `kafka_harness`).
 //!
 //! RULE 1 — a reference that resolved to NOTHING is ONE answer for every resource family
-//! of this service alike: HTTP 404 `NotFoundException` whose `message` is the service's
+//! of this service: HTTP 404 `NotFoundException` whose `message` is the service's
 //! single fixed sentence about the resource, with the input member that carried the
 //! reference reported in `invalidParameter`, the member the model declares for that
 //! attribution, and nothing of the request's own value in the text. The REPLICATOR surface
-//! is no exception: the `Invalid parameter <member>: ` framing it states a parameter it READ
-//! and could not act on with (a stale version, a replicator in the wrong state) is no part
-//! of what it says about an ABSENCE, so a client matching the service's one not-found
-//! sentence matches it whichever reference missed.
+//! states that same sentence behind the `Invalid parameter <member>: ` framing it introduces
+//! every parameter at fault with (RECORDED), so the member is named twice there and the
+//! sentence itself is the service's one sentence either way.
 //!
 //! RULE 2 — a call that CONFIGURES a cluster's multi-VPC private connectivity surface is
 //! granted by the CALLER's own identity-based documents — it is not one of the actions a
 //! cluster's own resource-based policy governs — and those hold whether or not the cluster
 //! exists: a cluster ARN of the caller's own account that this endpoint holds no cluster
 //! for is therefore reported absent, by rule 1's one answer, exactly as a call on any
-//! other part of a cluster is. The target nothing this account holds can allow is one of
-//! ANOTHER account: that reaches no grant and is refused as unauthorized (HTTP 403
+//! other part of a cluster is. Two targets nothing this account holds can allow are the
+//! contrast: an ARN of ANOTHER account, and the MANAGEMENT of a client connection made
+//! over that surface, which IS one of the actions a cluster policy governs. Both reach no
+//! grant and are refused as unauthorized (HTTP 403
 //! `AccessDeniedException`, the IAM sentence naming the calling principal, the action and
 //! the ARN as submitted, closing on the clause for a decision no resource-based policy
 //! allowed), which is the contrast that makes rule 2 about WHAT could grant the call.
@@ -77,13 +78,24 @@ fn cluster_arn(name: &str, identifier: &str) -> String {
 /// resource within the registry.
 const ISSUED_IDENTIFIER: &str = "0a1b2c3d-4e5f-4a7b-8c9d-0e1f2a3b4c5d-1";
 
+/// The whole message a refusal that resolved nothing for `member` carries: the one fixed
+/// sentence, behind the replicator surface's own member framing where that surface answers
+/// it.
+fn absence_message(member: &str) -> String {
+    match member {
+        REPLICATOR_ARN_MEMBER => format!("Invalid parameter {member}: {NOT_FOUND_SENTENCE}"),
+        _ => NOT_FOUND_SENTENCE.to_string(),
+    }
+}
+
 /// Assert `reply` reported an absence in the one answer rule 1 calls for, naming `member`
 /// at fault and nothing of `reference` in its text.
 fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
+    let expected = absence_message(member);
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (NOT_FOUND_STATUS, NOT_FOUND_CODE, NOT_FOUND_SENTENCE),
-        "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND_CODE} {NOT_FOUND_SENTENCE:?}, \
+        (NOT_FOUND_STATUS, NOT_FOUND_CODE, expected.as_str()),
+        "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND_CODE} {expected:?}, \
          got {} {}",
         reply.status,
         reply.body
@@ -97,12 +109,6 @@ fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &s
     assert!(
         !reply.error_message().contains(reference),
         "case {case:?}: the sentence carries no part of the request, got {:?}",
-        reply.error_message()
-    );
-    assert!(
-        !reply.error_message().contains(member),
-        "case {case:?}: the member at fault travels in invalidParameter rather than in the \
-         sentence, got {:?}",
         reply.error_message()
     );
 }
@@ -207,8 +213,11 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
 /// endpoint holds no cluster for as the absence it is, whatever the body carries — the
 /// same answer a mutation of any other part of the same cluster gives, since what grants
 /// all of them are the caller's own identity-based documents, which hold whether or not
-/// the cluster exists. The target nothing this account holds can allow is one of ANOTHER
-/// account, which reaches no grant and is refused as unauthorized.
+/// the cluster exists. Two targets nothing this account holds can allow are the contrast:
+/// an ARN of ANOTHER account, and the management of a client VPC connection made over
+/// that surface — one of the actions a cluster's own resource-based policy governs, which
+/// a cluster this endpoint holds no record of carries none of. Both reach no grant and
+/// are refused as unauthorized.
 #[tokio::test]
 async fn an_absent_cluster_is_reported_absent_by_every_mutation_of_it() {
     let emulator = Emulator::new();
@@ -223,8 +232,8 @@ async fn an_absent_cluster_is_reported_absent_by_every_mutation_of_it() {
         ("another-name", cluster_arn("other-name", ISSUED_IDENTIFIER)),
     ];
 
-    // Each body the connectivity mutation can carry, including one the cluster itself would
-    // refuse: the target is decided before any member of the body is read.
+    // Each body the connectivity configuration can carry, including one the cluster
+    // itself would refuse: the target is decided before any member of the body is read.
     let bodies: Vec<(&str, Value)> = vec![
         (
             "public-access",
@@ -242,6 +251,24 @@ async fn an_absent_cluster_is_reported_absent_by_every_mutation_of_it() {
             json!({ "currentVersion": version, "zookeeperAccess": { "enabled": true } }),
         ),
         ("nothing-to-change", json!({ "currentVersion": version })),
+    ];
+
+    // Each connection reference the MANAGEMENT call can carry, including one that
+    // resolves to nothing: the target cluster is decided before any member of the body
+    // is read there too.
+    let connections: Vec<(&str, Value)> = vec![
+        (
+            "a connection reference of the form the service mints",
+            json!({
+                "vpcConnectionArn": format!(
+                    "arn:aws:kafka:{REGION}:{ACCOUNT}:vpc-connection/aaaaaaaaaaaa/ghost/vpc-0a1b2c3d"
+                ),
+            }),
+        ),
+        (
+            "a connection reference of no ARN shape at all",
+            json!({ "vpcConnectionArn": "not-an-arn" }),
+        ),
     ];
 
     for (target_case, target) in &targets {
@@ -299,10 +326,57 @@ async fn an_absent_cluster_is_reported_absent_by_every_mutation_of_it() {
             reply.body
         );
 
+        // The other contrast: the MANAGEMENT of a client connection made over that
+        // surface IS one of the actions a cluster's own policy governs, so an absent
+        // target carries no document for it and that call reaches no grant either.
+        for (body_case, body) in &connections {
+            let reply = emulator
+                .call(
+                    "PUT",
+                    &format!("/v1/clusters/{}/client-vpc-connection", pct(target)),
+                    Some(body.clone()),
+                )
+                .await;
+            let case = format!("{target_case}/{body_case}");
+            assert_eq!(
+                (reply.status, reply.error_code()),
+                (ACCESS_DENIED_STATUS, ACCESS_DENIED_CODE),
+                "case {case:?}: expected {ACCESS_DENIED_STATUS} {ACCESS_DENIED_CODE}, got {} {}",
+                reply.status,
+                reply.body
+            );
+            let expected = format!(
+                "User: {} is not authorized to perform: kafka:RejectClientVpcConnection on \
+                 resource: {target} because no resource-based policy allows the \
+                 kafka:RejectClientVpcConnection action",
+                caller_principal()
+            );
+            assert_eq!(
+                reply.error_message(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                reply.error_message()
+            );
+            assert_eq!(
+                reply.at("/invalidParameter"),
+                &Value::Null,
+                "case {case:?}: an authorization refusal names no parameter at fault, got {}",
+                reply.body
+            );
+        }
+
         // Every other part of the same cluster reports the same absence, so the rows
         // above are answers about the TARGET rather than about which part of the
         // cluster the call changes.
         for (operation, suffix, body) in [
+            (
+                "UpdateConnectivity",
+                "/connectivity",
+                json!({
+                    "currentVersion": version,
+                    "connectivityInfo": { "publicAccess": { "type": "SERVICE_PROVIDED_EIPS" } },
+                }),
+            ),
             (
                 "UpdateStorage",
                 "/storage",
