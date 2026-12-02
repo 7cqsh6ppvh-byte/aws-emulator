@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeTrafficMirrorFilterRules
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeTrafficMirrorFilterRules`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeTrafficMirrorFilterRules::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -82,6 +73,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::TAG_FILTER_PREFIX;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -149,18 +142,332 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeTrafficMirrorFilterRules` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeTrafficMirrorFilterRulesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            decode_page_token, invalid_pagination_token,
+            invalid_traffic_mirror_filter_id_not_found,
+            invalid_traffic_mirror_filter_rule_id_not_found, matches_every_filter, page_from_cursor,
+            require_service_state, CompiledFilter, MatchBudget, PageTokenRule, MAX_FILTERS,
+            MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES, MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS,
+            MAX_TRAFFIC_MIRROR_FILTER_RULES_PAGE_SIZE,
+        };
+
+        // `ctx` carries request metadata only; this operation reads none of it — the
+        // modelled `TrafficMirrorFilterRule` names no Region. The store is reached through
+        // the engine held on `self`.
+        let _ = ctx;
+
+        // Read in place rather than copied: the ids are only compared against, and the cap
+        // below is asked before anything proportional to them is done.
+        let requested_ids: &[String] = input
+            .traffic_mirror_filter_rule_ids
+            .as_deref()
+            .unwrap_or_default();
+        if requested_ids.len() > MAX_RESOURCE_IDS {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "TrafficMirrorFilterRuleIds carries {} ids, above the maximum of \
+                 {MAX_RESOURCE_IDS}",
+                requested_ids.len()
+            )));
+        }
+
+        // Matching cost is filters x values x held values x stored rules, and the model
+        // bounds none of those, so the request-controlled factors are capped here, before
+        // any work proportional to them is done — and their PRODUCT is charged to ONE
+        // [`MatchBudget`] below, which is the bound the per-factor caps cannot give.
+        let supplied_filters = input.filters.as_ref().map_or(0, Vec::len);
+        if supplied_filters > MAX_FILTERS {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "The request carries {supplied_filters} filters, above the maximum \
+                 of {MAX_FILTERS}"
+            )));
+        }
+
+        // A filter name this operation does not document is refused whether or not any rule
+        // of the account would have matched it, so an unsupported filter can never read as
+        // "no results" — the same stance its FILTER's own describe takes
+        // (`crate::ops::describe_traffic_mirror_filters`).
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            let canonical = canonical_filter_name(name).ok_or_else(|| {
+                Scaffolded::invalid_parameter_value(format!("The filter '{name}' is invalid"))
+            })?;
+            let values = filter.values.as_deref().unwrap_or_default();
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(Scaffolded::invalid_parameter_value(format!(
+                    "The filter '{name}' carries {} values, above the maximum of \
+                     {MAX_FILTER_VALUES}",
+                    values.len()
+                )));
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so each value's size is
+            // bounded too, before any matching runs under the lock.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(Scaffolded::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {} bytes, above the maximum of \
+                     {MAX_FILTER_VALUE_BYTES}",
+                    oversize.len()
+                )));
+            }
+            selectors.push(CompiledFilter::new(canonical.to_string(), values.to_vec()));
+        }
+
+        // "The token for the next page of results"
+        // (`DescribeTrafficMirrorFilterRulesRequest$NextToken`) — anything else is refused
+        // rather than read as an id, and it is refused before any other member is looked
+        // at, so whether a bogus token is caught never depends on the rest of the request.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(decode_page_token(token).ok_or_else(invalid_pagination_token)?),
+        };
+
+        let state = require_service_state(&*self.engine)?;
+        let store = state.lock();
+
+        // "Traffic filter ID" (`DescribeTrafficMirrorFilterRulesRequest$TrafficMirrorFilterId`)
+        // narrows the answer to the rules of ONE filter, so an id that names no filter of the
+        // account is an error rather than an empty page — the same contract
+        // `DescribeTrafficMirrorFilters` keeps for the ids it is given.
+        if let Some(traffic_mirror_filter_id) = input.traffic_mirror_filter_id.as_deref() {
+            if !store
+                .traffic_mirror_filters
+                .contains_key(traffic_mirror_filter_id)
+            {
+                return Err(invalid_traffic_mirror_filter_id_not_found(
+                    traffic_mirror_filter_id,
+                ));
+            }
+        }
+
+        // "Traffic filter rule IDs"
+        // (`DescribeTrafficMirrorFilterRulesRequest$TrafficMirrorFilterRuleIds`): an id that
+        // names no rule of the account is an error, not an absent row — so a rule a delete
+        // took out of the store stops resolving here too.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeTrafficMirrorFilterRules"))
+        // Resolving each id by a scan of its own would cost the PRODUCT of the ids given and
+        // the rules stored, under the lock and outside the match budget below, so the ids the
+        // store holds are read in ONE pass over it and each id the request gave is resolved
+        // against that set. The refusal is then answered in REQUEST order, so which
+        // unresolvable id it names does not depend on how the store is laid out.
+        let named: ::std::collections::BTreeSet<&str> =
+            requested_ids.iter().map(String::as_str).collect();
+        let held: ::std::collections::BTreeSet<&str> = store
+            .traffic_mirror_filter_rules()
+            .filter_map(|rule| rule.traffic_mirror_filter_rule_id.as_deref())
+            .filter(|traffic_mirror_filter_rule_id| named.contains(traffic_mirror_filter_rule_id))
+            .collect();
+        for traffic_mirror_filter_rule_id in requested_ids {
+            if !held.contains(traffic_mirror_filter_rule_id.as_str()) {
+                return Err(invalid_traffic_mirror_filter_rule_id_not_found(
+                    traffic_mirror_filter_rule_id,
+                ));
+            }
+        }
+
+        // DryRun sits AFTER every parameter has been validated and every named id resolved:
+        // the flag asks whether the request WOULD have succeeded, so one that would have
+        // been refused is refused with that reason instead.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // Every comparison is charged to ONE budget, so the PRODUCT of stored rules,
+        // request filters, values, held values and value length is bounded however the
+        // caller combines them — which is also what bounds how long this holds the state
+        // lock. This loop only READS: a Traffic Mirror filter rule AWS hands back is ready,
+        // so the clock owes it no transition for a read to materialise.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<&TrafficMirrorFilterRule> = Vec::new();
+        for rule in store.traffic_mirror_filter_rules() {
+            if budget.exhausted() {
+                break;
+            }
+            // The two narrowings are read off the record's own ids against the set the
+            // request named, so a rule the request did not name costs one lookup and no
+            // comparison at all.
+            if !named.is_empty()
+                && !rule
+                    .traffic_mirror_filter_rule_id
+                    .as_deref()
+                    .is_some_and(|held_id| named.contains(held_id))
+            {
+                continue;
+            }
+            if input
+                .traffic_mirror_filter_id
+                .as_deref()
+                .is_some_and(|named| rule.traffic_mirror_filter_id.as_deref() != Some(named))
+            {
+                continue;
+            }
+            if matches_every_filter(&selectors, &mut budget, &|name| filter_values(rule, name)) {
+                selected.push(rule);
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report
+        // as a result: the request asked for more filtering than one call will do, and is
+        // told so rather than given a silently truncated page.
+        if budget.exhausted() {
+            return Err(Scaffolded::request_limit_exceeded(format!(
+                "The request's filters would take more than {MAX_FILTER_MATCH_STEPS} \
+                 comparisons to evaluate; narrow them or page with MaxResults"
+            )));
+        }
+
+        // Page in `TrafficMirrorFilterRuleId` order, which the cursor names a position in: a
+        // rule lives on its filter in rule-number order, so the store's own order is not one a
+        // cursor can name a position in across filters, and the id is the one key unique over
+        // every rule of the account.
+        selected.sort_by(|left, right| {
+            left.traffic_mirror_filter_rule_id
+                .cmp(&right.traffic_mirror_filter_rule_id)
+        });
+
+        // "The maximum number of results to return with a single call"
+        // (`DescribeTrafficMirrorFilterRulesRequest$MaxResults`). A request that names none
+        // gets the largest page this operation can be asked for, so the `NextToken` path
+        // behaves the same whether or not a page size was asked for. The modelled
+        // `range 5..1000` has already refused a size outside it.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(MAX_TRAFFIC_MIRROR_FILTER_RULES_PAGE_SIZE)
+            .clamp(1, MAX_TRAFFIC_MIRROR_FILTER_RULES_PAGE_SIZE);
+
+        // The page and its token come from the crate's one pagination primitive, on the
+        // EXCLUSIVE cursor reading it documents for a new call site, so the cursor and the
+        // token-due rule are not re-decided here. A token only when a rule FOLLOWS this page:
+        // "The value is null when there are no more results to return"
+        // (`DescribeTrafficMirrorFilterRulesResult$NextToken`).
+        let (page, next_token) = page_from_cursor(
+            &selected,
+            start_at.as_deref(),
+            Some(limit),
+            PageTokenRule::WhenAnotherItemFollows,
+            |rule| {
+                rule.traffic_mirror_filter_rule_id
+                    .as_deref()
+                    .unwrap_or_default()
+            },
+        );
+
+        Ok(DescribeTrafficMirrorFilterRulesOutput {
+            traffic_mirror_filter_rules: Some(page.iter().map(|rule| (*rule).clone()).collect()),
+            next_token,
+        })
+    }
+}
+
+/// The filter names this operation answers.
+///
+/// "Traffic mirror filters. traffic-mirror-filter-rule-id: The ID of the Traffic Mirror rule.
+/// traffic-mirror-filter-id: The ID of the filter that this rule is associated with.
+/// rule-number: The number of the Traffic Mirror rule. rule-action: The action taken on the
+/// filtered traffic. traffic-direction: The traffic direction. protocol: The protocol, for
+/// example UDP, assigned to the Traffic Mirror rule. source-cidr-block: The source CIDR block
+/// assigned to the Traffic Mirror rule. destination-cidr-block: The destination CIDR block
+/// assigned to the Traffic Mirror rule. description: The description of the Traffic Mirror
+/// rule" (`DescribeTrafficMirrorFilterRulesRequest$Filters`), plus `tag-key` and `tag:<key>`,
+/// the resource-wide tag filters EC2 documents for every taggable resource ("List and filter
+/// using the CLI and API", linked from `Filter`) — and a Traffic Mirror filter rule is
+/// taggable: `CreateTrafficMirrorFilterRule` assigns tags to it and
+/// `TrafficMirrorFilterRule$Tags` reports them. Every entry must be answered by
+/// [`filter_values`].
+///
+/// `tag:<key>` is the one name with a variable part, so it is matched by prefix rather than
+/// listed here.
+const TRAFFIC_MIRROR_FILTER_RULE_FILTERS: [&str; 10] = [
+    "description",
+    "destination-cidr-block",
+    "protocol",
+    "rule-action",
+    "rule-number",
+    "source-cidr-block",
+    "tag-key",
+    "traffic-direction",
+    "traffic-mirror-filter-id",
+    "traffic-mirror-filter-rule-id",
+];
+
+/// The name [`filter_values`] answers for the filter the request called `name`, or `None`
+/// when this operation answers no such filter.
+///
+/// The `tag:<key>` prefix comes from the crate's one definition of it,
+/// [`crate::state::TAG_FILTER_PREFIX`], so that spelling cannot drift between the describes
+/// that answer the tag filter.
+///
+/// "Filter names are case-sensitive" (`Filter$Name`), so every comparison is exact — and a
+/// `tag:` prefix with no key names no tag, so it is as undocumented as any other misspelling.
+/// The `tag:<key>` family keeps its whole name, the key being part of what it selects on.
+fn canonical_filter_name(name: &str) -> Option<&str> {
+    if name
+        .strip_prefix(TAG_FILTER_PREFIX)
+        .is_some_and(|key| !key.is_empty())
+    {
+        return Some(name);
+    }
+    TRAFFIC_MIRROR_FILTER_RULE_FILTERS
+        .contains(&name)
+        .then_some(name)
+}
+
+/// The values the EC2 filter `name` compares against this Traffic Mirror filter rule.
+///
+/// A filter naming an attribute this record does not carry compares against NO values, so it
+/// selects nothing — which is the answer for `description` on a rule created without one. The
+/// two integer members are compared as the decimal text the wire reports them as, so
+/// `rule-number=100` selects the rule whose `RuleNumber` is `100`. `name` is a name
+/// [`canonical_filter_name`] resolved.
+fn filter_values<'a>(
+    rule: &'a TrafficMirrorFilterRule,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+
+    if let Some(key) = name.strip_prefix(TAG_FILTER_PREFIX) {
+        return rule
+            .tags
+            .iter()
+            .flatten()
+            .filter(|tag| tag.key.as_deref() == Some(key))
+            .filter_map(|tag| tag.value.as_deref().map(Cow::Borrowed))
+            .collect();
+    }
+
+    let text = |value: Option<&'a str>| -> Vec<Cow<'a, str>> {
+        value.map(Cow::Borrowed).into_iter().collect()
+    };
+    let number = |value: Option<i32>| -> Vec<Cow<'a, str>> {
+        value
+            .map(|value| Cow::Owned(value.to_string()))
+            .into_iter()
+            .collect()
+    };
+    match name {
+        "description" => text(rule.description.as_deref()),
+        "destination-cidr-block" => text(rule.destination_cidr_block.as_deref()),
+        "protocol" => number(rule.protocol),
+        "rule-action" => text(rule.rule_action.as_deref()),
+        "rule-number" => number(rule.rule_number),
+        "source-cidr-block" => text(rule.source_cidr_block.as_deref()),
+        "tag-key" => rule
+            .tags
+            .iter()
+            .flatten()
+            .filter_map(|tag| tag.key.as_deref().map(Cow::Borrowed))
+            .collect(),
+        "traffic-direction" => text(rule.traffic_direction.as_deref()),
+        "traffic-mirror-filter-id" => text(rule.traffic_mirror_filter_id.as_deref()),
+        "traffic-mirror-filter-rule-id" => text(rule.traffic_mirror_filter_rule_id.as_deref()),
+        // Unreachable: `canonical_filter_name` has already refused every other name. An
+        // undefined name compares against nothing, so it could never widen a result even if
+        // that check were bypassed.
+        _ => Vec::new(),
     }
 }

@@ -111,6 +111,16 @@ pub fn invalid_traffic_mirror_filter_rule_id_not_found<E>(
 /// against that budget too ([`traffic_mirror_filter_rule_payload_bytes`]).
 pub const MAX_TRAFFIC_MIRROR_FILTER_RULES: usize = 1_000;
 
+/// The largest page `DescribeTrafficMirrorFilterRules` serves, and the page it serves when the
+/// request names no size.
+///
+/// The top of the modelled `MaxResults` range, `TrafficMirroringMaxResults`'s `range 5..1000`
+/// (`smithy_query(query="operation",operation="DescribeTrafficMirrorFilterRules")`), so a
+/// request that names no page size is answered with the largest page the operation can be
+/// ASKED for and the `NextToken` path behaves the same either way — the same contract as
+/// [`super::MAX_TRAFFIC_MIRROR_FILTERS_PAGE_SIZE`].
+pub const MAX_TRAFFIC_MIRROR_FILTER_RULES_PAGE_SIZE: usize = 1_000;
+
 /// EC2's quota code for one Traffic Mirror filter rule too many, named the way every other
 /// per-resource EC2 quota code is ([`super::TRAFFIC_MIRROR_FILTER_LIMIT_EXCEEDED`],
 /// `VolumeLimitExceeded`).
