@@ -381,16 +381,19 @@ async fn a_request_that_does_not_resolve_is_refused_with_its_own_code() {
             ec2::state::INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
         ),
         (
+            // A value outside the form EC2 prints a transit gateway id in names no gateway that
+            // could ever have existed, so it is refused as malformed BEFORE the lookup — the
+            // one screen every operation that resolves a `TransitGatewayId` asks.
             "something that is not a transit gateway id at all",
             vec![param("TransitGatewayId", "tgw-not-an-id")],
             400,
-            ec2::state::INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
+            ec2::state::INVALID_TRANSIT_GATEWAY_ID_MALFORMED,
         ),
         (
             "a route table id where a gateway id belongs",
             vec![param("TransitGatewayId", &default_route_table_id)],
             400,
-            ec2::state::INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
+            ec2::state::INVALID_TRANSIT_GATEWAY_ID_MALFORMED,
         ),
         (
             "a tag specification naming another resource type",

@@ -20,7 +20,9 @@
 //!    absent and for one that arrives empty alike (ec2Query carries a list as indexed
 //!    `Filter.N.*` fields, so only the absent half is reachable over the wire);
 //! 4. the members EC2 refuses by naming the WIRE PARAMETER GROUP it reads the value under and
-//!    nothing else — the whole message is that name, with no sentence around it.
+//!    nothing else — the whole message is that name, with no sentence around it;
+//! 5. the surfaces whose own input validation LISTS what the request left out state `Missing
+//!    required parameter in request: <Member>.`, naming the member as the model declares it.
 //!
 //! The rows span both surfaces, every member KIND the model declares a required member with
 //! (an integer, a string id, a list of ids, an enum), SEVERAL required members of one
@@ -33,7 +35,7 @@
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 
-use super::ec2_query::{call, emulator, error_code, error_message, filters, indexed};
+use super::ec2_query::{call, element, emulator, error_code, error_message, filters, indexed};
 
 /// The Region every call here is signed for.
 const REGION: &str = "us-east-1";
@@ -59,6 +61,12 @@ fn must_include(member: &str) -> String {
 
 /// Rule 3's sentence: a required filter list is neither null nor empty.
 const FILTERS_CANNOT_BE_NULL_OR_EMPTY: &str = "Filters cannot be null or empty";
+
+/// Rule 5's sentence: the surfaces that list what the request left out name the modelled
+/// member and close with a full stop.
+fn missing_in_request(member: &str) -> String {
+    format!("Missing required parameter in request: {member}.")
+}
 
 /// The form-field prefix ec2Query flattens `ModifyReservedInstancesRequest$TargetConfigurations`
 /// into: the member's `@xmlName`
@@ -101,7 +109,12 @@ const ROUTE_TABLE_ID: &str = "tgw-rtb-0123456789abcdef0";
 const SUBNET_ID: &str = "subnet-0123456789abcdef0";
 
 /// Every row of the absent-parameter table.
-fn rows() -> Vec<Row> {
+///
+/// `route_table_id` is a transit gateway route table this store HOLDS: the search that selects
+/// routes with filters resolves its route table before it answers for the absent `Filters`
+/// member, so the row that leaves the filters out names a table that is really there and the
+/// refusal it earns is the member's.
+fn rows(route_table_id: &str) -> Vec<Row> {
     vec![
         // --- Rule 1: the core parameter validator's sentence, parameter spelled as the wire
         // spells it. Three rows of ONE operation, so the rule covers every required member of
@@ -228,8 +241,19 @@ fn rows() -> Vec<Row> {
         Row {
             case: "the filters a route search selects with",
             action: "SearchTransitGatewayRoutes",
-            params: vec![p("TransitGatewayRouteTableId", ROUTE_TABLE_ID)],
+            params: vec![p("TransitGatewayRouteTableId", route_table_id)],
             message: FILTERS_CANNOT_BE_NULL_OR_EMPTY.to_string(),
+        },
+        // --- Rule 5: the sentence that lists the member the request left out. The route
+        // SEARCH's surface words it; the route-table EXPORT beside it takes the same required
+        // member and answers the core validator's sentence (rule 1 above, pinned by
+        // [`super::export_transit_gateway_routes`]), which is what makes this wording a fact of
+        // the operation rather than of the member or of the Transit Gateway surface.
+        Row {
+            case: "the route table a search is of",
+            action: "SearchTransitGatewayRoutes",
+            params: filters(&[("type", &["static"])]),
+            message: missing_in_request("TransitGatewayRouteTableId"),
         },
         // --- Rule 4: the parameter GROUP alone, with no sentence around it. The Reserved
         // Instances modify reads its target configurations under the
@@ -342,13 +366,24 @@ fn complete_requests() -> Vec<CompleteRequest> {
 #[tokio::test]
 async fn a_required_member_the_request_left_out_is_refused_in_its_surfaces_own_sentence() {
     let (router, _engine) = emulator();
+    // A transit gateway route table this store really holds: the gateway create owes the
+    // gateway a default association route table ("we create a default transit gateway route
+    // table and use it as the default association route table" — `CreateTransitGateway`), which
+    // is the table the route-search row below is of.
+    let (status, body) = call(&router, REGION, "CreateTransitGateway", &[]).await;
+    assert_eq!(
+        status, 200,
+        "CreateTransitGateway must succeed, got {status} with body {body}"
+    );
+    let route_table_id = element(&body, "associationDefaultRouteTableId")
+        .expect("a gateway created with the documented defaults has an association route table");
 
     for Row {
         case,
         action,
         params,
         message: expected,
-    } in rows()
+    } in rows(&route_table_id)
     {
         let (status, body) = call(&router, REGION, action, &params).await;
         assert_eq!(

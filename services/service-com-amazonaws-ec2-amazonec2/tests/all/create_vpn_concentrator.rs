@@ -44,7 +44,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use ec2::ops::types::{VPN_CONCENTRATOR_TYPE_VALUES, VpnConcentrator};
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, DRY_RUN_OPERATION,
-    INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND, INVALID_VPN_CONCENTRATOR_ID_NOT_FOUND, MISSING_PARAMETER,
+    INVALID_TRANSIT_GATEWAY_ID_MALFORMED, INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
+    INVALID_VPN_CONCENTRATOR_ID_NOT_FOUND, MISSING_PARAMETER,
     TRANSIT_GATEWAY_ATTACHMENT_ID_PREFIX, TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPN_CONCENTRATOR,
     TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE, TRANSIT_GATEWAY_ATTACHMENT_STATE_DELETING,
     TRANSIT_GATEWAY_ATTACHMENT_STATE_PENDING, TRANSITION_DELAY, VPN_CONCENTRATOR_ID_PREFIX,
@@ -791,19 +792,23 @@ fn refusal_cases() -> Vec<RefusalCase> {
             code: INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
             message: "Transit Gateway tgw-0abcd123 was deleted or does not exist.",
         },
+        // A value outside the form EC2 prints a transit gateway id in names no gateway that
+        // could ever have existed, so it is refused as malformed BEFORE the lookup — the one
+        // screen every operation that resolves a `TransitGatewayId` asks — where a value INSIDE
+        // that form the account holds no gateway for is reported absent, as the two rows above.
         RefusalCase {
             case: "an id of another resource kind",
             concentrator_type: Some("ipsec.1"),
             transit_gateway_id: Some("vpc-0123456789abcdef0"),
-            code: INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
-            message: "Transit Gateway vpc-0123456789abcdef0 was deleted or does not exist.",
+            code: INVALID_TRANSIT_GATEWAY_ID_MALFORMED,
+            message: "Invalid Transit Gateway id vpc-0123456789abcdef0.",
         },
         RefusalCase {
             case: "not a resource id at all",
             concentrator_type: Some("ipsec.1"),
             transit_gateway_id: Some("not-an-id"),
-            code: INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
-            message: "Transit Gateway not-an-id was deleted or does not exist.",
+            code: INVALID_TRANSIT_GATEWAY_ID_MALFORMED,
+            message: "Invalid Transit Gateway id not-an-id.",
         },
     ]
 }

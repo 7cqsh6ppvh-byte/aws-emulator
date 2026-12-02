@@ -22,6 +22,12 @@
 //! own `NotFound` code, as are a VPC and a transit gateway the store holds none of, and a
 //! second attachment of one VPC to one gateway is refused rather than stored.
 //!
+//! Each id the request names is read as an id of its kind BEFORE anything is resolved, so a
+//! value outside the form EC2 prints one in is refused as malformed rather than reported
+//! absent: the subnets through this service's subnet screen, the transit gateway through the
+//! one screen every operation that resolves a `TransitGatewayId` asks
+//! ([`crate::state::require_well_formed_transit_gateway_id`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -178,6 +184,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::missing_required_parameter_message("SubnetIds"),
             ));
         }
+        // The two ids this attachment JOINS, each `@required` and each modelled
+        // `clientOptional`, so a request that carried one EMPTY reaches this handler as an
+        // empty string rather than being refused at the boundary: a parameter the request did
+        // not really carry is the same mistake as one it left out, and is refused in the same
+        // sentence this operation's surface words for an absent member
+        // ([`state::missing_required_parameter_message`], which is what the boundary answers) —
+        // never as an id of the wrong FORM, which an empty value is not.
+        if input.transit_gateway_id.is_empty() {
+            return Err(state::missing_parameter(
+                state::missing_required_parameter_message("TransitGatewayId"),
+            ));
+        }
+        if input.vpc_id.is_empty() {
+            return Err(state::missing_parameter(
+                state::missing_required_parameter_message("VpcId"),
+            ));
+        }
+
         // The model publishes no bound on that list and every id named is resolved against
         // the store, so the number of ids one request may name is capped here — the same
         // ceiling the rest of this crate puts on a caller-chosen id list — before any work
@@ -199,6 +223,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(state::invalid_subnet_id_malformed(subnet_id));
         }
+        // "The ID of the transit gateway" (`TransitGatewayId`) read as an id before anything is
+        // resolved: a value outside the form EC2 prints a transit gateway id in names no gateway
+        // that could ever have existed, so it is refused `InvalidTransitGatewayID.Malformed`
+        // through the one screen every operation that resolves this member asks
+        // ([`state::require_well_formed_transit_gateway_id`]) rather than falling through to the
+        // lookup and being reported absent.
+        state::require_well_formed_transit_gateway_id(&input.transit_gateway_id)?;
 
         // "The tags to apply to the VPC attachment" (`TagSpecifications`) — "you must specify
         // the resource type to tag, otherwise the request will fail" (`TagSpecification`), and
@@ -216,6 +247,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this call is asked of the state they are ACTUALLY in rather than of the one their
         // last writer left them in.
         store.materialize_due_transitions();
+
+        // "The ID of the transit gateway" (`TransitGatewayId`) the VPC is attached to, resolved
+        // FIRST: an attachment is a resource OF a transit gateway, so an id this account holds
+        // no gateway for — one it never held, and one whose own delete has finished — has
+        // nothing to attach the VPC to, and that is the fault a caller is told about before the
+        // resources the attachment would SPAN. Reporting a subnet instead would send a client
+        // to fix a parameter that may well be right and never mention the one that is wrong,
+        // which is the same reading every operation of this crate takes of the resource its
+        // call is OF.
+        let Some(transit_gateway) = store.transit_gateway_in_service(&input.transit_gateway_id)
+        else {
+            return Err(state::invalid_transit_gateway_id_not_found(
+                &input.transit_gateway_id,
+            ));
+        };
+        let gateway_options = transit_gateway.options.clone();
 
         // "The IDs of one or more subnets. You can specify only one subnet per Availability
         // Zone" (`SubnetIds`): the transit gateway "uses one IP address from each specified
@@ -266,18 +313,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .owner_id
             .clone()
             .unwrap_or_else(|| ::engine::emulator_account_id().to_string());
-
-        // "The ID of the transit gateway" (`TransitGatewayId`) the VPC is attached to: an
-        // attachment is a resource OF a transit gateway, so an id this account holds no
-        // gateway for — one it never held, and one whose own delete has finished — has nothing
-        // to attach the VPC to.
-        let Some(transit_gateway) = store.transit_gateway_in_service(&input.transit_gateway_id)
-        else {
-            return Err(state::invalid_transit_gateway_id_not_found(
-                &input.transit_gateway_id,
-            ));
-        };
-        let gateway_options = transit_gateway.options.clone();
 
         // "The VPC attachment options" (`Options`): the value the REQUEST asked for, and for a
         // member it left out the gateway's own setting where the gateway carries that option —

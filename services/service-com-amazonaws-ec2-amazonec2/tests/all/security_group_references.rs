@@ -661,8 +661,10 @@ async fn a_reference_authorized_over_the_wire_is_reported() {
     }
 }
 
-/// A group the request names that the account does not have, or that is not a security
-/// group id at all, is refused rather than reported on.
+/// A group the request names that the account does not have is reported as a group that does
+/// not exist — every value inside the security group id SPACE, whatever its width, this
+/// operation's own recorded screen being the id space rather than the two widths EC2 mints —
+/// and a value outside that space is refused as no group id at all.
 #[tokio::test]
 async fn a_group_the_account_does_not_have_is_refused() {
     let (router, engine) = ec2_query::emulator();
@@ -689,12 +691,15 @@ async fn a_group_the_account_does_not_have_is_refused() {
         group_id
     };
 
-    // Rows: the long and the short id form of a group nothing minted, a group the account
-    // had, and — for the malformed refusal — free text, another resource's id, and a group
-    // id with a digit too few.
+    // Rows: the long and the short id form of a group nothing minted, an ABBREVIATED id (one
+    // digit short of the short form, and so inside the id SPACE this operation screens on but
+    // outside the two widths EC2 mints), a group the account had, and — for the malformed
+    // refusal — free text and another resource's id, which are outside that space.
     let not_found = [
         ("a long-form group id nothing minted", "sg-0123456789abcdef0".to_string()),
         ("a short-form group id", "sg-12345678".to_string()),
+        ("a group id a digit short", "sg-1234567".to_string()),
+        ("a group id with a non-hex digit", "sg-0123456789abcdefg".to_string()),
         ("a group the account no longer has", removed),
     ];
     for (case, group_id) in not_found {
@@ -724,8 +729,8 @@ async fn a_group_the_account_does_not_have_is_refused() {
     let malformed = [
         ("free text", "not-a-group".to_string()),
         ("a VPC id in the GroupId member", world.named_vpc.clone()),
-        ("a group id a digit short", "sg-1234567".to_string()),
-        ("a group id with a non-hex digit", "sg-0123456789abcdefg".to_string()),
+        ("the prefix alone", "sg-".to_string()),
+        ("an upper-case suffix, outside the id space", "sg-0A1B2C3D".to_string()),
     ];
     for (case, group_id) in malformed {
         let (status, body) = describe(&router, &[param("GroupId.1", &group_id)]).await;

@@ -207,7 +207,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the transit gateway for which to create the metering policy"
         // (`TransitGatewayId`): a metering policy is a resource OF a transit gateway, so an id
         // this account holds no gateway for — one it never held, and one whose own delete has
-        // finished — has nothing to meter.
+        // finished — has nothing to meter. The FORM of the id is read first, through the one
+        // screen every operation that resolves a `TransitGatewayId` asks
+        // ([`state::require_well_formed_transit_gateway_id`]), so a value that is no transit
+        // gateway id at all is never reported as a gateway that does not exist.
+        state::require_well_formed_transit_gateway_id(&input.transit_gateway_id)?;
         if !store.holds_transit_gateway_in_service(&input.transit_gateway_id) {
             return Err(state::invalid_transit_gateway_id_not_found(
                 &input.transit_gateway_id,

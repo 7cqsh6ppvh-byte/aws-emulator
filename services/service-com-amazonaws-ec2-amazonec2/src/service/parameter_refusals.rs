@@ -218,6 +218,22 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
     use aws_smithy_schema_server::ViolationKind;
 
     match &violation.kind {
+        ViolationKind::Pattern(form) if form == crate::state::INTEGER_LITERAL_FORM => {
+            // A value that is no integer at all, under a member the model declares as one: the
+            // one violation this service REPORTS itself, from the screen that reads an integer
+            // parameter ahead of the framework's walk
+            // ([`super::integer_parameters::unreadable_integer`]). EC2 answers it under the
+            // parameter-value code its clients branch on, in the sentence it words for that
+            // class ([`crate::state::invalid_integer_value_message`]), which names the value
+            // the request sent — bounded where that sentence is written — and neither the
+            // member nor the form it expected.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::invalid_integer_value_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
         ViolationKind::MissingRequiredMember => Some(Refused {
             code: crate::state::MISSING_PARAMETER.to_string(),
             // The sentence EC2's own validator for this operation's surface words, read off the

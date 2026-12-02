@@ -198,7 +198,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A multicast domain is a resource OF a transit gateway, so an id this account holds
         // no gateway for — one it never held, and one whose own delete has finished — has
-        // nothing to create a domain on.
+        // nothing to create a domain on. The FORM of the id is read first, through the one
+        // screen every operation that resolves a `TransitGatewayId` asks
+        // ([`state::require_well_formed_transit_gateway_id`]), so a value that is no transit
+        // gateway id at all is never reported as a gateway that does not exist.
+        state::require_well_formed_transit_gateway_id(&input.transit_gateway_id)?;
         let Some(transit_gateway_state) = store
             .transit_gateway_in_service(&input.transit_gateway_id)
             .map(|gateway| gateway.state.clone().unwrap_or_default())

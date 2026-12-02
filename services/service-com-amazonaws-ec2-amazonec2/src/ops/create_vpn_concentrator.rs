@@ -198,7 +198,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The gateway has to be one this account holds: a concentrator cannot aggregate
         // connections onto a transit gateway that does not exist — one this account never
-        // held, and one whose own delete has finished.
+        // held, and one whose own delete has finished. The FORM of the id is read first,
+        // through the one screen every operation that resolves a `TransitGatewayId` asks
+        // ([`state::require_well_formed_transit_gateway_id`]), so a value that is no transit
+        // gateway id at all is never reported as a gateway that does not exist.
+        state::require_well_formed_transit_gateway_id(transit_gateway_id)?;
         if !store.holds_transit_gateway_in_service(transit_gateway_id) {
             return Err(state::invalid_transit_gateway_id_not_found(
                 transit_gateway_id,

@@ -160,17 +160,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
 
-        // Each named group is resolved against the store: a value that is not a security
-        // group id names no group in any account, and an id no group of the account answers
-        // to is an error rather than an absent row — the same two refusals every operation
-        // of this crate that resolves a `GroupId` answers, in the same order.
+        // Each named group is resolved against the store: a value outside the security group
+        // id SPACE names no group in any account, and every value inside that space — whatever
+        // its width — is LOOKED UP and reported as a group that does not exist when the
+        // account holds none under it. That is this operation's own recorded screen: a report
+        // of the VPCs referencing the groups it is asked about resolves the ids it is given
+        // rather than holding them to the two widths EC2 mints
+        // ([`crate::state::security_group_id_is_in_id_space`]), so an abbreviated id earns the
+        // group's `InvalidGroup.NotFound` rather than a malformed-id refusal, and a client's
+        // not-found branch runs. The ids are resolved in the order the request names them.
         //
         // The VPC each named group sits in is kept here: whether a reference crosses a VPC
         // boundary is what makes it one of this operation's references, so it is read once
         // per named group rather than per candidate rule.
         let mut named_vpcs: BTreeMap<&str, Option<&str>> = BTreeMap::new();
         for group_id in requested {
-            if !crate::state::security_group_id_is_well_formed(group_id) {
+            if !crate::state::security_group_id_is_in_id_space(group_id) {
                 return Err(crate::state::invalid_group_id_malformed(group_id));
             }
             let group = store

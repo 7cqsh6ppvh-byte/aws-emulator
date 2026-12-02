@@ -545,15 +545,18 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
         ),
         (
             // The hop limit is an integer member, so the word every enum setting takes for
-            // "no preference" is not a number at all: the boundary refuses it while
-            // deserializing, with `MalformedInput` rather than the enum constraint's
-            // `ValidationError`. Its own no-preference value is `-1`, covered by
+            // "no preference" is not a number at all: this front door reads every integer
+            // parameter as the integer the model declares the member to be and refuses a value
+            // that is no integer with EC2's own `InvalidParameterValue` — the code a client
+            // branches on for a parameter it must fix — rather than with the framework
+            // reader's own code ([`super::unreadable_integer_parameters`]). Its own
+            // no-preference value is `-1`, covered by
             // [`the_hop_limit_range_is_the_documented_one`].
             "the no-preference WORD on the integer member",
             "ModifyInstanceMetadataDefaults",
             vec![param("HttpPutResponseHopLimit", NO_PREFERENCE)],
             400,
-            "MalformedInput",
+            ec2::state::INVALID_PARAMETER_VALUE,
         ),
         (
             "a modify that names no setting",

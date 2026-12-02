@@ -29,7 +29,9 @@
 //!   instance, a LONG-FORM id this service never issued, which it cannot decode back to any
 //!   instance ([`crate::state::require_decoded_instance_record`]).
 //! * `InvalidParameterValue` (400) — a negative `DeviceIndex` or `NetworkCardIndex`: a
-//!   position cannot be below zero, and neither needs the store to be read.
+//!   position cannot be below zero, and neither needs the store to be read. A device index
+//!   below zero is no network device index at all, which is the sentence that refusal carries
+//!   ([`crate::state::invalid_network_device_index`]).
 //! * `InvalidNetworkInterfaceID.NotFound` / `InvalidInstanceID.NotFound` (400) — a well-formed
 //!   id the account holds no such resource for.
 //! * `IncorrectInstanceState` (400) — an instance on its way to, or already in, `terminated`.
@@ -204,13 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "the index of the network card" (`NetworkCardIndex`) are positions, so neither can be
         // below zero. The model puts no range on either (`smithy_query(query="operation",
         // operation="AttachNetworkInterface")` reports plain integers), so the boundary
-        // validator admits a negative one and it is refused here.
+        // validator admits a negative one and it is refused here — the device index in the one
+        // sentence EC2 words for an index that is no network device index at all
+        // ([`state::invalid_network_device_index`]), which names the index and nothing else.
         if input.device_index < 0 {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({}) for parameter deviceIndex is invalid. A device index is zero or \
-                 above",
-                input.device_index
-            )));
+            return Err(state::invalid_network_device_index(input.device_index));
         }
         // "The default is network card index 0" (`NetworkCardIndex`).
         let network_card_index = input.network_card_index.unwrap_or(0);

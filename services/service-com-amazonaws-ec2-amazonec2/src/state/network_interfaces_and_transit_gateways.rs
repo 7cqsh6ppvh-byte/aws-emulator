@@ -161,6 +161,25 @@ pub const ATTACHMENT_STATUS_DETACHING: &str = "detaching";
 /// constant.
 pub const PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX: i32 = 0;
 
+/// Refuse a `DeviceIndex` that is no network device index at all: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`], in the sentence EC2 words for that class — `Invalid network
+/// device index '<the index sent>'.`
+///
+/// A device index is the POSITION of an interface in an instance's attachment order
+/// (`InstanceNetworkInterfaceAttachment$DeviceIndex`), so a value below zero names no position
+/// an interface could occupy. The model puts no `@range` on any member that carries one
+/// (`smithy_query(query="operation",operation="AttachNetworkInterface")` reports a plain
+/// integer), so the bound is the service's and the refusal is this sentence: fixed text around
+/// the one variable part, the index the REQUEST sent, and no clause about the parameter — what
+/// is wrong is the index itself.
+///
+/// The ONE place that sentence lives, for every member of this model a request states a network
+/// device index in — the attach that places one interface and the launch that places the set an
+/// instance starts with — so neither can word the same refusal differently.
+pub fn invalid_network_device_index<E>(device_index: i32) -> Scaffolded<E> {
+    invalid_parameter_value(format!("Invalid network device index '{device_index}'."))
+}
+
 /// Refuse an action on a network interface something still holds — a delete of one, or an
 /// attach of one to another instance: HTTP 400 `InvalidParameterValue`, the class EC2 was
 /// recorded answering for it, with the one sentence that class carries — `Network interface
@@ -2312,6 +2331,25 @@ pub fn invalid_transit_gateway_id_malformed<E>(transit_gateway_id: &str) -> Scaf
     )
 }
 
+/// `()` if `transit_gateway_id` is inside the id form EC2 publishes for a transit gateway, or
+/// the refusal [`invalid_transit_gateway_id_malformed`] words for a value outside it.
+///
+/// The ONE screen every operation that resolves a `TransitGatewayId` asks BEFORE it looks the
+/// gateway up, so "not an id of this kind" is never reported as "no such transit gateway": a
+/// value outside the published form names no gateway that could ever have existed, and a
+/// client told the gateway is absent retries for one that can never appear. The form is the
+/// kind's prefix and the digits EC2 prints an id with ([`prefixed_id_is_well_formed`]) — the
+/// same screen the describe, the modify and the delete of a gateway already apply, and the one
+/// a recorded refusal of an attachment create to a gateway id outside that form carries.
+pub fn require_well_formed_transit_gateway_id<E>(
+    transit_gateway_id: &str,
+) -> Result<(), Scaffolded<E>> {
+    if transit_gateway_id_is_well_formed(transit_gateway_id) {
+        return Ok(());
+    }
+    Err(invalid_transit_gateway_id_malformed(transit_gateway_id))
+}
+
 /// Refuse a create that would take the store past [`MAX_TRANSIT_GATEWAYS`]: HTTP 400
 /// `TransitGatewayLimitExceeded`.
 pub fn transit_gateway_limit_exceeded<E>() -> Scaffolded<E> {
@@ -2396,6 +2434,36 @@ pub fn invalid_transit_gateway_route_table_id_malformed<E>(route_table_id: &str)
         400,
         format!("Invalid Transit Gateway Route Table id {route_table_id}."),
     )
+}
+
+/// `()` if the account holds a transit gateway route table under `route_table_id`, or the
+/// refusal resolving it gives: [`invalid_transit_gateway_route_table_id_malformed`] for a value
+/// that is no route table id at all, and [`invalid_transit_gateway_route_table_id_not_found`]
+/// for one of that form the store holds no table under.
+///
+/// The ONE resolution of a request-named route table — the FORM of the id before the lookup, so
+/// "not an id of this kind" is never reported as "no such route table" — so the two places that
+/// resolve the table a route SEARCH is of cannot drift apart: the handler itself, and the answer
+/// this service gives in front of dispatch where the framework's reader would otherwise refuse
+/// that operation's absent `Filters` member first ([`crate::service::resolution_order`]).
+///
+/// A READ: the caller holds the store and has already applied the moves the clock owes it
+/// ([`ComAmazonawsEc2Amazonec2State::materialize_due_transitions`]), so a table a delete has
+/// taken away is gone whoever asks.
+pub fn require_known_transit_gateway_route_table<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    route_table_id: &str,
+) -> Result<(), Scaffolded<E>> {
+    require_well_formed_transit_gateway_route_table_id(route_table_id)?;
+    if store
+        .transit_gateway_route_tables
+        .contains_key(route_table_id)
+    {
+        return Ok(());
+    }
+    Err(invalid_transit_gateway_route_table_id_not_found(
+        route_table_id,
+    ))
 }
 
 /// A propagation whose enable is being carried out: the `TransitGatewayPropagationState`

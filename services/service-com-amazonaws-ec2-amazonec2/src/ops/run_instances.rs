@@ -2533,10 +2533,7 @@ fn read_interface_specifications(
             .device_index
             .unwrap_or(crate::state::PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX);
         if device_index < 0 {
-            return Err(crate::state::invalid_parameter_value(format!(
-                "Value ({device_index}) for parameter deviceIndex is invalid. A device index \
-                 is zero or above"
-            )));
+            return Err(crate::state::invalid_network_device_index(device_index));
         }
         if requests
             .iter()

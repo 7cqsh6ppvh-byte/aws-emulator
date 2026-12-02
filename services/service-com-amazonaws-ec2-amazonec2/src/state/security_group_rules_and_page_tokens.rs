@@ -1784,6 +1784,24 @@ pub fn security_group_id_is_well_formed(id: &str) -> bool {
     matches!(suffix.len(), 8 | 17) && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Whether `value` belongs to the security group id SPACE: the kind's prefix followed by a
+/// non-empty run of lowercase letters and digits, whatever its length
+/// ([`value_is_in_id_space`]).
+///
+/// The LOOSER of the two readings of this id kind, for the operation whose recorded refusal
+/// shows EC2 screening only the space a value belongs to and REPORTING everything inside it as
+/// a group that does not exist — a report of the groups that reference the ones it is asked
+/// about resolves the ids it is given rather than holding them to the two widths EC2 mints
+/// ([`crate::ops::describe_security_group_references`]). Which reading an operation takes is a
+/// fact of that operation's own validator, recorded with it, exactly as it is for the kinds
+/// whose refusals [`value_is_in_id_space`] describes; every other reader of a `GroupId` keeps
+/// [`security_group_id_is_well_formed`], the screen its own recorded refusals carry.
+pub fn security_group_id_is_in_id_space(value: &str) -> bool {
+    SECURITY_GROUP_ID_PREFIX
+        .strip_suffix('-')
+        .is_some_and(|prefix| value_is_in_id_space(prefix, value))
+}
+
 /// Whether `text` is within the alphabet a security group name and description are
 /// documented to accept (see [`SECURITY_GROUP_PUNCTUATION`]).
 pub fn is_security_group_text(text: &str) -> bool {

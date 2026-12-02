@@ -11,6 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
+// `filters` keeps the non-optional list the member's `@required` trait gives it: a request that
+// carries no `Filter.N.*` field at all is refused by the framework's own reader, before this
+// struct is built, and the ORDER EC2 takes for that refusal — the route table this search is of
+// is resolved FIRST — is answered in front of dispatch, where the request and the store are both
+// reachable ([`crate::service::resolution_order`]). The handler holds the same order for a list
+// that reaches it empty.
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#SearchTransitGatewayRoutesRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct SearchTransitGatewayRoutesInput {

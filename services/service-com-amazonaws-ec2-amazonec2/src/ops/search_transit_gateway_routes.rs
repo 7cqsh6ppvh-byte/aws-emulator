@@ -158,24 +158,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `TransitGatewayRouteTableId` is `@required` but modelled `clientOptional`, so a
         // request that carried it EMPTY reaches this handler as an empty string rather than
         // being refused at the boundary: a parameter the request did not really carry is EC2's
-        // `MissingParameter`.
-        //
-        // `Filters` is `@required` as well, and a LIST, so a request that carries no filter at
-        // all carries no `Filter.N.*` field either and the member arrives null — which the
-        // boundary validator refuses before this handler runs, in the sentence EC2 states this
-        // member's own non-empty rule in (asserted as a row of this operation's refusal table).
-        // A list that arrives EMPTY is the same mistake — narrowing by nothing would report the
-        // whole table rather than answer for a member the request did not really carry — so it
-        // is refused here in that same sentence.
+        // `MissingParameter`, in the sentence this operation's surface words it in — the same
+        // sentence the boundary answers for a member it finds ABSENT
+        // ([`crate::state::absent_required_member_message`]), so the two sides of dispatch
+        // cannot word one refusal differently.
         if input.transit_gateway_route_table_id.is_empty() {
             return Err(state::missing_parameter(
-                "The request must contain the parameter transitGatewayRouteTableId",
-            ));
-        }
-        let filters: &[Filter] = input.filters.as_slice();
-        if filters.is_empty() {
-            return Err(state::missing_parameter(
-                state::FILTERS_CANNOT_BE_NULL_OR_EMPTY,
+                state::missing_required_parameter_in_request_message(
+                    ROUTE_TABLE_ID_MEMBER,
+                ),
             ));
         }
 
@@ -188,6 +179,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .ok_or_else(|| state::invalid_pagination_token_for(token))?,
             ),
         };
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // A move the clock already owes a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this read — the search reports the state
+        // each resource is in NOW rather than the one it was written in, and it changes nothing
+        // a later caller would not have seen anyway.
+        store.materialize_due_transitions();
+
+        // "Searches for routes in the specified transit gateway route table": the table is the
+        // thing being read, so an id the account holds no table for is a refusal rather than a
+        // search that matched nothing. The form of the id first, so "not an id of this kind"
+        // never reads as "no such route table" — both through the crate's ONE resolution of a
+        // request-named route table ([`crate::state::require_known_transit_gateway_route_table`]),
+        // which is the same resolution the answer given in front of dispatch makes.
+        //
+        // Resolved BEFORE the `Filters` member is asked about, which is the order EC2 takes:
+        // the recorded refusal of a search naming a route table the account does not hold and
+        // carrying no filter at all is the route table's own `InvalidRouteTableID.NotFound`, so
+        // a client probing whether a route table exists is told that it does not rather than
+        // that its request was malformed.
+        let route_table_id = input.transit_gateway_route_table_id.as_str();
+        state::require_known_transit_gateway_route_table(&store, route_table_id)?;
+
+        // `Filters` is `@required` as well, and a LIST: a request that carries no filter at all
+        // carries no `Filter.N.*` field either, so the framework's reader refuses it before this
+        // handler runs — in the order EC2 takes, the route table resolved first, which is
+        // answered in front of dispatch ([`crate::service::resolution_order`]). A list that
+        // arrives EMPTY is the same mistake — narrowing by nothing would report the whole table
+        // rather than answer for a member the request did not really carry — so it is refused
+        // here, in the sentence EC2 states this member's own non-empty rule in, and only once
+        // the route table above has resolved.
+        let filters: &[Filter] = input.filters.as_slice();
+        if filters.is_empty() {
+            return Err(state::missing_parameter(
+                state::FILTERS_CANNOT_BE_NULL_OR_EMPTY,
+            ));
+        }
 
         // Matching cost is filters x values x routes, so each request-controlled factor is
         // capped BEFORE any work proportional to it is done, the model bounding none of them,
@@ -278,26 +307,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(max_results) => usize::try_from(max_results).unwrap_or(1),
         }
         .clamp(1, state::MAX_PAGE_SIZE);
-
-        let state_handle = state::require_service_state(&*self.engine)?;
-        let mut store = state_handle.lock();
-        // A move the clock already owes a record of this store fell due whether or not anybody
-        // called, so those moves are applied before this read — the search reports the state
-        // each resource is in NOW rather than the one it was written in, and it changes nothing
-        // a later caller would not have seen anyway.
-        store.materialize_due_transitions();
-
-        // "Searches for routes in the specified transit gateway route table": the table is the
-        // thing being read, so an id the account holds no table for is a refusal rather than a
-        // search that matched nothing. The form of the id first, so "not an id of this kind"
-        // never reads as "no such route table".
-        let route_table_id = input.transit_gateway_route_table_id.as_str();
-        state::require_well_formed_transit_gateway_route_table_id(route_table_id)?;
-        if !store.transit_gateway_route_tables.contains_key(route_table_id) {
-            return Err(state::invalid_transit_gateway_route_table_id_not_found(
-                route_table_id,
-            ));
-        }
 
         // Every comparison, and every candidate, is charged to ONE budget, so the PRODUCT of
         // the table's routes, the filters, their values and each value's length is bounded
@@ -394,6 +403,14 @@ const DEFAULT_MAX_RESULTS: usize = 1000;
 /// it — the same name [`crate::state::invalid_filter_parameter_value`] writes for an
 /// undocumented filter NAME, so the two refusals of one member cannot name it differently.
 const FILTER_PARAMETER: &str = "Filter";
+
+/// The member this operation's refusal of a route table the request did not really carry names,
+/// as the MODEL declares it (`SearchTransitGatewayRoutesRequest$TransitGatewayRouteTableId`) —
+/// which is how this operation's surface names a parameter in that sentence
+/// ([`crate::state::missing_required_parameter_in_request_message`]). Named here so the handler
+/// and the boundary, which reads the same member off the constraint walk, cannot spell it two
+/// ways.
+const ROUTE_TABLE_ID_MEMBER: &str = "TransitGatewayRouteTableId";
 
 /// The filter names this operation documents, from
 /// `SearchTransitGatewayRoutesRequest$Filters`:

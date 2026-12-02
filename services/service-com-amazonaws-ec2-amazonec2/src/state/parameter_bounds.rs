@@ -62,6 +62,55 @@ pub fn missing_required_parameter_message(member: &str) -> String {
     )
 }
 
+/// How EC2 refuses a value a member's INTEGER type cannot read: `Invalid integer value
+/// <value>`.
+///
+/// Fixed text — `Invalid integer value ` — and one variable part, the value the REQUEST wrote
+/// under that member, bounded the way every echoed caller-chosen value of this crate is
+/// ([`echoed_resource_id`]). The sentence names neither the member nor the form it expected: a
+/// value that is no integer at all is refused for what it IS, and EC2 answers it under
+/// [`INVALID_PARAMETER_VALUE`] — the code a client branches on for a parameter it must fix —
+/// rather than under the code the framework's reader gives a body it could not read.
+///
+/// The ONE definition of that sentence, answered by the one screen this service reads an
+/// integer parameter through ([`crate::service::integer_parameters`]), so every operation that
+/// declares an integer member refuses an unreadable value identically.
+pub fn invalid_integer_value_message(value: &str) -> String {
+    format!("Invalid integer value {}", echoed_resource_id(value))
+}
+
+/// The INTEGER LITERAL form a value has to be inside for a member the model declares as an
+/// integer: an optional sign and decimal digits.
+///
+/// The framework describes a refused value STRUCTURALLY — the rule it failed, out of a closed
+/// vocabulary this crate cannot extend
+/// (`aws_smithy_schema_server::constraints::ViolationKind`) — and leaves the words to the
+/// service, so a value outside this form is reported as the form it failed and read back under
+/// this same key where the refusal is worded
+/// ([`crate::service::parameter_refusals`]). Written as the pattern that form is, so a reader
+/// of either side sees what was asked of the value.
+pub const INTEGER_LITERAL_FORM: &str = "^-?[0-9]+$";
+
+/// Whether `value` is inside [`INTEGER_LITERAL_FORM`] as the ec2Query reader reads one: the
+/// text, with surrounding whitespace ignored the way that reader ignores it, parses as an
+/// integer the member's declared width can hold.
+///
+/// `bits` is the width the model declares for the member — 8, 16, 32 or 64 — so the screen
+/// answers for the value AND the type that carries it: a value no integer type could read and
+/// one too large for the member's own type are the same mistake to a caller, which is a value
+/// that member cannot be given.
+pub fn is_integer_literal_of_width(value: &str, bits: u32) -> bool {
+    let Ok(read) = value.trim().parse::<i64>() else {
+        return false;
+    };
+    match bits {
+        8 => i8::try_from(read).is_ok(),
+        16 => i16::try_from(read).is_ok(),
+        32 => i32::try_from(read).is_ok(),
+        _ => true,
+    }
+}
+
 /// How EC2 refuses a member's value outside the inclusive range that member publishes:
 /// HTTP 400 `InvalidParameterValue`, "Value (`<value>`) for parameter `<member>` is
 /// invalid. Valid values are from `<min>` to `<max>`."
@@ -112,6 +161,33 @@ pub fn require_within_published_range<E>(
 pub fn missing_wire_parameter_message(parameter: &str) -> String {
     format!("The request must contain the parameter {parameter}")
 }
+
+/// How the surfaces that validate their own input by LISTING what the request left out state a
+/// parameter it did not carry: `Missing required parameter in request: <Member>.`
+///
+/// The third sentence EC2's `MissingParameter` carries, naming the member as the MODEL declares
+/// it and closing with a full stop; the rest is fixed text, so nothing of one run's request is
+/// written into the template. Which sentence an operation answers is a fact of the API SURFACE
+/// it belongs to, recorded by its callers ([`MISSING_REQUIRED_PARAMETER_IN_REQUEST_INPUT_SHAPES`])
+/// exactly as the other two are, and both sides of dispatch answer it from here — the boundary
+/// for a member it resolves as absent ([`absent_required_member_message`]) and the handler for
+/// one that arrives EMPTY, which is the same mistake.
+pub fn missing_required_parameter_in_request_message(member: &str) -> String {
+    format!("Missing required parameter in request: {member}.")
+}
+
+/// The input shapes whose operation states an absent `@required` member as
+/// [`missing_required_parameter_in_request_message`] words it.
+///
+/// Keyed to the INPUT SHAPE because that is the one key that names the members of ONE operation,
+/// so EVERY `@required` member of an operation named here is refused in that operation's own
+/// sentence rather than only the member some recording happened to leave out — the same keying
+/// [`CORE_PARAMETER_VALIDATOR_INPUT_SHAPES`] uses. An operation not named here keeps its own
+/// surface's sentence: the route-table EXPORT, which takes the same required member as the
+/// search below, is recorded answering the core validator's sentence instead, so the wording
+/// belongs to the operation rather than to the member or to the Transit Gateway surface.
+pub const MISSING_REQUIRED_PARAMETER_IN_REQUEST_INPUT_SHAPES: &[&str] =
+    &["SearchTransitGatewayRoutesRequest"];
 
 /// How EC2 refuses a request that carried no filter at all for an operation whose `Filters` is
 /// `@required`: `Filters cannot be null or empty`.
@@ -262,7 +338,7 @@ pub fn parameter_group_only_refusal(input_shape: Option<&str>, path: &str) -> Op
 /// `input_shape` with, under the one code it answers that refusal with
 /// ([`MISSING_PARAMETER`]).
 ///
-/// Four answers, read off the member and the surface rather than off the request:
+/// Five answers, read off the member and the surface rather than off the request:
 ///
 /// * a required FILTER LIST is [`FILTERS_CANNOT_BE_NULL_OR_EMPTY`], the sentence EC2 states
 ///   that member's own non-empty rule in, whichever operation carries it;
@@ -272,6 +348,9 @@ pub fn parameter_group_only_refusal(input_shape: Option<&str>, path: &str) -> Op
 /// * an operation of a surface the core parameter validator refuses
 ///   ([`CORE_PARAMETER_VALIDATOR_INPUT_SHAPES`]) answers
 ///   [`missing_wire_parameter_message`], naming the parameter as the wire spells it;
+/// * an operation whose surface LISTS what the request left out
+///   ([`MISSING_REQUIRED_PARAMETER_IN_REQUEST_INPUT_SHAPES`]) answers
+///   [`missing_required_parameter_in_request_message`];
 /// * every other operation answers [`missing_required_parameter_message`], naming the member as
 ///   the model declares it.
 ///
@@ -286,6 +365,11 @@ pub fn absent_required_member_message(input_shape: Option<&str>, path: &str) -> 
     }
     if input_shape.is_some_and(|shape| CORE_PARAMETER_VALIDATOR_INPUT_SHAPES.contains(&shape)) {
         return missing_wire_parameter_message(&wire_parameter_name(input_shape, path));
+    }
+    if input_shape
+        .is_some_and(|shape| MISSING_REQUIRED_PARAMETER_IN_REQUEST_INPUT_SHAPES.contains(&shape))
+    {
+        return missing_required_parameter_in_request_message(&declared_member_name(path));
     }
     missing_required_parameter_message(&declared_member_name(path))
 }

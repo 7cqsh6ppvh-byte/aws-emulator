@@ -113,6 +113,13 @@ pub mod dry_run;
 /// so the three cannot read a request differently.
 pub mod request_parameters;
 
+/// The ORDER an operation resolves the resource its call is OF in, where EC2 resolves it ahead
+/// of reporting a `@required` member the request left out: the one refusal
+/// [`FinishedEnvelope::served`] answers in front of dispatch, because the framework's own reader
+/// refuses such a member while it builds the input and leaves a handler nothing to resolve
+/// first.
+pub mod resolution_order;
+
 /// The two DOCUMENTS a record of a call carries — the parameters it was dispatched with,
 /// read back off the request's own parameter list, and the resources it acted on — in the
 /// form EC2's own API documents take: what [`management_events`] puts in the record it
@@ -136,6 +143,12 @@ pub mod required_boolean_parameters;
 /// at every depth of the parameter list — which is the reader
 /// [`Ec2QueryEnvelope::deserialize_input`] hands the framework's walk.
 pub mod boolean_parameters;
+
+/// How this front door reads the value of every INTEGER request parameter — as the integer the
+/// model declares the member to be — and the refusal it answers for a value that is no integer
+/// at all, which [`Ec2QueryEnvelope::deserialize_input`] asks before it hands the framework's
+/// walk anything.
+pub mod integer_parameters;
 
 /// How this front door words the refusals the FRAMEWORK gives for the rules the MODEL declares
 /// — an absent `@required` member, a value outside a declared catalog or `@range` — in EC2's
@@ -626,6 +639,15 @@ impl ServerProtocol for Ec2QueryEnvelope {
         // words per operation rather than per value ([`parameter_refusals`]): the one place
         // this service reads a request is the one place that knows which input it is.
         parameter_refusals::reading_input(input_schema.shape_id().shape_name());
+        // A value that is no integer at all, under a member the model declares as one, is the
+        // one reading this service makes BEFORE the framework's walk rather than inside it: the
+        // walk's reader answers such a body under a code of its own, where EC2 answers the
+        // parameter-value code its clients branch on, so the value is screened here and
+        // reported as the structural violation it is — which is what reaches this service's own
+        // wording ([`integer_parameters`], [`parameter_refusals`]).
+        if let Some(violation) = integer_parameters::unreadable_integer(request, input_schema) {
+            return Err(ProtocolError::Invalid(vec![violation]));
+        }
         if let Some(rewritten) = request
             .body()
             .bytes()
@@ -994,6 +1016,16 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
             stamp_envelope(&mut response);
             return response;
         }
+        // The ORDER gate, last of the four and the only one that reads the request's own
+        // parameters: an operation whose recorded refusal resolves the resource its call is OF
+        // ahead of reporting a `@required` member the request left out answers that resolution
+        // here, because the framework's reader refuses such a member while it builds the input
+        // and leaves the handler nothing to resolve first ([`resolution_order`]). Every other
+        // request answers `None` after one comparison of the routing key.
+        if let Some(mut response) = resolution_order_refusal(&*self.engine, svc, req) {
+            stamp_envelope(&mut response);
+            return response;
+        }
         let mut response = match modeled_operation(svc, req) {
             Some(operation) => operation.run(svc, req, ctx).await,
             // `override_operation` claims a request only for a routing key the table
@@ -1164,4 +1196,44 @@ fn injected_fault_response<Eng: Send + Sync + 'static>(
         status,
         ::aws_smithy_types::body::SdkBody::from(body),
     ))
+}
+
+/// The refusal the resolution this request's operation makes FIRST answers, or `None` when
+/// nothing about the request needs resolving ahead of the framework's own reader
+/// ([`resolution_order::order_refusal`]).
+///
+/// The code and the sentence are the ones `crate::state` words for that resolution — the very
+/// constructors the operation's own handler answers with — and the status and the envelope are
+/// the protocol's, taken from the framework's ec2Query error renderer the way the Region and
+/// authorization gates above take theirs, so this refusal is rendered exactly like every other
+/// pre-dispatch one.
+///
+/// The operation asked about is the operation's own name, taken from the request's routing key
+/// and only when the routing table SERVES that key: so a request naming no operation of this
+/// service still reaches the routing failure rather than a resolution about a name nothing
+/// serves.
+fn resolution_order_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    svc: &dyn Service,
+    req: &RtRequest,
+) -> Option<RtResponse> {
+    let operation = svc.definition().protocol().routing_key(req).ok()?;
+    svc.definition().routing_table().get(operation)?;
+    let refused = resolution_order::order_refusal(engine, operation, req)?;
+    let response = smithy_server_runtime::protocol_error_response_with(
+        smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },
+        ProtocolError::Invalid(Vec::new()),
+        Some(refused.clone()),
+    );
+    // The AUDIT leg of this refusal ([`management_events`]): a call refused here was still a
+    // call this account's API served, so the code and the sentence the caller is answered with
+    // are what the management event records for it. The status is read off the response rather
+    // than restated.
+    management_events::hold_refusal(
+        &refused.code,
+        &refused.message,
+        response.status().as_u16(),
+        false,
+    );
+    Some(response)
 }

@@ -596,6 +596,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_deref()
                     .filter(|id| !id.is_empty())
                     .unwrap_or_default();
+                if !transit_gateway_id.is_empty() {
+                    // The FORM of the id first, through the one screen every operation that
+                    // resolves a `TransitGatewayId` asks
+                    // ([`state::require_well_formed_transit_gateway_id`]), so a value that is
+                    // no transit gateway id at all is never reported as a gateway that does
+                    // not exist. A member the request did not really carry names no value for
+                    // the screen to read, and is answered by the lookup below as before.
+                    state::require_well_formed_transit_gateway_id(transit_gateway_id)?;
+                }
                 if !store.holds_transit_gateway_in_service(transit_gateway_id) {
                     return Err(state::invalid_transit_gateway_id_not_found(
                         transit_gateway_id,
