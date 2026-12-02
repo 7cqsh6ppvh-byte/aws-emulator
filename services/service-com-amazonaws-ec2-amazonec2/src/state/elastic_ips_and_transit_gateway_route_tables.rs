@@ -2454,21 +2454,30 @@ pub const MAX_STORED_ADDRESSES: usize = 4096;
 pub const MAX_ELASTIC_IP_PROBES: u32 = 4096;
 
 /// The first octet of every public IPv4 address this store hands out of Amazon's own pool —
-/// the `127.0.0.0/8` block RFC 1122 reserves for host loopback.
+/// the `3.0.0.0/8` block, which is Amazon's own and globally routable.
 ///
-/// A public IPv4 address is what a client DIALS: an instance's `PublicIpAddress` and the
-/// hostname built from it, the Elastic IP an account allocates and associates, and the outside
-/// address of a VPN tunnel are all addresses this emulator hands a caller to reach a resource
-/// at. So each of them has to be an address of the machine this process runs on, and the only
-/// family of such addresses there are enough of to give every resource one of its own is that
-/// block: "127.0.0.0/8 … loopback" reaches the host it is dialled from, whichever interface the
-/// core bound its listeners on (`EMULATOR_BIND_ADDRESS`, loopback unless the operator says
-/// otherwise). An address out of a routable range Amazon advertises would name a host somewhere
-/// else entirely, so a client that connected to the address this API reports would leave this
-/// emulator — which is the one thing a published address must never do, exactly as the
-/// PrivateLink names this crate publishes sit in the loopback zone rather than in a zone Amazon
-/// Web Services serves ([`crate::state::ENDPOINT_DNS_SUFFIX`]).
-pub const AMAZON_PUBLIC_IPV4_POOL_PREFIX: &str = "127";
+/// A PUBLIC IPv4 address is one reachable from the internet: "Amazon's pool of IPv4 addresses"
+/// (`AllocateAddress`) is a pool of such addresses, and every member this store hands a
+/// resource is reported as one — an instance's `PublicIpAddress` and the hostname built from
+/// it, an interface's `NetworkInterfaceAssociation$PublicIp`, the outside address of a VPN
+/// tunnel. A client reads that value to decide whether the resource HAS a public address at
+/// all: it registers it in a DNS record or an allow list, or simply asks whether the address is
+/// globally reachable. So the address has to be one that IS — an address out of a range IANA
+/// reserves for a special purpose (loopback, the private blocks, link-local, shared address
+/// space, the documentation blocks, the reserved space) is rejected by every such test, which
+/// makes a resource that was given a public address indistinguishable from one that was given
+/// none.
+///
+/// The block itself is CHOSEN: this one is registered to Amazon and carries no special purpose,
+/// so an address out of it is public address space by this crate's own reading of that question
+/// ([`cidr_block_is_public`], which is what a range brought to AWS is held to). Nothing of this
+/// emulator is DIALLED at such an address: a resource whose data plane this emulator serves
+/// publishes the address the core bound its listeners on, which is what the endpoint and
+/// hostname surfaces of this crate carry ([`crate::state::ENDPOINT_DNS_SUFFIX`]), and the guest
+/// network of this store resolves one resource's address against another's by VALUE
+/// ([`ComAmazonawsEc2Amazonec2State::instance_id_at_address`]) rather than by opening a socket
+/// to it. So the published class costs this emulator no reachability.
+pub const AMAZON_PUBLIC_IPV4_POOL_PREFIX: &str = "3";
 
 /// `AddressLimitExceeded` (HTTP 400): the allocation would take the account past the
 /// number of Elastic IP addresses it may hold.

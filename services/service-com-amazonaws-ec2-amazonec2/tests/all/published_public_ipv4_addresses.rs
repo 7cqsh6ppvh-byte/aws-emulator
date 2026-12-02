@@ -5,12 +5,12 @@
 //! OPERATIONS.md "Wire protocol").
 //!
 //! ONE RULE is under test: every public IPv4 address this service hands out of Amazon's own
-//! pool is an address of the MACHINE THIS EMULATOR RUNS ON — one out of the `127.0.0.0/8` block
-//! RFC 1122 reserves for host loopback, which reaches that machine from itself whichever
-//! interface the core bound its listeners on. A public address is what a client DIALS: the
-//! address and the hostname the API reports for an instance are how a caller reaches the
-//! workload on it, so an address out of a routable range Amazon advertises would send that
-//! caller to a host somewhere else entirely instead of back to this emulator. Each address is
+//! pool is a GLOBALLY ROUTABLE one — an address outside every range IANA reserves for a special
+//! purpose. "Amazon's pool of IPv4 addresses" (`AllocateAddress`) is a pool of addresses that
+//! are reachable from the internet, and a client reads the value the API reports to decide
+//! whether a resource HAS a public address at all, so an address out of loopback, the private
+//! blocks, link-local, shared address space, a documentation block or reserved space would make
+//! a resource that was given one indistinguishable from one that was given none. Each address is
 //! still the account's own: no two resources are published at one address, and the hostname
 //! reported beside an address names that address.
 //!
@@ -125,20 +125,24 @@ async fn until_state(
     }
 }
 
-/// Assert that `address` is one this emulator can be reached at, and answer it.
+/// Assert that `published` is a public address of the class AWS associates with a resource, and
+/// answer it.
 ///
-/// The whole of the rule: the value parses as an IPv4 address and that address is in the
-/// loopback block, which is the family of addresses that reach the machine this process runs
-/// on. Anything else — a routable address of Amazon's own ranges among it — is an address a
-/// client dialling it would leave this emulator by.
-fn an_own_address(case: &str, published: &str) -> Ipv4Addr {
+/// The whole of the rule: the value parses as an IPv4 address and that address is PUBLIC
+/// address space — space a registry allocates, as opposed to the blocks the IANA IPv4
+/// Special-Purpose Address Registry marks as not globally reachable (loopback, the private
+/// blocks, link-local, shared address space, the documentation blocks, reserved space). That
+/// question already has one answer in this service — the one a range brought to AWS is held to
+/// (`ProvisionByoipCidr`, whose `Cidr` is "The public IPv4 or IPv6 address range") — so the
+/// address is asked of THAT rather than of a second catalogue written here.
+fn a_public_address(case: &str, published: &str) -> Ipv4Addr {
     let address: Ipv4Addr = published.parse().unwrap_or_else(|error| {
         panic!("case {case:?}: {published:?} must be an IPv4 address: {error}")
     });
     assert!(
-        address.is_loopback(),
-        "case {case:?}: a public address this emulator publishes must be an address of the \
-         machine it runs on, got {published:?}"
+        ec2::state::cidr_block_is_public(&format!("{address}/32")),
+        "case {case:?}: a public address this emulator publishes must be globally routable, \
+         got {published:?}"
     );
     address
 }
@@ -182,11 +186,11 @@ async fn interface_address(
     child(interface, "association").and_then(|association| child_text(association, "publicIp"))
 }
 
-/// RULE: every public IPv4 address this service publishes — whichever path hands it out — is an
-/// address of the machine this emulator runs on, no two resources share one, and the public
-/// hostname reported beside an address names that address.
+/// RULE: every public IPv4 address this service publishes — whichever path hands it out — is a
+/// globally routable address, no two resources share one, and the public hostname reported
+/// beside an address names that address.
 #[tokio::test]
-async fn every_published_public_address_is_an_address_of_this_emulator() {
+async fn every_published_public_address_is_globally_routable() {
     let (router, _engine) = super::ec2_query::emulator();
 
     // The network for the rows whose address does not come from the subnet they are in.
@@ -250,7 +254,7 @@ async fn every_published_public_address_is_an_address_of_this_emulator() {
     let mapped_address = running.public_ip.clone().unwrap_or_else(|| {
         panic!("case {case:?}: a mapped instance reports its address, got {running:?}")
     });
-    an_own_address(case, &mapped_address);
+    a_public_address(case, &mapped_address);
     names_the_address(
         case,
         running.public_dns.as_deref().unwrap_or_default(),
@@ -283,7 +287,7 @@ async fn every_published_public_address_is_an_address_of_this_emulator() {
     let asked_address = running.public_ip.clone().unwrap_or_else(|| {
         panic!("case {case:?}: an instance that asked for an address reports it, got {running:?}")
     });
-    an_own_address(case, &asked_address);
+    a_public_address(case, &asked_address);
     names_the_address(
         case,
         running.public_dns.as_deref().unwrap_or_default(),
@@ -304,7 +308,7 @@ async fn every_published_public_address_is_an_address_of_this_emulator() {
     let allocation_id = element(&body, "allocationId").unwrap_or_default();
     let elastic_address = element(&body, "publicIp")
         .unwrap_or_else(|| panic!("case {case:?}: the allocation reports its address: {body}"));
-    an_own_address(case, &elastic_address);
+    a_public_address(case, &elastic_address);
     record(case, &allocation_id, &elastic_address);
 
     // 4. The address `ModifyNetworkInterfaceAttribute` puts on an interface of its own: "the
@@ -333,7 +337,7 @@ async fn every_published_public_address_is_an_address_of_this_emulator() {
     let attribute_address = interface_address(case, &router, &standalone)
         .await
         .unwrap_or_else(|| panic!("case {case:?}: the interface must report its address"));
-    an_own_address(case, &attribute_address);
+    a_public_address(case, &attribute_address);
     record(case, &standalone, &attribute_address);
 
     // 5. The FRESH address a start assigns the instance of row 1: "the public IPv4 address is
@@ -360,7 +364,7 @@ async fn every_published_public_address_is_an_address_of_this_emulator() {
     let reassigned = restarted.public_ip.clone().unwrap_or_else(|| {
         panic!("case {case:?}: a started instance reports its new address, got {restarted:?}")
     });
-    an_own_address(case, &reassigned);
+    a_public_address(case, &reassigned);
     names_the_address(
         case,
         restarted.public_dns.as_deref().unwrap_or_default(),
