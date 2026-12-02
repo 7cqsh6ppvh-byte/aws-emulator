@@ -142,8 +142,10 @@ fn text(body: &Value, member: &str) -> String {
         .to_string()
 }
 
-/// A resource policy document granting `action` to the account's root principal.
-fn policy_document(sid: &str, action: &str) -> String {
+/// A resource policy document granting `action` to the account's root principal, scoped to
+/// the resource `resource_arn` names — the one resource a statement of a document attached to
+/// it may name.
+fn policy_document(sid: &str, action: &str, resource_arn: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -151,7 +153,7 @@ fn policy_document(sid: &str, action: &str) -> String {
             "Effect": "Allow",
             "Principal": {"AWS": format!("arn:aws:iam::{}:root", ::engine::emulator_account_id())},
             "Action": action,
-            "Resource": "*",
+            "Resource": resource_arn,
         }],
     })
     .to_string()
@@ -286,6 +288,7 @@ async fn a_policy_round_trips_on_every_policy_carrying_resource_type() {
         let document = policy_document(
             &format!("Sid{}", case.replace(' ', "")),
             "bedrock-agentcore:InvokeAgentRuntime",
+            &arn,
         );
         let (status, answer) = put_policy(&router, &arn, &document).await;
         assert_eq!(
@@ -374,7 +377,8 @@ async fn a_policy_carrying_type_naming_no_held_resource_is_not_found() {
         for (operation, (status, answer)) in [
             (
                 "PutResourcePolicy",
-                put_policy(&router, &arn, &policy_document("Absent", "bedrock-agentcore:Any")).await,
+                put_policy(&router, &arn, &policy_document("Absent", "bedrock-agentcore:Any", &arn))
+                    .await,
             ),
             ("GetResourcePolicy", get_policy(&router, &arn).await),
             ("DeleteResourcePolicy", delete_policy(&router, &arn).await),
@@ -404,7 +408,7 @@ async fn a_policy_carrying_type_naming_no_held_resource_is_not_found() {
 async fn a_resource_type_without_a_policy_plane_is_refused_as_a_validation_error() {
     let router = router();
     let gateway = create_gateway(&router, "untouchedgateway").await;
-    let kept = policy_document("Kept", "bedrock-agentcore:InvokeGateway");
+    let kept = policy_document("Kept", "bedrock-agentcore:InvokeGateway", &gateway);
     let (status, _) = put_policy(&router, &gateway, &kept).await;
     assert_eq!(status, 201, "setup: the gateway's own policy is stored");
 
@@ -488,7 +492,7 @@ async fn a_resource_type_without_a_policy_plane_is_refused_as_a_validation_error
                 put_policy(
                     &router,
                     &arn,
-                    &policy_document("OutOfScope", "bedrock-agentcore:Any"),
+                    &policy_document("OutOfScope", "bedrock-agentcore:Any", &arn),
                 )
                 .await,
             ),
@@ -564,7 +568,7 @@ async fn an_arn_naming_no_resource_type_of_this_service_is_denied() {
                 put_policy(
                     &router,
                     &arn,
-                    &policy_document("Denied", "bedrock-agentcore:Any"),
+                    &policy_document("Denied", "bedrock-agentcore:Any", &arn),
                 )
                 .await,
             ),

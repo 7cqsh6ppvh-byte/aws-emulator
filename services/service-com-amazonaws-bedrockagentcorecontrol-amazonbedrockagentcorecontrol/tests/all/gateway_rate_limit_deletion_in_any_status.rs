@@ -574,18 +574,17 @@ async fn the_removal_frees_the_dimension_keys_the_limit_held() {
         );
         poll_until_status(&router, &gateway_id, "holds-the-scope", "ACTIVE", case).await;
 
-        // While that limit holds the scope, a second limit over the same keys is refused as a
-        // conflict with the one that holds it: "no two rate limits can share the same
-        // dimension keys"
+        // While that limit holds the scope, a second limit over the same keys is refused
+        // because the gateway already holds one scoped that way: "no two rate limits can
+        // share the same dimension keys"
         // (`smithy_query(query="doc",shape="CreateGatewayRateLimitRequest",member="dimensionKeys")`).
         let mut second = body.clone();
         second["rateLimitId"] = json!("takes-the-scope");
         let refused = create_rate_limit(&router, &gateway_id, &second).await;
         assert_eq!(
             (refused.status, refused.error_code()),
-            (409, "ConflictException".to_string()),
-            "case {case:?}: expected the modelled conflict for a limit over the held scope, got \
-             {} ({})",
+            (400, "ValidationException".to_string()),
+            "case {case:?}: expected the refusal of a limit over the held scope, got {} ({})",
             refused.status,
             refused.body
         );

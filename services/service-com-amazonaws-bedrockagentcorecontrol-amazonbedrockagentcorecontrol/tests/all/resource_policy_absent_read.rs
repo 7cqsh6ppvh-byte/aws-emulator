@@ -129,8 +129,10 @@ fn text(body: &Value, member: &str) -> String {
         .to_string()
 }
 
-/// A resource policy document granting `action` to the account's root principal.
-fn policy_document(sid: &str, action: &str) -> String {
+/// A resource policy document granting `action` to the account's root principal, scoped to
+/// the resource `resource_arn` names — the one resource a statement of a document attached to
+/// it may name.
+fn policy_document(sid: &str, action: &str, resource_arn: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -138,7 +140,7 @@ fn policy_document(sid: &str, action: &str) -> String {
             "Effect": "Allow",
             "Principal": {"AWS": format!("arn:aws:iam::{}:root", ::engine::emulator_account_id())},
             "Action": action,
-            "Resource": "*",
+            "Resource": resource_arn,
         }],
     })
     .to_string()
@@ -282,7 +284,8 @@ async fn a_read_of_a_resource_carrying_no_policy_answers_with_no_policy_member()
         );
 
         // Stage 3: a document is written, so the read reports exactly it.
-        let document = policy_document("AbsentReadProbe", "bedrock-agentcore:InvokeAgentRuntime");
+        let document =
+            policy_document("AbsentReadProbe", "bedrock-agentcore:InvokeAgentRuntime", &arn);
         let (status, written) = put_policy(&router, &arn, &document).await;
         assert_eq!(
             (status, text(&written, "policy")),

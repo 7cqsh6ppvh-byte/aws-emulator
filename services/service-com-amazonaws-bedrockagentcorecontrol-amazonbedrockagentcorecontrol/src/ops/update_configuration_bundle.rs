@@ -354,11 +354,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let version_id = store.mint_configuration_bundle_version_id(&previous_name, now);
         let version = crate::state::ConfigurationBundleVersionRecord {
             version_id: version_id.clone(),
-            components: input
-                .components
-                .map_or_else(|| primary_parent.components.clone(), |components| {
-                    components.into_iter().collect()
-                }),
+            components: input.components.map_or_else(
+                || primary_parent.components.clone(),
+                crate::state::stored_components,
+            ),
             description: input.description.or_else(|| primary_parent.description.clone()),
             kms_key_arn: input
                 .kms_key_arn

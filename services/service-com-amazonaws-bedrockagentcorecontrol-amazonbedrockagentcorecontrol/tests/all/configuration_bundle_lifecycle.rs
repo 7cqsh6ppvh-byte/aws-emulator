@@ -16,6 +16,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService;
 
+// The one reading of what a WRITE stores for a submitted component configuration — every
+// scalar leaf as its string rendering — owned by the suite that pins that rule.
+use crate::configuration_bundle_component_values::stored_components;
+
 /// The region the tests sign for.
 const REGION: &str = "us-east-1";
 
@@ -314,8 +318,10 @@ async fn a_configuration_bundle_is_created_and_its_initial_version_reads_back() 
             text(&fetched, "versionId")
         );
         assert_eq!(
-            fetched["components"], body["components"],
-            "case {case:?}: the components read back as sent, got {}",
+            fetched["components"],
+            stored_components(&body["components"]),
+            "case {case:?}: the components read back as sent, with every scalar leaf stored as \
+             its string rendering, got {}",
             fetched["components"]
         );
         assert_eq!(
@@ -611,7 +617,8 @@ async fn bundles_created_together_are_distinct_resources() {
              ({fetched})"
         );
         assert_eq!(
-            fetched["components"], *components,
+            fetched["components"],
+            stored_components(components),
             "case {index}: each bundle reports its own components, got {}",
             fetched["components"]
         );

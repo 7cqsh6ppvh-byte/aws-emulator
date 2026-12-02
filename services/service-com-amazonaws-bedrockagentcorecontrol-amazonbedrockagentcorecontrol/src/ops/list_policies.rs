@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPolicies
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPolicies`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPolicies::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +156,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPolicies` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPoliciesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPolicies"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListPoliciesErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the policy store is unavailable".to_string()),
+            })
+        })?;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A policy, or the engine holding it, whose deletion the clock has
+        // already made due is gone before this listing looks for it: the removal
+        // was owed at this instant whether or not anybody called, so the read
+        // materialises it rather than reporting a policy that no longer exists.
+        store.expire_deleted_policy_engines_and_policies(now);
+
+        // A policy is addressed only THROUGH the engine that evaluates it, so a
+        // listing for an engine this account does not hold is the modelled 404 —
+        // never an empty page, which would say the engine is there and holds
+        // nothing.
+        let engine = store
+            .policy_engines
+            .get(&input.policy_engine_id)
+            .ok_or_else(|| {
+                ListPoliciesErrorModeled::ResourceNotFoundException(
+                    crate::state::policy_engine_not_found(&input.policy_engine_id),
+                )
+            })?;
+
+        // The token is opaque on the wire: it carries the policy id the previous
+        // page ended on, and the next page starts strictly after it.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListPoliciesErrorModeled::ValidationException(ValidationException {
+                    message: "nextToken is not a token this service issued".to_string(),
+                    reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: "nextToken".to_string(),
+                        message: "must be a nextToken returned by a previous ListPolicies call"
+                            .to_string(),
+                    }]),
+                })
+            })?),
+        };
+
+        // "If not specified, the default is 10 policies per page, with a maximum
+        // of 100 per page": the documented default stands in for an absent
+        // `maxResults`, and that member's own modelled ceiling bounds whatever
+        // the caller asks for. The page walk is `crate::state`'s, so every
+        // listing of this service pages by one rule.
+        let page_size = crate::state::page_size(
+            Some(input.max_results.unwrap_or(DEFAULT_PAGE_SIZE)),
+            MAX_PAGE_SIZE,
+        );
+        // "Optional filter to list policies that apply to a specific resource
+        // scope or resource type": a scope the request names narrows the listing
+        // to the policies whose own statement names that resource, by the one
+        // rule `crate::state` decides that question with. A record the filter
+        // passes over consumes no page slot.
+        let scope = input.target_resource_scope.as_deref();
+        let (policies, next_token) = crate::state::page_over(
+            &engine.policies,
+            resume_after.as_deref(),
+            page_size,
+            |policy| {
+                scope
+                    .is_none_or(|scope| crate::state::policy_applies_to_scope(policy, scope))
+                    .then(|| policy.list_entry(now))
+            },
+        );
+
+        Ok(ListPoliciesOutput {
+            policies,
+            next_token,
+        })
     }
 }
+
+/// How many policies one page holds when the caller names no `maxResults`, and
+/// the most it ever holds: "If not specified, the default is 10 policies per
+/// page, with a maximum of 100 per page"
+/// (`smithy_query doc shape=ListPoliciesRequest member=maxResults`), the maximum
+/// being `MaxResults`' own modelled `@range` ceiling.
+const DEFAULT_PAGE_SIZE: i32 = 10;
+const MAX_PAGE_SIZE: i32 = 100;

@@ -74,6 +74,12 @@ use crate::ops::types::ServiceQuotaExceededException;
 /// `TaggableResourcesArn` admits only `[0-9]{12}` there
 /// (`smithy_query(query="shape",shape="TaggableResourcesArn")`), so no request this
 /// plane can carry names one.
+///
+/// A CONFIGURATION BUNDLE is taggable for the same reason a memory is: its own create
+/// takes a tag set (`CreateConfigurationBundle$tags`,
+/// `smithy_query(query="operation",operation="CreateConfigurationBundle")`), and recorded
+/// behaviour answers a bundle ARN with HTTP 200 and that set rather than refusing the
+/// type — so the documented list is the narrower, stale statement here too.
 pub const TAGGABLE_ARN_RESOURCES: &[&str] = &[
     POLICY_TARGET_RUNTIME,
     POLICY_TARGET_GATEWAY,
@@ -83,6 +89,7 @@ pub const TAGGABLE_ARN_RESOURCES: &[&str] = &[
     BROWSER_PROFILE_ARN_RESOURCE,
     CODE_INTERPRETER_ARN_RESOURCE,
     SYSTEM_CODE_INTERPRETER_ARN_RESOURCE,
+    ARN_TYPE_CONFIGURATION_BUNDLE,
 ];
 
 /// How many tags one resource holds at most: `TagsMap`'s own ceiling, which the
@@ -256,6 +263,12 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .code_interpreters
                 .get(resource_id)
                 .map(|_| code_interpreter_arn(region, resource_id)),
+            // A bundle is removed by its own delete rather than on the clock, so the
+            // one it resolves is the one this account still holds.
+            ARN_TYPE_CONFIGURATION_BUNDLE => self
+                .configuration_bundles
+                .get(resource_id)
+                .map(|_| configuration_bundle_arn(region, resource_id)),
             // The sandboxes this service provides are published under an ARN this
             // plane cannot carry (see [`TAGGABLE_ARN_RESOURCES`]).
             _ => None,
@@ -287,6 +300,9 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             BROWSER_ARN_RESOURCE => self.browsers.get(resource_id).map(|r| &r.tags),
             BROWSER_PROFILE_ARN_RESOURCE => self.browser_profiles.get(resource_id).map(|r| &r.tags),
             CODE_INTERPRETER_ARN_RESOURCE => self.code_interpreters.get(resource_id).map(|r| &r.tags),
+            ARN_TYPE_CONFIGURATION_BUNDLE => {
+                self.configuration_bundles.get(resource_id).map(|r| &r.tags)
+            }
             _ => None,
         }
     }
@@ -315,6 +331,10 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             CODE_INTERPRETER_ARN_RESOURCE => {
                 self.code_interpreters.get_mut(resource_id).map(|r| &mut r.tags)
             }
+            ARN_TYPE_CONFIGURATION_BUNDLE => self
+                .configuration_bundles
+                .get_mut(resource_id)
+                .map(|r| &mut r.tags),
             _ => None,
         }
     }

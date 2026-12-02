@@ -266,6 +266,27 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The `AWS::BedrockAgentCore::GatewayRateLimit` provider maps the Amazon Bedrock
+        // AgentCore control plane's own validation refusal onto the plugin's ALREADY-EXISTS
+        // class: a rate limit of the gateway already scoped by the dimension keys the
+        // declaration states is what that service answers it for ("Must be unique per
+        // gateway—no two rate limits can share the same dimension keys"), and a client
+        // reading the class sees a limit that is already there rather than a declaration to
+        // repair. Recorded behaviour, read from the reason of the failed resource of a stack
+        // declaring a second limit over one gateway's keys (in the behavioral corpus
+        // `simparity-behavioral-aws-v1`, check `bedrock-agentcore-control__cloudformation.\
+        // deploy-duplicate-gateway-rate-limit-dimension-keys-rejected-and-rolled-back`, whose
+        // failure is reported with the error code `AlreadyExists`), and decided — as
+        // everywhere here — by the CODE that service answered rather than by its message. The
+        // other types of that estate are not named here: this mapping is this type's
+        // provider's own.
+        if matches!(
+            self,
+            Self::BedrockAgentCoreEstate(bedrock_agentcore_estate::Resource::GatewayRateLimit)
+        ) && code == AGENTCORE_VALIDATION_EXCEPTION
+        {
+            return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
+        }
         // The `AWS::Events::Rule` provider maps NONE of Amazon EventBridge's own exceptions: a
         // `ScheduleExpression` that service does not accept is a refusal of the request, and the
         // plugin still reports it under its class for a service that failed, because an

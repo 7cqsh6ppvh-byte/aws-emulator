@@ -19,6 +19,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService;
 
+// The one reading of what a WRITE stores for a submitted component configuration — every
+// scalar leaf as its string rendering — owned by the suite that pins that rule.
+use crate::configuration_bundle_component_values::stored_components;
+
 /// The region the tests sign for.
 const REGION: &str = "us-east-1";
 
@@ -402,7 +406,8 @@ async fn an_update_commits_a_new_version_over_its_parent() {
              {status} ({version})"
         );
         assert_eq!(
-            version["components"], expected_components,
+            version["components"],
+            stored_components(&expected_components),
             "case {case:?}: expected the committed components {expected_components}, got {}",
             version["components"]
         );
@@ -456,7 +461,7 @@ async fn an_update_commits_a_new_version_over_its_parent() {
         );
         assert_eq!(
             parent["components"],
-            initial_components(),
+            stored_components(&initial_components()),
             "case {case:?}: the parent version keeps its own components, got {}",
             parent["components"]
         );
@@ -482,7 +487,8 @@ async fn an_update_commits_a_new_version_over_its_parent() {
             text(&latest, "versionId")
         );
         assert_eq!(
-            latest["components"], expected_components,
+            latest["components"],
+            stored_components(&expected_components),
             "case {case:?}: the branch tip reports the committed components, got {}",
             latest["components"]
         );

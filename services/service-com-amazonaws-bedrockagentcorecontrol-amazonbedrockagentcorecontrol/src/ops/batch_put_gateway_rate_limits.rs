@@ -279,13 +279,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The ids this write stores, held and new alike: what tells a limit the
-        // batch wrote from one it only leaves standing.
-        let stored_by: ::std::collections::BTreeSet<String> = submitted
-            .iter()
-            .map(|(rate_limit_id, _)| rate_limit_id.clone())
-            .collect();
-
         // The set the gateway ends up with: every limit it already held, with the
         // submitted entries created or updated onto it. "The operation updates
         // existing limits with matching keys and creates new limits for new keys"
@@ -324,18 +317,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "No two rate limits can share the same dimension keys" is a rule about
         // the set the GATEWAY holds, so an entry that would scope a second limit
-        // over a scope another limit of this gateway already holds is refused as a
-        // conflict with that limit — in the one sentence the single create refuses
-        // the same collision in.
-        if let Some((rate_limit_id, dimension_keys)) =
-            crate::state::colliding_dimension_keys(&written, &stored_by)
-        {
-            return Err(BatchPutGatewayRateLimitsErrorModeled::ConflictException(
-                crate::state::dimension_keys_conflict(
-                    &gateway_id,
-                    &rate_limit_id,
-                    &dimension_keys,
-                ),
+        // over a scope another limit of this gateway already holds is refused —
+        // in the one sentence the single create refuses the same collision in.
+        if let Some(dimension_keys) = crate::state::colliding_dimension_keys(&written) {
+            return Err(BatchPutGatewayRateLimitsErrorModeled::ValidationException(
+                crate::state::dimension_keys_conflict(&dimension_keys),
             )
             .into());
         }

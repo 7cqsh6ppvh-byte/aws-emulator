@@ -261,8 +261,12 @@ async fn create_covered(router: &MultiServiceRouter, kind: Covered, name: &str) 
 }
 
 /// A resource policy document granting `action` to the account's root principal, with the
-/// statement id `sid`.
-fn policy_document(sid: &str, action: &str) -> String {
+/// statement id `sid`, scoped to the resource `resource_arn` names.
+///
+/// The statement names the resource the document is attached to and only that one: a
+/// resource policy of this service is refused unless its statement block contains exactly
+/// one resource ARN and it is the `resourceArn` the call addresses.
+fn policy_document(sid: &str, action: &str, resource_arn: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -270,7 +274,7 @@ fn policy_document(sid: &str, action: &str) -> String {
             "Effect": "Allow",
             "Principal": {"AWS": format!("arn:aws:iam::{ACCOUNT}:root")},
             "Action": action,
-            "Resource": "*",
+            "Resource": resource_arn,
         }],
     })
     .to_string()
@@ -294,12 +298,13 @@ fn arn_of_length(length: usize) -> String {
 
 /// A policy document of exactly `length` characters, padded in its statement id, for a case
 /// that drives the body to a published length bound.
-fn policy_of_length(length: usize) -> String {
-    let empty = policy_document("", "bedrock-agentcore:InvokeAgentRuntime");
+fn policy_of_length(length: usize, resource_arn: &str) -> String {
+    let empty = policy_document("", "bedrock-agentcore:InvokeAgentRuntime", resource_arn);
     let padding = length.saturating_sub(empty.len());
     let document = policy_document(
         &"S".repeat(padding),
         "bedrock-agentcore:InvokeAgentRuntime",
+        resource_arn,
     );
     assert_eq!(
         document.len(),
@@ -322,55 +327,62 @@ fn policy_of_length(length: usize) -> String {
 async fn a_resource_policy_round_trips_on_every_covered_resource() {
     let router = router();
 
-    // (case, resource type, the document first written, the document that replaces it)
-    let rows: [(&str, Covered, String, String); 4] = [
+    // (case, resource type, the document first written, the document that replaces it) —
+    // each document is built around the ARN of the resource it is attached to, which is the
+    // one resource a statement of it may name, so the rows carry builders rather than text.
+    type Document = fn(&str) -> String;
+    let rows: [(&str, Covered, Document, Document); 4] = [
         (
             "a runtime, one statement",
             Covered::AgentRuntime,
-            policy_document("InvokeFromAccount", "bedrock-agentcore:InvokeAgentRuntime"),
-            policy_document("InvokeAndRead", "bedrock-agentcore:GetAgentRuntime"),
+            |arn| policy_document("InvokeFromAccount", "bedrock-agentcore:InvokeAgentRuntime", arn),
+            |arn| policy_document("InvokeAndRead", "bedrock-agentcore:GetAgentRuntime", arn),
         ),
         (
             "a runtime, a document at the modelled maximum length",
             Covered::AgentRuntime,
-            policy_of_length(MAX_POLICY_LEN),
-            policy_document("ShortAgain", "bedrock-agentcore:InvokeAgentRuntime"),
+            |arn| policy_of_length(MAX_POLICY_LEN, arn),
+            |arn| policy_document("ShortAgain", "bedrock-agentcore:InvokeAgentRuntime", arn),
         ),
         (
             "a gateway, a pretty-printed two-statement document",
             Covered::Gateway,
-            serde_json::to_string_pretty(&json!({
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Sid": "First",
-                        "Effect": "Allow",
-                        "Principal": {"AWS": format!("arn:aws:iam::{ACCOUNT}:root")},
-                        "Action": "bedrock-agentcore:InvokeGateway",
-                        "Resource": "*",
-                    },
-                    {
-                        "Sid": "Second",
-                        "Effect": "Deny",
-                        "Principal": "*",
-                        "Action": "bedrock-agentcore:DeleteGateway",
-                        "Resource": "*",
-                    },
-                ],
-            }))
-            .expect("the document serializes"),
-            policy_document("OnlyOneLeft", "bedrock-agentcore:InvokeGateway"),
+            |arn| {
+                serde_json::to_string_pretty(&json!({
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Sid": "First",
+                            "Effect": "Allow",
+                            "Principal": {"AWS": format!("arn:aws:iam::{ACCOUNT}:root")},
+                            "Action": "bedrock-agentcore:InvokeGateway",
+                            "Resource": arn,
+                        },
+                        {
+                            "Sid": "Second",
+                            "Effect": "Deny",
+                            "Principal": "*",
+                            "Action": "bedrock-agentcore:DeleteGateway",
+                            "Resource": arn,
+                        },
+                    ],
+                }))
+                .expect("the document serializes")
+            },
+            |arn| policy_document("OnlyOneLeft", "bedrock-agentcore:InvokeGateway", arn),
         ),
         (
             "a gateway, a document carrying non-ASCII text",
             Covered::Gateway,
-            policy_document("ポリシー", "bedrock-agentcore:InvokeGateway"),
-            policy_document("Ascii", "bedrock-agentcore:InvokeGateway"),
+            |arn| policy_document("ポリシー", "bedrock-agentcore:InvokeGateway", arn),
+            |arn| policy_document("Ascii", "bedrock-agentcore:InvokeGateway", arn),
         ),
     ];
 
-    for (index, (case, kind, first, replacement)) in rows.into_iter().enumerate() {
+    for (index, (case, kind, build_first, build_replacement)) in rows.into_iter().enumerate() {
         let arn = create_covered(&router, kind, &format!("policyholder{index}")).await;
+        let first = build_first(&arn);
+        let replacement = build_replacement(&arn);
 
         let (status, written) = put_policy(&router, &arn, &first, REGION).await;
         assert_eq!(
@@ -448,8 +460,9 @@ async fn each_resource_carries_its_own_policy() {
     let runtime = create_runtime(&router, "isolated_runtime").await;
     let gateway = create_gateway(&router, "isolatedgateway").await;
 
-    let runtime_policy = policy_document("OnTheRuntime", "bedrock-agentcore:InvokeAgentRuntime");
-    let gateway_policy = policy_document("OnTheGateway", "bedrock-agentcore:InvokeGateway");
+    let runtime_policy =
+        policy_document("OnTheRuntime", "bedrock-agentcore:InvokeAgentRuntime", &runtime);
+    let gateway_policy = policy_document("OnTheGateway", "bedrock-agentcore:InvokeGateway", &gateway);
     for (case, arn, policy) in [
         ("the runtime", runtime.as_str(), runtime_policy.as_str()),
         ("the gateway", gateway.as_str(), gateway_policy.as_str()),
@@ -494,7 +507,7 @@ async fn a_deleted_resource_carries_no_policy() {
     let router = router();
     let arn = create_runtime(&router, "short_lived").await;
     let runtime_id = arn.rsplit('/').next().unwrap_or_default().to_string();
-    let policy = policy_document("Doomed", "bedrock-agentcore:InvokeAgentRuntime");
+    let policy = policy_document("Doomed", "bedrock-agentcore:InvokeAgentRuntime", &arn);
     let (status, _) = put_policy(&router, &arn, &policy, REGION).await;
     assert_eq!(status, 201, "the policy is written, got {status}");
 
@@ -578,7 +591,9 @@ async fn the_resource_policy_operations_refuse_what_the_model_states_they_must()
     let gateway = create_gateway(&router, "refusalgateway").await;
     let runtime_id = runtime.rsplit('/').next().unwrap_or_default().to_string();
     let gateway_id = gateway.rsplit('/').next().unwrap_or_default().to_string();
-    let policy = policy_document("Refused", "bedrock-agentcore:InvokeAgentRuntime");
+    // Every row below is refused on the ARN it addresses rather than on the document, which
+    // is why one document scoped to the runtime serves them all.
+    let policy = policy_document("Refused", "bedrock-agentcore:InvokeAgentRuntime", &runtime);
 
     // (case, the ARN addressed, the refusal its resource type earns) — each ARN is a
     // well-formed `BedrockAgentcoreResourceArn` (`len 20..1011`, no pattern), so every
@@ -760,7 +775,7 @@ async fn the_resource_policy_operations_refuse_what_the_model_states_they_must()
 
     // The published length range of the document, at each bound and one past it:
     // `ResourcePolicyBody` is `len 1..20480`.
-    let too_long = policy_of_length(MAX_POLICY_LEN + 1);
+    let too_long = policy_of_length(MAX_POLICY_LEN + 1, &runtime);
     for (case, document, expected_status, expected_code) in [
         (
             "a document one character past the modelled maximum",
@@ -771,7 +786,7 @@ async fn the_resource_policy_operations_refuse_what_the_model_states_they_must()
         ("an empty document", "", 400, "ValidationException"),
         (
             "a document at the modelled maximum",
-            policy_of_length(MAX_POLICY_LEN).as_str(),
+            policy_of_length(MAX_POLICY_LEN, &runtime).as_str(),
             201,
             "",
         ),

@@ -322,13 +322,37 @@ async fn create_memory(router: &MultiServiceRouter, name: &str) -> String {
     text(&created["memory"], "arn")
 }
 
+/// `CreateConfigurationBundle`: `POST /configuration-bundles/create`, which answers 201
+/// with the bundle it minted
+/// (`smithy_query(query="operation",operation="CreateConfigurationBundle")`).
+async fn create_configuration_bundle(router: &MultiServiceRouter, name: &str) -> String {
+    let (status, created) = send(
+        router,
+        "POST",
+        "/configuration-bundles/create",
+        Some(&json!({
+            "bundleName": name,
+            "components": {"agent": {"configuration": {"model": "a-model"}}},
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "setup: the configuration bundle a tag case addresses is created, got {status} ({created})"
+    );
+    text(&created, "bundleArn")
+}
+
 /// Every taggable family, each created in this account, with the tag set its row writes.
 ///
 /// The families are the ones the operation documents — "AgentCore Runtime, Browser,
 /// Browser Profile, Code Interpreter tool, and Gateway"
 /// (`smithy_query(query="doc",shape="TagResource")`) — plus the MEMORY family, which the
 /// recorded service serves the same way (a memory ARN is answered with the memory's own
-/// tag set rather than refused), so the documented list is the narrower statement. The
+/// tag set rather than refused), so the documented list is the narrower statement, and the
+/// CONFIGURATION BUNDLE family, whose own create takes a tag set
+/// (`CreateConfigurationBundle$tags`) and which the recorded service serves the same way.
+/// The
 /// tag sets differ along what
 /// the rule generalises over: the number of pairs, an empty value, the longest key and
 /// value `TagKey` / `TagValue` admit, and the whole character class their pattern allows.
@@ -365,6 +389,11 @@ async fn taggable_rows(router: &MultiServiceRouter) -> Vec<(&'static str, String
             "a memory, one plain pair",
             create_memory(router, "taggedMemory").await,
             tags_of(&[("costCenter", "4711")]),
+        ),
+        (
+            "a configuration bundle, two plain pairs",
+            create_configuration_bundle(router, "taggedBundle").await,
+            tags_of(&[("owner", "team-a"), ("env", "test")]),
         ),
     ]
 }
@@ -501,6 +530,10 @@ async fn a_taggable_type_naming_no_held_resource_is_not_found() {
         (
             "a memory ARN naming no stored memory",
             state::memory_arn(REGION, "absentMemory-0123456789"),
+        ),
+        (
+            "a configuration bundle ARN naming no stored bundle",
+            state::configuration_bundle_arn(REGION, "absentBundle-0123456789"),
         ),
         (
             "a stored browser's id in another Region than the request",
@@ -698,10 +731,6 @@ async fn a_resource_type_this_plane_does_not_tag_is_refused_as_a_validation_erro
         (
             "a harness ARN",
             state::harness_arn(REGION, "probe-0123456789"),
-        ),
-        (
-            "a configuration bundle ARN",
-            state::configuration_bundle_arn(REGION, "probe-0123456789"),
         ),
         (
             "a capacity provider ARN",

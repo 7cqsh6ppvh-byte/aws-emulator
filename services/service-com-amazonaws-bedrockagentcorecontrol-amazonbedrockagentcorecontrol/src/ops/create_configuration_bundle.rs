@@ -250,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let version_id = store.mint_configuration_bundle_version_id(&input.bundle_name, now);
         let version = crate::state::ConfigurationBundleVersionRecord {
             version_id: version_id.clone(),
-            components: input.components.into_iter().collect(),
+            components: crate::state::stored_components(input.components),
             description: input.description,
             kms_key_arn: input.kms_key_arn,
             // The version a create mints is the bundle's first commit, so

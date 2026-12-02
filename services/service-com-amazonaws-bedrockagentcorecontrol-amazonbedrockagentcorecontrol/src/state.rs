@@ -1842,6 +1842,12 @@ pub mod tags;
 /// delete itself took away. Re-exported, so a handler names `crate::state::…`
 /// for it exactly as it does for the records themselves.
 pub mod delete_idempotency;
+/// How a configuration bundle's component configuration documents are STORED:
+/// the one normalisation every write of a bundle's components applies, so every
+/// read of a bundle reports them in the one form. Re-exported, so a handler
+/// names `crate::state::…` for it exactly as it does for the records themselves.
+pub mod component_configurations;
+pub use component_configurations::*;
 pub use delete_idempotency::*;
 pub use ec2_vpc_placement::*;
 pub use harnesses::*;

@@ -4079,6 +4079,14 @@ pub(super) const AGENTCORE_DELETE_WORKLOAD_IDENTITY_URI: &str = "/identities/Del
 /// hold (`ResourceNotFoundException`, the modelled 404 of its reads, updates and deletes).
 pub(super) const AGENTCORE_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
+/// The error code that control plane answers a request its OWN rules refuse with:
+/// `ValidationException`, the modelled 400 its operations declare
+/// (`smithy_query(query="operation", operation="CreateGatewayRateLimit,PutResourcePolicy")`
+/// on that service's model). Read by the per-type arm that maps one of this family's
+/// refusals onto another `HandlerErrorCode` class
+/// ([`crate::state::provisioner::Provisioner::handler_error_class`]).
+pub(super) const AGENTCORE_VALIDATION_EXCEPTION: &str = "ValidationException";
+
 /// The one `AWS::BedrockAgentCore::WorkloadIdentity` property beside the name and the tags
 /// that is a member of the create and of the update, as (property, member).
 ///

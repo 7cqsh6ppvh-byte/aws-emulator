@@ -270,20 +270,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         // "Must be unique per gateway—no two rate limits can share the same
-        // dimension keys": a second limit over the same scope would leave which of
-        // the two throttles a request undecidable, so it is refused as a conflict
-        // with the limit that already holds that scope — in the one sentence
-        // `crate::state` words that collision in, shared with the batch write.
-        if let Some(held) = crate::state::rate_limit_sharing_dimension_keys(
+        // dimension keys": a second limit over the same scope would leave which
+        // of the two throttles a request undecidable, so the write is refused —
+        // in the one sentence `crate::state` words that collision in, shared with
+        // the batch write.
+        if crate::state::rate_limit_sharing_dimension_keys(
             &gateway.rate_limits,
             &input.dimension_keys,
-        ) {
-            return Err(CreateGatewayRateLimitErrorModeled::ConflictException(
-                crate::state::dimension_keys_conflict(
-                    &gateway_id,
-                    &held.rate_limit_id,
-                    &input.dimension_keys,
-                ),
+        )
+        .is_some()
+        {
+            return Err(CreateGatewayRateLimitErrorModeled::ValidationException(
+                crate::state::dimension_keys_conflict(&input.dimension_keys),
             )
             .into());
         }

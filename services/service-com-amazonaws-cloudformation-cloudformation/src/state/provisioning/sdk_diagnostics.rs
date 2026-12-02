@@ -219,6 +219,23 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // over this signing name are all that service's (the vault, the plan and the selection,
     // [`crate::state::provisioner::create_backup_vault`] and the arms beside it).
     ("backup", "Backup", SdkDiagnostic::Attempts),
+    // The Amazon Bedrock AgentCore control plane's SDK names it `BedrockAgentCoreControl` —
+    // that model's own `sdkId` (`Bedrock AgentCore Control`,
+    // `smithy_query(query="service_info")` on that service's model) with its spaces closed
+    // up, exactly as Auto Scaling's above is. The shape is the ATTEMPT-counting one, as the
+    // recorded `ResourceStatusReason` of an `AWS::BedrockAgentCore::GatewayRateLimit` scoped
+    // by dimension keys a limit of the same gateway already holds carries it (in the
+    // behavioral corpus `simparity-behavioral-aws-v1`, check `bedrock-agentcore-control__\
+    // cloudformation.deploy-duplicate-gateway-rate-limit-dimension-keys-rejected-and-rolled-\
+    // back`, whose reason reads `<the service's sentence> (Service: BedrockAgentCoreControl,
+    // Status Code: 400, Request ID: …) (SDK Attempt Count: …)` with `HandlerErrorCode:
+    // AlreadyExists`, the class that type's provider puts such a refusal in
+    // ([`crate::state::provisioner::Provisioner::handler_error_class`]). This signing name is
+    // shared with the AgentCore DATA plane, which no type of this emulator's registry is a
+    // resource of, so every provider call over it is this control plane's; the RESOURCE
+    // POLICY's provider words another shape and names its client differently, which is
+    // recorded per provider ([`SDK_PROVIDER_SHAPES`], [`SDK_PROVIDER_SERVICE_NAMES`]).
+    ("bedrock-agentcore", "BedrockAgentCoreControl", SdkDiagnostic::Attempts),
     // Amazon Braket's SDK names it by that model's own `sdkId` (`Braket`), and words its
     // diagnostic with the refused OPERATION and that service's error code in it, as the
     // recorded `ResourceStatusReason` of a failed `AWS::Braket::SpendingLimit` carries it (in
@@ -1307,6 +1324,35 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ("mediaconvert", "CreatePreset", SdkDiagnostic::Attempts),
     ("mediaconvert", "UpdatePreset", SdkDiagnostic::Attempts),
     ("mediaconvert", "DeletePreset", SdkDiagnostic::Attempts),
+    // The `AWS::BedrockAgentCore::ResourcePolicy` provider — the one that PUTS a policy
+    // document on another AgentCore resource — reports the control plane through a client of
+    // another generation than the rest of that estate's providers: it words the
+    // semicolon-separated shape that NAMES the refused operation and the error code, and names
+    // the service by that model's `sdkId` as written, where its service's entry above carries
+    // the comma-separated attempt-counting shape and the closed-up name
+    // ([`SDK_PROVIDER_SERVICE_NAMES`]). Read from the recorded `ResourceStatusReason` of such a
+    // resource whose policy statement names a resource other than the one it is attached to
+    // (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `bedrock-agentcore-control__cloudformation.deploy-resource-policy-mismatched-arn-\
+    // rejected-and-rolled-back`, whose reason reads `<the service's sentence> (Service: Bedrock
+    // AgentCore Control; Operation: PutResourcePolicy; Status Code: 400; Error Code:
+    // ValidationException; Request ID: …)`). The read and the delete beside it are the same
+    // provider's other calls on the document, which word the shape it words.
+    (
+        "bedrock-agentcore",
+        "PutResourcePolicy",
+        SdkDiagnostic::Operation,
+    ),
+    (
+        "bedrock-agentcore",
+        "GetResourcePolicy",
+        SdkDiagnostic::Operation,
+    ),
+    (
+        "bedrock-agentcore",
+        "DeleteResourcePolicy",
+        SdkDiagnostic::Operation,
+    ),
     // The AWS Client VPN types of Amazon EC2 — the endpoint and an ingress authorization rule
     // of one ([`crate::state::provisioner::client_vpn`]) — are provisioned by a provider that
     // words the ATTEMPT-counting shape, where that service's entry above carries the
@@ -1500,6 +1546,25 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
 /// names that generation's client, where a registry provider of the same service names the one
 /// it was generated with.
 const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
+    // The AgentCore RESOURCE-POLICY provider's client names the control plane by that model's
+    // `sdkId` as written, spaces and all — read from the same recorded reason the rows for its
+    // three calls in [`SDK_PROVIDER_SHAPES`] cite, where the rest of that estate's providers
+    // name it with the spaces closed up.
+    (
+        "bedrock-agentcore",
+        "PutResourcePolicy",
+        AGENTCORE_CONTROL_SDK_ID,
+    ),
+    (
+        "bedrock-agentcore",
+        "GetResourcePolicy",
+        AGENTCORE_CONTROL_SDK_ID,
+    ),
+    (
+        "bedrock-agentcore",
+        "DeleteResourcePolicy",
+        AGENTCORE_CONTROL_SDK_ID,
+    ),
     // The certificate-list calls name the client of the generation that words the proxied shape
     // beside them, whose client for Elastic Load Balancing v2 is `AmazonElasticLoadBalancing` —
     // read from the same recorded reason those rows cite.
@@ -1522,6 +1587,10 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
 
 /// See [`SDK_PROVIDER_SERVICE_NAMES`].
 const LEGACY_ELB_SDK_NAME: &str = "AmazonElasticLoadBalancing";
+
+/// See [`SDK_PROVIDER_SERVICE_NAMES`]: the Amazon Bedrock AgentCore control plane's `sdkId`
+/// as that model writes it (`smithy_query(query="service_info")` on that service's model).
+const AGENTCORE_CONTROL_SDK_ID: &str = "Bedrock AgentCore Control";
 
 /// The SDK name the provider that called `operation` of `signing_name` reports that service
 /// under, where that differs from its service's own ([`SDK_PROVIDER_SERVICE_NAMES`]).

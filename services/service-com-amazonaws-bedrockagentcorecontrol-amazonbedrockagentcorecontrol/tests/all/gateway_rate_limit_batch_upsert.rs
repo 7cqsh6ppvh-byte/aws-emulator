@@ -751,8 +751,8 @@ async fn a_batch_upserts_onto_the_limits_the_gateway_already_holds() {
 
 /// An entry that would scope a SECOND limit over a scope another limit of the gateway
 /// already holds cannot be stored — "no two rate limits can share the same dimension keys"
-/// is a rule about the set the gateway holds — so it is refused the modelled conflict, and
-/// the batch writes nothing.
+/// is a rule about the set the gateway holds — so it is refused, and the batch writes
+/// nothing.
 #[tokio::test]
 async fn a_batch_that_would_double_a_scope_is_refused_and_writes_nothing() {
     let router = router();
@@ -789,15 +789,15 @@ async fn a_batch_that_would_double_a_scope_is_refused_and_writes_nothing() {
     let refused = batch_put(&router, &gateway_id, &body).await;
     assert_eq!(
         (refused.status, error_code(&refused.body).as_str()),
-        (409, "ConflictException"),
-        "a second limit over a held scope is the modelled conflict, got {} {} ({})",
+        (400, "ValidationException"),
+        "a second limit over a held scope is refused, got {} {} ({})",
         refused.status,
         error_code(&refused.body),
         refused.body
     );
     assert!(
-        text(&refused.body, "message").contains("holds.the-scope"),
-        "the refusal names the limit that already holds the scope, got {:?}",
+        text(&refused.body, "message").contains("dimensionKeys [targetName]"),
+        "the refusal names the dimension keys the write submitted, got {:?}",
         text(&refused.body, "message")
     );
 

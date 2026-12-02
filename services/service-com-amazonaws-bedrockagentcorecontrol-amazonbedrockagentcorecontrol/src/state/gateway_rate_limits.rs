@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    BatchPutLimitEntry, ConflictException, CreateGatewayRateLimitOutput,
-    DeleteGatewayRateLimitOutput, GatewayRateLimitDetail, GetGatewayRateLimitOutput, LimitEntry,
-    ResourceNotFoundException, UpdateGatewayRateLimitOutput, ValidationException,
+    BatchPutLimitEntry, CreateGatewayRateLimitOutput, DeleteGatewayRateLimitOutput,
+    GatewayRateLimitDetail, GetGatewayRateLimitOutput, LimitEntry, ResourceNotFoundException,
+    UpdateGatewayRateLimitOutput, ValidationException,
 };
 
 use super::{
@@ -461,23 +461,20 @@ pub fn upsert_match(
     })
 }
 
-/// Two limits of one resulting set that would share a dimension-key set: the id
-/// of the one the gateway ALREADY holds (the limit the collision is with) and
-/// the keys the pair share, or `None` when every limit of the set is scoped by
-/// its own keys.
+/// The dimension-key set two limits of one resulting set would SHARE, or `None`
+/// when every limit of the set is scoped by its own keys.
 ///
 /// "Must be unique per gateway—no two rate limits can share the same dimension
 /// keys" (`smithy_query doc shape=CreateGatewayRateLimitRequest
 /// member=dimensionKeys`) is a rule about the set the gateway HOLDS, so a write
 /// that adds to that set checks what it would leave behind rather than only the
-/// entries it carries. `written` names the ids the write is about to store, so
-/// the refusal can name the limit that was there first; the keys are compared as
-/// a SET, for the reason [`rate_limit_sharing_dimension_keys`] compares them that
-/// way.
+/// entries it carries. The keys are compared as a SET, for the reason
+/// [`rate_limit_sharing_dimension_keys`] compares them that way, and the keys
+/// answered are the ones the colliding pair share — which is what the refusal
+/// ([`dimension_keys_conflict`]) names.
 pub fn colliding_dimension_keys(
     resulting: &BTreeMap<String, GatewayRateLimitRecord>,
-    written: &BTreeSet<String>,
-) -> Option<(String, Vec<String>)> {
+) -> Option<Vec<String>> {
     let mut by_keys: BTreeMap<BTreeSet<&str>, Vec<&GatewayRateLimitRecord>> = BTreeMap::new();
     for record in resulting.values() {
         by_keys
@@ -485,33 +482,40 @@ pub fn colliding_dimension_keys(
             .or_default()
             .push(record);
     }
-    by_keys.into_values().find(|sharing| sharing.len() > 1).map(|sharing| {
-        let held = sharing
-            .iter()
-            .find(|record| !written.contains(&record.rate_limit_id))
-            .unwrap_or(&sharing[0]);
-        (held.rate_limit_id.clone(), held.dimension_keys.clone())
-    })
+    by_keys
+        .into_values()
+        .find(|sharing| sharing.len() > 1)
+        .map(|sharing| sharing[0].dimension_keys.clone())
 }
 
-/// The modelled conflict a write of a rate limit owes when the gateway already
-/// holds one scoped by the same dimension keys: the gateway, the limit that holds
-/// that scope and the keys themselves.
+/// The modelled refusal a write of a rate limit owes when the gateway already
+/// holds one scoped by the same dimension keys, in the words AWS answers it with
+/// ("A limit with dimensionKeys [<keys>] already exists for this gateway").
 ///
-/// One sentence for one rule — "no two rate limits can share the same dimension
-/// keys" — so the single create and the batch write cannot report the same
-/// collision in two wordings.
-pub fn dimension_keys_conflict(
-    gateway_id: &str,
-    held_rate_limit_id: &str,
-    dimension_keys: &[String],
-) -> ConflictException {
-    ConflictException {
-        message: Some(format!(
-            "gateway {gateway_id} already holds the rate limit {held_rate_limit_id} with the \
-             dimension keys {}; no two rate limits of a gateway can share the same dimension keys",
+/// "Must be unique per gateway—no two rate limits can share the same dimension
+/// keys" (`smithy_query doc shape=CreateGatewayRateLimitRequest
+/// member=dimensionKeys`): a second limit over the same scope would leave which
+/// of the two throttles a request undecidable, so the write is refused. Fixed
+/// text: the sentence and the brackets around the keys; variable: the dimension
+/// keys the write submitted, listed as the request carries them.
+///
+/// It is the request-level `ValidationException` (HTTP 400) rather than the
+/// modelled 409, because that is the answer AWS gives this collision; `reason` is
+/// [`VALIDATION_REASON_RESOURCE_CONFLICT`] and there is no `fieldList` for the
+/// reason [`gateway_status_conflict`] has none — no value the request carried
+/// broke a constraint of its own, it is the set the gateway already holds that
+/// refuses it.
+///
+/// One sentence for one rule, so the single create and the batch write cannot
+/// report the same collision in two wordings.
+pub fn dimension_keys_conflict(dimension_keys: &[String]) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "A limit with dimensionKeys [{}] already exists for this gateway",
             dimension_keys.join(", ")
-        )),
+        ),
+        reason: VALIDATION_REASON_RESOURCE_CONFLICT.to_string(),
+        field_list: None,
     }
 }
 

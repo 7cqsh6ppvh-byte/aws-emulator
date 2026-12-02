@@ -16,10 +16,12 @@
 //! reports it `CREATING` until the clock owes it `ACTIVE` — so the limit reads back through
 //! `GetGatewayRateLimit` exactly as the create reported it. A limit the gateway cannot hold
 //! beside the ones it already has is refused and nothing is written: an id the gateway
-//! already holds, or dimension keys one of its limits already covers, is the modelled
-//! conflict ("Must be unique per gateway—no two rate limits can share the same dimension
-//! keys"), and a rule entry naming a dimension the limit does not declare is the modelled
-//! validation failure ("Keys must match the parent rate limit's dimension keys").
+//! already holds is the modelled conflict, dimension keys one of its limits already covers
+//! is refused in the words that condition is answered with ("Must be unique per gateway—no
+//! two rate limits can share the same dimension keys", the rule
+//! `tests/all/gateway_rate_limit_held_scope_refusal.rs` spans), and a rule entry naming a
+//! dimension the limit does not declare is the modelled validation failure ("Keys must match
+//! the parent rate limit's dimension keys").
 //!
 //! The rows differ along what the rule generalises over: whether the caller names the id,
 //! which dimension keys scope the limit and how many, how many rule entries it holds,
@@ -599,8 +601,8 @@ fn refusals() -> Vec<Refused> {
                     "requests": rate(6.0, "second"),
                 }],
             }),
-            status: 409,
-            code: "ConflictException",
+            status: 400,
+            code: "ValidationException",
         },
         Refused {
             case: "the same dimension keys in a different order",
@@ -612,8 +614,8 @@ fn refusals() -> Vec<Refused> {
                     "requests": rate(6.0, "second"),
                 }],
             }),
-            status: 409,
-            code: "ConflictException",
+            status: 400,
+            code: "ValidationException",
         },
         Refused {
             case: "a rule entry naming a dimension the limit does not declare",

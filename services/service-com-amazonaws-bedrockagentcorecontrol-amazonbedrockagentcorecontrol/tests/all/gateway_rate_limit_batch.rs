@@ -630,8 +630,8 @@ async fn concurrent_writers_leave_one_configuration_per_contended_id() {
     );
     for (status, code) in &outcomes {
         assert!(
-            *status == 200 || (*status == 409 && code == "ConflictException"),
-            "a loser is refused the modelled conflict, got {status} {code}"
+            *status == 200 || (*status == 400 && code == "ValidationException"),
+            "a loser is refused, got {status} {code}"
         );
     }
 

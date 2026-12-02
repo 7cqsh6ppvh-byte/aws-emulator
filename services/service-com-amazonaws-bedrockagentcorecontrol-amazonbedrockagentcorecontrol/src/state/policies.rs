@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     ConflictException, CreatePolicyEngineInput, CreatePolicyEngineOutput, CreatePolicyInput,
     CreatePolicyOutput, DeletePolicyEngineOutput, DeletePolicyOutput, GetPolicyEngineOutput,
-    GetPolicyOutput, PolicyDefinition, ResourceNotFoundException, UpdatePolicyEngineOutput,
+    GetPolicyOutput, Policy, PolicyDefinition, ResourceNotFoundException, UpdatePolicyEngineOutput,
     UpdatePolicyOutput, UpdatedDescription,
 };
 
@@ -178,6 +178,57 @@ pub fn policy_arn(region: &str, policy_engine_id: &str, policy_id: &str) -> Stri
         region,
         &format!("{ARN_TYPE_POLICY_ENGINE}/{policy_engine_id}/{ARN_TYPE_POLICY}/{policy_id}"),
     )
+}
+
+/// The characters an ARN is written out of, which is what separates the ARNs a
+/// policy statement NAMES from the rest of its text ([`policy_applies_to_scope`]).
+///
+/// Every `*Arn` pattern of this model spells an ARN out of alphanumerics and
+/// `:`, `/`, `-`, `_`, `.` and the wildcard `*`
+/// (`smithy_query shape=PolicyArn,GatewayArn,AgentRuntimeArn`), so a character
+/// outside this set — a quote, a bracket, a comma, `=` or whitespace, which is
+/// what a policy statement puts around the resources it names — ends one ARN.
+fn is_arn_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, ':' | '/' | '-' | '_' | '.' | '*')
+}
+
+/// The statement a policy definition carries, or `None` for a definition that
+/// carries none.
+///
+/// `PolicyDefinition` is a union of a Cedar policy, a Dogwood policy statement
+/// and a reference to a GENERATED asset (`smithy_query shape=PolicyDefinition`):
+/// the first two carry the statement text itself, while the third names the
+/// generation and the asset it came from and so carries no statement of its own.
+fn definition_statement(definition: &PolicyDefinition) -> Option<&str> {
+    match definition {
+        PolicyDefinition::Cedar(cedar) => Some(cedar.statement.as_str()),
+        PolicyDefinition::Policy(statement) => Some(statement.statement.as_str()),
+        PolicyDefinition::policyGeneration(_) => None,
+    }
+}
+
+/// Whether `policy` applies to the resource scope `scope` names — the question
+/// `ListPolicies$targetResourceScope` filters a listing by: "Optional filter to
+/// list policies that apply to a specific resource scope or resource type"
+/// (`smithy_query doc shape=ListPoliciesRequest member=targetResourceScope`).
+///
+/// A policy states the resources it governs in its own statement and nowhere
+/// else: `CreatePolicy` takes a name, a description, the two modes and the
+/// `definition` (`smithy_query operation=CreatePolicy`), so the statement is the
+/// only place a resource ARN of a policy is stored. A policy therefore applies to
+/// a scope exactly when its statement NAMES that resource, and a policy whose
+/// definition carries no statement at all ([`definition_statement`]) names no
+/// resource and so matches no scope.
+///
+/// The statement is matched on the ARNs it carries ([`is_arn_character`]) rather
+/// than on a substring of its text, so a scope naming one resource does not match
+/// a statement naming another whose ARN merely begins with it.
+pub fn policy_applies_to_scope(policy: &PolicyRecord, scope: &str) -> bool {
+    definition_statement(&policy.definition).is_some_and(|statement| {
+        statement
+            .split(|character: char| !is_arn_character(character))
+            .any(|named| named == scope)
+    })
 }
 
 /// The `statusReasons` a policy resource in `status` reports: the deletion the
@@ -591,6 +642,33 @@ impl PolicyRecord {
     pub fn update_output(&self, now: SystemTime) -> UpdatePolicyOutput {
         let created = self.create_output(now);
         UpdatePolicyOutput {
+            policy_id: created.policy_id,
+            name: created.name,
+            policy_engine_id: created.policy_engine_id,
+            created_at: created.created_at,
+            updated_at: created.updated_at,
+            policy_arn: created.policy_arn,
+            status: created.status,
+            enforcement_mode: created.enforcement_mode,
+            definition: created.definition,
+            description: created.description,
+            status_reasons: created.status_reasons,
+        }
+    }
+
+    /// This policy as the `Policy` a listing of its engine's policies reports —
+    /// "an array of policy objects that match the specified criteria", each
+    /// carrying "the policy metadata, status, and key identifiers"
+    /// (`smithy_query doc shape=ListPoliciesResponse member=policies`).
+    ///
+    /// `Policy` declares the same members `CreatePolicyResponse` does
+    /// (`smithy_query shape=Policy`), so a listing's entries are rendered from
+    /// the one stored record here as well: an entry that reported a member
+    /// differently from the read of the same policy would be a difference no
+    /// stored state justifies.
+    pub fn list_entry(&self, now: SystemTime) -> Policy {
+        let created = self.create_output(now);
+        Policy {
             policy_id: created.policy_id,
             name: created.name,
             policy_engine_id: created.policy_engine_id,

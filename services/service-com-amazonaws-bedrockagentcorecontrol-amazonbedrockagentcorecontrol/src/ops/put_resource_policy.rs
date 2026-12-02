@@ -190,6 +190,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // One resource carries one resource policy, and the document is the
+        // policy ON that resource: its statement block names the very ARN this
+        // call attaches it to and no other, so a document scoped to anything
+        // else is refused rather than stored over what the resource carried.
+        // Judged after the ARN itself is resolved, because an ARN that addresses
+        // nothing of this account is answered on the ARN rather than on the
+        // document it carried.
+        if let Some(refusal) =
+            crate::state::resource_policy_statement_defect(&input.policy, &input.resource_arn)
+        {
+            return Err(PutResourcePolicyErrorModeled::ValidationException(refusal).into());
+        }
+
         // One resource carries one resource policy: this document REPLACES
         // whatever that resource carried, and the response reports exactly the
         // document that is now stored.

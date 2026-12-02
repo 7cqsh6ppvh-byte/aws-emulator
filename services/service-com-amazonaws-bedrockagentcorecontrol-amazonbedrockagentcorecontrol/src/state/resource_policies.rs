@@ -174,6 +174,56 @@ pub fn resource_policy_unsupported_type() -> ValidationException {
     )
 }
 
+/// The modelled validation error for a document whose statements do not name
+/// exactly the ONE resource it is being attached to, in the words AWS answers it
+/// with ("Policy statement block must contain exactly one resource ARN that
+/// matches the provided resource ARN").
+///
+/// Entirely fixed text: the remedy — name the resource the document is attached
+/// to, and only that one — does not depend on which ARNs the statements named, so
+/// neither the caller's values nor the request's `resourceArn` is interpolated.
+/// `reason` says a field failed validation (the `policy` the request carried is
+/// what has to change), and there is no `fieldList`: no value broke a MODELLED
+/// constraint, which is what that list reports.
+pub fn resource_policy_resource_mismatch() -> ValidationException {
+    ValidationException {
+        message: "Policy statement block must contain exactly one resource ARN that matches the \
+                  provided resource ARN"
+            .to_string(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// The refusal a resource policy owes when its statements do not name exactly the
+/// resource it is being attached to, or `None` when they do.
+///
+/// A resource-based policy of this service is the document ON one resource — the
+/// `resourceArn` the request's path addressed (`smithy_query doc
+/// shape=PutResourcePolicy`) — so the resources its statements name are not free:
+/// the statement block names that one ARN and no other, and anything else (a
+/// second resource, a wildcard standing for a whole type, a resource of another
+/// account, or no resource at all) is a policy for something other than what the
+/// call attaches it to. The values are read out of the document by the ONE
+/// reading of the IAM policy language this project has
+/// (`service_common::iam_policy::resource_element_values`), which walks the
+/// `Resource` and `NotResource` elements of every statement, so this service
+/// reads a document's resources exactly as every other service that stores one
+/// does.
+///
+/// A text that is no policy at all names no resource either, and so is refused by
+/// the same sentence: the document the caller sent is what has to change.
+pub fn resource_policy_statement_defect(
+    policy: &str,
+    resource_arn: &str,
+) -> Option<ValidationException> {
+    let named: BTreeSet<String> =
+        ::service_common::iam_policy::resource_element_values(policy).into_iter().collect();
+    let names_exactly_the_resource =
+        named.len() == 1 && named.contains(resource_arn);
+    (!names_exactly_the_resource).then(resource_policy_resource_mismatch)
+}
+
 impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
     /// What `resource_arn` resolves to for the resource-policy plane: the key a
     /// policy of it is held under, or which refusal the ARN earns (see the
