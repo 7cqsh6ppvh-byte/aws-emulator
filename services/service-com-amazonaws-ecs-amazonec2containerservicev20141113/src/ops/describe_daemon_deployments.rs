@@ -10,13 +10,14 @@
 //! (`daemon-deployment/<cluster>/<daemon>/<id>`), so what the required member can identify is
 //! settled before any rollout is reported: a member that holds no usable identifier — an entry
 //! that is not shaped like such an ARN and could name no rollout of any account, no entry at
-//! all, or one whose CLUSTER this account holds no record of, which can hold no rollout for
-//! any id to name — asks about no rollout and is refused as the unusable parameter the member
-//! was given (`InvalidParameterException`). An entry whose cluster IS held is a usable
-//! identifier however much of the rest of it this store holds nothing under — an id nothing was
-//! minted for, a daemon the cluster does not hold — so each such entry is reported on the
-//! modelled `failures` channel as its own `MISSING` report, with the rollouts the request did
-//! resolve answered beside it.
+//! all, or more entries than one call may ask about — asks about no rollout and is refused as
+//! the unusable parameter the member was given (`InvalidParameterException`). An entry of that
+//! shape IS a usable identifier however much of what it names this store holds nothing under —
+//! an id nothing was minted for, a daemon the cluster does not hold, a cluster this account
+//! holds no record of — so each such entry is reported on the modelled `failures` channel as
+//! its own `MISSING` report naming the ARN the caller sent, with the rollouts the request did
+//! resolve answered beside it. A batch read of resources carries both channels, so one
+//! unresolvable entry never costs the caller the rollouts it could have had.
 //!
 //! ## Shape of an operation
 //!
@@ -202,34 +203,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // An entry whose CLUSTER this account holds no record of is the one part of such an
-        // identifier this read resolves BEFORE it reports anything: a daemon deployment is a
-        // resource inside a cluster, and "Amazon ECS clusters are Region specific"
-        // (`ClusterNotFoundException`), so an ARN under a cluster this endpoint never created
-        // names no rollout of this account whatever its remaining segments hold — the member
-        // it arrived in is unusable, and it earns that member's own sentence
-        // ([`crate::state::DAEMON_DEPLOYMENT_ARNS_INVALID_MESSAGE`],
-        // [`crate::state::names_a_missing_cluster`]). An entry whose cluster IS held and
-        // whose daemon or id this store has nothing under is a different answer: that
-        // entry's own `MISSING` report on the modelled `failures` channel below.
-        if guard.names_a_missing_cluster(
-            &crate::state::request_region(ctx),
-            input.daemon_deployment_arns.iter().map(String::as_str),
-            crate::state::DAEMON_DEPLOYMENT_RESOURCE_TYPE,
-        ) {
-            return Err(
-                DescribeDaemonDeploymentsErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(
-                            crate::state::DAEMON_DEPLOYMENT_ARNS_INVALID_MESSAGE.to_string(),
-                        ),
-                    },
-                )
-                .into(),
-            );
-        }
-
-
+        // WHICH rollout an entry of that shape names is resolved per entry below, and no part
+        // of it is resolved ahead of the report: the cluster an entry carries is one segment of
+        // the identifier like the daemon and the id, so an entry under a cluster this account
+        // holds no record of resolves to no rollout the same way one under a cluster it holds
+        // whose id nothing was minted for does — one `MISSING` report of its own entry, with
+        // the rollouts the request did resolve answered beside it.
         let mut daemon_deployments = Vec::new();
         let mut failures = Vec::new();
         // A deployment is reported once however many times the request names it: the same

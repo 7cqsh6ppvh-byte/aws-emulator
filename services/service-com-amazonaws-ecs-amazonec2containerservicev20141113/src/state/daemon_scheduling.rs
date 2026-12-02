@@ -225,9 +225,9 @@ fn daemon_scoped_arn_path<'a>(arn: &'a str, resource_type: &str) -> Option<Vec<&
 /// What is asked is which RESOURCE the value identifies, so it is asked of the ARN's shape:
 /// the resource type, the cluster and the daemon the resource sits under, and the id of the
 /// resource itself. WHICH resource of that shape this store holds is not asked here — an ARN
-/// of this shape under a cluster this account HOLDS still names a resource of that cluster
-/// whose daemon or id nothing is stored under, and a read reports it as the MISSING resource
-/// it is rather than refusing the request that carried it.
+/// of this shape still names a resource whichever of its segments this store holds nothing
+/// under, its cluster segment included, and a read reports it as the MISSING resource it is
+/// rather than refusing the request that carried it.
 fn is_daemon_scoped_arn(arn: &str, resource_type: &str) -> bool {
     daemon_scoped_arn_path(arn, resource_type).is_some_and(|segments| {
         matches!(
@@ -319,16 +319,12 @@ impl DaemonArnListRead {
     /// holding more entries than one call may ask about is refused for that count instead,
     /// since it is the number rather than any one entry that is wrong with it.
     ///
-    /// WHAT an entry of that shape resolves to is NOT asked here, with one exception the
-    /// HANDLERS ask of their store: an entry whose CLUSTER this account holds no record of
-    /// names no resource of this account either, since the resource lives inside that cluster,
-    /// and it is refused with this same sentence
-    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::names_a_missing_cluster`]).
-    /// An entry under a cluster this account DOES hold is a usable identifier whichever part
-    /// of the rest of it this store holds nothing under — an id nothing was minted for, a
-    /// daemon the cluster does not hold — so the read answers it on the modelled per-entry
-    /// `failures` channel its output declares ([`missing_failure`]), with the resources the
-    /// request did resolve beside it, rather than losing the whole batch to a refusal.
+    /// WHAT an entry of that shape resolves to is NOT asked here: whichever part of what an
+    /// entry names this store holds nothing under — an id nothing was minted for, a daemon the
+    /// cluster does not hold, a cluster this account holds no record of — it still names a
+    /// resource of that shape, so the read answers it on the modelled per-entry `failures`
+    /// channel its output declares ([`missing_failure`]), with the resources the request did
+    /// resolve beside it, rather than losing the whole batch to a refusal.
     #[must_use]
     pub fn refusal(&self, entries: &[String]) -> Option<String> {
         if entries.len() > self.max_entries {
