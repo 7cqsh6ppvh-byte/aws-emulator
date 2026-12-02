@@ -30,18 +30,18 @@ use super::*;
 /// 8,001 concurrent requests — NOT a doubling of the tier below — beside 668 pods
 /// a second and 64 GB.
 ///
-/// `tier-8xl`'s figures are DERIVED here, by doubling the tier below, because this
-/// catalog cannot cite the published table for them: its pod-scheduling rate and
-/// database size follow the published doubling, and its concurrency is the
-/// doubling of the 4xl figure rather than a published number. A caller sizes a
-/// control plane from these three numbers, which is why a tier is published with
-/// them rather than as a bare name.
+/// That table is what this catalog publishes, so the tiers published here are the
+/// ones it states figures for and NO OTHERS. A caller SIZES a control plane from a
+/// tier's three numbers, so a tier the table states no figures for cannot be
+/// published with numbers reached by doubling the tier below: that advertises a
+/// capacity nobody published, at a name a cluster can then be created on. A tier
+/// name the model declares beside these (`ProvisionedControlPlaneTier` also
+/// carries `tier-8xl`) stays a `ControlPlaneScalingConfig$tier` a cluster may ask
+/// for — the enum is the model's, this table is the publication's.
 pub(super) const CONTROL_PLANE_SCALING_TIERS: &[(&str, i32, i32, i32)] = &[
     ("tier-xl", 2_000, 167, 16),
     ("tier-2xl", 4_000, 334, 32),
     ("tier-4xl", 8_001, 668, 64),
-    // Derived, not cited — see the note above.
-    ("tier-8xl", 16_000, 1_336, 128),
 ];
 
 /// The provisioned control-plane scaling tiers, as the modelled shape.

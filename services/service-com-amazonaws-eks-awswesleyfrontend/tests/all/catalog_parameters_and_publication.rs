@@ -577,10 +577,11 @@ async fn the_published_parameter_window_is_the_one_a_cluster_may_be_configured_i
         );
         let (default_value, min, max) = published;
         // A published window runs forwards and holds the parameter's default. Its
-        // two ends may be the SAME value: a parameter Amazon EKS publishes no
-        // alternative value for for a Kubernetes version is published as that one
-        // value. WHICH ends the table states is published data, asserted in
-        // `control_plane_component_constraints.rs`.
+        // FLOOR is the smallest value a control plane of this version may be
+        // configured with, which is below the value one runs with unasked rather
+        // than that value restated. WHICH ends the table states is published data,
+        // asserted in `control_plane_component_constraints.rs` and, from the row's
+        // side, in `published_catalog_rows.rs`.
         assert!(
             min <= max,
             "case {version}: expected a window that runs forwards, got {min}..{max}"

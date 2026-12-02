@@ -8,15 +8,15 @@
 //! that grow from tier to tier. The RULE under test here is about the figures
 //! themselves: each tier the published tier table states figures for reports THOSE
 //! figures, on every row of the calendar, rather than figures computed from the
-//! tier below it — so a caller sizing a control plane reads the published capacity
-//! of the tier it is about to ask for.
+//! tier below it — and the catalog publishes those tiers and NO OTHERS, so a
+//! caller sizing a control plane never reads a capacity nobody published.
 //!
 //! The assertions run over a TABLE of the tiers the published table states figures
 //! for — `tier-xl` and `tier-2xl`, which the issue this suite comes with does not
 //! cite, beside `tier-4xl`, which it does — crossed with every row of the
 //! published calendar, because the tier catalog is published by the service rather
-//! than per Kubernetes version. A tier whose figures the published table cannot be
-//! cited for is asserted as part of the ladder instead, not against a literal.
+//! than per Kubernetes version. A modelled tier name the published table states no
+//! figures for is asserted ABSENT from every row.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -33,18 +33,20 @@ use crate::wire::{call, emulator, Answer};
 /// pod-scheduling rate and cluster database size). `tier-xl` is the smallest
 /// provisioned tier, `tier-2xl` doubles all three of its figures, and `tier-4xl`
 /// is published at 8,001 concurrent requests rather than at a doubling of the tier
-/// below. The largest tier, `tier-8xl`, is deliberately NOT a row here: the
-/// published table cannot be cited for it, so this suite holds it to the ladder
-/// below rather than to a figure.
+/// below. The table states figures for no further tier, which is why the largest
+/// modelled tier name is held to [`UNPUBLISHED_TIER`] below.
 const PUBLISHED_TIERS: &[(&str, i64, i64, i64)] = &[
     ("tier-xl", 2_000, 167, 16),
     ("tier-2xl", 4_000, 334, 32),
     ("tier-4xl", 8_001, 668, 64),
 ];
 
-/// The tier whose published figures this suite cannot cite; see
-/// [`PUBLISHED_TIERS`].
-const UNCITED_TIER: &str = "tier-8xl";
+/// The tier name `ProvisionedControlPlaneTier` declares that the published tier
+/// table states no figures for, so the catalog publishes no row for it: a caller
+/// sizes a control plane from a tier's three capability numbers, and numbers
+/// nobody published are not numbers to publish. The name is still a
+/// `ControlPlaneScalingConfig$tier` a cluster may ask for.
+const UNPUBLISHED_TIER: &str = "tier-8xl";
 
 async fn describe_versions(router: &MultiServiceRouter, query: &str) -> Answer {
     let uri = if query.is_empty() {
@@ -134,27 +136,19 @@ async fn every_cited_tier_reports_its_published_capabilities() {
             );
         }
 
-        // The tier whose figures the published table cannot be cited for is held
-        // to the ladder instead: it is published, and every capability of it is
-        // above the largest tier the table does state figures for.
-        let case = format!("{version}/{UNCITED_TIER}");
-        let largest_cited = PUBLISHED_TIERS
-            .last()
-            .map(|(tier_name, _, _, _)| *tier_name)
-            .unwrap_or_default();
-        let below = tier_of(&tiers, largest_cited).unwrap_or_else(|| {
-            panic!("case {case}: the row must publish {largest_cited}, got {tiers:?}")
-        });
-        let uncited = tier_of(&tiers, UNCITED_TIER).unwrap_or_else(|| {
-            panic!("case {case}: the row must publish the largest tier, got {tiers:?}")
-        });
-        let (below_concurrency, below_pods, below_database) = capabilities(&case, below);
-        let (concurrency, pods, database) = capabilities(&case, uncited);
+        // A modelled tier name the published table states no figures for is not a
+        // row of the catalog at all, so the row publishes exactly the tiers above.
+        let case = format!("{version}/{UNPUBLISHED_TIER}");
         assert!(
-            concurrency > below_concurrency && pods > below_pods && database > below_database,
-            "case {case}: every capability of the largest tier is above {largest_cited}'s \
-             ({below_concurrency}, {below_pods}, {below_database}), got ({concurrency}, {pods}, \
-             {database})"
+            tier_of(&tiers, UNPUBLISHED_TIER).is_none(),
+            "case {case}: the published table states no figures for this tier, so no row \
+             publishes it, got {tiers:?}"
+        );
+        assert_eq!(
+            tiers.len(),
+            PUBLISHED_TIERS.len(),
+            "case {version}: the row publishes the tiers the published table states figures \
+             for and no others, got {tiers:?}"
         );
     }
 }
