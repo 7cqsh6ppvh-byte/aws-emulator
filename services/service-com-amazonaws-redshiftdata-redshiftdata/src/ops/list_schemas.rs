@@ -127,7 +127,7 @@ use super::types::*;
 use crate::state::{
     decode_cursor, encode_cursor, listing_continues, non_empty, BadConnection, ConnectionRequest,
     TargetSelectors, ABSENT_ENDPOINT_MESSAGE, CURSOR_SCHEMAS, DEFAULT_PAGE_SIZE,
-    INVALID_PAGINATION_TOKEN_MESSAGE,
+    INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE,
 };
 
 /// The compute-target selectors THIS operation accepts: its input shape models
@@ -291,7 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|position| usize::try_from(position).ok())
             {
                 Some(offset) => offset,
-                None => return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE)),
+                None => return Err(validation(INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE)),
             },
         };
 
@@ -372,7 +372,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         if offset > schemas.len() {
-            return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE));
+            return Err(validation(INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE));
         }
         // `MaxResults` is modelled with a default of 0, which names no page
         // size; the page then holds as much as the modelled maximum allows.

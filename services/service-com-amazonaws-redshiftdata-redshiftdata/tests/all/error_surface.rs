@@ -44,8 +44,13 @@ const NO_SUCH_QUERY: &str = "Query does not exist.";
 /// AWS's refusal of a target that resolves to no endpoint in the Region.
 const NO_SUCH_ENDPOINT: &str = "Redshift endpoint doesn't exist in this region.";
 
-/// AWS's refusal of a LISTING's continuation token it did not issue.
+/// AWS's refusal of a continuation token it did not issue on a listing of the
+/// service's OWN records (its statements, its sessions).
 const INVALID_PAGINATION_TOKEN: &str = "Invalid token value";
+
+/// AWS's refusal of a CATALOGUE read's continuation token it did not issue,
+/// which is a different sentence from the records-listing one.
+const INVALID_CATALOG_PAGINATION_TOKEN: &str = "Invalid pagination token provided.";
 
 /// AWS's refusal of a statement RESULT's fetch token it did not issue, which is
 /// a different sentence from the listing one.
@@ -486,7 +491,7 @@ async fn a_continuation_token_the_service_did_not_issue_is_refused() {
                 "DbUser": "awsuser",
                 "Table": "tokens",
             }),
-            INVALID_PAGINATION_TOKEN,
+            INVALID_CATALOG_PAGINATION_TOKEN,
         ),
     ];
 

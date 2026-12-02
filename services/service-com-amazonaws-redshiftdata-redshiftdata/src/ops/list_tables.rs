@@ -135,7 +135,7 @@ use super::types::*;
 use crate::state::{
     decode_cursor, encode_cursor, identifier_case, listing_continues, non_empty, split_relation,
     BadConnection, CatalogFilter, ConnectionRequest, TargetSelectors, ABSENT_ENDPOINT_MESSAGE,
-    CURSOR_TABLES, DEFAULT_PAGE_SIZE, INVALID_PAGINATION_TOKEN_MESSAGE,
+    CURSOR_TABLES, DEFAULT_PAGE_SIZE, INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE,
 };
 
 /// The compute-target selectors THIS operation accepts: its input shape models
@@ -300,7 +300,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|position| usize::try_from(position).ok())
             {
                 Some(offset) => offset,
-                None => return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE)),
+                None => return Err(validation(INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE)),
             },
         };
 
@@ -418,7 +418,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         if offset > tables.len() {
-            return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE));
+            return Err(validation(INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE));
         }
         let page_size = usize::try_from(input.max_results)
             .ok()

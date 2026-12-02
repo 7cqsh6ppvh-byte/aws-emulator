@@ -43,8 +43,13 @@ const SESSION_UNAVAILABLE: &str = "Session is not available";
 /// The fixed words it answers a `SessionId` it holds no session for with.
 const UNKNOWN_SESSION: &str = "Session not found.";
 
-/// The fixed words a LISTING refuses a continuation token it did not issue with.
+/// The fixed words a listing of the service's OWN records (its statements, its
+/// sessions) refuses a continuation token it did not issue with.
 const INVALID_PAGINATION_TOKEN: &str = "Invalid token value";
+
+/// The fixed words a CATALOGUE read refuses a continuation token it did not
+/// issue with.
+const INVALID_CATALOG_PAGINATION_TOKEN: &str = "Invalid pagination token provided.";
 
 /// The fixed words a statement RESULT read refuses a fetch token it did not
 /// issue with.
@@ -313,9 +318,21 @@ async fn a_token_the_service_did_not_issue_is_refused_in_the_words_of_its_kind()
     // reaches its token check, and the sentence its kind of token is refused
     // with.
     let mut readers: Vec<(&str, Value, &str)> = vec![
-        ("ListDatabases", connect("dev"), INVALID_PAGINATION_TOKEN),
-        ("ListSchemas", connect("dev"), INVALID_PAGINATION_TOKEN),
-        ("ListTables", connect("dev"), INVALID_PAGINATION_TOKEN),
+        (
+            "ListDatabases",
+            connect("dev"),
+            INVALID_CATALOG_PAGINATION_TOKEN,
+        ),
+        (
+            "ListSchemas",
+            connect("dev"),
+            INVALID_CATALOG_PAGINATION_TOKEN,
+        ),
+        (
+            "ListTables",
+            connect("dev"),
+            INVALID_CATALOG_PAGINATION_TOKEN,
+        ),
         ("ListStatements", json!({}), INVALID_PAGINATION_TOKEN),
         ("ListSessions", json!({}), INVALID_PAGINATION_TOKEN),
         (
@@ -331,7 +348,7 @@ async fn a_token_the_service_did_not_issue_is_refused_in_the_words_of_its_kind()
     ];
     let mut describing = connect("dev");
     describing["Table"] = json!("paged");
-    readers.push(("DescribeTable", describing, INVALID_PAGINATION_TOKEN));
+    readers.push(("DescribeTable", describing, INVALID_CATALOG_PAGINATION_TOKEN));
 
     for (operation, base, stated) in &readers {
         for token in forged {

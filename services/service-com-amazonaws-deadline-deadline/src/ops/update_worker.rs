@@ -164,29 +164,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
-        // What the request says about ITSELF is checked before anything is looked up or
-        // written: a malformed host address, and a start report that advertises no
-        // capabilities, are refused whatever the path resolves to and whatever status the
-        // worker is in.
-        //
-        // `capabilities` is conditionally required: a worker reporting itself STARTED is
-        // registering as available to the scheduler, and one available with no advertised
-        // capabilities would be handed work it cannot run, so the report has to carry what
-        // the host can do.
-        if let Some(host_properties) = input.host_properties.as_ref() {
-            if let Err(refusal) = crate::state::validate_host_properties(host_properties) {
-                return Err(UpdateWorkerErrorModeled::ValidationException(refusal).into());
-            }
-        }
-        if input.status.as_deref() == Some(crate::state::WORKER_STATUS_STARTED)
-            && input.capabilities.is_none()
-        {
-            return Err(UpdateWorkerErrorModeled::ValidationException(
-                crate::state::missing_required_parameter(CAPABILITIES_MEMBER),
-            )
-            .into());
-        }
-
         // A worker is reached only through its own fleet and that fleet only through its
         // own farm, so each missing level of the path is a 404 naming that level and
         // nothing is written.
@@ -215,6 +192,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // What the request says about ITSELF is checked once the worker it addresses has been
+        // resolved: a malformed host address, and a start report that advertises no
+        // capabilities, are relations between the request's OWN members that the model marks
+        // optional, so they are this handler's rule about the addressed worker rather than a
+        // fault of the request envelope — a report sent to a worker, fleet or farm this
+        // service holds no record of is answered about that absence whatever the report
+        // carries, and nothing of the request is applied either way.
+        //
+        // `capabilities` is conditionally required: a worker reporting itself STARTED is
+        // registering as available to the scheduler, and one available with no advertised
+        // capabilities would be handed work it cannot run, so the report has to carry what
+        // the host can do.
+        if let Some(host_properties) = input.host_properties.as_ref() {
+            if let Err(refusal) = crate::state::validate_host_properties(host_properties) {
+                return Err(UpdateWorkerErrorModeled::ValidationException(refusal).into());
+            }
+        }
+        if input.status.as_deref() == Some(crate::state::WORKER_STATUS_STARTED)
+            && input.capabilities.is_none()
+        {
+            return Err(UpdateWorkerErrorModeled::ValidationException(
+                crate::state::missing_required_parameter(CAPABILITIES_MEMBER),
+            )
+            .into());
+        }
 
         // Every member the request carries is applied and every member it leaves out keeps
         // the value the worker already holds: this operation is a PATCH of the worker and

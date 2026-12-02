@@ -308,14 +308,27 @@ pub const UNKNOWN_QUERY_MESSAGE: &str = "Query does not exist.";
 /// the error code to move the status.
 pub const UNKNOWN_QUERY_STATUS: u16 = 400;
 
-/// The message the Data API answers a LISTING's continuation token it did not
-/// issue with.
+/// The message the Data API answers a continuation token it did not issue with
+/// on a listing of its OWN records — the statements it was submitted and the
+/// sessions it holds.
 ///
-/// Fixed text for every operation that pages a listing — the catalogue readers
-/// and the readers of this service's own statements and sessions: a token is
-/// opaque to the caller, so the refusal says only that the VALUE is not a token
-/// this service can read, and never which operation minted (or did not mint) it.
+/// Fixed text: a token is opaque to the caller, so the refusal says only that
+/// the VALUE is not a token this service can read, and never which operation
+/// minted (or did not mint) it. The CATALOGUE readers, which page a warehouse's
+/// metadata rather than this service's records, state their own sentence
+/// ([`INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE`]), and a statement RESULT read
+/// states a third ([`INVALID_RESULT_TOKEN_MESSAGE`]).
 pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid token value";
+
+/// The message the Data API answers a CATALOGUE read's continuation token it did
+/// not issue with.
+///
+/// Fixed text for the readers that page a warehouse's metadata — its databases,
+/// a database's schemas, a schema's tables and a table's columns: those pages
+/// are cursors into a catalogue query, not into this service's own records, so
+/// the family states this sentence rather than
+/// [`INVALID_PAGINATION_TOKEN_MESSAGE`].
+pub const INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token provided.";
 
 /// The message the Data API answers a RESULT read's continuation token it did
 /// not issue with.

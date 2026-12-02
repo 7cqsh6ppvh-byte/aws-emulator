@@ -119,7 +119,7 @@ use super::types::*;
 use crate::state::{
     decode_cursor, encode_cursor, listing_continues, BadConnection, ConnectionRequest,
     TargetSelectors, ABSENT_ENDPOINT_MESSAGE, CURSOR_DATABASES, DEFAULT_PAGE_SIZE,
-    INVALID_PAGINATION_TOKEN_MESSAGE,
+    INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE,
 };
 
 /// The compute-target selectors THIS operation accepts: its input shape models
@@ -290,11 +290,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|position| usize::try_from(position).ok())
             {
                 Some(offset) => offset,
-                None => return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE)),
+                None => return Err(validation(INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE)),
             },
         };
         if offset > databases.len() {
-            return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE));
+            return Err(validation(INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE));
         }
 
         // `MaxResults` is modelled with a default of 0, which names no page
