@@ -40,32 +40,9 @@ use serde_json::{json, Value};
 use crate::automated_reasoning_policy_tagging::{definition, given_policy, given_version};
 use crate::support::{emulator, label, Emulator};
 use crate::tagging::{
-    given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, tag, MAX_TAGS,
+    given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, quota_sentence,
+    request_list_sentence, tag, MAX_TAGS,
 };
-
-/// The sentence Amazon Bedrock refuses a call whose OWN `tags` list is longer than one
-/// resource may hold with. Spelled here rather than read off the handler, so a re-wording of
-/// it is caught: the bound is the one `TooManyTagsException` documents ("50 tags per
-/// resource").
-fn request_list_sentence() -> String {
-    format!("You can assign a maximum of {MAX_TAGS} tags to a resource")
-}
-
-/// The sentence it refuses a call whose own list is INSIDE the bound but whose resultant
-/// tag set would leave it with, likewise spelled out here.
-fn resultant_set_sentence() -> String {
-    format!("The resultant tag set must not have more than {MAX_TAGS} user tags.")
-}
-
-/// The sentence a refused call earns, for a call whose own `tags` list carries `submitted`
-/// pairs: the half of the quota the call broke picks it.
-fn quota_sentence(submitted: usize) -> String {
-    if submitted > MAX_TAGS {
-        request_list_sentence()
-    } else {
-        resultant_set_sentence()
-    }
-}
 
 /// The resource family a merging row addresses, each an alternative `TaggableResourcesArn`
 /// spells.

@@ -44,7 +44,8 @@ use serde_json::{json, Value};
 use crate::automated_reasoning_policy_tagging::{definition, given_policy, given_version};
 use crate::support::{emulator, foundation_model_arn, Emulator, ACCOUNT, REGION};
 use crate::tagging::{
-    given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, tag, tag_list, MAX_TAGS,
+    given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, quota_sentence, tag,
+    tag_list, MAX_TAGS,
 };
 
 /// Base model ids this account's published catalog carries (`ListFoundationModels` reports
@@ -308,13 +309,9 @@ async fn the_quota_contract_holds_for(family: TaggedFamily) {
         // quota this row broke — what a request may carry when its own batch is longer than
         // one resource may hold, and what a resource may hold when only the set it would
         // have left behind is (`crate::tag_quota_names_the_bound_it_broke` holds that rule).
-        // Both are spelled here rather than read off the handler, so a re-wording of either
-        // fails this row.
-        let expected = if refused_batch.len() > MAX_TAGS {
-            format!("You can assign a maximum of {MAX_TAGS} tags to a resource")
-        } else {
-            format!("The resultant tag set must not have more than {MAX_TAGS} user tags.")
-        };
+        // Both are spelled out in `crate::tagging` rather than read off the handler, so a
+        // re-wording of either fails this row.
+        let expected = quota_sentence(refused_batch.len());
         assert_eq!(
             message, expected,
             "case {case:?}: the refusal must be worded {expected:?}, got {message:?}"

@@ -40,6 +40,35 @@ use crate::support::{emulator, label, Emulator, Reply, ACCOUNT, REGION};
 pub(crate) const MAX_TAGS: usize =
     service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::MAX_TAGS_PER_RESOURCE;
 
+/// The sentence a call whose OWN `tags` list is longer than one resource may hold is refused
+/// with.
+///
+/// Here rather than in one suite because every suite that asserts a tag-quota refusal's
+/// wording must assert the SAME sentence; spelled out rather than read off the handler, so a
+/// re-wording of it fails those rows instead of following them. Its only variable part is the
+/// bound [`MAX_TAGS`] (`TooManyTagsException`'s "50 tags per resource"): no resource, no
+/// submitted count and no tag key appears in it.
+pub(crate) fn request_list_sentence() -> String {
+    format!("You can assign a maximum of {MAX_TAGS} tags to a resource")
+}
+
+/// The sentence a call whose own list is INSIDE the bound but whose RESULTANT tag set — the
+/// keys the resource already carries together with the ones the call brings — would leave it
+/// is refused with. Beside [`request_list_sentence`], and the same contract.
+pub(crate) fn resultant_set_sentence() -> String {
+    format!("The resultant tag set must not have more than {MAX_TAGS} user tags.")
+}
+
+/// The sentence a refused call carrying `submitted` pairs of its own earns: WHICH half of the
+/// one quota the call broke picks it.
+pub(crate) fn quota_sentence(submitted: usize) -> String {
+    if submitted > MAX_TAGS {
+        request_list_sentence()
+    } else {
+        resultant_set_sentence()
+    }
+}
+
 /// How long after a create a model import job's move to `Completed` is owed, as the
 /// service states it — the imported model exists only once that move is due.
 const IMPORT_SPAN: std::time::Duration =

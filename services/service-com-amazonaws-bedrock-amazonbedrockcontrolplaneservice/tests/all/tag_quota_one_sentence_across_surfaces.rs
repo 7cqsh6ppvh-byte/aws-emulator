@@ -47,32 +47,9 @@ use serde_json::{json, Value};
 use crate::automated_reasoning_policy_tagging::{definition, given_policy};
 use crate::support::{emulator, Emulator};
 use crate::tagging::{
-    given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, tag, MAX_TAGS,
+    given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, quota_sentence, tag,
+    MAX_TAGS,
 };
-
-/// The sentence a call whose own `tags` list is longer than one resource may hold is refused
-/// with, and the one a call inside that bound whose resultant set would leave it is refused
-/// with. Spelled out here rather than read off the handler, so a re-wording of either fails
-/// every row: the only variable part of each is the bound `TooManyTagsException` documents
-/// ("50 tags per resource").
-fn request_list_sentence() -> String {
-    format!("You can assign a maximum of {MAX_TAGS} tags to a resource")
-}
-
-/// See [`request_list_sentence`].
-fn resultant_set_sentence() -> String {
-    format!("The resultant tag set must not have more than {MAX_TAGS} user tags.")
-}
-
-/// The sentence a call carrying `submitted` pairs of its own earns: the half of the quota
-/// the call broke picks it.
-fn quota_sentence(submitted: usize) -> String {
-    if submitted > MAX_TAGS {
-        request_list_sentence()
-    } else {
-        resultant_set_sentence()
-    }
-}
 
 /// How a row reaches the quota.
 #[derive(Clone, Copy, Debug)]
