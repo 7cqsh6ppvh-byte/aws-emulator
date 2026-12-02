@@ -154,8 +154,34 @@ impl OptIn {
         }
     }
 
-    /// Record this opt-in on the pending action it was requested for.
+    /// Whether the action has ALREADY published the date on which it is applied
+    /// automatically by the schedule this opt-in asks for, which is what makes the
+    /// request one the service ignores.
+    ///
+    /// Each of the two dates a pending action can publish overrides exactly the opt-in
+    /// type that asks for the same schedule: `autoAppliedAfterDate` is the maintenance
+    /// window the action is applied in, so "any `NEXT_MAINTENANCE` `optInType` requests
+    /// are ignored"; `forcedApplyDate` is the date the action is applied on regardless
+    /// of the window, so "any `IMMEDIATE` `optInType` requests are ignored". The other
+    /// two opt-in types ask for neither schedule — a date the REQUEST names, or the
+    /// withdrawal of an opt-in already recorded — so no published date overrides them.
+    fn is_overridden(&self, detail: &PendingMaintenanceActionDetails) -> bool {
+        match self {
+            Self::Immediate => is_date_specified(detail.forced_apply_date.as_deref()),
+            Self::NextMaintenance => is_date_specified(detail.auto_applied_after_date.as_deref()),
+            Self::On(_) | Self::Undo => false,
+        }
+    }
+
+    /// Record this opt-in on the pending action it was requested for, unless the action
+    /// is one whose own published dates make this request a no-op
+    /// ([`is_overridden`](Self::is_overridden)) — in which case NOTHING is written, so
+    /// the action keeps the opt-in status and effective date it already had and this
+    /// call reports it exactly as the readers do.
     fn apply_to(self, detail: &mut PendingMaintenanceActionDetails) {
+        if self.is_overridden(detail) {
+            return;
+        }
         match self {
             // The date the request named is when the action is applied.
             Self::On(date) => {
@@ -167,12 +193,14 @@ impl OptIn {
                 detail.opt_in_status = Some(state::OPT_IN_IMMEDIATE.to_string());
                 detail.current_apply_date = Some(state::now_utc());
             }
-            // `autoAppliedAfterDate` is where the service publishes the date of "the
-            // first maintenance window after this date", so it is the effective date
-            // this opt-in takes.
+            // Reached only for an action that publishes no `autoAppliedAfterDate`, so
+            // there is no window date to report: the action is applied in whichever
+            // maintenance window comes next, which this opt-in does not fix to an
+            // instant. `currentApplyDate` is cleared with it, because the effective date
+            // of a previous opt-in is no longer the one this action carries.
             Self::NextMaintenance => {
                 detail.opt_in_status = Some(state::OPT_IN_NEXT_MAINTENANCE.to_string());
-                detail.current_apply_date = detail.auto_applied_after_date.clone();
+                detail.current_apply_date = None;
             }
             // The opt-in is withdrawn: the action stays pending, with no opt-in status
             // and no effective date of its own.
@@ -182,6 +210,13 @@ impl OptIn {
             }
         }
     }
+}
+
+/// Whether a date member the service publishes on a pending action carries a date at
+/// all: a member the action does not publish is absent, and one carrying only
+/// whitespace states no date either.
+fn is_date_specified(date: Option<&str>) -> bool {
+    date.is_some_and(|date| !date.trim().is_empty())
 }
 
 /// The refusal of an `APPLY_ON` opt-in that names no date.
@@ -294,6 +329,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+        // Recorded on the action unless the action's own published dates make this
+        // request a no-op; either way what this call answers is the action as it stands
+        // afterwards, which is what the readers report too.
         opt_in.apply_to(detail);
 
         let resource_pending_maintenance_action = record.as_resource_pending_maintenance_action();
