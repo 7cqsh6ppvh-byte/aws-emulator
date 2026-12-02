@@ -552,6 +552,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
+            // The REPLACEMENT ENVIRONMENT the group's blue/green configuration
+            // would describe after this update: the same precondition
+            // `CreateDeploymentGroup` applies
+            // ([`crate::state::blue_green_configuration_gate`]), so an update may
+            // not leave a group of a platform with no fleet carrying the struct
+            // either. Only the configuration the REQUEST names is judged — a
+            // stored group of such a platform can never hold one, because this
+            // gate refused it at both writes.
+            if let Some(message) =
+                crate::state::blue_green_configuration_gate::blue_green_configuration_refusal(
+                    &stored.compute_platform,
+                    input.blue_green_deployment_configuration.as_ref(),
+                )
+            {
+                return Err(
+                    UpdateDeploymentGroupErrorModeled::InvalidBlueGreenDeploymentConfigurationException(
+                        InvalidBlueGreenDeploymentConfigurationException {
+                            message: Some(message.to_string()),
+                        },
+                    ),
+                );
+            }
             if let Some(message) = crate::state::load_balancer_gate::load_balancer_refusal(
                 &stored.compute_platform,
                 style_after_update.as_ref(),

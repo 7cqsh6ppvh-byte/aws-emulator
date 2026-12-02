@@ -520,6 +520,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
+            // The REPLACEMENT ENVIRONMENT the group's blue/green configuration
+            // describes, now that the application whose compute platform decides
+            // whether the group has a fleet to describe has been resolved
+            // ([`crate::state::blue_green_configuration_gate`]). Scoped by that
+            // platform alone, so it does not consult the style judged above.
+            if let Some(message) =
+                crate::state::blue_green_configuration_gate::blue_green_configuration_refusal(
+                    &application.compute_platform,
+                    input.blue_green_deployment_configuration.as_ref(),
+                )
+            {
+                return Err(
+                    CreateDeploymentGroupErrorModeled::InvalidBlueGreenDeploymentConfigurationException(
+                        InvalidBlueGreenDeploymentConfigurationException {
+                            message: Some(message.to_string()),
+                        },
+                    ),
+                );
+            }
             // The load balancer the group would route its traffic through, now
             // that the application whose compute platform decides whether it needs
             // one has been resolved. Ordered AHEAD of the `ecsServices` verdict
