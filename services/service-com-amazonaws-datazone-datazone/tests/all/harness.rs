@@ -45,10 +45,18 @@ pub(crate) struct Fetched {
 }
 
 /// What a call answered: the HTTP status, the parsed body (`Value::Null` for an empty
-/// one) and the wire error code when the answer was a failure.
+/// one), the body's raw bytes, the response headers and the wire error code when the answer
+/// was a failure.
 pub(crate) struct Answer {
     pub(crate) status: u16,
     pub(crate) body: Value,
+    /// The body exactly as it arrived, for an operation whose response payload is a BLOB
+    /// (`GetLineageEvent` serves the posted event back as its own payload), where what is
+    /// asserted is the bytes rather than a parse of them.
+    pub(crate) raw: Vec<u8>,
+    /// The response headers, lower-cased, for an operation that binds output members to
+    /// them (`@httpHeader`) rather than to the body.
+    pub(crate) headers: std::collections::BTreeMap<String, String>,
     pub(crate) error_code: String,
 }
 
@@ -61,6 +69,15 @@ impl Answer {
             .and_then(Value::as_str)
             .unwrap_or("<absent>")
             .to_string()
+    }
+
+    /// A response HEADER as a string, or `"<absent>"` so an assertion message says which
+    /// header was missing.
+    pub(crate) fn h(&self, header: &str) -> String {
+        self.headers
+            .get(&header.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| "<absent>".to_string())
     }
 }
 
@@ -225,6 +242,41 @@ impl Emulator {
         body: Option<Value>,
     ) -> Answer {
         let payload = body.map(|b| serde_json::to_vec(&b).expect("a JSON body serializes"));
+        self.send(access_key_id, method, uri, payload, &[]).await
+    }
+
+    /// Send one request whose body is the BYTES given rather than a JSON document, with
+    /// `headers` added to it.
+    ///
+    /// What an operation taking a `@httpPayload` blob is called with (`PostLineageEvent`
+    /// takes the lineage event as the request payload), and where a header-bound input
+    /// member such as its `Client-Token` arrives.
+    pub(crate) async fn call_payload(
+        &self,
+        method: &str,
+        uri: &str,
+        payload: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Answer {
+        self.send(
+            DEFAULT_ACCESS_KEY_ID,
+            method,
+            uri,
+            Some(payload.to_vec()),
+            headers,
+        )
+        .await
+    }
+
+    /// The one place a request is built and dispatched, whatever its body is.
+    async fn send(
+        &self,
+        access_key_id: &str,
+        method: &str,
+        uri: &str,
+        payload: Option<Vec<u8>>,
+        headers: &[(&str, &str)],
+    ) -> Answer {
         let mut request = http::Request::builder()
             .method(method)
             .uri(uri)
@@ -237,6 +289,9 @@ impl Emulator {
             );
         if payload.is_some() {
             request = request.header("content-type", "application/json");
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         let request = request
             .body(bytes::Bytes::from(payload.unwrap_or_default()))
@@ -256,6 +311,16 @@ impl Emulator {
             .next()
             .unwrap_or_default()
             .to_string();
+        let answered_headers = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_ascii_lowercase(),
+                    value.to_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
         let bytes = response.into_body();
         let body: Value = if bytes.is_empty() {
             Value::Null
@@ -276,6 +341,8 @@ impl Emulator {
         Answer {
             status,
             body,
+            raw: bytes.to_vec(),
+            headers: answered_headers,
             error_code,
         }
     }

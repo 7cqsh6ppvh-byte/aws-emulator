@@ -362,6 +362,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A metadata generation run is started by `StartMetadataGenerationRun`; a
             // freshly created domain has had none.
             metadata_generation_runs: std::collections::BTreeMap::new(),
+            // A lineage event arrives through `PostLineageEvent`; a freshly created domain
+            // has had none posted to it.
+            lineage_events: std::collections::BTreeMap::new(),
             // A data source is created by `CreateDataSource`; a freshly created domain
             // holds none.
             data_sources: std::collections::BTreeMap::new(),

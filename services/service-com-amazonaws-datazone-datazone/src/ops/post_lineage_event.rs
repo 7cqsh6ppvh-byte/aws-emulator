@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PostLineageEvent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PostLineageEvent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PostLineageEvent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records one data lineage event in the domain it is posted to
+//! (`crate::state::LineageEvent`), so the next `GetLineageEvent` serves back exactly the
+//! payload this call stored and reports the processing it has had.
+//!
+//! "Only open-lineage run event are supported as events" (smithy_query query="doc"
+//! shape="PostLineageEventInput" member="event"): the payload is read as an OpenLineage
+//! RUN event by `crate::state::posted_lineage_event`, which is the one place that decides
+//! whether a payload is one, and a payload that is not is refused rather than recorded.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +157,134 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PostLineageEvent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PostLineageEventErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PostLineageEvent"))
+        use crate::state::{
+            accepted_lineage_event, caller_user_id, lineage_store_full, now_ms,
+            posted_lineage_event, IdempotencyKey, LINEAGE_EVENT_CONFLICT_MESSAGE,
+            LINEAGE_EVENT_SETTLE_MS,
+        };
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PostLineageEventErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(PostLineageEventErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+        // A domain on its way out takes no new event: it and everything stored in it are
+        // about to go, so a post addressing it is a miss exactly as one addressing an
+        // identifier that never named a domain is.
+        if store.live_domain(&input.domain_identifier).is_none() {
+            return Err(PostLineageEventErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::domain_not_found_message(&input.domain_identifier),
+                },
+            )
+            .into());
+        }
+
+        // The payload, read as the OpenLineage run event this operation serves. Refused
+        // BEFORE anything is stored, so a payload this service cannot read records
+        // nothing at all.
+        let posted = posted_lineage_event(&input.event).map_err(|message| {
+            PostLineageEventErrorModeled::ValidationException(ValidationException { message })
+        })?;
+
+        // The `@idempotencyToken`: a repeat of the SAME post answers with the event the
+        // first one recorded, so a retry never records it twice; the same token carrying
+        // a DIFFERENT payload is a different request, which conflicts with the one the
+        // token already stands for.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(already) = store.idempotent_lineage_event(&input.domain_identifier, token) {
+                if !already.records(&input.event) {
+                    return Err(PostLineageEventErrorModeled::ConflictException(
+                        ConflictException {
+                            message: LINEAGE_EVENT_CONFLICT_MESSAGE.to_string(),
+                        },
+                    )
+                    .into());
+                }
+                return Ok(PostLineageEventOutput {
+                    id: Some(already.id.clone()),
+                    domain_id: Some(already.domain_id.clone()),
+                });
+            }
+        }
+
+        // The store is bounded in both the number of events a domain keeps and the bytes
+        // they take, so a post loop cannot grow the emulator's heap without limit; the
+        // refusal is the quota error the operation already models, and it is answered
+        // BEFORE anything is stored.
+        let full = store
+            .live_domain(&input.domain_identifier)
+            .and_then(|domain| lineage_store_full(domain, input.event.len()));
+        if let Some(message) = full {
+            return Err(PostLineageEventErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException { message },
+            )
+            .into());
+        }
+
+        // Processing is asynchronous, so the event is recorded in the status the service
+        // accepts it in, with its first processing step already due; the clock is what
+        // moves it on (`crate::state::settle_lineage_events`).
+        let id = store.mint_id(now);
+        let event = accepted_lineage_event(
+            id.clone(),
+            input.domain_identifier.clone(),
+            posted,
+            caller_user_id(),
+            input.client_token.clone(),
+            now,
+            now + LINEAGE_EVENT_SETTLE_MS,
+        );
+        let Some(domain) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(PostLineageEventErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store lost the domain mid-request".to_string(),
+                },
+            )
+            .into());
+        };
+        domain.lineage_events.insert(id.clone(), event);
+
+        // Recorded AFTER the event is stored: the bound this applies releases a token
+        // whose event is not in the store.
+        if let Some(token) = input.client_token.as_deref() {
+            store.record_idempotency(
+                IdempotencyKey::lineage_event(&input.domain_identifier, token),
+                id.clone(),
+                now,
+            );
+        }
+
+        // Read back out of the store, so the response reports the record that was
+        // actually written rather than the values this handler was about to write.
+        let stored = store
+            .domains
+            .get(&input.domain_identifier)
+            .and_then(|domain| domain.lineage_events.get(&id))
+            .ok_or_else(|| {
+                PostLineageEventErrorModeled::InternalServerException(InternalServerException {
+                    message: "the posted lineage event is not in the store".to_string(),
+                })
+            })?;
+        Ok(PostLineageEventOutput {
+            id: Some(stored.id.clone()),
+            domain_id: Some(stored.domain_id.clone()),
+        })
     }
 }

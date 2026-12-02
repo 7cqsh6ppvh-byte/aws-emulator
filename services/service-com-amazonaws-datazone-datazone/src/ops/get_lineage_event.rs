@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetLineageEvent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetLineageEvent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetLineageEvent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one data lineage event of a domain as this store holds it
+//! (`crate::state::LineageEvent`): the payload `PostLineageEvent` recorded, byte for byte,
+//! and the processing it has had by the instant of the read.
+//!
+//! A READ: it reports the event and changes nothing about it. The only write on this path
+//! is the clock's own — the processing that was already due at this instant
+//! (`crate::state::settle_lineage_events`), which every handler materialises first and
+//! which is owed whether or not anybody calls.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +155,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetLineageEvent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetLineageEventErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetLineageEvent"))
+        use crate::state::now_ms;
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetLineageEventErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, for the reason every domain-scoped operation here
+        // applies it first: a permission is held ON a domain, so a caller holds none on an
+        // identifier this store serves no domain for.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetLineageEventErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+        let event = store
+            .live_domain(&input.domain_identifier)
+            .and_then(|domain| domain.lineage_events.get(&input.identifier))
+            .ok_or_else(|| {
+                GetLineageEventErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::ResourceKind::LineageEvent.not_found_message(),
+                })
+            })?;
+
+        Ok(GetLineageEventOutput {
+            domain_id: Some(event.domain_id.clone()),
+            id: Some(event.id.clone()),
+            event: Some(event.event.clone()),
+            created_by: Some(event.created_by.clone()),
+            processing_status: Some(event.processing_status.clone()),
+            event_time: Some(event.event_time()),
+            created_at: Some(event.created_at()),
+        })
     }
 }

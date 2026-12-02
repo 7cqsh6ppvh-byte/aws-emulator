@@ -80,6 +80,13 @@ pub use time_series::*;
 mod metadata_generation_runs;
 pub use metadata_generation_runs::*;
 
+/// Data lineage events: the record a posted OpenLineage run event keeps, the reading of
+/// the payload that carries it, and the processing the clock owes it. A concern of its own,
+/// so it lives in its own module beside this one; everything it declares is re-exported
+/// here, so a handler reaches it as `crate::state::…` like the rest of the store.
+mod lineage;
+pub use lineage::*;
+
 /// Data sources: the record one import of technical metadata into a project keeps, the
 /// statuses the clock owes it and the view a listing reports it with. A concern of its
 /// own, so it lives in its own module beside this one; everything it declares is
@@ -411,6 +418,12 @@ pub struct Domain {
     /// iterates in one stable order and a pagination token can resume from a key.
     /// Bounded by [`MAX_METADATA_GENERATION_RUNS_PER_DOMAIN`].
     pub metadata_generation_runs: BTreeMap<String, MetadataGenerationRun>,
+    /// The data lineage events posted to this domain, keyed by their
+    /// `LineageEventIdentifier` — the identifier `GetLineageEvent` and `DeleteLineageEvent`
+    /// address one by — so they go with the domain when it is deleted. A `BTreeMap` so
+    /// every listing iterates in one stable order and a pagination token can resume from a
+    /// key. Bounded by [`MAX_LINEAGE_EVENTS_PER_DOMAIN`].
+    pub lineage_events: BTreeMap<String, LineageEvent>,
     /// The data sources created in this domain, keyed by their `DataSourceId` — the
     /// identifier `GetDataSource` addresses one by, which names no project, so the data
     /// sources of every project in the domain share one namespace and each record carries
@@ -2658,6 +2671,7 @@ pub enum IdempotentResource {
     Asset,
     SubscriptionRequest,
     MetadataGenerationRun,
+    LineageEvent,
     DataSource,
 }
 
@@ -2742,6 +2756,17 @@ impl IdempotencyKey {
     pub fn metadata_generation_run(domain_id: &str, token: &str) -> Self {
         Self {
             kind: IdempotentResource::MetadataGenerationRun,
+            domain_id: domain_id.to_string(),
+            token: token.to_string(),
+        }
+    }
+
+    /// The key a `PostLineageEvent` token is filed under, scoped the same way: an event is
+    /// posted TO a domain, so the same token against another domain posts that domain's
+    /// own event and leaves this record alone.
+    pub fn lineage_event(domain_id: &str, token: &str) -> Self {
+        Self {
+            kind: IdempotentResource::LineageEvent,
             domain_id: domain_id.to_string(),
             token: token.to_string(),
         }
@@ -2875,6 +2900,18 @@ impl ComAmazonawsDatazoneDatazoneState {
             .get(&record.resource_id)
     }
 
+    /// The lineage event a `clientToken` already posted to `domain_id`, if it is still
+    /// stored. Scoped to the domain the same way a glossary token is.
+    pub fn idempotent_lineage_event(&self, domain_id: &str, token: &str) -> Option<&LineageEvent> {
+        let record = self
+            .idempotency
+            .get(&IdempotencyKey::lineage_event(domain_id, token))?;
+        self.domains
+            .get(domain_id)?
+            .lineage_events
+            .get(&record.resource_id)
+    }
+
     /// The data source a `clientToken` already created in `domain_id`, if it is still
     /// stored. Scoped to the domain the same way a glossary token is.
     pub fn idempotent_data_source(&self, domain_id: &str, token: &str) -> Option<&DataSource> {
@@ -2922,6 +2959,10 @@ impl ComAmazonawsDatazoneDatazoneState {
                         .contains_key(&record.resource_id)
                 })
             }
+            IdempotentResource::LineageEvent => self
+                .domains
+                .get(&key.domain_id)
+                .is_some_and(|domain| domain.lineage_events.contains_key(&record.resource_id)),
             IdempotentResource::DataSource => self
                 .domains
                 .get(&key.domain_id)
@@ -3112,6 +3153,9 @@ impl ComAmazonawsDatazoneDatazoneState {
             // The generation a `StartMetadataGenerationRun` accepted has moved on: the
             // run is generating, or has finished ([`settle_metadata_generation_runs`]).
             settle_metadata_generation_runs(domain, now);
+            // The processing a `PostLineageEvent` accepted has moved on: the event is
+            // being processed, or has been ([`settle_lineage_events`]).
+            settle_lineage_events(domain, now);
             // And the data source a `CreateDataSource` accepted has finished being
             // created ([`settle_data_sources`]).
             settle_data_sources(domain, now);
@@ -3629,6 +3673,7 @@ pub enum ResourceKind {
     SubscriptionRequest,
     Subscription,
     MetadataGenerationRun,
+    LineageEvent,
 }
 
 impl ResourceKind {
@@ -3652,6 +3697,7 @@ impl ResourceKind {
             Self::SubscriptionRequest => "Subscription request",
             Self::Subscription => "Subscription",
             Self::MetadataGenerationRun => "Metadata generation run",
+            Self::LineageEvent => "Lineage event",
         }
     }
 
