@@ -484,7 +484,7 @@ fn rejected_cases() -> Vec<RejectedCase> {
             case: "no geometry member at all",
             geometry: || json!({}),
             member: "Geometry",
-            message: "'Geometry' must specify one of [Polygon, Circle, MultiPolygon, Geobuf].",
+            message: "'Geometry' must specify one of [Circle, Polygon, MultiPolygon, Geobuf].",
         },
         RejectedCase {
             case: "two geometry members at once",
@@ -495,25 +495,25 @@ fn rejected_cases() -> Vec<RejectedCase> {
                 })
             },
             member: "Geometry",
-            message: "'Geometry' must specify only one of [Polygon, Circle, MultiPolygon, Geobuf].",
+            message: ONLY_ONE_GEOMETRY_MEMBER,
         },
         RejectedCase {
             case: "a radius of zero",
             geometry: || json!({ "Circle": { "Center": [-122.33, 47.60], "Radius": 0.0 } }),
             member: RADIUS_MEMBER,
-            message: RADIUS_REQUIREMENT,
+            message: RADIUS_LOWER_BOUND,
         },
         RejectedCase {
             case: "a negative radius",
             geometry: || json!({ "Circle": { "Center": [-122.33, 47.60], "Radius": -1.0 } }),
             member: RADIUS_MEMBER,
-            message: RADIUS_REQUIREMENT,
+            message: RADIUS_LOWER_BOUND,
         },
         RejectedCase {
             case: "a radius one metre past the published bound",
             geometry: || json!({ "Circle": { "Center": [-122.33, 47.60], "Radius": 100_001.0 } }),
             member: RADIUS_MEMBER,
-            message: RADIUS_REQUIREMENT,
+            message: RADIUS_UPPER_BOUND,
         },
         RejectedCase {
             case: "a circle centred outside the coordinate domain",
@@ -724,11 +724,24 @@ const RING_REQUIREMENT: &str = "'Geometry.Polygon' rings must not intersect them
 /// requirement is about how its rings sit relative to each other.
 const RING_MEMBER: &str = "Geometry.Polygon";
 
-/// The sentence an unusable `Circle` radius is refused with: the member path and
-/// the bound the `Circle$Radius` doc publishes ("Must be greater than zero and no
-/// larger than 100,000 (100 kilometers)"), written out as a LITERAL.
-const RADIUS_REQUIREMENT: &str =
-    "'Geometry.Circle.Radius' must be greater than 0 and no larger than 100000.";
+/// The sentence a `Circle` radius that is not greater than zero is refused with:
+/// the member path and the LOWER bound it broke, in the metres the `Circle$Radius`
+/// doc states the radius in ("The radius of the circle in meters. Must be greater
+/// than zero and no larger than 100,000 (100 kilometers)"), written out as a
+/// LITERAL. A sentence states the bound that was broken, so the ceiling is not
+/// restated here.
+const RADIUS_LOWER_BOUND: &str = "'Geometry.Circle.Radius' must be greater than 0 m.";
+
+/// The sentence a `Circle` radius past the published ceiling is refused with: the
+/// same member path and the UPPER bound that doc publishes.
+const RADIUS_UPPER_BOUND: &str = "'Geometry.Circle.Radius' must be no larger than 100000 m.";
+
+/// The sentence a `Geometry` setting more than one of its mutually exclusive
+/// members is refused with: the containing member, then every member that may be
+/// set in it instead, each quoted on its own and listed in the order the
+/// `GeofenceGeometry` doc enumerates them. Written out as a LITERAL so the wording
+/// is pinned by text rather than re-derived from the implementation's template.
+const ONLY_ONE_GEOMETRY_MEMBER: &str = "Only one of the following fields may be set within 'Geometry': 'Circle', 'Polygon', 'MultiPolygon', 'Geobuf'.";
 
 /// The member an unusable radius refusal is about.
 const RADIUS_MEMBER: &str = "Geometry.Circle.Radius";

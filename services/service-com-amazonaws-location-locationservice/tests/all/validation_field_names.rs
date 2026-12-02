@@ -187,14 +187,14 @@ fn field_name_cases() -> Vec<FieldNameCase> {
             geometry: || json!({ "Circle": { "Center": [-122.33, 47.60], "Radius": 0.0 } }),
             quoted: "Geometry.Circle.Radius",
             name: "Geometry.Circle.Radius",
-            message: "'Geometry.Circle.Radius' must be greater than 0 and no larger than 100000.",
+            message: "'Geometry.Circle.Radius' must be greater than 0 m.",
         },
         FieldNameCase {
             case: "a geometry naming no member, the geometry member itself",
             geometry: || json!({}),
             quoted: "Geometry",
             name: "Geometry",
-            message: "'Geometry' must specify one of [Polygon, Circle, MultiPolygon, Geobuf].",
+            message: "'Geometry' must specify one of [Circle, Polygon, MultiPolygon, Geobuf].",
         },
         FieldNameCase {
             case: "an empty geobuf blob, a member path with no subscript",

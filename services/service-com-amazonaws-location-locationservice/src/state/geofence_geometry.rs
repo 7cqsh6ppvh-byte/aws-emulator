@@ -18,13 +18,21 @@
 //! closed is the one requirement stated the other way round, as the defect and the
 //! remedy (`'Geometry.Polygon[0]' contains an open ring. Close the ring by ensuring
 //! the first and last positions are equal.`), which is the sentence this API answers
-//! an open ring with wherever one is read. The one exception is a
-//! coordinate outside its axis's WGS 84 domain, which keeps the fixed sentence this
+//! an open ring with wherever one is read. Two requirements are stated in their own
+//! form: a coordinate outside its axis's WGS 84 domain keeps the fixed sentence this
 //! service already refuses one with ([`super::wgs84_position`]), so a client matches
-//! the same text wherever a coordinate was read. The only variable parts of a
-//! sentence are the member path and the published bound it names: a `Position`, a
-//! `Circle` and a `Geobuf` are `@sensitive` in the model, so no value read from a
-//! request appears in a refusal.
+//! the same text wherever a coordinate was read, and a geometry setting more than
+//! one of its mutually exclusive members is refused by naming the CONTAINING member
+//! and then every member that may be set in it instead
+//! (`Only one of the following fields may be set within 'Geometry': ...`).
+//!
+//! A sentence states ONE requirement — the bound a value actually broke, not the
+//! whole interval it had to fall in — and its only variable parts are the member
+//! path and the published bound it names: a `Position`, a `Circle` and a `Geobuf`
+//! are `@sensitive` in the model, so no value read from a request appears in a
+//! refusal. Of the two radius sentences, the lower bound's is the one this API is
+//! known to answer a radius of zero with; the ceiling's is the same form carrying
+//! the other published bound, so a recording of it may yet word it differently.
 //!
 //! The intersection, containment and orientation requirements a polygon's rings have
 //! to satisfy are answered by the closed-polyline predicates in
@@ -56,18 +64,23 @@ const MULTI_POLYGON: &str = "MultiPolygon";
 const GEOBUF: &str = "Geobuf";
 
 /// The `GeofenceGeometry` members that each describe a WHOLE geometry, spelled as
-/// the model spells them and in the order a refusal lists them. Source:
+/// the model spells them and listed in the order the shape's own doc enumerates
+/// them, which is the order a refusal lists them in. Source:
 /// `smithy_query(query="shape",shape="GeofenceGeometry")`, whose doc reads "A
 /// geofence geometry can be a circle, a polygon, or a multipolygon. `Polygon` and
 /// `MultiPolygon` geometries can be defined using their respective parameters, or
 /// encoded in Geobuf format using the `Geobuf` parameter. Including multiple
 /// geometry types in the same request will return a validation error."
-pub const GEOMETRY_MEMBERS: [&str; 4] = [POLYGON, CIRCLE, MULTI_POLYGON, GEOBUF];
+pub const GEOMETRY_MEMBERS: [&str; 4] = [CIRCLE, POLYGON, MULTI_POLYGON, GEOBUF];
 
 /// Largest radius a `Circle` geofence may carry, in metres. Source: the
 /// `Circle$Radius` doc — "The radius of the circle in meters. Must be greater than
 /// zero and no larger than 100,000 (100 kilometers)."
 pub const MAX_CIRCLE_RADIUS_METRES: f64 = 100_000.0;
+
+/// The unit a `Circle` radius bound is stated in, abbreviated as a refusal states
+/// it. Source: the same `Circle$Radius` doc — the radius is "in meters".
+const METRES: &str = "m";
 
 /// Most linear rings one `Polygon` may hold: "A `Polygon` is a list of up to 250
 /// linear rings", and the member is `len 1..250`.
@@ -128,9 +141,9 @@ impl GeometryRefusal {
 /// inside a 200, a single write refuses the whole request.
 pub fn validate_geofence_geometry(geometry: &GeofenceGeometry) -> Result<(), GeometryRefusal> {
     match named_members(geometry) {
-        0 => return Err(must_name_one_geometry("must specify one of")),
+        0 => return Err(must_name_one_geometry()),
         1 => {}
-        _ => return Err(must_name_one_geometry("must specify only one of")),
+        _ => return Err(only_one_geometry_member()),
     }
 
     // The vertex budget is the whole geometry's, so one counter is threaded through
@@ -165,15 +178,37 @@ fn named_members(geometry: &GeofenceGeometry) -> usize {
     .count()
 }
 
-/// The sentence a geometry naming no member, or more than one, is refused with: the
-/// member path, what it has to satisfy, and the members it may name — no value from
-/// the request.
-fn must_name_one_geometry(requirement: &str) -> GeometryRefusal {
+/// The sentence a geometry naming no member at all is refused with: the member
+/// path, what it has to satisfy, and the members it may name — no value from the
+/// request.
+fn must_name_one_geometry() -> GeometryRefusal {
     GeometryRefusal::new(
         GEOMETRY_PATH,
         format!(
-            "'{GEOMETRY_PATH}' {requirement} [{}].",
+            "'{GEOMETRY_PATH}' must specify one of [{}].",
             GEOMETRY_MEMBERS.join(", ")
+        ),
+    )
+}
+
+/// The sentence a geometry naming MORE THAN ONE of [`GEOMETRY_MEMBERS`] is refused
+/// with: the containing member, then every member that may be set in it instead,
+/// each quoted on its own.
+///
+/// Fixed text end to end — the members are the model's, and nothing read from the
+/// request appears in it — and the sentence this service states for the rule its
+/// `GeofenceGeometry` doc gives ("Including multiple geometry types in the same
+/// request will return a validation error") wherever a geometry is written.
+fn only_one_geometry_member() -> GeometryRefusal {
+    let fields: Vec<String> = GEOMETRY_MEMBERS
+        .iter()
+        .map(|member| format!("'{member}'"))
+        .collect();
+    GeometryRefusal::new(
+        GEOMETRY_PATH,
+        format!(
+            "Only one of the following fields may be set within '{GEOMETRY_PATH}': {}.",
+            fields.join(", ")
         ),
     )
 }
@@ -184,16 +219,21 @@ fn validate_circle(circle: &Circle) -> Result<(), GeometryRefusal> {
     super::wgs84_position(&circle.center).map_err(|why| {
         GeometryRefusal::new(format!("{GEOMETRY_PATH}.{CIRCLE}.Center"), why)
     })?;
-    // Written as a refutation so a radius that is not a number (neither greater
-    // than zero nor within the bound) is refused rather than silently stored.
-    if !(circle.radius > 0.0 && circle.radius <= MAX_CIRCLE_RADIUS_METRES) {
-        let member = format!("{GEOMETRY_PATH}.{CIRCLE}.Radius");
+    let member = format!("{GEOMETRY_PATH}.{CIRCLE}.Radius");
+    // Each bound is stated on its own, so a sentence names the bound the radius
+    // actually broke rather than restating the whole admitted interval. A radius
+    // that is not a number satisfies neither bound, and is refused against the
+    // lower one rather than silently stored.
+    if circle.radius.is_nan() || circle.radius <= 0.0 {
         return Err(GeometryRefusal::new(
             member.clone(),
-            format!(
-                "'{member}' must be greater than 0 and no larger than \
-                 {MAX_CIRCLE_RADIUS_METRES}."
-            ),
+            format!("'{member}' must be greater than 0 {METRES}."),
+        ));
+    }
+    if circle.radius > MAX_CIRCLE_RADIUS_METRES {
+        return Err(GeometryRefusal::new(
+            member.clone(),
+            format!("'{member}' must be no larger than {MAX_CIRCLE_RADIUS_METRES} {METRES}."),
         ));
     }
     Ok(())
