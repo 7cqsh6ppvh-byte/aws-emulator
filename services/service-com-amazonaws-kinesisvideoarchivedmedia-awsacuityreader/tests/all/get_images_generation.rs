@@ -1448,7 +1448,7 @@ async fn a_request_outside_the_documented_rules_is_refused() {
             ),
             400,
             "InvalidArgumentException",
-            "NextToken is not a valid pagination token",
+            "The pagination token is not valid.",
         ),
     ];
 
@@ -1543,13 +1543,13 @@ async fn a_request_outside_the_documented_rules_is_refused() {
 }
 
 /// The refusal a continuation that names another set of instants than its token was
-/// minted over is answered with.
-const TOKEN_FOR_ANOTHER_QUERY: &str =
-    "NextToken was issued for a different stream, timestamp range or sampling interval";
+/// minted over is answered with: the one sentence every token this operation cannot
+/// continue is refused with.
+const TOKEN_FOR_ANOTHER_QUERY: &str = "The pagination token is not valid.";
 
 /// The refusal a `NextToken` no sampling of this service could have minted is answered
 /// with.
-const NOT_A_TOKEN: &str = "NextToken is not a valid pagination token";
+const NOT_A_TOKEN: &str = "The pagination token is not valid.";
 
 /// The smallest sampling interval the service samples at, in milliseconds:
 /// `SamplingInterval` — "The minimum value that can be provided is 200 ms (5 images per

@@ -49,13 +49,18 @@
 //! A player holds no AWS credentials: it fetches the URL it was handed, unsigned,
 //! on a path this service's model binds no operation to. Such a request names no
 //! service at all, so [`Service::can_handle`](smithy_server_runtime::Service::can_handle)
-//! claims it by its PATH ([`claims_playback_path`]) — otherwise the router answers
+//! claims it by its PATH AND by the CREDENTIAL that URL carries
+//! ([`claims_playback_path`]) — otherwise the router answers
 //! `404 UnknownService` for an address this emulator itself published — and it is
 //! answered through
 //! [`Service::override_routing_error`](smithy_server_runtime::Service::override_routing_error),
 //! the seam a claimed request that resolves no modelled operation reaches. The
-//! session token in the URL is what authorises it: a token no live session answers
-//! to is served nothing, which is also how an EXPIRED session answers, because
+//! session token in the URL is that credential — the URL is "an authenticated URL
+//! (that includes an encrypted session token)", and only the SigV4-verified
+//! minting call issues one — so BOTH seams verify it against this service's own
+//! store ([`verified_session`]) before anything is claimed or served: a token no
+//! live session of that protocol answers to is served nothing, which is also how
+//! an EXPIRED session answers, because
 //! "when a session expires, no new calls to GetHLSMasterPlaylist,
 //! GetHLSMediaPlaylist, GetMP4InitFragment, GetMP4MediaFragment, or GetTSFragment
 //! can be made for that session".
@@ -79,7 +84,8 @@ use ::std::time::SystemTime;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use ::aws_smithy_types::body::SdkBody;
-use ::service_common::h264_mp4::VideoTrack;
+
+use crate::service::archived_container::PlayableTrack;
 
 use crate::service::playback_manifest::{
     self, DASH_MANIFEST_MEDIA_TYPE, FRAGMENTED_MP4, HLS_PLAYLIST_MEDIA_TYPE,
@@ -196,7 +202,7 @@ pub(crate) struct PlaybackView<'a> {
     /// slide out of the front of a growing playlist.
     pub(crate) media_sequence: u64,
     /// The video track the session's media declares.
-    pub(crate) track: VideoTrack,
+    pub(crate) track: PlayableTrack,
     /// That track's `TrackNumber`, which a playlist addresses a per-track
     /// resource by.
     pub(crate) track_number: u64,
@@ -287,18 +293,72 @@ fn resolved_session<Eng: Send + Sync + 'static>(
     })
 }
 
-/// Whether this request addresses a resource of this service's playback plane.
+/// Whether this request addresses a resource of this service's playback plane AND
+/// PRESENTS the credential that plane is served against.
 ///
-/// The decision is the PATH alone — `/<hls|dash>/v1/<resource>` — so the plane
-/// claims its own two path spaces and nothing else: a request for a token no
-/// session answers to is still a request to this plane, and is answered by it
-/// with nothing rather than by the router's `404 UnknownService`. No peer of this
-/// signing name binds `hls` or `dash` as a first path segment, and this service's
-/// own model binds neither (`OPERATIONS.md` lists its six `POST` routes), so
-/// nothing modelled is diverted here.
+/// Two decisions, both made here so nothing is claimed on the shape of a path
+/// alone:
+///
+/// * the PATH is one of this plane's two spaces,
+///   `/<hls|dash>/v1/<resource>?SessionToken=<token>`. No peer of this signing
+///   name binds `hls` or `dash` as a first path segment, and this service's own
+///   model binds neither (`OPERATIONS.md` lists its six `POST` routes), so nothing
+///   modelled is diverted here;
+/// * the TOKEN the URL carries resolves, in THIS service's own store, to a session
+///   one of the two streaming-session operations really minted — matched exactly
+///   and in constant time, on the protocol it was minted for, and only while that
+///   session's own `Expires` window is open ([`verified_session`]). A request
+///   presenting no token, a token this service never issued, an expired one, or one
+///   minted for the other protocol presents no credential for this plane and is
+///   claimed by nothing here: the router answers it, and no media is served.
 #[must_use]
-pub fn claims_playback_path(parts: &::smithy_server_runtime::http::request::Parts) -> bool {
-    addressed(parts.uri.path()).is_some()
+pub fn claims_playback_path<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    parts: &::smithy_server_runtime::http::request::Parts,
+) -> bool {
+    let Some((protocol, _)) = addressed(parts.uri.path()) else {
+        return false;
+    };
+    verified_session(engine, protocol, parts.uri.query())
+}
+
+/// Whether the token a playback request PRESENTS is a credential of this plane for
+/// `protocol`: one of the session tokens this service minted, still inside its own
+/// `Expires` window.
+///
+/// The ONE verification of that credential, so the seam that CLAIMS a playback
+/// request ([`claims_playback_path`]) and the seam that ANSWERS one
+/// ([`serve_playback_path`]) cannot disagree about which requests hold one. The
+/// comparison against the minted token is exact and constant-time, in
+/// [`crate::state::ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState::live_session`];
+/// nothing is written, and a request presenting no token at all reads no state.
+fn verified_session<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    protocol: SessionProtocol,
+    query: Option<&str>,
+) -> bool {
+    let Some(token) = presented_token(query) else {
+        return false;
+    };
+    let Some(state) = service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    store
+        .live_session(&token, SystemTime::now())
+        .is_some_and(|session| session.protocol == protocol)
+}
+
+/// The session token a playback request PRESENTS, when it presents one: the
+/// credential of this plane, read out of the query the minting call put it in.
+///
+/// `None` for a request that carries the field empty or not at all, which presents
+/// no credential — nothing of this plane is served for it and no state of this
+/// service is read on its behalf.
+fn presented_token(query: Option<&str>) -> Option<String> {
+    ::service_common::query_parameter(query?, SESSION_TOKEN_FIELD)
+        .map(::smithy_server_runtime::percent_decode)
+        .filter(|token| !token.is_empty())
 }
 
 /// Serve one request to a session resource, or `None` for a request that is not on
@@ -315,7 +375,20 @@ pub fn serve_playback_path<Eng: Send + Sync + 'static>(
     if !matches!(req.method(), "GET" | "HEAD") {
         return Some(method_refused());
     }
-    let token = field(req.uri(), SESSION_TOKEN_FIELD).unwrap_or_default();
+    // The CREDENTIAL of this plane, VERIFIED before any media is read or served:
+    // the session token the minting call put in the URL it reported — "an
+    // authenticated URL (that includes an encrypted session token)", issued by the
+    // SigV4-verified `GetHLSStreamingSessionURL` / `GetDASHStreamingSessionURL`
+    // call and carrying that session's own expiry. The same verification the claim
+    // seam makes ([`verified_session`]), re-applied here so this seam answers media
+    // only to a request holding a credential: a token that is absent, unknown,
+    // expired or minted for the other protocol is answered nothing at all.
+    if !verified_session(engine, protocol, uri_query(req.uri())) {
+        return Some(not_found(req));
+    }
+    let Some(token) = presented_token(uri_query(req.uri())) else {
+        return Some(not_found(req));
+    };
     let asked_number = field(req.uri(), FRAGMENT_NUMBER_FIELD).unwrap_or_default();
     let Some(state) = service_state(engine) else {
         // Unreachable in the assembled emulator, and answered as the server
@@ -426,8 +499,9 @@ pub fn serve_playback_path<Eng: Send + Sync + 'static>(
     match served {
         Some((bytes, media_type)) => Some(answer(req, 200, media_type, bytes)),
         // Media this plane could not read or write is media it has nothing to
-        // serve for: the archived container of a session whose media declares no
-        // H.264 video track, or a fragment number the session does not serve.
+        // serve for: the archived container of a session whose codec ids the
+        // requirements do not admit, or a fragment number the session does not
+        // serve.
         None => Some(not_found(req)),
     }
 }
@@ -475,9 +549,13 @@ fn addressed(path: &str) -> Option<(SessionProtocol, Resource)> {
 
 /// The decoded value of one query field of `uri`, or `None` when it carries none.
 fn field(uri: &str, name: &str) -> Option<String> {
-    let query = uri.split_once('?').map(|(_, query)| query)?;
-    ::service_common::query_parameter(query, name)
+    ::service_common::query_parameter(uri_query(uri)?, name)
         .map(::smithy_server_runtime::percent_decode)
+}
+
+/// The query of `uri`, or `None` when it carries none.
+fn uri_query(uri: &str) -> Option<&str> {
+    uri.split_once('?').map(|(_, query)| query)
 }
 
 /// What a request for a resource that resolves to nothing is answered with.

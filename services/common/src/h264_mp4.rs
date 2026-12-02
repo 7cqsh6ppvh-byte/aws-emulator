@@ -248,6 +248,17 @@ fn written_mp4(track: &VideoTrack, samples: &[TimedSample]) -> Result<Vec<u8>, S
 /// decoder reads.
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
+/// Whether `bytes` are already the ANNEX B byte stream a decoder reads — units delimited
+/// by three- or four-byte start codes, which is what the NAL adaptation flags adapt —
+/// rather than the length-prefixed units of a track's configuration record.
+///
+/// The ONE test of a frame's framing for every caller of this seam, so no two readers of
+/// one frame can disagree about what a producer wrote.
+#[must_use]
+pub fn is_annex_b(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&START_CODE)
+}
+
 /// The Annex B byte stream of a track's sample, appended to `stream`.
 ///
 /// `length_size` is the width of the length field the track's configuration record states

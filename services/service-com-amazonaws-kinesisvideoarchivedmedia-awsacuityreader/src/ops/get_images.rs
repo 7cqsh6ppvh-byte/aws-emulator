@@ -240,10 +240,11 @@ const INCOMPLETE_RESIZE_MESSAGE: &str = "Height and width for the images need to
 /// The refusal a `NextToken` replayed against another query carries. The token
 /// "specifies where to start paginating the next set of Images" of ONE query, so the
 /// stream, the selector, the window and the sampling interval it was minted over are
-/// what a continuation must agree with; the sentence names those members and nothing of
-/// the request's own values.
-const TOKEN_FOR_ANOTHER_QUERY_MESSAGE: &str =
-    "NextToken was issued for a different stream, timestamp range or sampling interval";
+/// what a continuation must agree with, and one that re-states any of them differently
+/// names another set than its offset indexes into — the same condition as a token this
+/// operation never issued, reported with the one sentence this plane's paginated reads
+/// share.
+const TOKEN_FOR_ANOTHER_QUERY_MESSAGE: &str = crate::state::INVALID_PAGINATION_TOKEN_MESSAGE;
 
 /// The refusal a `NextToken` no page this operation ever issued carries. A token
 /// "specifies where to start paginating the next set of Images", so one no page of this
@@ -251,7 +252,7 @@ const TOKEN_FOR_ANOTHER_QUERY_MESSAGE: &str =
 /// it carries, or in the offset it points at — names no next set to continue, and that
 /// is a bad argument rather than a page of some other set. Entirely fixed text, with no
 /// part taken from the request.
-const NOT_A_PAGINATION_TOKEN_MESSAGE: &str = "NextToken is not a valid pagination token";
+const NOT_A_PAGINATION_TOKEN_MESSAGE: &str = crate::state::INVALID_PAGINATION_TOKEN_MESSAGE;
 
 /// The largest frame side one decode or one resize may produce. NOT an AWS limit: it
 /// bounds what the archived bytes of a single fragment may expand into, both while the

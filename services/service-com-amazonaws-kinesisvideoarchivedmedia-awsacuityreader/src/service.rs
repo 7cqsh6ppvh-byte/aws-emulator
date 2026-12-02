@@ -54,9 +54,10 @@ use std::sync::Arc;
 /// the media a streaming session's playback plane serves — and two readers of
 /// one container are two chances to disagree about what a producer ingested.
 pub mod archived_container;
-/// The requirements this plane puts on the media it reads — the H.264 video track
-/// and the AVC codec private data the archived-media documentation asks for — and
-/// the modelled refusals they raise.
+/// The requirements this plane puts on the media it reads — the video codecs its
+/// tracks may name, the audio codec a further track may name, and the decoder
+/// configuration record the archived-media documentation asks that video track
+/// for — and the modelled refusals they raise.
 ///
 /// It lives beside the operations because all THREE that read inside a fragment
 /// declare those refusals: the clip `GetClip` muxes and the sessions
@@ -178,13 +179,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
         // A request that FOLLOWED the streaming-session URL this service reported is
-        // claimed by its PATH: a media player holds no credentials and signs nothing,
-        // so such a request names no service at all and nothing else would claim it —
-        // the router would answer `404 UnknownService` for an address this emulator
-        // itself published. The two playback path spaces (`/hls/…`, `/dash/…`) are
-        // modelled by none of the five services that share this signing name, so this
-        // claim diverts nothing from any of them.
-        if playback_session::claims_playback_path(parts) {
+        // claimed by its PATH and by the CREDENTIAL that URL carries, VERIFIED here
+        // against this service's own store: a media player holds no AWS credentials
+        // and signs nothing — the playback URL is "an authenticated URL (that
+        // includes an encrypted session token)" — so the session token is the
+        // credential of this plane, and `claims_playback_path` claims a request only
+        // when that token resolves (exactly, in constant time) to a session one of
+        // the two streaming-session operations really minted, on the protocol it was
+        // minted for, while its own `Expires` window is open. A request presenting
+        // no token, a forged or expired one is claimed by nothing here and is
+        // answered by the router rather than with media. The two playback path
+        // spaces (`/hls/…`, `/dash/…`) are modelled by none of the five services
+        // that share this signing name, so this claim diverts nothing from any of
+        // them.
+        if playback_session::claims_playback_path(&*self.engine, parts) {
             return true;
         }
         // Otherwise delegated to the framework's own predicate — see
@@ -249,6 +257,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // at rather than API calls — so the playlist, the manifest and the media are
         // served here, from the session the minting call recorded
         // ([`playback_session`]).
+        //
+        // The CREDENTIAL is checked before any of that is served:
+        // `serve_playback_path` verifies the session token the URL carries against
+        // this service's own store (`playback_session::verified_session`, the same
+        // verification `can_handle` above claims on) and answers a request presenting
+        // no token, an unknown one, an expired one or one minted for the other
+        // protocol with nothing at all rather than with media.
         if let Some(served) = playback_session::serve_playback_path(&*self.engine, req) {
             return Some(served);
         }

@@ -6,10 +6,10 @@
 //!
 //! Everything here is written FROM the archived container
 //! ([`crate::service::archived_container`]): the frames a producer ingested, the
-//! parameter sets its track declared, and the duration the archive recorded for
-//! the fragment. Nothing is transcoded and nothing is synthesised — a fragment
-//! whose container cannot be read, or that declares no H.264 video track, serves
-//! no media at all, which is the fault the caller reports.
+//! decoder configuration record its track declared, and the duration the archive
+//! recorded for the fragment. Nothing is transcoded and nothing is synthesised — a
+//! fragment whose container cannot be read, or whose codec ids the requirements
+//! do not admit, serves no media at all, which is the fault the caller reports.
 //!
 //! The three resources are what the archived-media documentation says a player
 //! fetches:
@@ -25,10 +25,10 @@
 //!   is served for a session whose `ContainerFormat` is `MPEG_TS`, "instead of
 //!   GetMP4InitFragment and GetMP4MediaFragment".
 
-use ::service_common::h264_mp4::{self, Sample, VideoTrack};
+use ::service_common::h264_mp4::{self, Sample};
 
 use crate::service::archived_container::{
-    avcc_sample, read_codec_private, read_fragment, timeline_samples, video_track, ContainerFault,
+    read_playable, timeline_samples, ContainerFault, PlayableTrack,
 };
 
 /// The media type an MP4 initialization or media fragment is served as — the type
@@ -114,8 +114,9 @@ const PES_FIRST_PAYLOAD_BYTES: usize = TS_PAYLOAD_BYTES - PES_HEADER_BYTES;
 
 /// The video track one archived fragment declares.
 pub(crate) struct FragmentTrack {
-    /// The track as written media declares it: geometry, parameter sets, timescale.
-    pub(crate) track: VideoTrack,
+    /// The track as written media declares it: geometry, decoder configuration,
+    /// timescale.
+    pub(crate) track: PlayableTrack,
     /// The `TrackNumber` the archived container declares for it, which is the
     /// track a playlist addresses.
     pub(crate) number: u64,
@@ -124,12 +125,10 @@ pub(crate) struct FragmentTrack {
 /// The track one archived fragment declares, or the fault that stands in the way
 /// of reading it.
 pub(crate) fn fragment_track(media: &[u8]) -> Result<FragmentTrack, ContainerFault> {
-    let read = read_fragment(media)?;
-    let record = read_codec_private(&read.track)?;
-    let track = video_track(&read.track, &record)?;
+    let read = read_playable(media)?;
     Ok(FragmentTrack {
-        track,
-        number: read.track.number,
+        number: read.fragment.track.number,
+        track: read.track,
     })
 }
 
@@ -159,8 +158,8 @@ fn within_ceilings(what: &str, frames: usize, bytes: usize) -> Result<(), Contai
 
 /// The MP4 initialization fragment of `track`: the atoms a player sets its decoder
 /// up from, carrying no media.
-pub(crate) fn mp4_init_fragment(track: &VideoTrack) -> Result<Vec<u8>, ContainerFault> {
-    h264_mp4::mux_avc_init(track).map_err(ContainerFault::Unwritable)
+pub(crate) fn mp4_init_fragment(track: &PlayableTrack) -> Result<Vec<u8>, ContainerFault> {
+    track.initialization()
 }
 
 /// The MP4 media fragment of ONE archived fragment: its own frames, in the order
@@ -169,13 +168,12 @@ pub(crate) fn mp4_media_fragment(
     media: &[u8],
     duration_millis: u64,
 ) -> Result<Vec<u8>, ContainerFault> {
-    let read = read_fragment(media)?;
-    let record = read_codec_private(&read.track)?;
-    let track = video_track(&read.track, &record)?;
+    let read = read_playable(media)?;
     within_ceilings(
         "an MP4 media fragment",
-        read.frames.len(),
-        read.frames
+        read.fragment.frames.len(),
+        read.fragment
+            .frames
             .iter()
             .fold(0usize, |sum, frame| sum.saturating_add(frame.bytes.len())),
     )?;
@@ -184,15 +182,16 @@ pub(crate) fn mp4_media_fragment(
     // durations are then [`timeline_samples`]' rule — each sample lasts until the
     // next is shown and the last until the fragment's recorded duration ends.
     let placed: Vec<(i64, Sample)> = read
+        .fragment
         .frames
         .iter()
-        .map(|frame| (frame.offset_millis, avcc_sample(frame, record.length_size)))
+        .map(|frame| (frame.offset_millis, read.configuration.sample_of(frame)))
         .collect();
     let samples = timeline_samples(placed, i64::try_from(duration_millis).unwrap_or(i64::MAX))?;
     if samples.is_empty() {
         return Err(ContainerFault::NoFrames);
     }
-    h264_mp4::mux_avc(&track, &samples).map_err(ContainerFault::Unwritable)
+    read.track.muxed(&samples)
 }
 
 /// The MPEG TS fragment of ONE archived fragment: the program tables of a
@@ -213,9 +212,20 @@ pub(crate) fn ts_fragment(
         TsPacket, TsPacketWriter, TsPayload, VersionNumber, WriteTsPacket,
     };
 
-    let read = read_fragment(media)?;
-    let record = read_codec_private(&read.track)?;
-    if read.frames.is_empty() {
+    let read = read_playable(media)?;
+    // The transport stream this plane writes declares its one elementary stream as
+    // the H.264 video it carries, so media of the other codec has no stream type
+    // to be written as here — which is why a session that asked for this container
+    // over H.265 media is refused when it is MINTED
+    // ([`crate::service::media_requirements::SessionContainer`]) rather than served
+    // a stream declaring something it does not hold.
+    let crate::service::archived_container::DecoderConfiguration::Avc(record) =
+        &read.configuration
+    else {
+        return Err(ContainerFault::UnsupportedMedia(read.fragment.tracks));
+    };
+    let frames = &read.fragment.frames;
+    if frames.is_empty() {
         return Err(ContainerFault::NoFrames);
     }
 
@@ -230,8 +240,8 @@ pub(crate) fn ts_fragment(
     ]);
     within_ceilings(
         "an MPEG TS fragment",
-        read.frames.len(),
-        read.frames.iter().fold(0usize, |sum, frame| {
+        frames.len(),
+        frames.iter().fold(0usize, |sum, frame| {
             sum.saturating_add(parameter_sets.len())
                 .saturating_add(frame.bytes.len())
                 // The padding that fills the last packet of one coded picture.
@@ -294,7 +304,7 @@ pub(crate) fn ts_fragment(
         .map_err(|error| refused(format!("the program map table: {error}")))?;
 
     let mut video_counter = ContinuityCounter::new();
-    for frame in &read.frames {
+    for frame in frames {
         // The parameter sets ahead of the picture, so a player that joined at any
         // packet can decode what follows.
         let mut unit = parameter_sets.clone();

@@ -639,6 +639,11 @@ pub mod guest_package_query;
 /// states, and the Annex B form a decoder reads back — for every service that renders or
 /// re-renders video in this process.
 pub mod h264_mp4;
+/// The ONE seam between an H.265 (HEVC) track and the MP4 file that carries it — the
+/// decoder configuration record a track declares, the length-prefixed samples it holds and
+/// the file written around them — for every service that serves HEVC video out of this
+/// process.
+pub mod hevc_mp4;
 pub mod iam_authorization;
 /// The ONE reading of the published form of an IAM entity PATH, for every service that takes
 /// one or builds one — the form IAM's own `pathType` publishes in prose and that its

@@ -299,7 +299,7 @@ fn operations() -> [Operation; 2] {
             max_member: "MaxManifestFragmentResults",
             url_member: "DASHStreamingSessionURL",
             protocol: SessionProtocol::Dash,
-            manifest_path: "/dash/v1/getMPDManifest.mpd",
+            manifest_path: "/dash/v1/getDASHManifest.mpd",
         },
     ]
 }

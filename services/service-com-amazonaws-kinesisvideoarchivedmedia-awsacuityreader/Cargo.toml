@@ -49,6 +49,10 @@ image = { version = "0.25", default-features = false, features = [
 # tracks and frames the archive really holds. The same maintained reader the ingest plane
 # reads a submitted container with.
 webm-iterable = "0.7"
+# Compares the session token a playback request presents against the one the minting call
+# issued in constant time: that token is the credential the playback plane is served
+# against, so the comparison may not leak how much of a presented token was right.
+subtle = "2.6"
 # Reads the sequence parameter set of a track's AVC decoder configuration record, which is
 # what states the coded geometry the clip's video track declares.
 h264-reader = "0.9"

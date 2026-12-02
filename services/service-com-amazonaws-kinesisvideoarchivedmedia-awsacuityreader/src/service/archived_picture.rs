@@ -20,7 +20,7 @@
 use ::openh264::formats::YUVSource;
 use ::service_common::h264_mp4;
 
-use super::{is_delimited, read_codec_private, read_fragment, ArchivedFrame};
+use super::{is_delimited, read_codec_private, read_fragment, ArchivedFrame, DecoderConfiguration};
 
 /// How many coded pictures ONE image is decoded through at most: the step budget of that
 /// decode, so the work one sampled instant can ask for is bounded whatever a producer
@@ -58,7 +58,15 @@ pub(crate) fn picture_at(
     budget: PictureBudget,
 ) -> Option<::image::DynamicImage> {
     let read = read_fragment(media).ok()?;
-    let record = read_codec_private(&read.track).ok()?;
+    // The codec this decoder reads is H.264, so a fragment of the producer's other
+    // documented codec carries no picture THIS reader can decode — which is the
+    // caller's "no image could be generated from this media" rather than a
+    // requirement on the media.
+    let DecoderConfiguration::Avc(record) =
+        read_codec_private(&read.track, read.codec).ok()?
+    else {
+        return None;
+    };
     let shown = shown_frame(&read.frames, offset_millis)?;
 
     // The frames the decode may walk: the one on display and, before it, at most the step

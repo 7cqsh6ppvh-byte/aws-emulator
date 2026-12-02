@@ -39,9 +39,12 @@
 //!   last 30 seconds for LIVE — is `ResourceNotFoundException`, exactly as the
 //!   error's own documentation states.
 //! * The media requirements this operation documents are conditions on minting
-//!   the session: the first fragment it would play must declare the H.264 video
-//!   track its codec ids name and that track must carry readable AVC codec
-//!   private data, so media naming no such track is
+//!   the session: the first fragment it would play must declare one of the two
+//!   documented video codecs on its video track — served as fragmented MP4, with
+//!   H.265 refused in the MPEG TS container the transport stream carries H.264 in
+//!   — admitted audio codec ids on any further track, and a readable decoder
+//!   configuration record of that video codec's own format, so media the
+//!   requirements do not admit is
 //!   `UnsupportedStreamMediaTypeException` (400), a track declaring none is
 //!   `MissingCodecPrivateDataException` (400) and a record that cannot be read is
 //!   `InvalidCodecPrivateDataException` (400) — the same three refusals `GetClip`
@@ -224,7 +227,7 @@
 use super::types::*;
 // The three codec/media-type requirements the archived-media documentation puts
 // on the media a session plays, classified by the one reader of this plane.
-use crate::service::media_requirements::{session_media_refusal, MediaRefusal};
+use crate::service::media_requirements::{session_media_refusal, MediaRefusal, SessionContainer};
 use crate::state::{
     date_time_millis, service_state, session_parameters, session_url, PlaylistCap,
     SelectedTimestampRange, SessionParameters, SessionProtocol, SessionRequest, StreamLookupError,
@@ -474,18 +477,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "For streaming video, the media must contain H.264 or H.265
             // encoded video" and "The video track of each fragment must contain
             // codec private data in the Advanced Video Coding (AVC) for H.264
-            // format": a session exists only over media that meets those
-            // requirements, and media that meets neither is one of the three
-            // refusals this operation models for them rather than a session over
-            // bytes no player could decode. Determined on the FIRST fragment the
-            // session plays, which is what the media-type refusal itself names
-            // ("the codec IDs of the tracks in the first fragment for a playback
-            // session") and whose codec private data the session's
-            // initialization fragment carries.
+            // format or HEVC for H.265 format": a session exists only over media
+            // that meets those requirements, and media that meets neither is one
+            // of the three refusals this operation models for them rather than a
+            // session over bytes no player could decode. Determined on the FIRST
+            // fragment the session plays, which is what the media-type refusal
+            // itself names ("the codec IDs of the tracks in the first fragment
+            // for a playback session") and whose codec private data the session's
+            // initialization fragment carries — against the CONTAINER this
+            // session packages its media in, since the two containers do not
+            // carry the same codecs.
             if let Some(refusal) = selected
                 .first()
                 .and_then(|number| stream.fragment(number))
-                .and_then(|fragment| session_media_refusal(&fragment.media))
+                .and_then(|fragment| {
+                    session_media_refusal(&fragment.media, session_container(&container_format))
+                })
             {
                 return Err(refused_media(refusal));
             }
@@ -518,11 +525,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
 
         // The URL addresses the endpoint the CALLER reached this emulator on,
-        // read from the request itself by the one rule both streaming-session
-        // operations share.
+        // over the transport that endpoint speaks, read from the request itself
+        // by the one rule both streaming-session operations share.
         Ok(GetHLSStreamingSessionURLOutput {
-            hls_streaming_session_url: Some(session_url(ctx, SessionProtocol::Hls, &token)),
+            hls_streaming_session_url: Some(session_url(
+                &*self.engine,
+                ctx,
+                SessionProtocol::Hls,
+                &token,
+            )),
         })
+    }
+}
+
+/// The container the session's `ContainerFormat` packages its media in, which is
+/// what decides whether the archived media's own codec is one the session can
+/// serve: "Specifying the FRAGMENTED_MP4 container format packages the media into
+/// MP4 fragments (fMP4 or CMAF)", and `MPEG_TS` "packages the media into MPEG-2
+/// Transport Stream" chunks instead.
+fn session_container(container_format: &str) -> SessionContainer {
+    match container_format == crate::service::playback_manifest::FRAGMENTED_MP4 {
+        true => SessionContainer::FragmentedMp4,
+        false => SessionContainer::MpegTs,
     }
 }
 
@@ -532,7 +556,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn refused_media(refusal: MediaRefusal) -> GetHLSStreamingSessionURLError {
     let message = Some(refusal.message());
     match refusal {
-        MediaRefusal::UnsupportedMediaType => {
+        MediaRefusal::UnsupportedMediaType(_) => {
             GetHLSStreamingSessionURLErrorModeled::UnsupportedStreamMediaTypeException(
                 UnsupportedStreamMediaTypeException { message },
             )

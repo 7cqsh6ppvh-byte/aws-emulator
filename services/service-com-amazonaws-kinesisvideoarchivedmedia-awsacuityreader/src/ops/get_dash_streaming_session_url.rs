@@ -38,9 +38,11 @@
 //!   seconds for LIVE — is `ResourceNotFoundException`, exactly as the error's
 //!   own documentation states.
 //! * The media requirements this operation documents are conditions on minting
-//!   the session: the first fragment it would play must declare the H.264 video
-//!   track its codec ids name and that track must carry readable AVC codec
-//!   private data, so media naming no such track is
+//!   the session: the first fragment it would play must declare one of the two
+//!   documented video codecs on its video track — both served here, since this
+//!   session always packages its media as fragmented MP4 — admitted audio codec
+//!   ids on any further track, and a readable decoder configuration record of
+//!   that video codec's own format, so media the requirements do not admit is
 //!   `UnsupportedStreamMediaTypeException` (400), a track declaring none is
 //!   `MissingCodecPrivateDataException` (400) and a record that cannot be read is
 //!   `InvalidCodecPrivateDataException` (400) — the same three refusals `GetClip`
@@ -210,7 +212,7 @@
 use super::types::*;
 // The three codec/media-type requirements the archived-media documentation puts
 // on the media a session plays, classified by the one reader of this plane.
-use crate::service::media_requirements::{session_media_refusal, MediaRefusal};
+use crate::service::media_requirements::{session_media_refusal, MediaRefusal, SessionContainer};
 use crate::state::{
     date_time_millis, service_state, session_parameters, session_url, PlaylistCap,
     SelectedTimestampRange, SessionParameters, SessionProtocol, SessionRequest, StreamLookupError,
@@ -458,7 +460,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // "The media must contain h.264 or h.265 encoded video" and "The
             // video track of each fragment must contain codec private data in
-            // the Advanced Video Coding (AVC) for H.264 format": a session
+            // the Advanced Video Coding (AVC) for H.264 format and HEVC for
+            // H.265 format": a session
             // exists only over media that meets those requirements, and media
             // that meets neither is one of the three refusals this operation
             // models for them rather than a session over bytes no player could
@@ -466,10 +469,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is what the media-type refusal itself names ("the codec IDs of the
             // tracks in the first fragment for a playback session") and whose
             // codec private data the session's initialization fragment carries.
+            // An MPEG-DASH session always packages its media as fragmented MP4,
+            // so either documented codec is served here.
             if let Some(refusal) = selected
                 .first()
                 .and_then(|number| stream.fragment(number))
-                .and_then(|fragment| session_media_refusal(&fragment.media))
+                .and_then(|fragment| {
+                    session_media_refusal(&fragment.media, SessionContainer::FragmentedMp4)
+                })
             {
                 return Err(refused_media(refusal));
             }
@@ -502,10 +509,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
 
         // The URL addresses the endpoint the CALLER reached this emulator on,
-        // read from the request itself by the one rule both streaming-session
-        // operations share.
+        // over the transport that endpoint speaks, read from the request itself
+        // by the one rule both streaming-session operations share.
         Ok(GetDASHStreamingSessionURLOutput {
-            dash_streaming_session_url: Some(session_url(ctx, SessionProtocol::Dash, &token)),
+            dash_streaming_session_url: Some(session_url(
+                &*self.engine,
+                ctx,
+                SessionProtocol::Dash,
+                &token,
+            )),
         })
     }
 }
@@ -516,7 +528,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn refused_media(refusal: MediaRefusal) -> GetDASHStreamingSessionURLError {
     let message = Some(refusal.message());
     match refusal {
-        MediaRefusal::UnsupportedMediaType => {
+        MediaRefusal::UnsupportedMediaType(_) => {
             GetDASHStreamingSessionURLErrorModeled::UnsupportedStreamMediaTypeException(
                 UnsupportedStreamMediaTypeException { message },
             )

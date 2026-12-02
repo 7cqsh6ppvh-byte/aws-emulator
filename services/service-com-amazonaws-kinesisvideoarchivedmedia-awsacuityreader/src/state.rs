@@ -744,7 +744,12 @@ pub const TS_FRAGMENT_RESOURCE: &str = "getTSFragment.ts";
 
 /// The MPEG-DASH manifest: the root resource of an MPEG-DASH session, which
 /// `GetDASHStreamingSessionURL` reports the URL of.
-pub const DASH_MANIFEST_RESOURCE: &str = "getMPDManifest.mpd";
+///
+/// The resource the operation's own documentation names for it —
+/// "GetDASHManifest: Retrieves an MPEG DASH manifest, which contains the
+/// metadata for the media that you want to playback" — so a player or a rule
+/// that keys off the documented action addresses the path this plane serves.
+pub const DASH_MANIFEST_RESOURCE: &str = "getDASHManifest.mpd";
 
 /// The path, on this emulator, one resource of a streaming session is served
 /// at: `/<protocol>/v1/<resource>?SessionToken=<token>`.
@@ -763,7 +768,7 @@ pub fn session_resource_path(protocol: SessionProtocol, resource: &str, token: &
 
 /// The URL a minted streaming session is reported in: the manifest or playlist
 /// resource of `protocol`, carrying `token`, on the endpoint the CALLER reached
-/// this emulator on.
+/// this emulator on, over the transport the listener at that endpoint speaks.
 ///
 /// The host is read from the request itself — its `Host` header, else the
 /// authority of the URI it addressed, else [`LOOPBACK_HOST`] — exactly as the
@@ -774,7 +779,8 @@ pub fn session_resource_path(protocol: SessionProtocol, resource: &str, token: &
 /// streaming-session operations use, so they cannot drift on which endpoint a
 /// session URL names.
 #[must_use]
-pub fn session_url(
+pub fn session_url<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     protocol: SessionProtocol,
     token: &str,
@@ -787,10 +793,67 @@ pub fn session_url(
         .or_else(|| ctx.parts().uri.host())
         .unwrap_or(LOOPBACK_HOST);
     format!(
-        "https://{host}{}",
+        "{}://{host}{}",
+        session_scheme(engine, ctx, host),
         session_resource_path(protocol, protocol.manifest_resource(), token)
     )
 }
+
+/// The scheme a session URL on the endpoint `host` is ANNOUNCED with: the one
+/// the listener answering there actually speaks.
+///
+/// A player is handed this URL and dials it as it stands — "Provide the URL
+/// (containing the encrypted session token) ... to a media player that supports
+/// the HLS protocol" — so the scheme and the transport have to agree, or the
+/// fetch ends in a handshake failure instead of in a playlist. Three readings,
+/// narrowest first:
+///
+/// * `host` is one of the DATA ENDPOINTS this family announced for a stream
+///   (`GetDataEndpoint`, which is the address every archived-media call is made
+///   on): those listeners speak the transport the scheme that endpoint is
+///   published under names, so that scheme is this URL's too;
+/// * a forwarding front end states the scheme the client dialled it over, which
+///   is the only statement of it that survives the hop;
+/// * otherwise the request reached this emulator's own front door, whose scheme
+///   is the one the endpoint it is served at is published under
+///   ([`smithy_server_runtime::OperationContext::endpoint`]) — read off that
+///   base, with the scheme the request itself carries ahead of it for a call
+///   made in process against an absolute-form URI.
+fn session_scheme<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    host: &str,
+) -> String {
+    if control_plane::published_endpoint(engine, host).is_some() {
+        return control_plane::DATA_PLANE_SCHEME.to_string();
+    }
+    if let Some(stated) =
+        ::service_common::data_plane_addressing::forwarded_scheme(&ctx.parts().headers)
+    {
+        return stated.to_string();
+    }
+    let endpoint = ctx.endpoint();
+    ctx.parts()
+        .uri
+        .scheme_str()
+        .filter(|scheme| matches!(*scheme, "http" | "https"))
+        .unwrap_or_else(|| served_scheme(endpoint.as_str()))
+        .to_string()
+}
+
+/// The scheme the base URL `served_base` is dialled over: what precedes its
+/// `://`, and [`FRONT_DOOR_SCHEME`] for a base that names none.
+fn served_scheme(served_base: &str) -> &str {
+    served_base
+        .split_once("://")
+        .map_or(FRONT_DOOR_SCHEME, |(scheme, _)| scheme)
+}
+
+/// The scheme this emulator's own front door is reached over: every listener the
+/// core opens for it presents a certificate, which is why the base URL
+/// [`smithy_server_runtime::OperationContext::endpoint`] reports is always
+/// written with it.
+const FRONT_DOOR_SCHEME: &str = "https";
 
 /// Which fragments of a stream a streaming session serves, as the request's
 /// `PlaybackMode` and fragment selector describe them.
@@ -1365,6 +1428,18 @@ pub fn addressed_endpoint(ctx: &::smithy_server_runtime::OperationContext<'_>) -
     ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(ctx.parts())
 }
 
+/// The refusal a `NextToken` that names no page of its operation's own walk
+/// carries — one this service never issued, one carrying a member no cursor of
+/// it is minted with, one pointing past the end of its own set, and one
+/// replayed against a query other than the one it was issued for, which names
+/// another set than its offset indexes into.
+///
+/// Entirely fixed text: the sentence states that the token is not valid and
+/// carries neither the member name nor the token value from the request. Shared
+/// by every paginated read of this plane, so one condition is reported with one
+/// sentence.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "The pagination token is not valid.";
+
 /// The refusal a timestamp range whose end does not come after its start
 /// carries: `EndTimestamp` "must be later than the StartTimestamp value".
 pub const TIMESTAMP_RANGE_ORDER_MESSAGE: &str = "StartTimestamp must be before EndTimestamp.";
@@ -1923,12 +1998,37 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
     /// written here — the record stays until the next mint drops it
     /// ([`Self::record_session`]), which is what keeps a playback read from
     /// changing what a later caller sees.
+    ///
+    /// The token is the CREDENTIAL the playback plane is served against
+    /// ([`crate::service::playback_session`]), so it is matched EXACTLY and in
+    /// constant time ([`same_token`]) rather than looked up as a key: a presented
+    /// token that merely shares a prefix with a minted one resolves to nothing,
+    /// and how long the comparison takes says nothing about how much of a token
+    /// was right. An empty token presents no credential and names no session.
     #[must_use]
     pub fn live_session(&self, token: &str, now: SystemTime) -> Option<&StreamingSession> {
+        if token.is_empty() {
+            return None;
+        }
         self.sessions
-            .get(token)
+            .values()
+            .find(|held| same_token(&held.token, token))
             .filter(|held| held.is_live_at(now))
     }
+}
+
+/// Whether the token a request PRESENTED is the one a session was minted with,
+/// compared in constant time over the bytes the two share in length.
+///
+/// The maintained constant-time comparison, so nothing about a presented token is
+/// learned from how long the answer took; the LENGTH is compared first, which is
+/// all a comparison of differently sized values can avoid revealing.
+fn same_token(held: &str, presented: &str) -> bool {
+    held.len() == presented.len()
+        && bool::from(::subtle::ConstantTimeEq::ct_eq(
+            held.as_bytes(),
+            presented.as_bytes(),
+        ))
 }
 
 /// Order two fragment numbers the way ingestion order does: numerically when

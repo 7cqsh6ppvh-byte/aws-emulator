@@ -142,14 +142,14 @@ const SCOPE: CursorScope = CursorScope::FragmentListing;
 /// could ask for.
 const DEFAULT_MAX_RESULTS: usize = 1000;
 
-/// The refusal a `NextToken` replayed against another query carries. The token is
-/// issued for ONE listing, and `FragmentSelector` "is only required when the NextToken
-/// isn't passed in the API" — so a continuation that leaves the selector out continues
-/// on the token's own, and one that re-states a different stream or range names another
-/// listing than the token's offset indexes into. The sentence names those members and
-/// nothing of the request's own values.
-const TOKEN_FOR_ANOTHER_QUERY_MESSAGE: &str =
-    "NextToken was issued for a different stream or timestamp range";
+/// The refusal every `NextToken` this operation cannot continue carries: one it
+/// never issued, and one replayed against another query — the token is issued for
+/// ONE listing, and `FragmentSelector` "is only required when the NextToken isn't
+/// passed in the API", so a continuation that leaves the selector out continues on
+/// the token's own while one that re-states a different stream or range names
+/// another listing than the token's offset indexes into. One sentence for the one
+/// condition, from the wording this plane's paginated reads share.
+const TOKEN_FOR_ANOTHER_QUERY_MESSAGE: &str = crate::state::INVALID_PAGINATION_TOKEN_MESSAGE;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -287,7 +287,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) = FragmentCursor::decode(token, SCOPE) else {
-                    return Err(invalid("NextToken is not a valid pagination token".to_string()));
+                    return Err(invalid(
+                        crate::state::INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+                    ));
                 };
                 if cursor.stream_name != stream.name {
                     return Err(invalid(TOKEN_FOR_ANOTHER_QUERY_MESSAGE.to_string()));

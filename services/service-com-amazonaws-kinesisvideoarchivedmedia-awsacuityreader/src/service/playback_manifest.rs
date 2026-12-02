@@ -91,9 +91,9 @@ pub(crate) fn master_playlist(view: &PlaybackView<'_>) -> String {
          {media_playlist}\n",
         version = hls_version(view),
         bandwidth = peak_bits_per_second(&view.fragments),
-        codecs = avc_codec(view),
-        width = view.track.width,
-        height = view.track.height,
+        codecs = view.track.codec_identifier(),
+        width = view.track.width(),
+        height = view.track.height(),
         media_playlist =
             view.sibling(HLS_MEDIA_PLAYLIST_RESOURCE, &[(TRACK_NUMBER_FIELD, &track)]),
     )
@@ -229,9 +229,9 @@ pub(crate) fn dash_manifest(view: &PlaybackView<'_>) -> String {
             false => "static",
         },
         duration = iso_duration(total),
-        codecs = avc_codec(view),
-        width = view.track.width,
-        height = view.track.height,
+        codecs = view.track.codec_identifier(),
+        width = view.track.width(),
+        height = view.track.height(),
         bandwidth = peak_bits_per_second(&view.fragments),
         initialization = escaped(
             &view.sibling(MP4_INIT_FRAGMENT_RESOURCE, &[(TRACK_NUMBER_FIELD, &track)])
@@ -294,21 +294,6 @@ fn hls_version(view: &PlaybackView<'_>) -> u8 {
         true => HLS_VERSION_FRAGMENTED_MP4,
         false => HLS_VERSION_MPEG_TS,
     }
-}
-
-/// The codec the one variant declares: `avc1` and the profile, profile
-/// compatibility and level of the coded video, as RFC 6381 §3.3 spells an AVC
-/// codec identifier.
-///
-/// Those three bytes are the ones that follow the sequence parameter set's own
-/// unit header, so they come from the parameter set the archived track declared.
-fn avc_codec(view: &PlaybackView<'_>) -> String {
-    let profile = view.track.seq_param_set.get(1..4).unwrap_or_default();
-    let mut codec = String::from("avc1");
-    for byte in profile {
-        codec.push_str(&format!("{byte:02x}"));
-    }
-    codec
 }
 
 /// The peak segment bit rate of the fragments, in bits per second, which is what

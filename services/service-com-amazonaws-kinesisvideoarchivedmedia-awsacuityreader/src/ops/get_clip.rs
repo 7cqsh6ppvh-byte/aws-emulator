@@ -25,13 +25,14 @@
 //!   gap — is `ResourceNotFoundException`.
 //! * The clip is an MP4 FILE, whatever container the archive holds: the operation
 //!   "Downloads an MP4 file (clip)", so the selected Matroska fragments are
-//!   re-containerised — their video track's frames become the samples of one AVC
-//!   track whose sample description carries the `CodecPrivate`
-//!   (AVCDecoderConfigurationRecord) that track declares. The preconditions of
+//!   re-containerised — their video track's frames become the samples of one
+//!   track, of the codec that track's id names, whose sample entry carries the
+//!   decoder configuration record (AVC for H.264, HEVC for H.265) it declares as
+//!   its `CodecPrivate`. The preconditions of
 //!   that mux are what the codec-private-data errors report: a track declaring
 //!   none is `MissingCodecPrivateDataException` (400), one whose record cannot be
-//!   read is `InvalidCodecPrivateDataException` (400), media whose codec ids name
-//!   no H.264 video track is `UnsupportedStreamMediaTypeException` (400), and
+//!   read is `InvalidCodecPrivateDataException` (400), media whose codec ids the
+//!   requirements do not admit is `UnsupportedStreamMediaTypeException` (400), and
 //!   fragments whose frames cannot be read is `InvalidMediaFrameException` (400).
 //!
 //! ## Shape of an operation
@@ -142,8 +143,6 @@
 //!   of the tracks in the first fragment for a playback session. The codec ID for track 1
 //!   should be V_MPEG/ISO/AVC and, optionally, the codec ID for track 2 should be A_AAC.
 
-use ::service_common::h264_mp4::{self, VideoTrack};
-
 #[allow(unused_imports)]
 use super::types::*;
 // Reading the Matroska document one archived fragment IS, the sample description
@@ -151,7 +150,7 @@ use super::types::*;
 // the one read this plane shares with the playback plane of a streaming session —
 // so it lives beside neither.
 use crate::service::archived_container::{
-    avcc_sample, read_codec_private, read_fragment, timeline_samples, video_track, ContainerFault,
+    read_playable, timeline_samples, ContainerFault, PlayableTrack,
 };
 // The three codec/media-type requirements this operation shares with the two
 // streaming-session operations, which model exactly the same refusals for them.
@@ -490,7 +489,7 @@ fn refused_clip(fault: ContainerFault) -> GetClipError {
 fn refused_media(refusal: MediaRefusal) -> GetClipError {
     let message = Some(refusal.message());
     match refusal {
-        MediaRefusal::UnsupportedMediaType => {
+        MediaRefusal::UnsupportedMediaType(_) => {
             GetClipErrorModeled::UnsupportedStreamMediaTypeException(
                 UnsupportedStreamMediaTypeException { message },
             )
@@ -536,37 +535,36 @@ impl ClipSource {
     }
 }
 
-/// The MP4 clip of `sources`: one AVC video track whose sample description is the
+/// The MP4 clip of `sources`: one video track whose sample description is the
 /// first fragment's codec private data and whose samples are the frames every
 /// selected fragment carries on that track, on the timeline the selected
 /// timestamps put them on.
 fn muxed_clip(sources: &[ClipSource]) -> Result<Vec<u8>, ContainerFault> {
     // (when the sample is shown, in milliseconds since the epoch; the sample)
     let mut placed: Vec<(i64, ::service_common::h264_mp4::Sample)> = Vec::new();
-    let mut track: Option<VideoTrack> = None;
+    let mut track: Option<PlayableTrack> = None;
     // Where the clip's media ends: the end of the last fragment that put a sample
     // in it, which is what the final sample's duration is measured against.
     let mut media_end_millis = i64::MIN;
 
     for source in sources {
-        let read = read_fragment(&source.media)?;
-        // The sample description is a precondition of the MUX, so it is required
+        // The media requirements are a precondition of the MUX, so they are read
         // of every fragment the clip carries — not only of the first one, whose
         // record is the one the written track declares.
-        let record = read_codec_private(&read.track)?;
+        let read = read_playable(&source.media)?;
         if track.is_none() {
-            track = Some(video_track(&read.track, &record)?);
+            track = Some(read.track);
         }
-        for frame in &read.frames {
+        for frame in &read.fragment.frames {
             if placed.len() >= MAX_CLIP_SAMPLES {
                 break;
             }
             placed.push((
                 source.start_millis.saturating_add(frame.offset_millis),
-                avcc_sample(frame, record.length_size),
+                read.configuration.sample_of(frame),
             ));
         }
-        if !read.frames.is_empty() {
+        if !read.fragment.frames.is_empty() {
             let duration = i64::try_from(source.duration_millis).unwrap_or(i64::MAX);
             media_end_millis = media_end_millis.max(source.start_millis.saturating_add(duration));
         }
@@ -581,5 +579,5 @@ fn muxed_clip(sources: &[ClipSource]) -> Result<Vec<u8>, ContainerFault> {
     // rule [`timeline_samples`] states, which also orders that timeline and
     // refuses a span the written timescale cannot state.
     let samples = timeline_samples(placed, media_end_millis)?;
-    h264_mp4::mux_avc(&track, &samples).map_err(ContainerFault::Unwritable)
+    track.muxed(&samples)
 }

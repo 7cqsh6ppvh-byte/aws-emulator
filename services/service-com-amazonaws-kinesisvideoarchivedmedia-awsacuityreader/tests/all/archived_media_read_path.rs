@@ -46,6 +46,13 @@ mod fragment_media_chunk_tags;
 #[path = "archived_media_read_path/get_clip_deduplication.rs"]
 mod get_clip_deduplication;
 
+/// The media requirements this plane states on the archive it reads — the codec
+/// ids it admits, the container each codec is served in, and the address a
+/// session is announced at. A module of this suite for the same reason, and
+/// declared with the same `#[path]`.
+#[path = "archived_media_read_path/session_media_requirements.rs"]
+mod session_media_requirements;
+
 /// The region every request in this suite is signed for.
 const REGION: &str = "us-east-1";
 /// The endpoint every request in this suite addresses: this emulator, on
@@ -1083,9 +1090,9 @@ async fn list_fragments_refuses_a_selector_it_cannot_page_on() {
 }
 
 /// The refusal a `ListFragments` continuation that names another listing than its token
-/// was minted over is answered with.
-const LIST_TOKEN_FOR_ANOTHER_QUERY: &str =
-    "NextToken was issued for a different stream or timestamp range";
+/// was minted over is answered with: the one sentence every token this plane cannot
+/// continue is refused with.
+const LIST_TOKEN_FOR_ANOTHER_QUERY: &str = "The pagination token is not valid.";
 
 /// RULE: a `NextToken` names the listing it was minted for — the stream and the
 /// selector's timestamp field and range — so a continuation is served against THAT
@@ -2499,187 +2506,37 @@ async fn a_clip_is_an_mp4_of_the_frames_the_archived_track_carries() {
     }
 }
 
-/// RULE: the mux has preconditions, and each is the modelled refusal for it — a
-/// track that declares no codec private data, codec private data that is not a
-/// decoder configuration record, media whose codec ids name no H.264 video track,
-/// and fragments whose frames cannot be read at all.
-///
-/// The rows differ along which precondition the archived media breaks, and along
-/// which track and which fragment of the range breaks it.
-#[tokio::test]
-async fn get_clip_refuses_archived_media_it_cannot_mux() {
-    // (case, the media the archive holds, the code, the message)
-    let rows: Vec<(&str, Vec<Vec<u8>>, &str, String)> = vec![
-        (
-            "a track that declares no codec private data",
-            vec![MkvFragment {
-                codec_private: None,
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "MissingCodecPrivateDataException",
-            "Missing codec private data in fragment for track 1.".to_string(),
-        ),
-        (
-            "another track that declares none",
-            vec![MkvFragment {
-                track: 2,
-                codec_private: None,
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "MissingCodecPrivateDataException",
-            "Missing codec private data in fragment for track 2.".to_string(),
-        ),
-        (
-            "codec private data of zero length",
-            vec![MkvFragment {
-                codec_private: Some(Vec::new()),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "MissingCodecPrivateDataException",
-            "Missing codec private data in fragment for track 1.".to_string(),
-        ),
-        (
-            "a later fragment of the range that declares none",
-            vec![
-                MkvFragment::of(0, 2).bytes(),
-                MkvFragment {
-                    codec_private: None,
-                    ..MkvFragment::of(2, 2)
-                }
-                .bytes(),
-            ],
-            "MissingCodecPrivateDataException",
-            "Missing codec private data in fragment for track 1.".to_string(),
-        ),
-        (
-            "codec private data that is not a record at all",
-            vec![MkvFragment {
-                codec_private: Some(b"not-a-decoder-configuration-record".to_vec()),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "InvalidCodecPrivateDataException",
-            "Invalid codec private data in fragment for track 1.".to_string(),
-        ),
-        (
-            "a record of another configuration version",
-            vec![MkvFragment {
-                codec_private: Some({
-                    let mut record = fixture_record();
-                    record[0] = 2;
-                    record
-                }),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "InvalidCodecPrivateDataException",
-            "Invalid codec private data in fragment for track 1.".to_string(),
-        ),
-        (
-            "a record whose parameter set runs past its own bytes",
-            vec![MkvFragment {
-                codec_private: Some(fixture_record()[..8].to_vec()),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "InvalidCodecPrivateDataException",
-            "Invalid codec private data in fragment for track 1.".to_string(),
-        ),
-        (
-            "a record whose sequence parameter set states no profile",
-            vec![MkvFragment {
-                codec_private: Some(avc_record(&[0x67, 0x64], &[0x68, 0xEE, 0x3C, 0x80])),
-                pixel_size: Some((320, 240)),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "InvalidCodecPrivateDataException",
-            "Invalid codec private data in fragment for track 1.".to_string(),
-        ),
-        (
-            "a record stating neither a readable parameter set nor a geometry",
-            vec![MkvFragment {
-                codec_private: Some(avc_record(
-                    &[0x67, 0x64, 0x00, 0x1F, 0x00, 0x00],
-                    &[0x68, 0xEE, 0x3C, 0x80],
-                )),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "InvalidCodecPrivateDataException",
-            "Invalid codec private data in fragment for track 1.".to_string(),
-        ),
-        (
-            "an audio codec id",
-            vec![MkvFragment {
-                codec_id: "A_AAC".to_string(),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "UnsupportedStreamMediaTypeException",
-            UNSUPPORTED_MEDIA_TYPE.to_string(),
-        ),
-        (
-            "a video codec id that is not H.264",
-            vec![MkvFragment {
-                codec_id: "V_VP9".to_string(),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "UnsupportedStreamMediaTypeException",
-            UNSUPPORTED_MEDIA_TYPE.to_string(),
-        ),
-        (
-            "media that is not a Matroska document",
-            vec![b"this is not a matroska document".to_vec()],
-            "InvalidMediaFrameException",
-            INVALID_MEDIA_FRAME.to_string(),
-        ),
-        (
-            "a fragment that carries no frame",
-            vec![MkvFragment {
-                frames: Vec::new(),
-                ..MkvFragment::of(0, 2)
-            }
-            .bytes()],
-            "InvalidMediaFrameException",
-            INVALID_MEDIA_FRAME.to_string(),
-        ),
-    ];
-
-    let harness = seeded();
-    for (index, (case, media, code, message)) in rows.into_iter().enumerate() {
-        let stream = format!("refusal-probe-{index}");
-        let body = seeded_clip_request(&harness, &stream, &media);
-        let response = harness.post("/getClip", &body).await;
-        assert_eq!(
-            response.status().as_u16(),
-            400,
-            "case {case}: expected HTTP 400, got {} with body {:?}",
-            response.status(),
-            String::from_utf8_lossy(response.body())
-        );
-        let reported = body_json(&response);
-        assert_eq!(
-            reported["__type"], code,
-            "case {case}: expected {code}, got {reported:?}"
-        );
-        assert_eq!(
-            reported["Message"].as_str().unwrap_or_default(),
-            message,
-            "case {case}: expected {message:?}, got {reported:?}"
-        );
-    }
+/// The sentence media whose codec ids the requirements do not admit is refused
+/// with: the fixed text, then one `(track <n>: <codec id>)` entry per track of
+/// the fragment the media type was read from.
+pub(crate) fn unsupported_media_type(tracks: &[(u64, &str)]) -> String {
+    let named: Vec<String> = tracks
+        .iter()
+        .map(|(number, codec_id)| format!("(track {number}: {codec_id})"))
+        .collect();
+    format!(
+        "The type of the media is not supported or could not be determined from the media \
+         codec ids: {}.",
+        named.join(", ")
+    )
 }
 
-/// The sentence a clip of media whose codec ids name no H.264 video track is
-/// refused with: the modelled description of `UnsupportedStreamMediaTypeException`.
-pub(crate) const UNSUPPORTED_MEDIA_TYPE: &str =
-    "The type of the media (for example, h.264 or h.265 video or ACC or G.711 audio) could not \
-     be determined from the codec IDs of the tracks in the first fragment for a playback session.";
+/// The same refusal for media declaring no track at all, which names no codec id.
+pub(crate) const UNSUPPORTED_MEDIA_WITHOUT_IDS: &str =
+    "The type of the media is not supported or could not be determined from the media codec \
+     ids.";
+
+/// The sentence a video track that declares NO codec private data is refused
+/// with, worded with the number of the track it is missing for.
+pub(crate) fn missing_codec_private_data(track: u64) -> String {
+    format!("Missing codec private data in fragment for track {track}.")
+}
+
+/// The sentence codec private data that does not parse as the record the track's
+/// codec id names is refused with, for each of the two formats.
+pub(crate) const UNPARSEABLE_AVC_RECORD: &str = "Could not parse CPD in AVC (H.264) format.";
+/// See [`UNPARSEABLE_AVC_RECORD`].
+pub(crate) const UNPARSEABLE_HEVC_RECORD: &str = "Could not parse CPD in HEVC (H.265) format.";
 
 /// The two streaming-session operations: the route, the input member each
 /// carries its fragment selector in, and the output member each reports its URL
@@ -2737,7 +2594,7 @@ async fn a_streaming_session_refuses_media_that_breaks_the_codec_requirements() 
             }
             .bytes()],
             "MissingCodecPrivateDataException",
-            "Missing codec private data in fragment for track 1.".to_string(),
+            missing_codec_private_data(1),
         ),
         (
             "another track that declares none",
@@ -2748,7 +2605,7 @@ async fn a_streaming_session_refuses_media_that_breaks_the_codec_requirements() 
             }
             .bytes()],
             "MissingCodecPrivateDataException",
-            "Missing codec private data in fragment for track 4.".to_string(),
+            missing_codec_private_data(4),
         ),
         (
             "codec private data of zero length",
@@ -2758,7 +2615,7 @@ async fn a_streaming_session_refuses_media_that_breaks_the_codec_requirements() 
             }
             .bytes()],
             "MissingCodecPrivateDataException",
-            "Missing codec private data in fragment for track 1.".to_string(),
+            missing_codec_private_data(1),
         ),
         (
             "codec private data that is not a record at all",
@@ -2768,7 +2625,7 @@ async fn a_streaming_session_refuses_media_that_breaks_the_codec_requirements() 
             }
             .bytes()],
             "InvalidCodecPrivateDataException",
-            "Invalid codec private data in fragment for track 1.".to_string(),
+            UNPARSEABLE_AVC_RECORD.to_string(),
         ),
         (
             "a record of another configuration version, on another track",
@@ -2783,7 +2640,7 @@ async fn a_streaming_session_refuses_media_that_breaks_the_codec_requirements() 
             }
             .bytes()],
             "InvalidCodecPrivateDataException",
-            "Invalid codec private data in fragment for track 2.".to_string(),
+            UNPARSEABLE_AVC_RECORD.to_string(),
         ),
         (
             "a record stating neither a readable parameter set nor a geometry",
@@ -2796,7 +2653,7 @@ async fn a_streaming_session_refuses_media_that_breaks_the_codec_requirements() 
             }
             .bytes()],
             "InvalidCodecPrivateDataException",
-            "Invalid codec private data in fragment for track 1.".to_string(),
+            UNPARSEABLE_AVC_RECORD.to_string(),
         ),
         (
             "a track that declares no codec id at all",
@@ -2806,7 +2663,7 @@ async fn a_streaming_session_refuses_media_that_breaks_the_codec_requirements() 
             }
             .bytes()],
             "UnsupportedStreamMediaTypeException",
-            UNSUPPORTED_MEDIA_TYPE.to_string(),
+            unsupported_media_type(&[(1, "")]),
         ),
         (
             "a video codec id of a codec this read path does not read",
@@ -2816,13 +2673,13 @@ async fn a_streaming_session_refuses_media_that_breaks_the_codec_requirements() 
             }
             .bytes()],
             "UnsupportedStreamMediaTypeException",
-            UNSUPPORTED_MEDIA_TYPE.to_string(),
+            unsupported_media_type(&[(1, "V_VP9")]),
         ),
         (
             "media that is not a Matroska document, so it names no codec id",
             vec![b"this is not a matroska document".to_vec()],
             "UnsupportedStreamMediaTypeException",
-            UNSUPPORTED_MEDIA_TYPE.to_string(),
+            UNSUPPORTED_MEDIA_WITHOUT_IDS.to_string(),
         ),
     ];
 
@@ -4459,10 +4316,11 @@ struct PlaybackRefusalRow {
 /// session".
 ///
 /// The rows differ along what the rule generalises over: a token no session
-/// answers to, a token whose session has expired, a token for the other playback
-/// protocol, no token at all, a resource of the other protocol's plane, a track
-/// and a fragment the session does not serve, and a method a player does not read
-/// with.
+/// answers to, a token whose session has expired, a token that is a PREFIX of a
+/// live one and one that differs from it in a single character, a token for the
+/// other playback protocol, no token at all, a resource of the other protocol's
+/// plane, a track and a fragment the session does not serve, and a method a player
+/// does not read with.
 #[tokio::test]
 async fn a_playback_address_serves_nothing_it_cannot_resolve() {
     let rows: &[PlaybackRefusalRow] = &[
@@ -4470,6 +4328,18 @@ async fn a_playback_address_serves_nothing_it_cannot_resolve() {
             case: "a token no session answers to",
             method: "GET",
             target: "/hls/v1/getHLSMasterPlaylist.m3u8?SessionToken=00000000",
+            status: 404,
+        },
+        PlaybackRefusalRow {
+            case: "a token that is a prefix of the live session's",
+            method: "GET",
+            target: "/hls/v1/getHLSMasterPlaylist.m3u8?SessionToken={prefix}",
+            status: 404,
+        },
+        PlaybackRefusalRow {
+            case: "the live session's token with one character changed",
+            method: "GET",
+            target: "/hls/v1/getHLSMasterPlaylist.m3u8?SessionToken={altered}",
             status: 404,
         },
         PlaybackRefusalRow {
@@ -4487,7 +4357,7 @@ async fn a_playback_address_serves_nothing_it_cannot_resolve() {
         PlaybackRefusalRow {
             case: "an HLS token on the MPEG-DASH manifest",
             method: "GET",
-            target: "/dash/v1/getMPDManifest.mpd?SessionToken={token}",
+            target: "/dash/v1/getDASHManifest.mpd?SessionToken={token}",
             status: 404,
         },
         PlaybackRefusalRow {
@@ -4561,7 +4431,19 @@ async fn a_playback_address_serves_nothing_it_cannot_resolve() {
     }
 
     for row in rows {
-        let target = row.target.replace("{token}", &token);
+        // The live token, the longest proper prefix of it, and the same token with
+        // its last character changed: a credential is matched EXACTLY, so neither
+        // near miss resolves the session.
+        let prefix = token.get(..token.len().saturating_sub(1)).unwrap_or_default();
+        let altered = match token.chars().next_back() {
+            Some('0') => format!("{prefix}1"),
+            _ => format!("{prefix}0"),
+        };
+        let target = row
+            .target
+            .replace("{prefix}", prefix)
+            .replace("{altered}", &altered)
+            .replace("{token}", &token);
         let response = harness
             .fetch_with(row.method, &format!("https://{EMULATOR_ENDPOINT}{target}"))
             .await;

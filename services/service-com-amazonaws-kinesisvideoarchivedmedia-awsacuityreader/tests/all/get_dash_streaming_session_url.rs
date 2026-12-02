@@ -20,7 +20,7 @@ use crate::archived_media_read_path::{
     body_json, fixture_record, fragment_number, listed_fragment_numbers, listing_document, media,
     recorded_sessions, register_stream, seeded, with_members, Harness, MkvFragment,
     EMULATOR_ENDPOINT, LIVE_FRAGMENTS, LIVE_STREAM, NO_RETENTION_STREAM, STREAM, T0_SECS,
-    UNSUPPORTED_MEDIA_TYPE,
+    UNPARSEABLE_AVC_RECORD, UNPARSEABLE_HEVC_RECORD,
 };
 
 /// The route this suite drives.
@@ -193,7 +193,8 @@ async fn a_minted_session_serves_the_fragments_its_mode_and_selector_select() {
         // The URL comes back to THIS emulator — the endpoint the request was
         // addressed to — and names the MPEG-DASH manifest resource.
         let url = session_url(&response);
-        let prefix = format!("https://{EMULATOR_ENDPOINT}/dash/v1/getMPDManifest.mpd?SessionToken=");
+        let prefix =
+            format!("https://{EMULATOR_ENDPOINT}/dash/v1/getDASHManifest.mpd?SessionToken=");
         assert!(
             url.starts_with(&prefix),
             "case {case}: expected a URL starting {prefix:?}, got {url:?}"
@@ -1772,9 +1773,10 @@ async fn the_documented_end_timestamp_span_bounds_every_dash_session_range() {
 /// The codec id the documentation offers a producer as the OTHER codec its video
 /// may be encoded with — "the codec ID of track 1 should be V_MPEG/ISO/AVC (for
 /// h.264) or V_MPEGH/ISO/HEVC (for H.265)"
-/// (`smithy_query(query="doc",shape="GetDASHStreamingSessionURL")`) — which this
-/// read path reads no track from, so media declaring it is media whose type
-/// could not be determined from its codec ids.
+/// (`smithy_query(query="doc",shape="GetDASHStreamingSessionURL")`) — which an
+/// MPEG-DASH session serves, since it packages its media as fragmented MP4. Media
+/// declaring it carries an HEVC record, so a fragment declaring it over an AVC
+/// record is a record that does not parse as the format its codec id names.
 const HEVC_CODEC_ID: &str = "V_MPEGH/ISO/HEVC";
 
 /// A fragment of the fixture's coded video, which meets both requirements.
@@ -1890,8 +1892,9 @@ fn seed_recent_media(harness: &Harness, stream: &str, fragments: &[Vec<u8>]) -> 
 
 /// RULE: a streaming session exists only over media that meets the requirements
 /// its operation documents — the codec ids of the fragment the session STARTS
-/// from must name the H.264 video track this plane reads, and that track must
-/// carry codec private data that reads as an AVC decoder configuration record —
+/// from must name one of the two video codecs this plane serves, and that track
+/// must carry codec private data that reads as the decoder configuration record
+/// of the format its codec id names —
 /// so media breaking one of them is the modelled refusal for that requirement
 /// (HTTP 400) and mints nothing, whatever the playback mode, the fragment
 /// maximum and the selector made the first fragment of the session, and media
@@ -1908,15 +1911,15 @@ fn seed_recent_media(harness: &Harness, stream: &str, fragments: &[Vec<u8>]) -> 
 async fn a_dash_session_is_minted_only_over_media_meeting_the_codec_requirements() {
     let missing_private = |track: u64| MediaOutcome::Refused {
         code: "MissingCodecPrivateDataException",
-        message: format!("Missing codec private data in fragment for track {track}."),
+        message: crate::archived_media_read_path::missing_codec_private_data(track),
     };
-    let invalid_private = |track: u64| MediaOutcome::Refused {
+    let invalid_private = || MediaOutcome::Refused {
         code: "InvalidCodecPrivateDataException",
-        message: format!("Invalid codec private data in fragment for track {track}."),
+        message: UNPARSEABLE_AVC_RECORD.to_string(),
     };
-    let unsupported_media = || MediaOutcome::Refused {
-        code: "UnsupportedStreamMediaTypeException",
-        message: UNSUPPORTED_MEDIA_TYPE.to_string(),
+    let invalid_hevc_private = || MediaOutcome::Refused {
+        code: "InvalidCodecPrivateDataException",
+        message: UNPARSEABLE_HEVC_RECORD.to_string(),
     };
 
     let rows: Vec<MediaRow> = vec![
@@ -1961,11 +1964,11 @@ async fn a_dash_session_is_minted_only_over_media_meeting_the_codec_requirements
             request: Box::new(|_| {
                 serde_json::json!({ "PlaybackMode": "LIVE", "MaxManifestFragmentResults": 1 })
             }),
-            outcome: invalid_private(1),
+            outcome: invalid_private(),
         },
         MediaRow {
             case: "LIVE_REPLAY from the start of an open-ended range, where the media declares \
-                   the H.265 codec id this read path reads no track from",
+                   the H.265 codec id over a record of the other format",
             fragments: vec![
                 media_declaring_codec_id(HEVC_CODEC_ID),
                 playable_media(2),
@@ -1981,7 +1984,7 @@ async fn a_dash_session_is_minted_only_over_media_meeting_the_codec_requirements
                     },
                 })
             }),
-            outcome: unsupported_media(),
+            outcome: invalid_hevc_private(),
         },
         MediaRow {
             case: "LIVE_REPLAY over a range that starts PAST the fragment declaring that codec \
@@ -2023,7 +2026,7 @@ async fn a_dash_session_is_minted_only_over_media_meeting_the_codec_requirements
                     },
                 })
             }),
-            outcome: invalid_private(1),
+            outcome: invalid_private(),
         },
         MediaRow {
             case: "ON_DEMAND over server timestamps, over a range whose first fragment is \
