@@ -5,10 +5,12 @@
 //!
 //! The rule under test: `DescribeDeliveryStream` reports a destination's EFFECTIVE
 //! configuration, so a buffering, retry, S3-backup-mode or append-only member whose
-//! default the service documents for that destination kind comes back carrying that
+//! default the service applies for that destination kind comes back carrying that
 //! default when the create left it out, and carries the submitted value when the create
-//! named one. Where the model documents no default for a member there is nothing to
-//! materialise and the member stays absent.
+//! named one. Where neither the model nor a recorded description gives a member a default
+//! there is nothing to materialise and the member stays absent; the members whose default
+//! is recorded rather than modelled are the HTTP endpoint destination's, which
+//! `http_endpoint_description_defaults` owns in full.
 //!
 //! The rows differ along what the rule generalises over: the destination kind (every kind
 //! the model gives a buffering, retry or backup-mode member), WHICH of those members the
@@ -250,8 +252,8 @@ fn cases() -> Vec<Case> {
             ],
         },
         Case {
-            case: "an HTTP endpoint destination with no buffering member, whose retry \
-                   window and S3BackupMode the model gives no default",
+            case: "an HTTP endpoint destination with no buffering, request, retry or \
+                   backup-mode member",
             stream: "http-endpoint-defaults",
             config_member: "HttpEndpointDestinationConfiguration",
             config: json!({
@@ -262,8 +264,13 @@ fn cases() -> Vec<Case> {
             expected: vec![
                 ("BufferingHints/SizeInMBs", json!(5)),
                 ("BufferingHints/IntervalInSeconds", json!(300)),
-                ("RetryOptions", Value::Null),
-                ("S3BackupMode", Value::Null),
+                // The members whose default is RECORDED rather than modelled: the retry
+                // window, the request configuration and the backup mode an HTTP endpoint
+                // destination that named none is called under.
+                ("RetryOptions/DurationInSeconds", json!(300)),
+                ("RequestConfiguration/ContentEncoding", json!("NONE")),
+                ("RequestConfiguration/CommonAttributes", json!([])),
+                ("S3BackupMode", json!("FailedDataOnly")),
             ],
         },
         Case {

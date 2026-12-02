@@ -1098,7 +1098,14 @@ pub fn s3_targets(config: &DestinationConfigKind) -> Vec<S3Target> {
                     ),
                     prefix: config.prefix.clone().unwrap_or_default(),
                     error_output_prefix: config.error_output_prefix.clone().unwrap_or_default(),
-                    hints: config.buffering_hints.clone(),
+                    // The buffering this destination is in force with, defaults and all: the
+                    // size a destination whose objects are assembled from the whole buffer
+                    // is held to is not the plain documented default
+                    // (`super::destination_defaults`), and it is the same effective value
+                    // `DescribeDeliveryStream` reports.
+                    hints: Some(
+                        super::destination_defaults::extended_s3_buffering_hints(config),
+                    ),
                     compression_format: config.compression_format.clone(),
                     file_extension: config.file_extension.clone(),
                     metadata_extraction_query: metadata_extraction_query(

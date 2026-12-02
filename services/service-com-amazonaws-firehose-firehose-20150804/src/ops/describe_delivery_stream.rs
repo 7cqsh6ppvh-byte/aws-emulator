@@ -5,14 +5,16 @@
 //! Reports the stored `DeliveryStreamDescription`, rendering each destination from the
 //! configuration its create supplied.
 //!
-//! A member whose default the service documents is reported with that default
-//! MATERIALISED rather than omitted: the stream's SSE state (`DISABLED` for a stream that
-//! was never encrypted), a destination's `CompressionFormat`, `BufferingHints`,
-//! `RetryOptions`, `EncryptionConfiguration`, `S3BackupMode`, `AppendOnly` and
-//! `CloudWatchLoggingOptions` (logging off for a destination that never asked for it),
-//! each with the default its own destination kind documents. A client comparing desired
-//! against actual configuration, or round-tripping a description back into
-//! `UpdateDestination`, then reads an explicit value where AWS reports one.
+//! A member Firehose puts in force whether or not the create named it is reported with
+//! that effective value MATERIALISED rather than omitted: the stream's SSE state
+//! (`DISABLED` for a stream that was never encrypted), a destination's
+//! `CompressionFormat`, `BufferingHints`, `RetryOptions`, `EncryptionConfiguration`,
+//! `S3BackupMode`, `AppendOnly`, `RequestConfiguration` and `CloudWatchLoggingOptions`
+//! (logging off for a destination that never asked for it), each at the value its own
+//! destination kind is in force with — the one its model documents, else the one AWS is
+//! recorded serving. A client comparing desired against actual configuration, or
+//! round-tripping a description back into `UpdateDestination`, then reads an explicit
+//! value where AWS reports one.
 //!
 //! A destination whose destination IS Amazon S3 is reported through BOTH spellings the
 //! model gives it: the deprecated `DestinationDescription$S3DestinationDescription` mirror
@@ -246,13 +248,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 const DEFAULT_COMPRESSION_FORMAT: &str = "UNCOMPRESSED";
 /// `BufferingHints.SizeInMBs`: "The default value is 5." The Elasticsearch, OpenSearch,
 /// Serverless, Splunk and HTTP-endpoint buffering shapes each document the same size, so
-/// their reporters below share this constant rather than restating it.
-const DEFAULT_BUFFERING_SIZE_IN_MBS: i32 = 5;
+/// their reporters below share this constant rather than restating it. The one value is the
+/// state module's, because the buffering a destination is in force with is also what the
+/// delivery path acts on (`crate::state::destination_defaults`).
+const DEFAULT_BUFFERING_SIZE_IN_MBS: i32 =
+    crate::state::destination_defaults::DEFAULT_SIZE_IN_MBS;
 /// `BufferingHints.IntervalInSeconds`: "The default value is 300." The Elasticsearch,
 /// OpenSearch, Serverless and HTTP-endpoint buffering shapes each document the same
 /// interval ("300 (5 minutes)"), so their reporters below share this constant; Splunk and
 /// Snowflake document their own and have constants of their own.
-const DEFAULT_BUFFERING_INTERVAL_IN_SECONDS: i32 = 300;
+const DEFAULT_BUFFERING_INTERVAL_IN_SECONDS: i32 =
+    crate::state::destination_defaults::DEFAULT_INTERVAL_IN_SECONDS;
 /// The `S3BackupMode` of an Amazon S3 or Amazon Redshift destination created without one:
 /// "After you create a Firehose stream, you can update it to enable Amazon S3 backup if
 /// it is disabled" (`ExtendedS3DestinationConfiguration$S3BackupMode`,
@@ -272,6 +278,20 @@ const DEFAULT_SPLUNK_S3_BACKUP_MODE: &str = "FailedEventsOnly";
 /// spelling of it is the state module's, which is also what a create naming another value
 /// is refused against (`crate::state::unsupported_iceberg_configuration`).
 const DEFAULT_ICEBERG_S3_BACKUP_MODE: &str = crate::state::ICEBERG_BACKUP_MODE;
+/// The `S3BackupMode` of an HTTP endpoint destination created without one: "You can back up
+/// all documents (AllData) or only the documents that Firehose could not deliver to the
+/// specified HTTP endpoint destination (FailedDataOnly)"
+/// (`HttpEndpointDestinationConfiguration$S3BackupMode`). The model fixes no default, so
+/// this is recorded behaviour — the description of such a destination reports the
+/// failed-records-only mode, which is also how the delivery path treats a destination that
+/// asked for no backup of every record.
+const DEFAULT_HTTP_ENDPOINT_S3_BACKUP_MODE: &str = "FailedDataOnly";
+/// The `ContentEncoding` of an HTTP endpoint destination's request configuration created
+/// without one: Firehose "uses the content encoding to compress the body of a request
+/// before sending the request to the destination" (`ContentEncoding`), and a destination
+/// that named none has its requests sent uncompressed — the first value of the enum, and
+/// the one a recorded description of such a destination reports.
+const DEFAULT_CONTENT_ENCODING: &str = "NONE";
 /// `IcebergDestinationConfiguration$AppendOnly`: "The default value is false."
 const DEFAULT_APPEND_ONLY: bool = false;
 /// `SplunkBufferingHints$IntervalInSeconds`: "The default value is 60 (1 minute)."
@@ -285,12 +305,14 @@ const DEFAULT_SNOWFLAKE_BUFFERING_INTERVAL_IN_SECONDS: i32 = 0;
 /// state "Default value is 300 seconds (5 minutes)". A kind whose retry options document
 /// no default keeps the member unset.
 const DEFAULT_RETRY_DURATION_IN_SECONDS: i32 = 300;
-/// The retry window an Apache Iceberg Tables destination created without `RetryOptions`
-/// reports. That kind uses the service-wide `RetryOptions` shape, whose documentation
-/// states no default; the recorded `DescribeDeliveryStream` response of a stream created
-/// without the member reports a 300-second window. Kept separate from the constant above,
-/// which IS model-documented, so correcting one does not move the other.
-const DEFAULT_ICEBERG_RETRY_DURATION_IN_SECONDS: i32 = 300;
+/// The retry window a destination whose retry shape documents NO default reports when its
+/// create named none: the service-wide `RetryOptions` (an Apache Iceberg Tables
+/// destination, and the dynamic partitioning of an extended Amazon S3 destination) and
+/// `HttpEndpointRetryOptions`. Their documentation states what the duration means and no
+/// default, so this is recorded behaviour — the `DescribeDeliveryStream` response of a
+/// stream created without the member reports a 300-second window. Kept separate from the
+/// constant above, which IS model-documented, so correcting one does not move the other.
+const DEFAULT_RECORDED_RETRY_DURATION_IN_SECONDS: i32 = 300;
 /// `RedshiftRetryOptions$DurationInSeconds`: "The default value is 3600 seconds (60
 /// minutes)."
 const DEFAULT_REDSHIFT_RETRY_DURATION_IN_SECONDS: i32 = 3600;
@@ -395,9 +417,18 @@ effective_buffering_hints! {
 }
 
 effective_retry_options! {
-    /// The retry window of an Apache Iceberg Tables destination, whose `RetryOptions` is
-    /// the service-wide shape.
-    retry_options(RetryOptions) = DEFAULT_ICEBERG_RETRY_DURATION_IN_SECONDS
+    /// The retry window of the destinations that use the service-wide `RetryOptions` shape:
+    /// an Apache Iceberg Tables destination, and the dynamic partitioning of an extended
+    /// Amazon S3 destination ("The retry behavior in case Firehose is unable to deliver data
+    /// to an Amazon S3 prefix").
+    retry_options(RetryOptions) = DEFAULT_RECORDED_RETRY_DURATION_IN_SECONDS
+}
+
+effective_retry_options! {
+    /// `HttpEndpointRetryOptions$DurationInSeconds`: "the total amount of time that Firehose
+    /// spends on retries" against the endpoint, which the model gives no default.
+    http_endpoint_retry_options(HttpEndpointRetryOptions) =
+        DEFAULT_RECORDED_RETRY_DURATION_IN_SECONDS
 }
 
 effective_retry_options! {
@@ -444,6 +475,49 @@ fn logging(options: &Option<CloudWatchLoggingOptions>) -> Option<CloudWatchLoggi
     Some(reported)
 }
 
+/// The dynamic partitioning an extended Amazon S3 destination description reports: the
+/// configuration it was created with, carrying the retry window Firehose applies.
+///
+/// "The retry behavior in case Firehose is unable to deliver data to an Amazon S3 prefix"
+/// (`DynamicPartitioningConfiguration$RetryOptions`) is in force whether or not the create
+/// named it, so the description carries the structure with its effective
+/// `DurationInSeconds` rather than leaving a client to know the window from nowhere. A
+/// destination that configured no dynamic partitioning at all has no such mechanism to
+/// report and keeps the member unset.
+fn dynamic_partitioning(
+    config: Option<&DynamicPartitioningConfiguration>,
+) -> Option<DynamicPartitioningConfiguration> {
+    let config = config?;
+    Some(DynamicPartitioningConfiguration {
+        retry_options: Some(retry_options(config.retry_options.as_ref())),
+        enabled: config.enabled,
+    })
+}
+
+/// The request configuration an HTTP endpoint destination description reports: how Firehose
+/// calls the endpoint, which it does under an encoding and a set of common attributes
+/// whether or not the create named either.
+///
+/// "Firehose uses the content encoding to compress the body of a request before sending the
+/// request to the destination" (`HttpEndpointRequestConfiguration$ContentEncoding`) and
+/// `CommonAttributes` is "the metadata sent to the HTTP endpoint destination" — a
+/// destination that named neither is called uncompressed and with no metadata, and that is
+/// the state the description reports explicitly: the encoding at
+/// [`DEFAULT_CONTENT_ENCODING`] and the attribute list empty, with whatever the create DID
+/// supply kept as given.
+fn http_endpoint_request_configuration(
+    config: Option<&HttpEndpointRequestConfiguration>,
+) -> HttpEndpointRequestConfiguration {
+    let mut reported = config.cloned().unwrap_or_default();
+    reported.content_encoding = Some(
+        reported
+            .content_encoding
+            .unwrap_or_else(|| DEFAULT_CONTENT_ENCODING.to_string()),
+    );
+    reported.common_attributes = Some(reported.common_attributes.unwrap_or_default());
+    reported
+}
+
 /// Render one stored destination: its assigned id plus the `*DestinationDescription`
 /// matching the configuration variant the create supplied, and — for a destination that is
 /// itself an Amazon S3 destination — the deprecated `S3DestinationDescription` mirror of it
@@ -471,7 +545,13 @@ fn destination_description(destination: &crate::state::Destination) -> Destinati
                 bucket_arn: config.bucket_arn.clone(),
                 prefix: config.prefix.clone(),
                 error_output_prefix: config.error_output_prefix.clone(),
-                buffering_hints: buffering_hints(config.buffering_hints.as_ref()),
+                // The buffering of an extended Amazon S3 destination is the one the
+                // delivery path acts on, defaults and all: a destination whose objects are
+                // assembled from the whole buffer is buffered to more than the plain
+                // documented default (`crate::state::destination_defaults`).
+                buffering_hints: crate::state::destination_defaults::extended_s3_buffering_hints(
+                    config,
+                ),
                 compression_format: compression_format(config.compression_format.as_ref()),
                 encryption_configuration: encryption_configuration(
                     config.encryption_configuration.as_ref(),
@@ -489,9 +569,9 @@ fn destination_description(destination: &crate::state::Destination) -> Destinati
                 data_format_conversion_configuration: config
                     .data_format_conversion_configuration
                     .clone(),
-                dynamic_partitioning_configuration: config
-                    .dynamic_partitioning_configuration
-                    .clone(),
+                dynamic_partitioning_configuration: dynamic_partitioning(
+                    config.dynamic_partitioning_configuration.as_ref(),
+                ),
                 file_extension: config.file_extension.clone(),
                 custom_time_zone: config.custom_time_zone.clone(),
             };
@@ -606,13 +686,16 @@ fn destination_description(destination: &crate::state::Destination) -> Destinati
                     config.buffering_hints.as_ref(),
                 )),
                 cloud_watch_logging_options: logging(&config.cloud_watch_logging_options),
-                request_configuration: config.request_configuration.clone(),
+                request_configuration: Some(http_endpoint_request_configuration(
+                    config.request_configuration.as_ref(),
+                )),
                 processing_configuration: config.processing_configuration.clone(),
                 role_arn: config.role_arn.clone(),
-                // The model documents neither a retry window nor an S3BackupMode default
-                // for an HTTP endpoint destination.
-                retry_options: config.retry_options.clone(),
-                s3_backup_mode: config.s3_backup_mode.clone(),
+                retry_options: Some(http_endpoint_retry_options(config.retry_options.as_ref())),
+                s3_backup_mode: Some(s3_backup_mode(
+                    config.s3_backup_mode.as_ref(),
+                    DEFAULT_HTTP_ENDPOINT_S3_BACKUP_MODE,
+                )),
                 s3_destination_description: Some(s3_description(&config.s3_configuration)),
                 secrets_manager_configuration: config.secrets_manager_configuration.clone(),
             }),

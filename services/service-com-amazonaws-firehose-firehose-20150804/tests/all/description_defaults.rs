@@ -204,8 +204,8 @@ struct BackupModeCase {
 /// The rows span: the destination kinds whose model documents an `S3BackupMode` default
 /// (`ExtendedS3` / `Redshift` -> `Disabled`, `Elasticsearch` -> `FailedDocumentsOnly`,
 /// `Splunk` -> `FailedEventsOnly`), each with the default taken and with an explicit value
-/// given, plus a kind whose model documents no default, where a supplied value is still
-/// reported as given. Every value is one of the enum's own, from
+/// given, plus a kind whose default is recorded rather than documented, where a supplied
+/// value is still reported as given. Every value is one of the enum's own, from
 /// `smithy_query(query="shape",shape="S3BackupMode,RedshiftS3BackupMode,
 /// ElasticsearchS3BackupMode,SplunkS3BackupMode,HttpEndpointS3BackupMode")`.
 fn backup_mode_cases() -> Vec<BackupModeCase> {
@@ -330,8 +330,9 @@ fn backup_mode_cases() -> Vec<BackupModeCase> {
             s3_backup_mode: "AllEvents",
             also: vec![],
         },
-        // A kind whose model documents no default: there is nothing to materialise, but a
-        // value the create supplied is still reported as given.
+        // A kind whose default is RECORDED rather than modelled (an HTTP endpoint
+        // destination defaults to FailedDataOnly): a value the create supplied is still
+        // reported as given, over any default.
         BackupModeCase {
             stream: "http-endpoint-all-data",
             config_member: "HttpEndpointDestinationConfiguration",
