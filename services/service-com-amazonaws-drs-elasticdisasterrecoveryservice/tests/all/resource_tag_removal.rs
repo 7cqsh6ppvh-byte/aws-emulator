@@ -37,7 +37,9 @@ use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::{self, Sour
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::replication_configuration_template_lifecycle::{call_in, drs_with_engine, Answer};
-use crate::resource_tags::{call_path, encoded_label, TAG_MUTATION_SUCCESS_STATUS};
+use crate::resource_tags::{
+    call_path, encoded_label, unique_plan_name, TAG_MUTATION_SUCCESS_STATUS,
+};
 
 /// The Region every request in this suite signs for; every ARN this service mints carries
 /// it.
@@ -153,13 +155,15 @@ fn expected_map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Create a recovery plan carrying `tags`, and answer its ARN.
+/// Create a recovery plan carrying `tags`, and answer its ARN. Each plan is minted
+/// under a name of its own ([`unique_plan_name`]), a plan's name being a key within
+/// its Region.
 async fn plan_with_tags(router: &MultiServiceRouter, tags: &Value) -> String {
     let answer = call_in(
         router,
         REGION,
         "CreateRecoveryPlan",
-        &json!({"name": "Tagged plan", "tags": tags.clone()}),
+        &json!({"name": unique_plan_name(), "tags": tags.clone()}),
     )
     .await;
     assert_eq!(

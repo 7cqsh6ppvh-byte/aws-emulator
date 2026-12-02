@@ -10,11 +10,17 @@
 //! A create that repeats a `clientToken` an earlier create carried reports THAT plan
 //! again rather than minting a second one: the token is modelled `@idempotencyToken`,
 //! so it identifies the REQUEST, and a repeat of one request is the plan it already
-//! made. The token alone decides that — a repeat whose other members differ is still
-//! that same request retried, and is answered with the plan the token minted rather
-//! than with a second plan or a refusal, because the recorded surface of this
-//! operation shows no parameter-mismatch refusal and the model's `ConflictException`
-//! is not documented for one. A caller that means to change a plan updates it.
+//! made. A token therefore names ONE request: a create carrying a token already spent
+//! on a request with OTHER parameters is a different request under a spent token, and
+//! is refused with the modelled `ConflictException` (409) rather than answered with a
+//! plan the caller did not ask for. A caller that means to change a plan updates it. A
+//! token is spent within the Region it was carried in, so a create signed for another
+//! Region repeats nothing.
+//!
+//! A plan's `name` is the key a client addresses it by within a Region, so a Region
+//! holds at most one live plan under one name: a create under a name a live plan of
+//! that Region already holds is the same `ConflictException`, mints nothing, and the
+//! name is free for a later create once the plan holding it is deleted.
 //!
 //! A plan is created holding no steps, which is the state the service reports as
 //! executable (see `crate::state::recovery_plans`).
@@ -182,23 +188,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // `clientToken` is modelled `@idempotencyToken`: a create carrying one a
-        // stored plan was minted with IS that create, so it reports that plan and
-        // mints nothing. The member's length starts at 0, and an empty token names no
-        // request, so it is read as no token at all.
+        // stored plan was minted with IS that create repeated, so it reports that plan
+        // and mints nothing — but only when it asks for the same plan. A token names
+        // ONE request, so a create carrying a spent token with other parameters is a
+        // different request under it, and is refused rather than answered with a plan
+        // it did not ask for. The member's length starts at 0, and an empty token names
+        // no request, so it is read as no token at all.
         let client_token = input
             .client_token
             .as_deref()
             .filter(|token| !token.is_empty());
-        if let Some(token) = client_token {
-            if let Some(already) = store
-                .recovery_plans
-                .values()
-                .find(|plan| plan.client_token.as_deref() == Some(token))
-            {
+        let tokened_create =
+            client_token.map(|token| crate::state::recovery_plans::TokenedCreate {
+                token: token.to_string(),
+                name: input.name.clone(),
+                description: input.description.clone(),
+                tags: input.tags.clone().unwrap_or_default(),
+            });
+        if let Some(requested) = &tokened_create {
+            if let Some(already) = store.recovery_plan_created_with(&region, &requested.token) {
+                if already.tokened_create.as_ref() != Some(requested) {
+                    return Err(CreateRecoveryPlanErrorModeled::ConflictException(
+                        crate::state::idempotency_token_reused(),
+                    )
+                    .into());
+                }
                 return Ok(CreateRecoveryPlanOutput {
                     recovery_plan: already.to_wire(),
                 });
             }
+        }
+
+        // A plan's name is the key a client addresses it by in its Region, so the
+        // Region holds at most one live plan under one name. Judged before anything is
+        // minted, so the refusal leaves the store exactly as it was — and a name held
+        // by a plan that is later deleted is free again, because this reading has
+        // nothing left to find.
+        if store.recovery_plan_named(&region, &input.name).is_some() {
+            return Err(CreateRecoveryPlanErrorModeled::ConflictException(
+                crate::state::recovery_plans::name_taken(&input.name),
+            )
+            .into());
         }
 
         // The emulator's own bound on this store: without it a caller that can reach
@@ -238,7 +268,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.unwrap_or_default(),
             created_at: now.clone(),
             updated_at: now,
-            client_token: client_token.map(std::string::ToString::to_string),
+            // The create this plan was minted by, as the REQUEST stated it: what a
+            // repeat of that create is compared against.
+            tokened_create,
             // A plan is created holding no steps: steps are added by the step
             // operations, and only the steps a plan actually holds can make it
             // unexecutable.

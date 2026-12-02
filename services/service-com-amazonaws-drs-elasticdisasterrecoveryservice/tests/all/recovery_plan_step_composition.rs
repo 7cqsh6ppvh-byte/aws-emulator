@@ -27,7 +27,9 @@
 //!    its steps exactly as they were. The same WAIT step anywhere else is served.
 //! 4. `clientToken` is modelled `@idempotencyToken`: a creation repeating a token
 //!    reports the step that token already minted instead of adding a second one, while
-//!    creations carrying different tokens, or none, each add their own.
+//!    creations carrying different tokens, or none, each add their own. A token names
+//!    ONE request, so a creation carrying one already spent on a request with other
+//!    parameters is 409 `ConflictException` and adds nothing.
 //! 5. A plan holds at most the bound `stepOrder`'s modelled range states; the creation
 //!    past it is the modelled `ServiceQuotaExceededException` (402) and stores nothing.
 //! 6. An ARN this account holds no plan for is 404 `ResourceNotFoundException` — for the
@@ -41,6 +43,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::recovery_plan_steps::STEPS_PER_PLAN;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::recovery_plan_create_conflicts::TOKEN_REUSED_MESSAGE;
 use crate::recovery_plan_lifecycle::{
     arn_of, is_iso8601, not_found_message, plan_of, stored_plans, text,
 };
@@ -268,8 +271,14 @@ async fn a_created_step_is_stored_at_the_order_asked_for_and_listed_back() {
     ];
 
     let (router, engine) = drs_with_engine();
-    for (case, step_name, configuration, step_order, expected_order) in &cases {
-        let plan_arn = create_plan(&router, "Composed").await;
+    for (index, (case, step_name, configuration, step_order, expected_order)) in
+        cases.iter().enumerate()
+    {
+        // A plan's name is a key within its Region (see
+        // `crate::recovery_plan_create_conflicts`), so each row composes a plan of its
+        // own name; what the rows vary is the STEP.
+        let plan_name = format!("Composed {index}");
+        let plan_arn = create_plan(&router, &plan_name).await;
         let anchor = anchor_step(&router, &plan_arn, "Recover the first tier").await;
 
         let mut body = json!({
@@ -374,7 +383,7 @@ async fn a_created_step_is_stored_at_the_order_asked_for_and_listed_back() {
         let plan = plan_of(&read);
         assert_eq!(
             member(plan, "name"),
-            "Composed",
+            plan_name,
             "case {case}: a step creation must not change the plan's name, got {plan}"
         );
         assert!(
@@ -420,8 +429,9 @@ async fn a_wait_step_in_the_first_position_is_refused_and_stores_nothing() {
     ];
 
     let (router, _engine) = drs_with_engine();
-    for (case, held, step_order, minutes) in &refused {
-        let plan_arn = create_plan(&router, "Ordered").await;
+    for (index, (case, held, step_order, minutes)) in refused.iter().enumerate() {
+        let plan_name = format!("Ordered {index}");
+        let plan_arn = create_plan(&router, &plan_name).await;
         for index in 0..*held {
             anchor_step(&router, &plan_arn, &format!("Recover tier {index}")).await;
         }
@@ -481,7 +491,7 @@ async fn a_wait_step_in_the_first_position_is_refused_and_stores_nothing() {
         );
         assert_eq!(
             member(plan_of(&read), "name"),
-            "Ordered",
+            plan_name,
             "case {case}: the plan must still report its own name, got {read:?}"
         );
     }
@@ -503,8 +513,8 @@ async fn a_wait_step_after_another_step_is_served() {
     ];
 
     let (router, _engine) = drs_with_engine();
-    for (case, held, step_order, expected_order) in &served {
-        let plan_arn = create_plan(&router, "Paused").await;
+    for (index, (case, held, step_order, expected_order)) in served.iter().enumerate() {
+        let plan_arn = create_plan(&router, &format!("Paused {index}")).await;
         for index in 0..*held {
             anchor_step(&router, &plan_arn, &format!("Recover tier {index}")).await;
         }
@@ -640,6 +650,110 @@ async fn a_repeated_client_token_reports_the_step_it_already_added() {
          creation, {distinct:?}"
     );
     assert_contiguous_orders("every creation", &listed);
+}
+
+/// A creation carrying a `clientToken` already spent on a creation with OTHER
+/// parameters is refused and adds nothing, while a repeat of the whole request that
+/// token was spent on still reports the step it added. The rows differ along WHICH
+/// parameter differs: the step name, the wait duration, the configuration's type, the
+/// servers a SERVER step recovers, and the `stepOrder` asked for (named, absent, or
+/// another position).
+#[tokio::test]
+async fn a_step_token_spent_on_other_parameters_is_refused_as_a_conflict() {
+    // (case, the creation the token is spent on, the creation that reuses it)
+    let cases: Vec<(&str, Value, Value)> = vec![
+        (
+            "another step name",
+            json!({"stepName": "sim pause", "configuration": wait_config(5)}),
+            json!({"stepName": "sim halt", "configuration": wait_config(5)}),
+        ),
+        (
+            "another wait duration",
+            json!({"stepName": "sim pause", "configuration": wait_config(5)}),
+            json!({"stepName": "sim pause", "configuration": wait_config(10)}),
+        ),
+        (
+            "another configuration type",
+            json!({"stepName": "sim pause", "configuration": wait_config(5)}),
+            json!({"stepName": "sim pause", "configuration": server_config(1)}),
+        ),
+        (
+            "another server in a SERVER configuration",
+            json!({"stepName": "recover tier", "configuration": server_config(1)}),
+            json!({"stepName": "recover tier", "configuration": server_config(2)}),
+        ),
+        (
+            "a stepOrder the first creation did not name",
+            json!({"stepName": "sim pause", "configuration": wait_config(5)}),
+            json!({"stepName": "sim pause", "configuration": wait_config(5), "stepOrder": 2}),
+        ),
+        (
+            "another stepOrder",
+            json!({"stepName": "sim pause", "configuration": wait_config(5), "stepOrder": 2}),
+            json!({"stepName": "sim pause", "configuration": wait_config(5), "stepOrder": 3}),
+        ),
+    ];
+
+    for (index, (case, spent_on, reuse)) in cases.iter().enumerate() {
+        let (router, _engine) = drs_with_engine();
+        let plan_arn = create_plan(&router, &format!("Token spent {index}")).await;
+        // The plan holds SERVER steps first, so no row's WAIT step would be the plan's
+        // first step: what each row is about is the token, not the composition rule.
+        for held in 0..3 {
+            anchor_step(&router, &plan_arn, &format!("Recover tier {held}")).await;
+        }
+
+        let token = format!("step-reuse-{index}");
+        let mut first_body = spent_on.clone();
+        first_body["recoveryPlanArn"] = json!(plan_arn);
+        first_body["clientToken"] = json!(token);
+        let first = create_step(&router, &first_body).await;
+        assert_eq!(
+            first.status, 201,
+            "case {case}: expected 201 for {first_body}, got {first:?}"
+        );
+        let added = step_of(&first).clone();
+        let before = steps_of(&router, case, &plan_arn).await;
+
+        let mut reuse_body = reuse.clone();
+        reuse_body["recoveryPlanArn"] = json!(plan_arn);
+        reuse_body["clientToken"] = json!(token);
+        let refused = create_step(&router, &reuse_body).await;
+        assert_eq!(
+            refused.status, 409,
+            "case {case}: expected 409 for {reuse_body}, got {refused:?}"
+        );
+        assert_eq!(
+            refused.error_code.as_deref(),
+            Some("ConflictException"),
+            "case {case}: expected ConflictException, got {refused:?}"
+        );
+        assert_eq!(
+            text(&refused, "message"),
+            TOKEN_REUSED_MESSAGE,
+            "case {case}: wrong message in {refused:?}"
+        );
+
+        // The refusal added nothing, and the token is not spent twice: a repeat of the
+        // whole request it WAS spent on still reports the step it added.
+        let after = steps_of(&router, case, &plan_arn).await;
+        assert_eq!(
+            after, before,
+            "case {case}: a refused reuse must add nothing, got {after:?}"
+        );
+        let replay = create_step(&router, &first_body).await;
+        assert_eq!(
+            step_of(&replay),
+            &added,
+            "case {case}: a repeat of the request the token was spent on must report the \
+             step it added, got {replay:?}"
+        );
+        assert_eq!(
+            steps_of(&router, case, &plan_arn).await,
+            before,
+            "case {case}: the replay must add nothing, got {replay:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

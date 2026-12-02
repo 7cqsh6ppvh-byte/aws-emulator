@@ -63,22 +63,45 @@ pub const STEPS_PER_PLAN: usize = 20;
 /// plan, not the step name and not the order asked for.
 pub const WAIT_CANNOT_BE_FIRST_MESSAGE: &str = "A WAIT step cannot be the first step in a recovery plan.";
 
+/// The creation one `clientToken` was spent on: the token itself, and the parameters
+/// the request that carried it stated.
+///
+/// The parameters are kept as that REQUEST stated them rather than read back off the
+/// stored step, whose `stepOrder` is restated whenever another step lands before it
+/// and whose name and configuration a later update changes: a repeat of a creation is
+/// the same request — and so is answered with the step the token already added — only
+/// when it states those same parameters. A creation carrying a spent token with other
+/// parameters is a DIFFERENT request under that token, which is the conflict
+/// `crate::state::idempotency_token_reused` builds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenedStepCreate {
+    /// The non-empty `clientToken` the creation carried.
+    pub token: String,
+    /// `stepName`, as that creation stated it.
+    pub step_name: String,
+    /// `stepOrder`, as that creation stated it — absent when it named none, which is
+    /// the request that adds the step after the last one the plan holds.
+    pub step_order: Option<i32>,
+    /// `configuration`, as that creation stated it.
+    pub configuration: RecoveryPlanStepConfiguration,
+}
+
 /// A stored Recovery Plan Step: the step as every operation reports it, plus the
-/// `clientToken` of the create that minted it.
+/// creation a `clientToken` was spent on.
 ///
 /// The wire shape IS the stored state — a step has no member the service keeps to
-/// itself — so a created step and a listed step are the same value, and the token
-/// (which no response carries) is what makes a repeat of one create report THAT step
-/// instead of minting a second one.
+/// itself — so a created step and a listed step are the same value, and the tokened
+/// creation (which no response carries) is what makes a repeat of one creation report
+/// THAT step instead of adding a second one.
 #[derive(Debug, Clone)]
 pub struct RecoveryPlanStepRecord {
     /// The step as the modelled `RecoveryPlanStep` structure. Its `stepOrder` is the
     /// step's 1-based position in the plan, restated by [`RecoveryPlanRecord::insert_step`]
     /// whenever that order changes.
     pub step: RecoveryPlanStep,
-    /// The non-empty `clientToken` of the create that minted this step, or `None` for
-    /// a create that named no token.
-    pub client_token: Option<String>,
+    /// The tokened creation that added this step, or `None` for a creation that named
+    /// no token.
+    pub tokened_create: Option<TokenedStepCreate>,
 }
 
 /// The ARN of a Recovery Plan Step: the ARN of the plan that holds it, then
@@ -122,14 +145,16 @@ impl RecoveryPlanRecord {
         })
     }
 
-    /// The step this plan was already given by the create carrying `client_token`, if
-    /// any: what makes a repeat of that create report its step rather than mint a
-    /// second one.
-    pub fn step_created_with(&self, client_token: &str) -> Option<&RecoveryPlanStep> {
-        self.steps
-            .iter()
-            .find(|held| held.client_token.as_deref() == Some(client_token))
-            .map(|held| &held.step)
+    /// The step this plan was already given by the creation carrying `client_token`,
+    /// if any: what makes a repeat of that creation report its step rather than add a
+    /// second one, and what a repeat's parameters are compared against (see
+    /// [`TokenedStepCreate`]).
+    pub fn step_created_with(&self, client_token: &str) -> Option<&RecoveryPlanStepRecord> {
+        self.steps.iter().find(|held| {
+            held.tokened_create
+                .as_ref()
+                .is_some_and(|spent| spent.token == client_token)
+        })
     }
 
     /// Put `record` at 0-based `position` in this plan's steps and answer the step as

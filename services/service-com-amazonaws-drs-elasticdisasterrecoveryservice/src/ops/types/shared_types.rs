@@ -269,27 +269,30 @@ pub struct ServiceQuotaExceededException {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.drs#RecoveryPlanStepConfiguration")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+// Compared member for member when a step creation repeats a `clientToken`, so that a
+// repeat is judged the same REQUEST only when it carries the same configuration (see
+// `crate::state::recovery_plan_steps::TokenedStepCreate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoveryPlanStepConfiguration {
     serverStepConfiguration(ServerStepConfiguration),
     waitStepConfiguration(WaitStepConfiguration),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.drs#ServerStepConfiguration")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerStepConfiguration {
     pub servers: Vec<RecoveryPlanServer>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.drs#RecoveryPlanServer")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecoveryPlanServer {
     pub server_arn: String,
     pub impact_level: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.drs#WaitStepConfiguration")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WaitStepConfiguration {
     pub wait_duration_minutes: i32,
 }

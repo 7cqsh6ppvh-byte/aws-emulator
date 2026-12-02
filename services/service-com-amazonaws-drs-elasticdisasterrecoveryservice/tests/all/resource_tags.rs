@@ -217,13 +217,25 @@ pub(crate) fn text(answer: &Answer, name: &str) -> String {
         .to_string()
 }
 
+/// A plan name no other plan of this process holds.
+///
+/// A Recovery Plan's `name` is a key within its Region — `CreateRecoveryPlan` refuses a
+/// name a live plan of that Region already holds — so a suite that mints several plans
+/// has to name each of them differently. What these rows vary is the TAG set, so the
+/// name is identity and nothing else.
+pub(crate) fn unique_plan_name() -> String {
+    static MINTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let minted = MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("Tagged plan {minted}")
+}
+
 /// Create a Recovery Plan, optionally tagged, and answer its ARN.
 pub(crate) async fn plan_with_tags(
     router: &MultiServiceRouter,
     region: &str,
     tags: Option<&Value>,
 ) -> String {
-    let mut body = json!({"name": "Tagged plan"});
+    let mut body = json!({"name": unique_plan_name()});
     if let Some(tags) = tags {
         body["tags"] = tags.clone();
     }

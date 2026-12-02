@@ -207,14 +207,17 @@ async fn an_update_writes_what_it_names_and_the_read_reports_it() {
     ];
 
     let (router, engine) = drs_with_engine();
-    for (case, region, changes) in &cases {
+    for (index, (case, region, changes)) in cases.iter().enumerate() {
         // Each row starts from a plan carrying BOTH changeable members and a tag set,
-        // so a member the update leaves out is proved to keep the value it had.
+        // so a member the update leaves out is proved to keep the value it had. The
+        // name carries the row's index because a plan's name is a key within its Region
+        // (see `crate::recovery_plan_create_conflicts`), and what these rows vary is
+        // the UPDATE.
         let created = create(
             &router,
             region,
             &json!({
-                "name": "Nightly DR",
+                "name": format!("Nightly DR {index}"),
                 "description": "the description the create stored",
                 "tags": {"env": "prod", "team": "dr"},
             }),

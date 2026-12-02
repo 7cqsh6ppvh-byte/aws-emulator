@@ -22,7 +22,8 @@ use std::collections::HashMap;
 use super::recovery_plan_steps::RecoveryPlanStepRecord;
 use super::ComAmazonawsDrsElasticdisasterrecoveryserviceState;
 use crate::ops::types::{
-    RecoveryPlan, RecoveryPlanStepConfiguration, RecoveryPlanSummary, ResourceNotFoundException,
+    ConflictException, RecoveryPlan, RecoveryPlanStepConfiguration, RecoveryPlanSummary,
+    ResourceNotFoundException,
 };
 
 /// The prefix of every Recovery Plan id: the model's `RecoveryPlanID` is
@@ -58,9 +59,35 @@ pub const STATUS_INVALID: &str = "INVALID";
 /// an emulator serves, and it is what stops a caller growing the state without end.
 pub const QUOTA: usize = 1_000;
 
+/// The create one `clientToken` was spent on: the token itself, and the parameters
+/// the request that carried it stated.
+///
+/// The parameters are kept as that REQUEST stated them rather than read back off the
+/// plan, because a plan's own members change after it is created
+/// (`UpdateRecoveryPlan`, the tagging route) while the request a token was spent on
+/// does not. A repeat of a create is the same request — and so is answered with the
+/// plan the token already minted — only when it states those same parameters; a
+/// create carrying a spent token with other parameters is a DIFFERENT request under
+/// that token, which is the conflict `crate::state::idempotency_token_reused` builds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenedCreate {
+    /// The non-empty `clientToken` the create carried. An empty token names no
+    /// request, so a create carrying one spends nothing (see
+    /// `crate::ops::create_recovery_plan`).
+    pub token: String,
+    /// `name`, as that create stated it.
+    pub name: String,
+    /// `description`, as that create stated it — absent when it named none, which is
+    /// a different request from one naming the empty description.
+    pub description: Option<String>,
+    /// `tags`, as that create stated them: a create that named none spent its token
+    /// on the empty set, which is what the plan it minted carries.
+    pub tags: HashMap<String, String>,
+}
+
 /// A stored Recovery Plan: the members a create supplies, the ones the service
-/// assigns (`id`, `arn`, `createdAt`, `updatedAt`), the `clientToken` the create
-/// carried, and the steps the plan orchestrates.
+/// assigns (`id`, `arn`, `createdAt`, `updatedAt`), the create a `clientToken` was
+/// spent on, and the steps the plan orchestrates.
 #[derive(Debug, Clone, Default)]
 pub struct RecoveryPlanRecord {
     /// The `RecoveryPlanID` the store keys this plan by, and the resource part of
@@ -78,10 +105,11 @@ pub struct RecoveryPlanRecord {
     /// `updatedAt`: the instant of the last call that changed this plan, which is
     /// the create until one does.
     pub updated_at: String,
-    /// The non-empty `clientToken` of the create that minted this plan, which is
-    /// what makes a repeat of that create report THIS plan instead of minting a
-    /// second one. `None` for a create that named no token.
-    pub client_token: Option<String>,
+    /// The tokened create that minted this plan, which is what makes a repeat of
+    /// that create report THIS plan instead of minting a second one — and what makes
+    /// a create reusing its token for other parameters a conflict. `None` for a
+    /// create that named no token.
+    pub tokened_create: Option<TokenedCreate>,
     /// The steps this plan orchestrates, in step order. A plan is created holding
     /// none — steps are added by the step operations (see
     /// `crate::state::recovery_plan_steps`) — and a plan that holds steps has their
@@ -154,6 +182,17 @@ pub fn arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn("drs", region, &format!("{ARN_RESOURCE_PREFIX}{id}"))
 }
 
+/// The Region a plan's ARN carries, read through the shared ARN parse
+/// (`service_common::arn`), or `None` for a value that is not a well-formed resource
+/// ARN. It is the Region the create that minted the plan was signed for (see [`arn`]).
+///
+/// It is what scopes a plan's name to a Region: the store holds the plans of every
+/// Region a caller has signed for, and a plan is addressed only under the Region its
+/// own ARN names (see [`ComAmazonawsDrsElasticdisasterrecoveryserviceState::recovery_plan`]).
+pub fn arn_region(plan_arn: &str) -> Option<&str> {
+    ::service_common::arn::parse(plan_arn).map(|arn| arn.region)
+}
+
 /// The Recovery Plan id an ARN addresses, or `None` for an ARN that addresses no
 /// plan of this service.
 ///
@@ -164,6 +203,23 @@ pub fn id_from_arn(arn: &str) -> Option<&str> {
     let resource = arn.splitn(6, ':').nth(5)?;
     let id = resource.strip_prefix(ARN_RESOURCE_PREFIX)?;
     (!id.is_empty()).then_some(id)
+}
+
+/// The modelled `ConflictException` (HTTP 409) for a create under a `name` a live
+/// plan of the same Region already holds.
+///
+/// The ONE place that refusal is built. Its text is fixed but for the `name` the
+/// REQUEST asked for, which is the value the caller has to act on: the name is the
+/// key it addressed the plan by, and the refusal says that key is taken. The plan
+/// holding it is not named, because the conflict is about the name rather than about
+/// a resource the caller addressed.
+pub fn name_taken(name: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!("A recovery plan with name '{name}' already exists.")),
+        code: None,
+        resource_id: None,
+        resource_type: None,
+    }
 }
 
 /// The modelled `ResourceNotFoundException` (HTTP 404) for a Recovery Plan this
@@ -200,6 +256,44 @@ impl ComAmazonawsDrsElasticdisasterrecoveryserviceState {
         id_from_arn(plan_arn)
             .and_then(|id| self.recovery_plans.get(id))
             .filter(|plan| plan.arn == plan_arn)
+    }
+
+    /// The live plan of `region` holding `name`, or `None` when that name is free
+    /// there.
+    ///
+    /// A plan's name is the key a client addresses it by within a Region, so at most
+    /// one live plan of a Region holds one name: this is the reading a create
+    /// performs before it mints anything (`crate::ops::create_recovery_plan`), and a
+    /// plan taken out of the store frees its name by leaving this reading with
+    /// nothing to find. The Region is read off each stored plan's own ARN
+    /// ([`arn_region`]), so a name held in one Region is free in every other.
+    pub fn recovery_plan_named(&self, region: &str, name: &str) -> Option<&RecoveryPlanRecord> {
+        self.recovery_plans
+            .values()
+            .find(|plan| plan.name == name && arn_region(&plan.arn) == Some(region))
+    }
+
+    /// The plan minted by the create that carried `token` in `region`, or `None` when
+    /// no plan of that Region was minted under it.
+    ///
+    /// `clientToken` is modelled `@idempotencyToken`, so it names ONE create: this is
+    /// the reading that decides whether a create is a repeat, and the
+    /// [`TokenedCreate`] on the plan it answers is what that repeat is compared
+    /// against. A token is spent within the Region it was carried in — the same scope
+    /// the plan's name is a key in ([`Self::recovery_plan_named`]) — so a create signed
+    /// for another Region repeats nothing and mints a plan of its own.
+    pub fn recovery_plan_created_with(
+        &self,
+        region: &str,
+        token: &str,
+    ) -> Option<&RecoveryPlanRecord> {
+        self.recovery_plans.values().find(|plan| {
+            arn_region(&plan.arn) == Some(region)
+                && plan
+                    .tokened_create
+                    .as_ref()
+                    .is_some_and(|spent| spent.token == token)
+        })
     }
 
     /// The same plan, to CHANGE: what an operation that updates a plan mutates, so

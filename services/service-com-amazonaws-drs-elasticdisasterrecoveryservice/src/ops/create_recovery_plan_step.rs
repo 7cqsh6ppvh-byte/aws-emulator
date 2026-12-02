@@ -27,7 +27,9 @@
 //! carried reports THAT step again rather than minting a second one: the token is
 //! modelled `@idempotencyToken`, so it identifies the REQUEST, and a repeat of one
 //! request is the step it already made (the same reading `CreateRecoveryPlan`
-//! performs).
+//! performs). A token names ONE request, so a create carrying a token already spent on
+//! a request with OTHER parameters is refused with the modelled `ConflictException`
+//! (409) rather than answered with a step the caller did not ask for.
 //!
 //! ## Shape of an operation
 //!
@@ -209,17 +211,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `clientToken` is modelled `@idempotencyToken`: a create carrying one a step
-        // of this plan was minted with IS that create, so it reports that step and
-        // mints nothing. The member's length starts at 0, and an empty token names no
-        // request, so it is read as no token at all.
+        // of this plan was minted with IS that create repeated, so it reports that
+        // step and mints nothing — but only when it asks for the same step. A token
+        // names ONE request, so a create carrying a spent token with other parameters
+        // is a different request under it, and is refused rather than answered with a
+        // step it did not ask for. The member's length starts at 0, and an empty token
+        // names no request, so it is read as no token at all.
         let client_token = input
             .client_token
             .as_deref()
             .filter(|token| !token.is_empty());
-        if let Some(already) = client_token.and_then(|token| plan.step_created_with(token)) {
-            return Ok(CreateRecoveryPlanStepOutput {
-                recovery_plan_step: already.clone(),
+        let tokened_create =
+            client_token.map(|token| crate::state::recovery_plan_steps::TokenedStepCreate {
+                token: token.to_string(),
+                step_name: input.step_name.clone(),
+                step_order: input.step_order,
+                configuration: input.configuration.clone(),
             });
+        if let Some(requested) = &tokened_create {
+            if let Some(already) = plan.step_created_with(&requested.token) {
+                if already.tokened_create.as_ref() != Some(requested) {
+                    return Err(CreateRecoveryPlanStepErrorModeled::ConflictException(
+                        crate::state::idempotency_token_reused(),
+                    )
+                    .into());
+                }
+                return Ok(CreateRecoveryPlanStepOutput {
+                    recovery_plan_step: already.step.clone(),
+                });
+            }
         }
 
         // Where this step would land, and therefore whether it would be the plan's
@@ -284,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_at: now.clone(),
                 updated_at: now.clone(),
             },
-            client_token: client_token.map(std::string::ToString::to_string),
+            tokened_create,
         };
 
         let plan = store

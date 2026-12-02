@@ -320,22 +320,25 @@ async fn a_created_plan_is_stored_and_read_back_unchanged() {
 /// and mints nothing; one carrying a different token, or none, mints its own plan. The
 /// rows cross repeated tokens with the token forms the model allows
 /// (`ClientIdempotencyToken`, length 0..64), including the empty token, which names no
-/// request.
+/// request. Each row carries a name of its own, because a plan's name is a key within
+/// its Region (see `crate::recovery_plan_create_conflicts`) and what is under test here
+/// is the TOKEN.
 #[tokio::test]
 async fn a_repeated_client_token_reports_the_plan_it_already_minted() {
     let longest_token = "t".repeat(64);
-    let tokens: Vec<(&str, Value)> = vec![
-        ("a plain token", json!("dr-token-1")),
+    let tokens: Vec<(&str, Value, &str)> = vec![
+        ("a plain token", json!("dr-token-1"), "Idempotent one"),
         (
             "a token of the greatest modelled length",
             json!(longest_token),
+            "Idempotent two",
         ),
     ];
 
     let (router, engine) = drs_with_engine();
     let mut distinct: BTreeSet<String> = BTreeSet::new();
-    for (case, token) in &tokens {
-        let body = json!({"name": "Idempotent", "clientToken": token});
+    for (case, token, name) in &tokens {
+        let body = json!({"name": name, "clientToken": token});
         let first = create(&router, REGION, &body).await;
         let plan = plan_of(&first).clone();
         assert!(
@@ -361,15 +364,15 @@ async fn a_repeated_client_token_reports_the_plan_it_already_minted() {
     // `ClientIdempotencyToken`'s length and names no request, so two creates carrying
     // it are two plans as well.
     let separate: Vec<(&str, Value)> = vec![
-        ("no token, first", json!({"name": "Untokened"})),
-        ("no token, second", json!({"name": "Untokened"})),
+        ("no token, first", json!({"name": "Untokened one"})),
+        ("no token, second", json!({"name": "Untokened two"})),
         (
             "an empty token, first",
-            json!({"name": "Empty", "clientToken": ""}),
+            json!({"name": "Empty one", "clientToken": ""}),
         ),
         (
             "an empty token, second",
-            json!({"name": "Empty", "clientToken": ""}),
+            json!({"name": "Empty two", "clientToken": ""}),
         ),
         (
             "another token",
@@ -502,11 +505,11 @@ async fn a_create_outside_a_modelled_bound_is_refused_and_stores_nothing() {
         ("the longest name", json!({"name": name_of_length(256)})),
         (
             "the longest description",
-            json!({"name": "Bounded", "description": "d".repeat(1024)}),
+            json!({"name": "Bounded prose", "description": "d".repeat(1024)}),
         ),
         (
             "the longest client token",
-            json!({"name": "Bounded", "clientToken": "t".repeat(64)}),
+            json!({"name": "Bounded token", "clientToken": "t".repeat(64)}),
         ),
     ];
     let refused: Vec<(&str, Value)> = vec![

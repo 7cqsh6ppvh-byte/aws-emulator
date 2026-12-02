@@ -235,8 +235,12 @@ async fn an_update_at_each_modelled_bound_is_served_and_written() {
     ];
 
     let (router, engine) = drs_with_engine();
-    for (case, member, changes) in &cases {
-        let created = create(&router, REGION, &json!({"name": "At the bound"})).await;
+    for (index, (case, member, changes)) in cases.iter().enumerate() {
+        // Each row updates a plan of its own name: a plan's name is a key within its
+        // Region (see `crate::recovery_plan_create_conflicts`), and the rows that leave
+        // `name` alone would otherwise all be asking for one.
+        let created = create(&router, REGION, &json!({"name": format!("At the bound {index}")}))
+            .await;
         let arn = arn_of(&created);
 
         let answer = update(&router, REGION, &arn, changes).await;

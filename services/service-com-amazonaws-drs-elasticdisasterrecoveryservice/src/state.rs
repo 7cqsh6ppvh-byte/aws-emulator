@@ -12,7 +12,7 @@ pub mod recovery_plans;
 pub mod tags;
 
 use crate::ops::types::{
-    CreateReplicationConfigurationTemplateOutput, DisconnectSourceServerOutput,
+    ConflictException, CreateReplicationConfigurationTemplateOutput, DisconnectSourceServerOutput,
     IdentificationHints, NetworkInterface, PITPolicyRule, ResourceNotFoundException,
     SourceProperties, StagingArea, UpdateReplicationConfigurationTemplateOutput,
     ValidationException,
@@ -290,6 +290,32 @@ pub fn field_validation_failed(message: String) -> ValidationException {
         code: None,
         reason: Some(FIELD_VALIDATION_FAILED.to_string()),
         field_list: None,
+    }
+}
+
+/// The whole message a create carrying a `clientToken` already spent on a DIFFERENT
+/// request is refused with.
+///
+/// Fixed text for that error class: it names nothing of the request — neither the
+/// token nor the resource the token was spent on — because what the caller has to act
+/// on is that the token is spent, not which values differ.
+pub const IDEMPOTENCY_TOKEN_REUSED_MESSAGE: &str =
+    "Idempotency token was already used with different request parameters";
+
+/// The modelled `ConflictException` (HTTP 409) for a create whose `clientToken` was
+/// already spent on a request with other parameters.
+///
+/// The ONE place that refusal is built, so every operation taking an
+/// `@idempotencyToken` reports one and the same refusal for a reuse: a token names
+/// ONE request, so a create carrying a spent token with different parameters is a
+/// different request under it, which the service refuses rather than answering with
+/// the resource the token did mint.
+pub fn idempotency_token_reused() -> ConflictException {
+    ConflictException {
+        message: Some(IDEMPOTENCY_TOKEN_REUSED_MESSAGE.to_string()),
+        code: None,
+        resource_id: None,
+        resource_type: None,
     }
 }
 
