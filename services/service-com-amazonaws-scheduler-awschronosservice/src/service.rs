@@ -45,18 +45,26 @@
 //! EventBridge Scheduler words a constraint refusal FROM THE REQUEST — the member path, the
 //! value as submitted, and the requirement as the service itself states it (a `@pattern`
 //! without the `^` / `$` anchors a model spells the whole-string match with, an enum value
-//! set as this service's own enum declares it). One part of that sentence the framework
-//! cannot produce on its own: the value a clause echoes. The framework's constraint walk
-//! stores it ELIDED (a 256-byte prefix plus `... [<n> bytes]`, a marker AWS never emits),
-//! because a clause interpolates whatever is stored and a caller controls the length. The
-//! unelided value is only recoverable from the built input, which [`Service::override_refusal`]
-//! is never handed — it is given the violations alone.
+//! set as this service's own validator lists it). Two parts of that sentence the framework
+//! cannot produce on its own, and both need the REQUEST:
 //!
-//! [`StatedPerOperation`] is where it comes from: each modelled operation is served wrapped
+//! - the value a clause echoes. The framework's constraint walk stores a long one ELIDED (a
+//!   256-byte prefix plus `... [<n> bytes]`, a marker AWS never emits) and a COLLECTION as a
+//!   summary of its size (`<n> items`, text no caller sent), because a clause interpolates
+//!   whatever is stored and a caller controls the length;
+//! - the LIST a clause is stated at when one of its ELEMENTS broke a constraint: the walk
+//!   reports such a violation at the element, where AWS reports it at the list and quotes the
+//!   whole list, which no violation carries.
+//!
+//! Neither is recoverable from the violations alone, which is all
+//! [`Service::override_refusal`] is ever handed.
+//!
+//! [`StatedPerOperation`] is where they come from: each modelled operation is served wrapped
 //! in it, the wrapper asks `service_common::validation` for the framework's OWN violations
-//! against that operation's input schema — echoes restored — and [`validation`] turns them
-//! into the sentence. `override_refusal` states a refusal that reaches the centralized walk
-//! anyway through that same module, so the wording lives in ONE place.
+//! against that operation's input schema — with how a clause may state each value, and the
+//! lists the request carried — and [`validation`] turns them into the sentence.
+//! `override_refusal` states a refusal that reaches the centralized walk anyway through that
+//! same module, so the wording lives in ONE place.
 //!
 //! The refusals a HANDLER words — a schedule that is not there, a group being deleted, an
 //! expression that is not a schedule — are not here: they are built by the shared helpers in
@@ -172,6 +180,20 @@ impl<O> StatedPerOperation<O> {
     }
 }
 
+/// The member POSITIONS the collecting walk may visit while rendering the value a clause
+/// quotes, stated by this service rather than taken from the shared walk's own default.
+///
+/// A COLLECTION renders only when every one of its children was walked, so the ceiling has
+/// to cover the largest collection this MODEL admits: `TagList`, `TagKeyList` and
+/// `SageMakerPipelineParameterList` each declare `@length max 200`
+/// (`smithy_query(query="shape", shape="com.amazonaws.scheduler#TagList")`), and their
+/// richest element (`Tag`, `SageMakerPipelineParameter`) declares two members — so a request
+/// carrying ONE element past that maximum occupies `201 * (1 + 2) + 1` = 604 positions.
+/// Rounded up to leave room for the other members of the same request. A model constant, not
+/// a request-sized one: past it the shared walk keeps the framework's own count summary,
+/// which is the fail-safe direction.
+const MAX_RENDERED_POSITIONS: usize = 1024;
+
 /// This service's answer to every modelled constraint `req` breaks, for the operation `O`:
 /// the violations the framework's own walk finds, and the wording [`validation`] gives them.
 /// `None` when the request breaks none — and for a failure that is NOT a refusal (a body the
@@ -179,17 +201,38 @@ impl<O> StatedPerOperation<O> {
 /// answers in its own envelope.
 ///
 /// The collecting half is the tree's shared one,
-/// `service_common::validation::refusing_violations`: one read of the request yields the
-/// framework's own violations (the protocol's deserializer for an absent `@required` member,
-/// `constraints::validate` over the built input) with each value echo restored to the bytes
-/// the caller sent. Nothing is re-checked here, and no second copy of that walk lives in
-/// this crate.
+/// `service_common::validation::refusing_violations_with_mapped_echoes_over`: ONE read of the
+/// request yields the framework's own violations (the protocol's deserializer for an absent
+/// `@required` member, `constraints::validate` over the built input), how a clause can state
+/// the value each is about, and every list of scalars the request carried. Nothing is
+/// re-checked here, and no second copy of that walk lives in this crate.
+///
+/// The echo is what the clause's value half is restored FROM, through the two shared
+/// restoring rules: the framework's walk stores a COLLECTION as a count summary of its size
+/// (`<n> items`, text no caller sent) and ELIDES a long scalar behind a marker naming its
+/// byte count, and AWS quotes the value the member held either way. Each rule touches only
+/// its own clause, so the two compose rather than overlap.
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
-    let violations = service_common::validation::refusing_violations::<O>(protocol, req);
-    let stated = validation::refusal(&violations)?;
+    let (refused, lists) =
+        service_common::validation::refusing_violations_with_mapped_echoes_over::<O>(
+            protocol,
+            req,
+            MAX_RENDERED_POSITIONS,
+        );
+    let violations: Vec<Violation> = refused
+        .into_iter()
+        .map(|(violation, echo)| {
+            let quoted = service_common::validation_message::quoting_the_submitted_collection(
+                violation,
+                echo.clone(),
+            );
+            service_common::validation_message::quoting_the_whole_submitted_value(quoted, &echo)
+        })
+        .collect();
+    let stated = validation::refusal(&violations, Some(O::INPUT_SCHEMA), &lists)?;
     Some((violations, stated))
 }
 
@@ -277,7 +320,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // An authentication refusal (HTTP 403) is not an input-constraint failure and keeps
         // the framework's wording.
         match refusal {
-            Refusal::Invalid(violations) => validation::refusal(violations),
+            Refusal::Invalid(violations) => {
+                // An EMPTY collection is the one value this layer can still quote without
+                // the request: the walk's own summary states the size, and a size of zero
+                // determines the collection completely (`[]` / `{}`). Every other summary
+                // needs the request's own elements and keeps the framework's text.
+                let violations: Vec<Violation> = violations
+                    .iter()
+                    .cloned()
+                    .map(
+                        service_common::validation_message::quoting_an_empty_submitted_collection,
+                    )
+                    .collect();
+                validation::refusal(&violations, None, &std::collections::HashMap::new())
+            }
             _ => None,
         }
     }

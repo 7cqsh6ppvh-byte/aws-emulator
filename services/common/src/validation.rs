@@ -425,6 +425,37 @@ pub fn refusing_violations_with_mapped_echoes<O: Operation>(
     )
 }
 
+/// [`refusing_violations_with_mapped_echoes`], over as many member POSITIONS as the SERVICE
+/// states rather than this module's own [`MAX_RECORDED_LEAVES`].
+///
+/// The knob [`refusing_violations_with_echoes_over`] takes, on the mode that also renders a
+/// MAP and collects the request's lists, and it exists for the same reason: a COMPOSITE
+/// renders only when every one of its children was walked, so a model whose list admits `n`
+/// elements of an `m`-member element needs about `n * (m + 1)` positions before that list can
+/// be echoed at all — past the default for a list of a couple of hundred elements. A service
+/// whose model declares such a list states its own ceiling here, computed from that list's
+/// declared maximum, so the ceiling is a MODEL constant and no response is sized by the
+/// request. Everything else is [`refusing_violations_with_mapped_echoes`]'s: the same
+/// collecting walk, the same violations, the same lists and the same per-value and
+/// per-message echo bounds.
+#[must_use]
+pub fn refusing_violations_with_mapped_echoes_over<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
+    let refusing = violations_in::<O>(protocol, req, Echoes::MappedRenderingsOver(max_positions));
+    let lists = refusing.lists;
+    (
+        refusing
+            .violations
+            .into_iter()
+            .zip(refusing.echoes)
+            .collect(),
+        lists,
+    )
+}
+
 /// As [`refusing_violations_with_echoes_over`], with a STRUCTURE rendered over EVERY member
 /// its shape declares — one the request left unset as `null` — and with a structure reached
 /// as a struct MEMBER rendered too, under the shape name its own members carry.
@@ -734,6 +765,9 @@ pub(crate) enum Echoes {
     /// As [`Self::Renderings`], with a MAP rendered as the entries it holds
     /// ([`refusing_violations_with_mapped_echoes`]).
     MappedRenderings,
+    /// As [`Self::MappedRenderings`], over as many member positions as the SERVICE states
+    /// ([`refusing_violations_with_mapped_echoes_over`]) instead of [`MAX_RECORDED_LEAVES`].
+    MappedRenderingsOver(usize),
     /// As [`Self::RenderingsOver`], with a structure rendered over every member its shape
     /// declares ([`refusing_violations_with_declared_echoes_over`]).
     DeclaredRenderingsOver(usize),
@@ -973,6 +1007,35 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         &input,
                         schema,
                         MAX_RECORDED_LEAVES,
+                        StructureForm::MembersSet,
+                        MapForm::Entries,
+                        MAX_RESTORED_ECHO,
+                    )
+                    .into_iter()
+                    .unzip();
+                    Refusing {
+                        violations,
+                        lists,
+                        echoes,
+                    }
+                }
+                Echoes::MappedRenderingsOver(max_positions) => {
+                    // The same one read as `MappedRenderings`, over the position ceiling the
+                    // service states: the lists are collected on the same condition and from
+                    // the same built input.
+                    let wanted = violations
+                        .iter()
+                        .any(|violation| list_of_element(&violation.path).is_some());
+                    let lists = if wanted {
+                        submitted_lists(&input, schema)
+                    } else {
+                        HashMap::new()
+                    };
+                    let (violations, echoes) = echoed_over(
+                        violations,
+                        &input,
+                        schema,
+                        max_positions,
                         StructureForm::MembersSet,
                         MapForm::Entries,
                         MAX_RESTORED_ECHO,
