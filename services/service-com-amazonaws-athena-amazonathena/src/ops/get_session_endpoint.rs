@@ -164,20 +164,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         // A READ: the session's state is DERIVED from the stored instants and the clock
         // (`crate::state::SessionRecord::state_at`), and nothing below writes the store — so
-        // asking for an endpoint neither moves a session on nor holds it back.
+        // asking for a connection neither moves a session on nor holds it back. The grant's own
+        // token carries everything needed to resolve it, so minting one leaves the store
+        // exactly as the next caller would have found it.
         let store = state.lock();
 
-        // The id names a session this account holds, or it names nothing this service will
-        // act on — the one refusal every session-addressed operation of this service states
-        // for that miss (`crate::state::session_not_authorized`), which states nothing about
-        // whether a session has that id.
+        // The id names a session this account holds, or it names nothing this service
+        // will act on — the one refusal every session-addressed operation of this service
+        // states for that miss (`crate::state::session_not_authorized`), which states
+        // nothing about whether a session has that id.
         let Some(session) = store.sessions.session(&input.session_id) else {
             return Err(crate::state::session_not_authorized());
         };
 
-        // A client CONNECTS to what this call reports, and only a session whose resources are
-        // UP has anything to connect to: a session still acquiring them, one shutting down and
-        // one whose resources are gone have no endpoint
+        // A client CONNECTS to what this call reports, and only a session whose resources
+        // are UP has anything to connect to: a session still acquiring them, one shutting
+        // down and one whose resources are gone have no endpoint
         // (`crate::state::SessionRecord::is_ready_at`), so each is refused in the sentence
         // Athena words for that class, which names the state the session is in
         // (`crate::state::session_endpoint_unavailable`).
@@ -195,8 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it was issued for. Nothing is written for either: the token carries everything
         // needed to resolve it, so a caller after this one finds the session exactly as it was.
         let auth_token = store.session_connection_auth_token(&session.id);
-        let Some(endpoint_url) =
-            crate::state::session_connection_url(ctx, &session.id, &auth_token)
+        let Some(endpoint_url) = crate::state::session_connection_url(ctx, &session.id, &auth_token)
         else {
             return Err(GetSessionEndpointErrorModeled::InternalServerException(
                 InternalServerException {

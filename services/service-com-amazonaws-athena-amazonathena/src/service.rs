@@ -86,6 +86,10 @@ pub(crate) mod notebook_editor;
 /// answered. See the module docs of that file.
 pub(crate) mod published_address;
 
+/// The unit rows for the readings and the answer [`published_address`] holds for every address
+/// this service publishes. Test-only: the module declares no behaviour of its own.
+mod route_bytes;
+
 /// Serves the connection endpoint `GetSessionEndpoint` hands a session's caller the signed
 /// address of. See the module docs of that file: the endpoint is the address an API member
 /// points at rather than an API call, so no modelled route can serve it.

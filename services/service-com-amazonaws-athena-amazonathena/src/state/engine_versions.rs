@@ -108,6 +108,25 @@ pub fn runs_calculations(version: Option<&str>) -> bool {
         .is_some_and(|version| version.starts_with(PYSPARK_ENGINE_VERSION_PREFIX))
 }
 
+/// Whether `version` names Athena's APACHE SPARK line: the Spark offer this catalog publishes
+/// that is NOT the PySpark one ([`PYSPARK_ENGINE_VERSION_PREFIX`]).
+///
+/// The ONE place the two Spark lines are told apart. RECORDED behaviour: a session of either
+/// line reaches IDLE, and what the lines differ in is the work a session TAKES — the PySpark
+/// line is the one Athena documents its notebooks and sessions running cells on
+/// ([`runs_calculations`]).
+///
+/// Read off the selected engine version alone, so the decision is the same whichever operation
+/// asks it: a version outside the Spark family — Athena's SQL line, the Auto option that
+/// resolves into it ([`resolved_engine_version`]), and a workgroup that selected nothing, which
+/// starts no Spark session at all — names neither Spark line.
+pub fn is_apache_spark_line(version: Option<&str>) -> bool {
+    version.map(str::trim).is_some_and(|version| {
+        engine_version_category(version) == ENGINE_CATEGORY_SPARK
+            && !version.starts_with(PYSPARK_ENGINE_VERSION_PREFIX)
+    })
+}
+
 /// The catalog as the modelled `EngineVersion` entries a listing reports: one entry per
 /// offer, naming the value a request may select and the engine family it belongs to.
 ///
