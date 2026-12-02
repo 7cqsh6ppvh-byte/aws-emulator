@@ -19,9 +19,9 @@
 //! firewall rules that grant access to networks" (`AuthorizeClientVpnIngress`), and that
 //! service mints no identifier for one — every call on a rule names it by the endpoint it is
 //! on, the network it grants and the group it grants that network to. So the physical id of
-//! one is the pair a declaration states ([`super::template::composite_identity_properties`]
-//! carries [`EC2_CLIENT_VPN_AUTHORIZATION_RULE_IDENTITY`]), the same reading an
-//! `AWS::EC2::Route` is given.
+//! one is built from exactly those three, CloudFormation encoding the whole triple it
+//! addresses the rule by ([`client_vpn_authorization_rule_identity`]), so that a client can
+//! decode the id back into the values a Client VPN call on the rule takes.
 //!
 //! ## How the declarations reach EC2
 //!
@@ -55,12 +55,44 @@ pub(crate) const EC2_CLIENT_VPN_ENDPOINT: &str = "AWS::EC2::ClientVpnEndpoint";
 pub(crate) const EC2_CLIENT_VPN_AUTHORIZATION_RULE: &str =
     "AWS::EC2::ClientVpnAuthorizationRule";
 
-/// The properties an authorization rule's identity is the join of: the endpoint the rule is
-/// on and the network it grants access to, which are the two members
-/// `RevokeClientVpnIngress` addresses one by beside the group. Both are `@required` on this
-/// type, so a declaration always carries them.
-pub(crate) const EC2_CLIENT_VPN_AUTHORIZATION_RULE_IDENTITY: &[&str] =
-    &["ClientVpnEndpointId", "TargetNetworkCidr"];
+/// The properties an authorization rule's identity is built from, in order: the endpoint the
+/// rule is on, the network it grants access to, and the group it grants that network to —
+/// which are the three members `RevokeClientVpnIngress` addresses one rule by. The first two
+/// are `@required` on this type, so a declaration always carries them; the group is the one a
+/// rule granted to every client has none of.
+pub(crate) const EC2_CLIENT_VPN_AUTHORIZATION_RULE_IDENTITY: &[&str] = &[
+    "ClientVpnEndpointId",
+    "TargetNetworkCidr",
+    "AccessGroupId",
+];
+
+/// The physical resource id of an `AWS::EC2::ClientVpnAuthorizationRule`: the three values
+/// that name one rule ([`EC2_CLIENT_VPN_AUTHORIZATION_RULE_IDENTITY`]) joined with the
+/// separator CloudFormation joins the parts of a composite identifier with
+/// ([`crate::state::template::COMPOSITE_IDENTITY_SEPARATOR`]), the joined triple
+/// base64-encoded — which is the encoded form a client DECODES to recover the triple.
+///
+/// Every part keeps its own FIELD, so the id of a rule granted to every client
+/// (`AuthorizeAllGroups`, which names no group) carries the group's field EMPTY rather than
+/// dropping it: the decoded id is then always the whole triple, an all-groups rule is told
+/// apart from one scoped to a group, and two rules of one endpoint on one network for
+/// different groups carry different ids.
+///
+/// `None` for a declaration naming no endpoint or no network: such a declaration names no
+/// rule at all, so the resource keeps the identity the naming rules computed and Amazon EC2's
+/// own refusal of the authorize is what judges it.
+pub(crate) fn client_vpn_authorization_rule_identity(properties: &Value) -> Option<String> {
+    let endpoint_id = declared_scalar(properties, "ClientVpnEndpointId");
+    let destination = declared_scalar(properties, "TargetNetworkCidr");
+    if endpoint_id.is_empty() || destination.is_empty() {
+        return None;
+    }
+    let group_id = declared_scalar(properties, "AccessGroupId");
+    let separator = crate::state::template::COMPOSITE_IDENTITY_SEPARATOR;
+    Some(::aws_smithy_types::base64::encode(format!(
+        "{endpoint_id}{separator}{destination}{separator}{group_id}"
+    )))
+}
 
 /// Every property of `AWS::EC2::ClientVpnEndpoint`, which is every property this arm carries
 /// onto `CreateClientVpnEndpoint` — the scalar, structured and list members below plus the
@@ -352,10 +384,10 @@ pub(super) async fn delete_client_vpn_endpoint(
 /// same names ([`CLIENT_VPN_AUTHORIZATION_RULE_PROPERTIES`]), the endpoint among them being
 /// the id EC2 minted for the endpoint this stack created.
 ///
-/// The rule keeps the identity the naming rules already gave it — the endpoint and the
-/// network joined ([`EC2_CLIENT_VPN_AUTHORIZATION_RULE_IDENTITY`]), because EC2 mints no
-/// identifier for one — so nothing is answered as a physical id and the type publishes no
-/// attribute to report.
+/// The rule keeps the identity the naming rules already gave it — the encoded triple that
+/// names it ([`client_vpn_authorization_rule_identity`]), because EC2 mints no identifier for
+/// one — so nothing is answered as a physical id and the type publishes no attribute to
+/// report.
 pub(super) async fn authorize_client_vpn_ingress(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

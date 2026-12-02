@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_cloudformation_cloudformation::state::template::COMPOSITE_IDENTITY_SEPARATOR;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::query_wire::{element, elements, form_encode, opt_element, outputs_of, physical_ids_of};
@@ -404,11 +405,23 @@ async fn a_stack_deploys_a_client_vpn_endpoint_and_its_authorization_rule() {
             "case {case:?}: expected the id Amazon EC2 mints a Client VPN endpoint with, got \
              {endpoint_id:?}"
         );
+        // An authorization rule's `Ref` is the encoded triple that names one rule: the
+        // endpoint, the network it grants and the group it grants it to — the group's field
+        // empty for the rule granted to every client. The separator is read from the service
+        // that joins composite ids with it, so this expectation cannot drift from it; the id
+        // representation itself is pinned by
+        // `cloudformation_client_vpn_authorization_rule_identity.rs`.
+        let encoded_triple = aws_smithy_types::base64::encode(format!(
+            "{endpoint_id}{separator}{network}{separator}{group}",
+            separator = COMPOSITE_IDENTITY_SEPARATOR,
+            network = row.network,
+            group = row.group.unwrap_or_default()
+        ));
         assert_eq!(
             outputs.get("RuleRef").map(String::as_str),
-            Some(format!("{endpoint_id}|{network}", network = row.network).as_str()),
-            "case {case:?}: an authorization rule's Ref is the endpoint and the network it \
-             grants, got {outputs:?}"
+            Some(encoded_triple.as_str()),
+            "case {case:?}: an authorization rule's Ref is the encoded triple naming it, \
+             expected {encoded_triple:?}, got {outputs:?}"
         );
 
         // The resource the stack reports is the one that service holds, under the identity

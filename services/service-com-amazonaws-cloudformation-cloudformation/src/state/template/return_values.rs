@@ -2181,10 +2181,12 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         crate::state::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CELLS_FILTER => {
             crate::state::provisioner::lake_formation_data_cells_filters::DATA_CELLS_FILTER_ADDRESS
         }
-        // An `AWS::EC2::ClientVpnAuthorizationRule` is `<ClientVpnEndpointId>|<TargetNetworkCidr>`:
-        // Amazon EC2 mints no identifier for an authorization rule, every call on one naming
-        // it by the endpoint it is on and the network it grants access to, and the type
-        // declares no name of its own.
+        // An `AWS::EC2::ClientVpnAuthorizationRule` is named by the endpoint it is on, the
+        // network it grants access to and the group it grants that network to: Amazon EC2
+        // mints no identifier for an authorization rule, every call on one naming it by those
+        // three, and the type declares no name of its own. Its id is the ENCODED triple
+        // rather than the plain join, so it is built by its own arm
+        // ([`crate::state::provisioner::client_vpn::client_vpn_authorization_rule_identity`]).
         crate::state::provisioner::client_vpn::EC2_CLIENT_VPN_AUTHORIZATION_RULE => {
             crate::state::provisioner::client_vpn::EC2_CLIENT_VPN_AUTHORIZATION_RULE_IDENTITY
         }
@@ -2320,11 +2322,16 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
 /// pair at all, so the resource keeps the identity the naming rules computed and the owning
 /// service's own validation of the missing member is what judges it.
 pub fn composite_identity(resource_type: &str, properties: &Value) -> Option<String> {
-    // The two Amazon EC2 bindings whose identifier is a composition of their parts rather
+    // The three Amazon EC2 bindings whose identifier is a composition of their parts rather
     // than the plain join of a fixed property list.
     match resource_type {
         EC2_ROUTE => return ec2_route_identity(properties),
         EC2_VPC_GATEWAY_ATTACHMENT => return ec2_gateway_attachment_identity(properties),
+        crate::state::provisioner::client_vpn::EC2_CLIENT_VPN_AUTHORIZATION_RULE => {
+            return crate::state::provisioner::client_vpn::client_vpn_authorization_rule_identity(
+                properties,
+            );
+        }
         _ => {}
     }
     let parts = composite_identity_properties(resource_type);
