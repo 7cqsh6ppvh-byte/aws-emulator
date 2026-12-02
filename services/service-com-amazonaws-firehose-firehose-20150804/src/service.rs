@@ -1005,6 +1005,38 @@ pub const UNSUPPORTED_HTTP_ENDPOINT_TYPE_CHANGE: &str =
 pub const UNSUPPORTED_ICEBERG_TYPE_CHANGE: &str =
     "Changing the destination type to or from Iceberg is not supported at this time.";
 
+/// An update that would turn the dynamic partitioning of an Amazon S3 destination on, or
+/// off, which Firehose does not apply to a stream that is already delivering
+/// (`crate::state::destination_change`).
+///
+/// Wholly fixed text, in either direction: the sentence states the SETTING that cannot be
+/// moved and names neither the stream, nor the version it was submitted against, nor the
+/// member that carried it, because the fault is the change itself rather than one value of
+/// it.
+pub const UNSUPPORTED_DYNAMIC_PARTITIONING_CHANGE: &str =
+    "Enabling or disabling Dynamic Partitioning is not supported at the moment";
+
+/// An update that would turn the Amazon S3 backup a destination performs OFF, which
+/// Firehose refuses for a destination whose backup is already enabled ("If backup is
+/// enabled, you can't update the Firehose stream to disable it" —
+/// `ExtendedS3DestinationUpdate$S3BackupMode`).
+///
+/// Wholly fixed text: the sentence states the change that cannot be made and names neither
+/// the stream nor the member that carried it, because the fault is the change itself.
+pub const UNSUPPORTED_S3_BACKUP_DISABLE: &str = "Disabling S3 backup is not currently supported.";
+
+/// An update that would NARROW — rather than switch off — the Amazon S3 backup a destination
+/// performs: the mode in force and the mode the update asks for.
+///
+/// The fixed text states that the change of that member is unsupported, with the same tail
+/// as [`UNSUPPORTED_S3_BACKUP_DISABLE`]; the variable parts are the two modes, the first
+/// read from the stream's state and the second from the request, so the sentence is stated
+/// for whichever pair of modes a caller walks backwards through rather than asserting one of
+/// them.
+pub fn unsupported_s3_backup_mode_change_message(in_force: &str, requested: &str) -> String {
+    format!("Changing S3BackupMode from {in_force} to {requested} is not currently supported.")
+}
+
 /// A create of a stream type whose source configuration is absent: the configuration that
 /// type is fed by, and the type that requires it.
 pub fn mandatory_source_configuration_message(configuration: &str, stream_type: &str) -> String {

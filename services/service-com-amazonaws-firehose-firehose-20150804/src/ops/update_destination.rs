@@ -28,7 +28,13 @@
 //!   names against Amazon S3, before the stored destination is rewritten: an update onto a
 //!   role Firehose cannot assume or a bucket that does not exist is refused with
 //!   `InvalidArgumentException` and the stream keeps the destination, version and delivery
-//!   target it had.
+//!   target it had;
+//! * and a few parameters a destination already holds are not settings an update may move in
+//!   every direction ([`crate::state::destination_change`]): the dynamic partitioning of an
+//!   Amazon S3 destination's objects may not be switched on or off, and the Amazon S3 backup
+//!   a destination performs may only be widened. Such a change is refused with
+//!   `InvalidArgumentException` and neither the destination configuration nor the stream's
+//!   `VersionId` moves.
 //!
 //! The stream's own status is untouched: "The target Firehose stream remains active while
 //! the configurations are updated." A stream that is not `ACTIVE` (still `CREATING`, or
@@ -380,6 +386,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let updated = applied(&destination.config, update)?;
+        // Not every difference between the configuration in force and the one the merge
+        // leaves behind is a change Firehose applies to a stream that is already delivering:
+        // the dynamic partitioning of its objects may not be switched either way, and the
+        // Amazon S3 backup it performs may only be widened
+        // (`crate::state::destination_change`). Refused here, before the destination and the
+        // version counter below are touched, so a refused update leaves both as they were.
+        if let Some(message) = crate::state::destination_change::unsupported_destination_change(
+            &destination.config,
+            &updated,
+        ) {
+            return Err(invalid_argument(message));
+        }
         // The configuration an update leaves in force answers the same Iceberg rules a
         // created one does: the one record backup Firehose performs, and the single default
         // destination table a destination that routes no record needs.
