@@ -72,6 +72,96 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
             crate::state::provisioner::ROUTING_RULE_ID_ATTRIBUTE,
         ],
     },
+    // The `AWS::AppSync::*` types, whose read-only properties are the identifiers, ARNs and
+    // endpoints AWS AppSync ASSIGNS a resource as it makes it: that service takes no identifier
+    // on any of these creates — it answers the one it minted — and builds every ARN and every
+    // served address around it, so none of them is a member of a create or an update of the
+    // type and a declaration stating one is deployed as though it had not.
+    //
+    // An EVENT API publishes the id AppSync minted, the ARN built on it and the `Dns` records of
+    // the two endpoints it is served at; what a declaration states is the API's `Name`, its
+    // `EventConfig`, its `OwnerContact` and its `Tags`.
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_API,
+        read_only: &["ApiArn", "ApiId", "Dns"],
+    },
+    // A CHANNEL NAMESPACE publishes the ARN AppSync builds for it under the API that holds it,
+    // which carries that API's minted id; what a declaration states is the API, the namespace's
+    // name, its handlers and its authorization modes.
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_CHANNEL_NAMESPACE,
+        read_only: &["ChannelNamespaceArn"],
+    },
+    // A GRAPHQL API publishes the same pair and the four addresses it is served at — the two
+    // endpoints' urls and the DNS records they are built on.
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_GRAPHQL_API,
+        read_only: &[
+            "ApiId",
+            "Arn",
+            "GraphQLDns",
+            "GraphQLUrl",
+            "RealtimeDns",
+            "RealtimeUrl",
+        ],
+    },
+    // The children of a GraphQL API each publish the ARN AppSync builds under that API, and a
+    // pipeline function the `FunctionId` that service minted beside it. A data source's `Name`
+    // and a function's are NOT read-only: each is what its create is made under.
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_DATA_SOURCE,
+        read_only: &["DataSourceArn"],
+    },
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_RESOLVER,
+        read_only: &["ResolverArn"],
+    },
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_FUNCTION_CONFIGURATION,
+        read_only: &["FunctionArn", "FunctionId"],
+    },
+    // An API KEY publishes the key AppSync GENERATED — which is both the value a caller
+    // presents and the key's own id — and the ARN built on it; what a declaration states is the
+    // API, the description and the expiry.
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_API_KEY,
+        read_only: &["ApiKey", "ApiKeyId", "Arn"],
+    },
+    // One TYPE of an API's schema publishes its ARN and the `Name` and `Description` AppSync
+    // reads off the definition the declaration states, which is why neither of those two is an
+    // input ([`crate::state::provisioning::appsync_resources`] says the same of them).
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_TYPE,
+        read_only: &["Description", "Name", "TypeArn"],
+    },
+    // The LINK of a source API into a Merged API publishes the association's own id, the ARN
+    // built on it, and the id and ARN of each side of the link beside the state AppSync reports
+    // the merge in; what a declaration states is the two APIs' identifiers, the description and
+    // the merge type.
+    ReadOnlyProperties {
+        resource_type: super::APPSYNC_SOURCE_API_ASSOCIATION,
+        read_only: &[
+            "AssociationArn",
+            "AssociationId",
+            "MergedApiArn",
+            "MergedApiId",
+            "SourceApiArn",
+            "SourceApiAssociationStatus",
+            "SourceApiId",
+        ],
+    },
+    // A custom DOMAIN publishes the endpoint AppSync serves it through, the hosted zone that
+    // endpoint lives in and the ARN naming the domain, and the MAPPING of an API onto one
+    // publishes the association's own identifier.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioning::appsync_domain_names::APPSYNC_DOMAIN_NAME,
+        read_only: &["AppSyncDomainName", "DomainNameArn", "HostedZoneId"],
+    },
+    ReadOnlyProperties {
+        resource_type:
+            crate::state::provisioning::appsync_domain_names::APPSYNC_DOMAIN_NAME_API_ASSOCIATION,
+        read_only: &["ApiAssociationIdentifier"],
+    },
     // `AWS::LakeFormation::PrincipalPermissions`: the two halves of the grant's composite
     // primary identifier, which the type's handler computes from the principal and the
     // resource the declaration names and no create or update accepts.

@@ -269,20 +269,22 @@ pub(super) fn appsync_return_values(
             );
             (arn, attributes)
         }
-        // An Event API: `Ref` returns the `Api` ID, and `Fn::GetAtt` reads that id, the ARN
-        // AppSync built on it and the two DNS records the API is SERVED at — one per endpoint,
-        // which only the owning service can produce (it opens the sockets as the API is made).
+        // An Event API: `Ref` returns the ARN AppSync built — the value that type's own schema
+        // names the resource by — and `Fn::GetAtt` reads the id AppSync minted, that same ARN
+        // and the two DNS records the API is SERVED at, one per endpoint, which only the owning
+        // service can produce (it opens the sockets as the API is made).
         APPSYNC_API => {
             let api_id = stand_in_api_id(name);
-            attributes.insert("ApiArn".to_string(), api_arn(region, &api_id));
-            attributes.insert("ApiId".to_string(), api_id.clone());
+            let arn = api_arn(region, &api_id);
+            attributes.insert("ApiArn".to_string(), arn.clone());
+            attributes.insert("ApiId".to_string(), api_id);
             for attribute in [DNS_HTTP_ATTRIBUTE, DNS_REALTIME_ATTRIBUTE] {
                 attributes.insert(
                     attribute.to_string(),
                     service_assigned_document(name, attribute),
                 );
             }
-            (api_id, attributes)
+            (arn, attributes)
         }
         // A channel namespace of an Event API: `Ref` returns the namespace's ARN, which is
         // the only value that type publishes, built under the API its `ApiId` names and the

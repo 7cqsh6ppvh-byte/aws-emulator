@@ -427,11 +427,12 @@ async fn a_stack_provisions_the_event_and_merged_api_resources_it_declares() {
                 Some(api_id.as_str()),
                 "case {case:?}: expected the API to answer to the published id, got {api}"
             );
-            // `Ref` returns the `Api` ID, and the published ARN is the one AppSync built.
+            // `Ref` returns the ARN AppSync built — the value this type's own schema names a
+            // resource of it by — and the published ARN is that same one.
             assert_eq!(
                 output(&outputs, "ApiRef", case),
-                api_id,
-                "case {case:?}: expected the Ref output to be the Api ID, got {api}"
+                output(&outputs, "ApiArnOut", case),
+                "case {case:?}: expected the Ref output to be the Api's ARN, got {api}"
             );
             assert_eq!(
                 output(&outputs, "ApiArnOut", case),
@@ -442,8 +443,8 @@ async fn a_stack_provisions_the_event_and_merged_api_resources_it_declares() {
             );
             assert_eq!(
                 physical.get("Events").map(String::as_str),
-                Some(api_id.as_str()),
-                "case {case:?}: expected the API's physical id to be the Api ID, got {physical:?}"
+                api.get("apiArn").and_then(Value::as_str),
+                "case {case:?}: expected the API's physical id to be its ARN, got {physical:?}"
             );
             // Each endpoint output is the DNS record AppSync serves that endpoint at — never a
             // value CloudFormation invented.

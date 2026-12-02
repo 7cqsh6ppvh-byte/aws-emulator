@@ -201,6 +201,10 @@ const DNS_MEMBER: &str = "dns";
 const HTTP_ENDPOINT: &str = "HTTP";
 const REALTIME_ENDPOINT: &str = "REALTIME";
 
+/// The members an answered `Api` carries the ARN AppSync built and the id it minted in.
+const API_ARN_MEMBER: &str = "apiArn";
+const API_ID_MEMBER: &str = "apiId";
+
 /// The attributes an association publishes, as `(attribute, the member AppSync answers it in)`
 /// — each read off that service's own record of the link, so the ids, the ARNs of both sides
 /// and the state the link is in are the ones AppSync reports.
@@ -263,10 +267,11 @@ pub(super) async fn create(
 /// for.
 ///
 /// AppSync assigns the API's identity: the call takes no identifier and answers the `apiId` it
-/// minted — which is what this type's `Ref` returns — the ARN built on it and the DNS records
-/// of the two endpoints the API is now SERVED at, which no naming rule could compute. An
-/// answer carrying no endpoint publishes an address nothing serves, so the resource is reported
-/// as failed rather than created without them ([`minted`]).
+/// minted, the ARN built on it — which is what this type's `Ref` returns, that ARN being what
+/// the type's own schema names a resource of it by — and the DNS records of the two endpoints
+/// the API is now SERVED at, which no naming rule could compute. An answer carrying no endpoint
+/// publishes an address nothing serves, so the resource is reported as failed rather than
+/// created without them ([`minted`]).
 async fn create_api(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -291,7 +296,7 @@ async fn create_api(
     .await?;
     let api = answered.get(API_MEMBER).cloned().unwrap_or(Value::Null);
     Ok(Created {
-        physical_resource_id: Some(minted(&api, "apiId", CREATE_API)?),
+        physical_resource_id: Some(minted(&api, API_ARN_MEMBER, CREATE_API)?),
         attributes: api_attributes(&api)?,
     })
 }
@@ -302,8 +307,11 @@ async fn create_api(
 fn api_attributes(api: &Value) -> Result<BTreeMap<String, String>, Refusal> {
     let dns = api.get(DNS_MEMBER).cloned().unwrap_or(Value::Null);
     let mut attributes = BTreeMap::new();
-    attributes.insert("ApiArn".to_string(), minted(api, "apiArn", CREATE_API)?);
-    attributes.insert("ApiId".to_string(), minted(api, "apiId", CREATE_API)?);
+    attributes.insert(
+        "ApiArn".to_string(),
+        minted(api, API_ARN_MEMBER, CREATE_API)?,
+    );
+    attributes.insert("ApiId".to_string(), minted(api, API_ID_MEMBER, CREATE_API)?);
     attributes.insert(
         DNS_HTTP_ATTRIBUTE.to_string(),
         minted(&dns, HTTP_ENDPOINT, CREATE_API)?,
@@ -536,7 +544,7 @@ pub(super) async fn update(
                 ctx,
                 region,
                 "POST",
-                &event_api_uri(&resource.physical_resource_id),
+                &event_api_uri(&event_api_id_of(resource)),
                 Some(&Value::Object(request)),
             )
             .await?;
@@ -677,7 +685,7 @@ async fn tagged_arn(
         ctx,
         region,
         "GET",
-        &event_api_uri(&resource.physical_resource_id),
+        &event_api_uri(&event_api_id_of(resource)),
         None,
     )
     .await
@@ -724,7 +732,7 @@ pub(super) async fn actual_configuration(
 ) -> Result<Option<Value>, Refusal> {
     let (uri, member, reported) = match kind {
         Kind::EventApi => (
-            event_api_uri(&resource.physical_resource_id),
+            event_api_uri(&event_api_id_of(resource)),
             API_MEMBER,
             API_REPORTED_PROPERTIES,
         ),
@@ -780,6 +788,23 @@ const CREATE_API: &str = "CreateApi";
 /// The URI that addresses ONE Event API: the `@httpLabel` every call on one binds.
 fn event_api_uri(api_id: &str) -> String {
     format!("{EVENT_APIS_URI}/{}", percent_encoded(api_id))
+}
+
+/// The `apiId` AppSync minted for an Event API a stack created, which is what every call on one
+/// is addressed by.
+///
+/// What IDENTIFIES the resource is the ARN AppSync built around that id — the value this type's
+/// `Ref` returns and the stack's physical id — so the id is the attribute the create recorded,
+/// or the last segment of that ARN for a record that carries no attribute.
+fn event_api_id_of(resource: &StoredResource) -> String {
+    resource
+        .attributes
+        .get("ApiId")
+        .filter(|api_id| !api_id.is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            super::appsync_resources::last_segment(&resource.physical_resource_id).to_string()
+        })
 }
 
 /// The URI the channel namespaces of one Event API are created under.
@@ -857,7 +882,7 @@ fn addressed_association(association_arn: &str) -> Result<(String, String), Refu
 /// The URI the DELETE of one resource of `kind` is bound to.
 fn addressed(kind: Kind, resource: &StoredResource) -> Result<String, Refusal> {
     match kind {
-        Kind::EventApi => Ok(event_api_uri(&resource.physical_resource_id)),
+        Kind::EventApi => Ok(event_api_uri(&event_api_id_of(resource))),
         Kind::ChannelNamespace => Ok(channel_namespace_uri(
             &required(resource, &resource.properties, APPSYNC_API_ID_PROPERTY)?,
             &required(resource, &resource.properties, NAME)?,

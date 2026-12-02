@@ -388,17 +388,16 @@ const FUNCTION_MEMBERS: &[&str] = &[
 /// `@range(min: 0, max: 2000)`).
 const BATCH_SIZE_NUMBERS: &[&str] = &["MaxBatchSize"];
 
-/// Every property `AWS::AppSync::ApiKey` publishes.
-const API_KEY_PROPERTIES: &[&str] = &[
-    APPSYNC_API_ID_PROPERTY,
-    API_KEY_ID,
-    "Description",
-    API_KEY_EXPIRES,
-];
+/// Every property `AWS::AppSync::ApiKey` publishes that a declaration STATES: the API the key
+/// is made on, what it is for and when it expires. The key itself, its own id and the ARN
+/// built on it are read-only — AppSync generates the key and builds the rest around it — so
+/// none of the three reaches this module at all
+/// ([`crate::state::template::without_read_only`] leaves them out of the deployed document).
+const API_KEY_PROPERTIES: &[&str] = &[APPSYNC_API_ID_PROPERTY, "Description", API_KEY_EXPIRES];
 
-/// The property naming an API key's own identifier, which `CreateApiKey` does not take: that
-/// call generates the key, so a declaration stating one asks for a key this emulator cannot
-/// make.
+/// The attribute an API key publishes its own identifier as, which is the key AppSync
+/// GENERATED: that call takes no identifier, so this is a value read off its answer rather
+/// than one a declaration states.
 const API_KEY_ID: &str = "ApiKeyId";
 
 /// The member an API key's expiry travels as, which AppSync models as a `Long` (seconds since
@@ -767,7 +766,6 @@ async fn create_api_key(
 ) -> Result<Created, Refusal> {
     let properties = &resource.properties;
     let api_id = required(resource, properties, APPSYNC_API_ID_PROPERTY)?;
-    refuse_declared_key_id(properties)?;
     let mut request = Map::new();
     carry(&mut request, properties, &["Description"])?;
     carry_numbers(&mut request, properties, resource, &[API_KEY_EXPIRES])?;
@@ -802,22 +800,6 @@ fn key_arn(region: &str, api_id: &str, key_id: &str) -> String {
         region,
         &format!("apis/{api_id}/apikeys/{key_id}"),
     )
-}
-
-/// The refusal for a declaration that states the key's own identifier: AppSync GENERATES a
-/// key, so neither its create nor its update takes one, and a declaration naming one asks for
-/// a key this emulator cannot make.
-fn refuse_declared_key_id(properties: &Value) -> Result<(), Refusal> {
-    if stated(properties, API_KEY_ID).is_none() {
-        return Ok(());
-    }
-    Err(Refusal {
-        code: NOT_IMPLEMENTED.to_string(),
-        message: format!(
-            "AppSync generates an API key's own identifier, so this emulator does not create a \
-             {APPSYNC_API_KEY} under the {API_KEY_ID} property a declaration states"
-        ),
-    })
 }
 
 /// Create the cache an `AWS::AppSync::ApiCache` declares, on the API its `ApiId` names — so
@@ -1364,7 +1346,6 @@ async fn update_api_key(
     resource: &StoredResource,
     declared: &Value,
 ) -> Result<Created, Refusal> {
-    refuse_declared_key_id(declared)?;
     let mut request = Map::new();
     carry(&mut request, declared, &["Description"])?;
     carry_numbers(&mut request, declared, resource, &[API_KEY_EXPIRES])?;
@@ -1696,8 +1677,9 @@ fn api_key_uri(resource: &StoredResource) -> Result<String, Refusal> {
 }
 
 /// The last `/`-separated segment of an identifier, which is the key id an API key's ARN ends
-/// in — and the type name a schema type's ARN ends in.
-fn last_segment(identifier: &str) -> &str {
+/// in — and the type name a schema type's ARN ends in, and the `apiId` an Event API's ARN ends
+/// in ([`super::appsync_event_and_merged_apis`] reads that one).
+pub(super) fn last_segment(identifier: &str) -> &str {
     identifier.rsplit('/').next().unwrap_or(identifier)
 }
 

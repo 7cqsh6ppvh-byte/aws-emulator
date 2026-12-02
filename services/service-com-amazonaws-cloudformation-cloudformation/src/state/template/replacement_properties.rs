@@ -855,11 +855,27 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // either asks for a different resolver too. (A data source's NAME is in that same
         // position through [`name_is_create_only`]: `UpdateDataSource` addresses a data source
         // BY its name and takes no new one.)
+        //
+        // A CHANNEL NAMESPACE of an EVENT API is in exactly that position: its `ApiId` is the
+        // first URI label of `CreateChannelNamespace`, `UpdateChannelNamespace` and
+        // `DeleteChannelNamespace`, and AppSync publishes no call that moves a namespace to
+        // another API — so a declaration naming another API asks for a different namespace,
+        // which the deployment creates on that API and then takes away from the old one.
         APPSYNC_GRAPHQL_SCHEMA
         | APPSYNC_DATA_SOURCE
         | APPSYNC_FUNCTION_CONFIGURATION
         | APPSYNC_TYPE
+        | APPSYNC_CHANNEL_NAMESPACE
         | APPSYNC_API_KEY => &[APPSYNC_API_ID_PROPERTY],
+        // The LINK of a source API into a Merged API is the pair of APIs it joins:
+        // `MergedApiIdentifier` is the first URI label of every call on an association and the
+        // source API travels in the create alone — `UpdateSourceApiAssociation` takes the
+        // description and the merge type and no member for either side — so a declaration
+        // naming another API on either side asks for a DIFFERENT link.
+        APPSYNC_SOURCE_API_ASSOCIATION => &[
+            APPSYNC_MERGED_API_IDENTIFIER_PROPERTY,
+            APPSYNC_SOURCE_API_IDENTIFIER_PROPERTY,
+        ],
         // An API's CACHE is one more, and the two encryption flags are create-only on top of
         // it: each is a member of `CreateApiCache` and of no member of `UpdateApiCache`, which
         // is what "you cannot update this setting after creation" says of both — so a
