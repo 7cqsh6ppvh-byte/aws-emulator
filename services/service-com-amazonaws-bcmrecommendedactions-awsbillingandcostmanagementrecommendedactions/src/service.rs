@@ -129,14 +129,14 @@ enum InputRefusal {
     /// value outside a modelled constraint, a value outside an enum's set. Stated
     /// as `fieldValidationFailed`, one `fieldList` entry per violation.
     Refused(Vec<smithy_server_runtime::Violation>),
-    /// A value the service could not READ at all. Stated as `cannotParse`, with the
-    /// codec's own explanation as the message and one `fieldList` entry per input
-    /// member whose value could not be read — empty when the body names none, as a
-    /// body that is not even an object does not.
-    Unreadable {
-        detail: String,
-        members: Vec<(String, String)>,
-    },
+    /// A value the service could not READ at all. Stated as `cannotParse`, with one
+    /// `fieldList` entry per input member whose value could not be read — empty when
+    /// the body names none, as a body that is not even an object does not. Each
+    /// member is carried as the FACTS the refusal states about it
+    /// ([`crate::ops::list_recommended_actions::UnreadableMember`]) rather than as
+    /// the codec's own explanation, which for some reading failures spells out the
+    /// value the request sent.
+    Unreadable(Vec<crate::ops::list_recommended_actions::UnreadableMember>),
 }
 
 impl<Eng: Send + Sync + 'static> ModelledValidation<Eng> {
@@ -183,30 +183,35 @@ impl<Eng: Send + Sync + 'static> ModelledValidation<Eng> {
             // `cannotParse` rather than handed on to the generated walk, which would
             // re-read the same body, fail the same way and render the generic body.
             _ => match error {
-                aws_smithy_schema_server::ProtocolError::Serde(serde_error) => {
-                    Some(InputRefusal::Unreadable {
-                        // The codec words its failures for the CALLER (`expected
-                        // number, got string`), so its explanation is the message —
-                        // the same one this refusal carried before it also carried a
-                        // reason.
-                        detail: serde_error.to_string(),
-                        members: Self::unreadable_members(protocol, req),
-                    })
-                }
+                aws_smithy_schema_server::ProtocolError::Serde(_) => Some(
+                    InputRefusal::Unreadable(Self::unreadable_members(protocol, req)),
+                ),
                 _ => None,
             },
         }
     }
 
     /// Each input member whose own value the codec could not read, named the way the
-    /// boundary validator names a member, with the codec's explanation for it.
+    /// boundary validator names a member, with the FACTS this service's refusal
+    /// states about it: the class of JSON value the member carried and, where that
+    /// class is one the member's modelled type cannot be read from at all, that type.
     ///
     /// Found by reading each member of the body ON ITS OWN through the SAME codec
     /// that failed on the whole body: a member that reads in isolation is not one the
-    /// codec choked on, and one that does not read is reported with the clause it
-    /// failed with. Only keys the MODEL declares as members of this input are read
-    /// back, so the work is bounded by the input shape rather than by how many keys a
-    /// request carries, and a key the codec skips as unknown is never reported.
+    /// codec choked on, and one that does not read is reported. Only keys the MODEL
+    /// declares as members of this input are read back, so the work is bounded by the
+    /// input shape rather than by how many keys a request carries, a key the codec
+    /// skips as unknown is never reported, and every name a refusal states is one the
+    /// model declares.
+    ///
+    /// What is NOT carried out of here is the codec's own explanation of the reading
+    /// failure: for some failures it interpolates the value the request sent (a
+    /// number no integral type holds), and no refusal of this input states a value
+    /// the request carried. The class and the modelled type are the two facts a
+    /// caller has to reconcile, and both are read off the value's JSON type and the
+    /// model — through the shared reader every request layer in this tree shares
+    /// (`service_common::json_wire_values`), so this service cannot disagree with
+    /// them about what reads into what.
     ///
     /// An empty answer is the honest one for a body with no member to name — one that
     /// is not an object, or does not parse as JSON at all — and the model allows it:
@@ -214,7 +219,7 @@ impl<Eng: Send + Sync + 'static> ModelledValidation<Eng> {
     fn unreadable_members(
         protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
         req: &aws_smithy_runtime_api::http::Request,
-    ) -> Vec<(String, String)> {
+    ) -> Vec<crate::ops::list_recommended_actions::UnreadableMember> {
         let schema = Self::input_schema();
         let Some(body) = req.body().bytes() else {
             return Vec::new();
@@ -226,8 +231,8 @@ impl<Eng: Send + Sync + 'static> ModelledValidation<Eng> {
         };
         members
             .iter()
-            .filter(|(key, _)| Self::declares_member(schema, key))
             .filter_map(|(key, value)| {
+                let declared = service_common::json_wire_values::member_by_wire_name(schema, key)?;
                 let mut only = serde_json::Map::new();
                 only.insert(key.clone(), value.clone());
                 let probe = aws_smithy_runtime_api::http::Request::new(
@@ -249,22 +254,21 @@ impl<Eng: Send + Sync + 'static> ModelledValidation<Eng> {
                 ) {
                     return None;
                 }
-                Some((
-                    aws_smithy_schema_server::constraints::path::member(key),
-                    error.to_string(),
-                ))
+                Some(crate::ops::list_recommended_actions::UnreadableMember {
+                    path: aws_smithy_schema_server::constraints::path::member(key),
+                    class: service_common::json_wire_values::json_value_class(value),
+                    // The member's modelled type is named only where the value's
+                    // class cannot be read into it AT ALL. A value that does read at
+                    // this level and failed deeper inside is not a mismatch of this
+                    // member's type, and is not stated as one.
+                    unreadable_as: (!service_common::json_wire_values::reads_as(
+                        declared.shape_type(),
+                        value,
+                    ))
+                    .then_some(declared.shape_type()),
+                })
             })
             .collect()
-    }
-
-    /// Whether the model declares `key` as a member of this operation's input, by the
-    /// name the WIRE carries — a member's `jsonName` when it declares one, its member
-    /// name otherwise, which is how the codec itself looks a key up.
-    fn declares_member(schema: &aws_smithy_schema::Schema, key: &str) -> bool {
-        schema.members().iter().any(|member| {
-            member.json_name().map(|name| name.value()) == Some(key)
-                || member.member_name() == Some(key)
-        })
     }
 
     /// The operation's input schema — read off the operation itself, never spelled
@@ -298,8 +302,8 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ModelledValidation<Eng> {
                     InputRefusal::Refused(violations) => {
                         crate::ops::list_recommended_actions::field_validation_failed(&violations)
                     }
-                    InputRefusal::Unreadable { detail, members } => {
-                        crate::ops::list_recommended_actions::cannot_parse_input(&detail, &members)
+                    InputRefusal::Unreadable(members) => {
+                        crate::ops::list_recommended_actions::cannot_parse_input(&members)
                     }
                 };
                 return protocol

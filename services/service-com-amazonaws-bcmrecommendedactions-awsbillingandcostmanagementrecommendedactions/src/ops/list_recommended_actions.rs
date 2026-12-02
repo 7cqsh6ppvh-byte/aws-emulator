@@ -52,8 +52,12 @@
 //!   was found at the constraint boundary (see `crate::service`) or here. A request
 //!   the service could not READ carries the other reason: it is stated by
 //!   [`cannot_parse_input`] as `cannotParse`, naming each member whose value could
-//!   not be read. Which of the two reasons a refusal states never depends on WHERE
-//!   the offending value was found, only on whether the service read it. The
+//!   not be read and stating, of each, the CLASS of JSON value that arrived and the
+//!   modelled type it could not be read into ([`UnreadableMember`]) — never the
+//!   codec's own explanation of the reading failure, which for some failures spells
+//!   out the value the request sent. Which of the two reasons a refusal states never
+//!   depends on WHERE the offending value was found, only on whether the service
+//!   read it. The
 //!   wording of a member-level refusal is split between its two statements, each
 //!   identifying the refused member ONCE: the summary envelope names the member's
 //!   dotted path and the requirement it failed, the member's own `fieldList` entry
@@ -217,7 +221,9 @@ const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
 /// logs, so this service states the requirement a member failed and withholds what
 /// that member carried — the slot is a constant, so no refusal reflects
 /// caller-supplied request data into an error body or into a log, and a client may
-/// match the message exactly. Neither the enums this input closes nor its other
+/// match the message exactly. The refusal of an input the service could not READ
+/// withholds it the same way, by stating the CLASS of value that arrived rather
+/// than the value ([`cannot_parse_input`]). Neither the enums this input closes nor its other
 /// constrained members are `@sensitive`
 /// (`smithy_query(query="shape", shape="ActionFilter,FilterName,MatchOption")`), so
 /// the withholding is a property of how this service words a refusal rather than of
@@ -412,39 +418,117 @@ fn field_clause(violation: &Violation) -> String {
     )
 }
 
+/// One member of a request this service could not READ, as the FACTS a refusal
+/// states about it rather than as a sentence: the member's dotted path, the class of
+/// JSON value that arrived in it, and — where that class is one the member's
+/// modelled type cannot be read from at all — that type.
+///
+/// Facts rather than words, for the reason a [`Violation`] carries facts: the layer
+/// that reads the request (`crate::service`) is where the model says which member
+/// carried what, and the WORDING of a refusal is this operation's
+/// ([`cannot_parse_input`]). It is also what keeps the codec's own explanation out
+/// of the refusal: that text spells out the value the request sent for some reading
+/// failures (a number no integral type holds), and no refusal of this input states a
+/// value the request carried (see [`WITHHELD_VALUE`]).
+#[derive(Debug, Clone)]
+pub struct UnreadableMember {
+    /// The member's dotted path, spelled the way the boundary validator spells one.
+    pub path: String,
+    /// The class of JSON value the member carried, named as every service in this
+    /// tree names one ([`service_common::json_wire_values::json_value_class`]): the
+    /// class of the value, never the value.
+    pub class: &'static str,
+    /// The modelled type the member's value is read into, where its class cannot be
+    /// read into that type at all; `None` where the member's own value does read and
+    /// the reading failed deeper inside it.
+    pub unreadable_as: Option<aws_smithy_schema::ShapeType>,
+}
+
+/// What the summary of a `cannotParse` refusal opens with, and all it says when the
+/// request carries no member to name.
+const UNREADABLE_REQUEST: &str = "The request could not be read.";
+
 /// A 400 `ValidationException` for a request this service could not READ —
 /// `ValidationExceptionReason$cannotParse`.
 ///
 /// The counterpart of [`field_validation_failed`] for the OTHER class of refusal
 /// the modelled reason distinguishes: a value that was read and refused versus one
-/// that could not be read at all. `detail` is the reading failure's own
-/// explanation, which the codec already words for a caller, and `members` names
-/// each input member whose value could not be read, so a client is told WHERE the
-/// request could not be read and not merely that it could not.
+/// that could not be read at all. `members` names each input member whose value
+/// could not be read, so a client is told WHERE the request could not be read and
+/// not merely that it could not.
+///
+/// The two statements split the same way a member-level refusal's do: the summary
+/// names each member's dotted path and the reading requirement it failed, and the
+/// member's own `fieldList` entry states that requirement alone, its `name` member
+/// being what names the member there. NEITHER states the value the request sent —
+/// each statement is built from [`UnreadableMember`]'s facts, whose vocabulary is
+/// the JSON classes and the modelled types, so two requests differing only in what
+/// an unreadable member carried are refused with the same strings.
 ///
 /// A reading failure that names no member — a body that is not this input's object
 /// at all — carries no `fieldList`, which the model permits: `fieldList` is
 /// optional where `reason` is REQUIRED.
-pub fn cannot_parse_input(
-    detail: &str,
-    members: &[(String, String)],
-) -> ListRecommendedActionsErrorModeled {
-    // BOUNDED the way [`field_validation_failed`] is bounded: each entry renders a
-    // member name and a clause about a request-chosen value, so both the count and
-    // each string are capped before they reach the body.
-    let field_list: Vec<ValidationExceptionField> = members
+pub fn cannot_parse_input(members: &[UnreadableMember]) -> ListRecommendedActionsErrorModeled {
+    // BOUNDED the way [`field_validation_failed`] is bounded: each member is stated
+    // twice into the body (a clause in the summary and a `fieldList` entry), so the
+    // COUNT is capped before either statement is built. Each string is a fixed
+    // sentence over a member path, so none is sized by the request.
+    let named: Vec<&UnreadableMember> = members.iter().take(MAX_VIOLATIONS).collect();
+    let field_list: Vec<ValidationExceptionField> = named
         .iter()
-        .take(MAX_VIOLATIONS)
-        .map(|(name, message)| ValidationExceptionField {
-            name: echoed(name),
-            message: echoed(message),
+        .map(|member| ValidationExceptionField {
+            name: member.path.clone(),
+            message: unreadable_clause(member),
         })
         .collect();
     ListRecommendedActionsErrorModeled::ValidationException(ValidationException {
-        message: echoed(detail),
+        message: unreadable_envelope(&named),
         reason: REASON_CANNOT_PARSE.to_string(),
         field_list: (!field_list.is_empty()).then_some(field_list),
     })
+}
+
+/// The message a member's own `fieldList` entry states for a value this service
+/// could not read: the CLASS of JSON value that arrived and the modelled type it
+/// could not be read into.
+///
+/// The sentence is NOT spelled here: it is the shared one every service in this tree
+/// states for a value the member it is bound to cannot be read from
+/// ([`service_common::json_wire_values::coercion_message`]), which names the class
+/// and never the value — so a refusal of a long or an arbitrary value reads exactly
+/// as a refusal of a short one, and nothing of the request reaches the response or a
+/// log.
+///
+/// A member whose own value DOES read into its modelled type, and whose reading
+/// failed deeper inside it, is stated as the carrier it is: a member Schema in this
+/// framework carries its target's kind but not its target's schema, so the value
+/// nested inside it cannot be named without respelling the model here.
+fn unreadable_clause(member: &UnreadableMember) -> String {
+    match member.unreadable_as {
+        Some(declared) => service_common::json_wire_values::coercion_message(member.class, declared),
+        None => format!("{} carries a value that can not be read", member.class),
+    }
+}
+
+/// The summary of a `cannotParse` refusal: that the request could not be read,
+/// followed by one clause per member it names — the member's dotted path and the
+/// reading requirement it failed ([`unreadable_clause`]), which is the half of the
+/// statement the summary carries.
+fn unreadable_envelope(members: &[&UnreadableMember]) -> String {
+    let clauses: Vec<String> = members
+        .iter()
+        .map(|member| {
+            format!(
+                "Value at '{}' is not readable: {}.",
+                member.path,
+                unreadable_clause(member)
+            )
+        })
+        .collect();
+    if clauses.is_empty() {
+        return UNREADABLE_REQUEST.to_string();
+    }
+    format!("{UNREADABLE_REQUEST} {}", clauses.join(" "))
 }
 
 /// A 400 `ValidationException` about ONE named member: `message` is the
@@ -522,23 +606,29 @@ fn enum_violation(path: String, value: &str, allowed: Vec<String>) -> Violation 
     }
 }
 
-/// The largest a caller-supplied value is echoed at before a refusal states it: a
-/// message must not amplify an arbitrarily long request value into the response.
+/// The largest a caller-supplied value is held at where a [`Violation`] of this
+/// operation carries one: a value this service holds must not grow with the request.
 /// This is the boundary validator's own ceiling (`MAX_ECHOED_VALUE` = 256 in
-/// `vendor/smithy-schema-server/src/constraints.rs`), so a long value refused here
-/// reads exactly as the same value refused there.
+/// `vendor/smithy-schema-server/src/constraints.rs`), so a value capped here is
+/// capped exactly as the same value found there.
 ///
-/// Public so the suite that pins the bounded rendering states the ceiling ONCE, from
-/// here, rather than carrying a number of its own beside this one.
+/// Public so the suite that spans a caller value's SIZE — proving no string a
+/// refusal states grows with it — states the ceiling ONCE, from here, rather than
+/// carrying a number of its own beside this one.
 pub const MAX_ECHOED_VALUE: usize = 256;
 
-/// A caller-supplied value, capped before a refusal echoes it ([`MAX_ECHOED_VALUE`]).
+/// A caller-supplied value, capped before a violation carries it
+/// ([`MAX_ECHOED_VALUE`]).
 ///
-/// The elision is NOT spelled here: it is the shared, character-boundary-safe one
-/// every service renders ([`service_common::validation::quoted_echo_up_to`]), asked
-/// for this service's ceiling — the same rendering the boundary validator writes, so
-/// a value elided on this path and one elided there cannot drift apart. This is
-/// rendering only: the ORIGINAL value is what the membership test above reads.
+/// No refusal of this input STATES the value: the summary withholds it
+/// ([`without_echoed_value`]) and the entry states the requirement over
+/// [`WITHHELD_VALUE`], so this cap is what bounds the value a violation holds on its
+/// way to those statements rather than a rendering a caller reads. The elision is NOT
+/// spelled here: it is the shared, character-boundary-safe one every service renders
+/// ([`service_common::validation::quoted_echo_up_to`]), asked for this service's
+/// ceiling — the same rendering the boundary validator writes, so a value capped on
+/// this path and one capped there cannot drift apart. This is rendering only: the
+/// ORIGINAL value is what the membership test above reads.
 fn echoed(value: &str) -> String {
     service_common::validation::quoted_echo_up_to(value, MAX_ECHOED_VALUE).into_owned()
 }

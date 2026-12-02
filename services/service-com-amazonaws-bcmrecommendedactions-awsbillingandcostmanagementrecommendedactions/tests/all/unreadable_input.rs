@@ -15,25 +15,27 @@
 //! bodies a JSON value cannot express: a member present with the wrong JSON type,
 //! and text that is not JSON at all.
 //!
-//! It also pins what BOUNDS a refusal, so none is sized by the request: a value a
-//! refusal states is held to one ceiling by the shared, character-boundary-safe
-//! rendering ([`service_common::validation::quoted_echo_up_to`]), and a refusal
-//! names at most the shared number of members
-//! ([`service_common::validation::MAX_VIOLATIONS`]) — the one rendering and the one
-//! count the whole tree shares, asserted here against the shared crate rather than
-//! against numbers restated in this file.
+//! It also pins what a refusal of an unreadable input may SAY: the class of JSON
+//! value that arrived and the modelled type it could not be read into, never the
+//! value itself — so two requests differing only in what an unreadable member
+//! carried are refused with the same strings, and a refusal names at most the shared
+//! number of members ([`service_common::validation::MAX_VIOLATIONS`]), asserted here
+//! against the shared crate rather than against a number restated in this file.
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use aws_smithy_schema::ShapeType;
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bcmrecommendedactions_awsbillingandcostmanagementrecommendedactions as bcm;
 
-// The handler's own refusal builder for an input the service could not read, and the
-// ceiling it echoes a caller value at.
+// The handler's own refusal builder for an input the service could not read, the
+// facts it states a member with, and the ceiling this service echoes a caller value
+// at — the size the cases below span, because it is where a refusal that DID state a
+// caller's value would have started eliding it.
 use bcm::ops::list_recommended_actions::{
-    cannot_parse_input, ListRecommendedActionsErrorModeled, MAX_ECHOED_VALUE,
+    cannot_parse_input, ListRecommendedActionsErrorModeled, UnreadableMember, MAX_ECHOED_VALUE,
 };
 
 /// The awsJson1_0 target this service answers.
@@ -458,31 +460,248 @@ async fn a_readable_input_is_still_served() {
 
 /// The `ValidationException` the handler states for an input it could not READ.
 ///
-/// Built by calling that builder directly. The one string this operation's wire can
-/// put past the echo ceiling would be the codec's explanation, and the codec words
-/// its failures with the offending token's JSON type rather than its text
-/// (`vendor/smithy-schema-server/src/json.rs`), so no request body can drive an
-/// oversized string into this refusal from the outside. The rendering is still the
-/// one a client reads: this is the function the input validator calls for that class
-/// (`src/service.rs`).
-fn cannot_parse(
-    case: &str,
-    detail: &str,
-    members: &[(String, String)],
-) -> bcm::ops::types::ValidationException {
-    match cannot_parse_input(detail, members) {
+/// Built by calling that builder directly, which is the function the input validator
+/// calls for that class (`src/service.rs`).
+fn cannot_parse(case: &str, members: &[UnreadableMember]) -> bcm::ops::types::ValidationException {
+    match cannot_parse_input(members) {
         ListRecommendedActionsErrorModeled::ValidationException(stated) => stated,
         other => panic!("case {case:?}: expected a ValidationException, got {other:?}"),
     }
 }
 
-/// Values differing along what the elision rule generalises over: byte length (well
-/// under the ceiling [`MAX_ECHOED_VALUE`], just under it, at it, just past it, many
-/// times it — rounded up to a whole character, so each case states the length it
-/// actually sent) and encoding (ASCII, 3-byte and 4-byte characters, so a prefix
-/// taken at the ceiling lands mid-character unless the walk steps back to a
-/// boundary).
-fn echoed_values() -> Vec<(String, String)> {
+/// The `message` of a refusal, and the `message` of each of its `fieldList` entries
+/// in the order the body lists them: every string a client surfaces and matches on.
+fn stated_messages(case: &str, body: &Value) -> (String, Vec<String>) {
+    let message = body
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: a refusal must state a message, got {body}"))
+        .to_string();
+    let clauses = body
+        .get("fieldList")
+        .and_then(Value::as_array)
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|field| {
+                    field
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: an entry must say why it failed, got {body}")
+                        })
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (message, clauses)
+}
+
+/// One refusal of a member this service could not read: the member the refusal must
+/// name, the value the request carried in it, and the sentence the refusal states
+/// about it.
+struct ClassCase {
+    case: &'static str,
+    member: &'static str,
+    value: Value,
+    sentence: &'static str,
+}
+
+/// The sentences a refusal of an unreadable member may state, over the members this
+/// input declares.
+///
+/// The CLASS names and the sentence are the shared ones every service in this tree
+/// states for a value the member it is bound to cannot be read from
+/// (`service_common::json_wire_values`: `json_value_class` for the class,
+/// `coercion_message` for the sentence, which spells the modelled type with its
+/// grammatical article). The modelled type of each member comes from the model
+/// (`smithy_query(query="operation", operation="ListRecommendedActions")`:
+/// `maxResults` targets `MaxResults`, an integer; `nextToken` targets `NextToken`, a
+/// string; `filter` targets `RequestFilter`, a structure).
+///
+/// The rows differ along the member, its modelled type, the JSON class sent, the
+/// MAGNITUDE and length of the value within one class (a number no 32-bit integer
+/// holds, one just past its width, a negative one, a fraction; a short string and a
+/// long one), and the DEPTH the unreadable value sits at — a value nested inside a
+/// member whose own value does read is stated as the carrier it is, because a member
+/// schema carries its target's kind and not its target's schema.
+fn class_cases() -> Vec<ClassCase> {
+    vec![
+        ClassCase {
+            case: "maxResults as a short string",
+            member: "maxResults",
+            value: json!("ten"),
+            sentence: "STRING_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "maxResults as a long string",
+            member: "maxResults",
+            value: json!("ten thousand and one, written out at length".repeat(40)),
+            sentence: "STRING_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "maxResults as a boolean",
+            member: "maxResults",
+            value: json!(true),
+            sentence: "BOOLEAN_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "maxResults as an array",
+            member: "maxResults",
+            value: json!([1]),
+            sentence: "ARRAY_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "maxResults as an object",
+            member: "maxResults",
+            value: json!({"size": 1}),
+            sentence: "OBJECT_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "maxResults as a fraction",
+            member: "maxResults",
+            value: json!(1.5),
+            sentence: "NUMBER_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "maxResults as a number far past the width of an integer",
+            member: "maxResults",
+            value: json!(99_999_999_999_999_i64),
+            sentence: "NUMBER_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "maxResults as the number one past the width of an integer",
+            member: "maxResults",
+            value: json!(i64::from(i32::MAX) + 1),
+            sentence: "NUMBER_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "maxResults as a negative number past the width of an integer",
+            member: "maxResults",
+            value: json!(i64::from(i32::MIN) - 1),
+            sentence: "NUMBER_VALUE can not be converted to an Integer",
+        },
+        ClassCase {
+            case: "nextToken as a number",
+            member: "nextToken",
+            value: json!(7),
+            sentence: "NUMBER_VALUE can not be converted to a String",
+        },
+        ClassCase {
+            case: "nextToken as a boolean",
+            member: "nextToken",
+            value: json!(false),
+            sentence: "BOOLEAN_VALUE can not be converted to a String",
+        },
+        ClassCase {
+            case: "nextToken as an object",
+            member: "nextToken",
+            value: json!({"offset": 1}),
+            sentence: "OBJECT_VALUE can not be converted to a String",
+        },
+        ClassCase {
+            case: "nextToken as an array",
+            member: "nextToken",
+            value: json!(["0123"]),
+            sentence: "ARRAY_VALUE can not be converted to a String",
+        },
+        ClassCase {
+            case: "filter as an array",
+            member: "filter",
+            value: json!([]),
+            sentence: "ARRAY_VALUE can not be converted to a Structure",
+        },
+        ClassCase {
+            case: "filter as a number",
+            member: "filter",
+            value: json!(1),
+            sentence: "NUMBER_VALUE can not be converted to a Structure",
+        },
+        ClassCase {
+            case: "filter as a string",
+            member: "filter",
+            value: json!("BUDGETS"),
+            sentence: "STRING_VALUE can not be converted to a Structure",
+        },
+        ClassCase {
+            case: "an unreadable value one level inside filter",
+            member: "filter",
+            value: json!({"actions": 7}),
+            sentence: "OBJECT_VALUE carries a value that can not be read",
+        },
+        ClassCase {
+            case: "an unreadable value three levels inside filter",
+            member: "filter",
+            value: json!({"actions": [
+                {"key": 1, "matchOption": "EQUALS", "values": ["BUDGETS"]}
+            ]}),
+            sentence: "OBJECT_VALUE carries a value that can not be read",
+        },
+        ClassCase {
+            case: "a long unreadable value nested inside filter",
+            member: "filter",
+            value: json!({"actions": [
+                {"key": "FEATURE", "matchOption": "EQUALS",
+                 "values": "BUDGETS, and every other feature there is".repeat(40)}
+            ]}),
+            sentence: "OBJECT_VALUE carries a value that can not be read",
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_cannot_parse_refusal_states_the_class_of_the_value_and_not_the_value() {
+    let emulator = Emulator::new();
+
+    for ClassCase {
+        case,
+        member,
+        value,
+        sentence,
+    } in class_cases()
+    {
+        let body = serde_json::to_string(&json!({member: value})).expect("serialize the body");
+        let (status, media_type, payload) = emulator.list_bytes(&body).await;
+        assert_refusal(case, status, &media_type, &payload);
+
+        let stated = reason(case, &payload);
+        assert_eq!(
+            stated, "cannotParse",
+            "case {case:?}: expected reason cannotParse, got {stated:?} in {payload}"
+        );
+        let named = field_names(case, &payload);
+        assert_eq!(
+            named,
+            vec![member.to_string()],
+            "case {case:?}: expected the refusal to name {member:?}, got {named:?} in {payload}"
+        );
+
+        // The member's own entry states the requirement alone and names no path (its
+        // `name` member already does); the summary names the path and the same
+        // requirement. Neither states the value the request sent.
+        let (message, clauses) = stated_messages(case, &payload);
+        assert_eq!(
+            clauses,
+            vec![sentence.to_string()],
+            "case {case:?}: expected the entry to state {sentence:?}, got {clauses:?}"
+        );
+        let expected =
+            format!("The request could not be read. Value at '{member}' is not readable: {sentence}.");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the summary {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// Values differing along what a refusal must not vary with: byte length (well under
+/// the ceiling [`MAX_ECHOED_VALUE`] this service holds an echoed value to, just under
+/// it, at it, just past it, many times it — rounded up to a whole character, so each
+/// case states the length it actually sent) and encoding (ASCII, 3-byte and 4-byte
+/// characters, which a refusal that stated a prefix of the value would cut at
+/// different lengths).
+fn request_values() -> Vec<(String, String)> {
     let mut values = Vec::new();
     for (length, bytes) in [
         ("well under the ceiling", 3_usize),
@@ -505,74 +724,75 @@ fn echoed_values() -> Vec<(String, String)> {
     values
 }
 
-#[test]
-fn no_string_a_refusal_states_is_sized_by_the_request() {
-    // A refusal must not amplify an arbitrarily long request value into the
-    // response, so every string it states is held to one ceiling by ONE
-    // character-boundary-safe rendering: the value itself while it fits, and past
-    // that a prefix of it on a character boundary followed by the whole value's byte
-    // count. That rendering is the shared one every service in this tree states
-    // (`service_common::validation::quoted_echo_up_to`), asked for the ceiling the
-    // handler states, so the two assertions below are the rule itself — the shape of
-    // the rendering — and the shared span's own output, not a second copy of either.
-    for (name, value) in echoed_values() {
-        let case = format!("{name} ({} bytes)", value.len());
-        let members = vec![(value.clone(), value.clone())];
-        let stated = cannot_parse(&case, &value, &members);
+#[tokio::test]
+async fn no_string_a_refusal_states_is_sized_by_the_request() {
+    let emulator = Emulator::new();
 
-        let fields = stated.field_list.clone().unwrap_or_default();
-        assert_eq!(
-            fields.len(),
-            1,
-            "case {case:?}: expected the one named member to be stated, got {fields:?}"
-        );
-        // Every slot of the refusal that carries a caller-chosen string: the
-        // explanation, the member's name and the member's own clause.
-        let slots = [
-            ("the message", stated.message.clone()),
-            ("the entry's name", fields[0].name.clone()),
-            ("the entry's message", fields[0].message.clone()),
-        ];
-        let marker = format!("... [{} bytes]", value.len());
-        for (slot, rendered) in slots {
-            if value.len() <= MAX_ECHOED_VALUE {
-                // Within the ceiling the value is stated as it arrived: eliding a
-                // string that fits would report text the caller did not send.
-                assert_eq!(
-                    rendered, value,
-                    "case {case:?}: expected {slot} to state the value as sent, got {rendered:?}"
-                );
-                continue;
-            }
-            // Past the ceiling: shorter than what arrived, a PREFIX of it on a
-            // character boundary (so no character is cut in half), no longer than
-            // the ceiling plus the marker, and naming the whole value's byte count.
-            assert!(
-                rendered.ends_with(&marker),
-                "case {case:?}: expected {slot} to end with {marker:?}, got {rendered:?}"
-            );
-            let prefix = rendered
-                .strip_suffix(&marker)
-                .expect("the marker was just asserted");
-            assert!(
-                prefix.len() <= MAX_ECHOED_VALUE && value.starts_with(prefix),
-                "case {case:?}: expected {slot} to state at most {MAX_ECHOED_VALUE} bytes of the \
-                 value as sent, got {} bytes: {prefix:?}",
-                prefix.len()
-            );
-            assert!(
-                MAX_ECHOED_VALUE - prefix.len() < 4,
-                "case {case:?}: expected {slot} to state as much of the value as the ceiling \
-                 allows on a character boundary, got {} bytes of {MAX_ECHOED_VALUE}",
-                prefix.len()
-            );
-            // And it is byte-for-byte what the shared rendering makes of the value,
-            // so this service's refusals and every other service's cannot drift.
+    // A refusal of this input states no value the request carried, so no string in
+    // it can be sized by the request: whatever a member carried, the refusal of that
+    // member is the SAME body — which is what lets a client match the message
+    // exactly. Both classes the modelled `reason` draws are here, because the rule is
+    // about how this service words a refusal and not about which layer found the
+    // fault: a value it could not read, and a value it read and refused.
+    #[allow(clippy::type_complexity)]
+    let families: Vec<(&str, &str, fn(&str) -> Value)> = vec![
+        (
+            "a maxResults the service cannot read",
+            "cannotParse",
+            |value: &str| json!({"maxResults": value}),
+        ),
+        (
+            "a filter key outside the published set",
+            "fieldValidationFailed",
+            |value: &str| {
+                json!({"filter": {"actions": [
+                    {"key": value, "matchOption": "EQUALS", "values": ["BUDGETS"]}
+                ]}})
+            },
+        ),
+    ];
+
+    for (family, expected_reason, body_of) in families {
+        let mut reference: Option<(String, Value)> = None;
+        for (label, value) in request_values() {
+            let case = format!("{family}: {label} ({} bytes)", value.len());
+            let body = serde_json::to_string(&body_of(&value)).expect("serialize the body");
+            let (status, media_type, payload) = emulator.list_bytes(&body).await;
+            assert_refusal(&case, status, &media_type, &payload);
+
+            let stated = reason(&case, &payload);
             assert_eq!(
-                rendered,
-                service_common::validation::quoted_echo_up_to(&value, MAX_ECHOED_VALUE).as_ref(),
-                "case {case:?}: expected {slot} to be the shared rendering of the value"
+                stated, expected_reason,
+                "case {case:?}: expected reason {expected_reason:?}, got {stated:?} in {payload}"
             );
+
+            // Nothing of the value is stated: not the value, and not a prefix of it
+            // on any character boundary.
+            let rendered = payload.to_string();
+            let prefix: String = value.chars().take(2).collect();
+            assert!(
+                !rendered.contains(&prefix),
+                "case {case:?}: expected the refusal to state nothing of the value, got \
+                 {rendered}"
+            );
+            // Nor its SIZE: a refusal that elided the value would state the byte
+            // count it elided, which no fixed sentence of this service carries.
+            if value.len() > MAX_ECHOED_VALUE {
+                assert!(
+                    !rendered.contains(&value.len().to_string()),
+                    "case {case:?}: expected the refusal to state nothing of the value's \
+                     size, got {rendered}"
+                );
+            }
+            // And it is the same body whatever the value was: one string a client can
+            // match, for every value of this family.
+            match &reference {
+                None => reference = Some((case.clone(), payload)),
+                Some((first, expected)) => assert_eq!(
+                    &payload, expected,
+                    "case {case:?}: expected the same refusal as {first:?}, got {payload}"
+                ),
+            }
         }
     }
 }
@@ -591,10 +811,14 @@ fn a_refusal_names_at_most_the_shared_number_of_members() {
     let cap = service_common::validation::MAX_VIOLATIONS;
     for count in [0_usize, 1, 2, cap - 1, cap, cap + 1, cap * 5] {
         let case = format!("{count} unreadable members");
-        let members: Vec<(String, String)> = (0..count)
-            .map(|index| (format!("member{index}"), format!("clause {index}")))
+        let members: Vec<UnreadableMember> = (0..count)
+            .map(|index| UnreadableMember {
+                path: format!("member{index}"),
+                class: service_common::json_wire_values::STRING_VALUE,
+                unreadable_as: Some(ShapeType::Integer),
+            })
             .collect();
-        let stated = cannot_parse(&case, "the request could not be read", &members);
+        let stated = cannot_parse(&case, &members);
         assert_eq!(
             stated.reason, "cannotParse",
             "case {case:?}: expected reason cannotParse, got {:?}",
@@ -611,3 +835,4 @@ fn a_refusal_names_at_most_the_shared_number_of_members() {
         );
     }
 }
+
