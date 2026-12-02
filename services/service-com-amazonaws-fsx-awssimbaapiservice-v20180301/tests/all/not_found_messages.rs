@@ -3,11 +3,14 @@
 //! End-to-end tests for the RULE that an FSx not-found error names the identifier the
 //! request supplied.
 //!
-//! Every not-found `Message` this service serializes is built from the request: the
+//! Most not-found `Message`s this service serializes are built from the request: the
 //! `FileSystemId` the caller asked about for `FileSystemNotFound`, and the resource id in
-//! the caller's `ResourceARN` for `ResourceNotFound`. A fixed sentence would tell a client
-//! nothing about WHICH of the resources it named was missing, so these tables assert the
-//! per-operation template over a span of identifiers rather than over one recorded id.
+//! the caller's `ResourceARN` for `ResourceNotFound`. For those, a fixed sentence would tell
+//! a client nothing about WHICH of the resources it named was missing, so these tables
+//! assert the per-operation template over a span of identifiers rather than over one
+//! recorded id. The data repository family (task, association) is the exception FSx words as
+//! one fixed sentence naming the resource type, which the table below asserts over a span of
+//! identifiers for the same reason: the id must never reach the Message.
 //!
 //! The requests go through the same front door as `file_system_lifecycle.rs` (its harness is
 //! reused), so nothing here reaches into the store directly.
@@ -233,6 +236,106 @@ async fn describe_names_the_requested_id_that_is_missing() {
         "case only existing ids: expected one file system, got {:?}",
         listed["FileSystems"]
     );
+}
+
+/// RULE: the not-found class of FSx's DATA REPOSITORY resources is ONE FIXED sentence
+/// naming the resource type — `Data repository task does not exist.` and
+/// `Data repository association does not exist.` — carrying no variable part at all, so
+/// the requested id is never echoed into it, unlike the resource-naming templates above.
+///
+/// The table spans what the rule generalises over: both operations that report a missing
+/// task (the cancel that addresses one, and the paginated read that names a list of
+/// them), both resources of that family, and the modelled id shape of each — the shortest
+/// legal id, the longest, and differing hex payloads (`TaskId` `^(task-[0-9a-f]{17,})$`
+/// `length 12..128`, `DataRepositoryAssociationId` `^(dra-[0-9a-f]{8,})$` `length 13..23`,
+/// from
+/// `smithy_query(query="operation", operation="CancelDataRepositoryTask,DescribeDataRepositoryTasks,DeleteDataRepositoryAssociation", model_path="services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/com-amazonaws-fsx-awssimbaapiservice-v20180301.json")`).
+#[tokio::test]
+async fn a_data_repository_not_found_message_is_one_fixed_sentence() {
+    let router = emulator().await;
+
+    // (case, operation, a request naming an absent resource, the modelled error shape,
+    // the id that must NOT appear in the Message)
+    let requests: &[(&str, &str, Value, &str, &str)] = &[
+        (
+            "a cancel of the shortest legal task id",
+            "CancelDataRepositoryTask",
+            json!({ "TaskId": "task-00000000deadbeef0" }),
+            "DataRepositoryTaskNotFound",
+            "task-00000000deadbeef0",
+        ),
+        (
+            "a cancel of a longer task id",
+            "CancelDataRepositoryTask",
+            json!({ "TaskId": "task-0123456789abcdef0123456789abcdef" }),
+            "DataRepositoryTaskNotFound",
+            "task-0123456789abcdef0123456789abcdef",
+        ),
+        (
+            "a read naming one absent task",
+            "DescribeDataRepositoryTasks",
+            json!({ "TaskIds": ["task-0ffffffffffffffff"] }),
+            "DataRepositoryTaskNotFound",
+            "task-0ffffffffffffffff",
+        ),
+        (
+            "a read naming two absent tasks",
+            "DescribeDataRepositoryTasks",
+            json!({ "TaskIds": ["task-0aaaaaaaaaaaaaaaa", "task-0bbbbbbbbbbbbbbbb"] }),
+            "DataRepositoryTaskNotFound",
+            "task-0aaaaaaaaaaaaaaaa",
+        ),
+        (
+            "a delete of the shortest legal association id",
+            "DeleteDataRepositoryAssociation",
+            json!({ "AssociationId": "dra-deadbeef0" }),
+            "DataRepositoryAssociationNotFound",
+            "dra-deadbeef0",
+        ),
+        (
+            "a delete of the longest legal association id",
+            "DeleteDataRepositoryAssociation",
+            json!({ "AssociationId": "dra-0123456789abcdef0" }),
+            "DataRepositoryAssociationNotFound",
+            "dra-0123456789abcdef0",
+        ),
+    ];
+
+    // The sentence each error shape states, keyed by the shape: the resource type and
+    // nothing else.
+    let mut stated: Vec<(&str, String)> = Vec::new();
+    for (case, operation, request, code, identifier) in requests {
+        let (status, answered_code, message) = error_of(&router, operation, request).await;
+        assert_eq!(
+            (status, answered_code.as_str()),
+            (400, *code),
+            "case {case:?}: expected 400 {code}, got {status} {answered_code} with {message:?}"
+        );
+        assert!(
+            !message.contains(identifier),
+            "case {case:?}: this class states no id, so {identifier:?} must not appear in \
+             {message:?}"
+        );
+        assert_message_length(case, &message);
+        stated.push((code, message));
+    }
+
+    // One sentence per error shape, whatever id was asked about: the Message is fixed, and
+    // it names the resource the request was about.
+    for (code, expected) in [
+        ("DataRepositoryTaskNotFound", "Data repository task does not exist."),
+        (
+            "DataRepositoryAssociationNotFound",
+            "Data repository association does not exist.",
+        ),
+    ] {
+        for (answered_code, message) in stated.iter().filter(|(shape, _)| *shape == code) {
+            assert_eq!(
+                message, expected,
+                "case {answered_code:?}: expected Message {expected:?}, got {message:?}"
+            );
+        }
+    }
 }
 
 /// RULE: `ResourceNotFound`'s `Message` is built from the resource id in the request's

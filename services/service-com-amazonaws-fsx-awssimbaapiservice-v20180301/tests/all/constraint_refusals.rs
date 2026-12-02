@@ -224,7 +224,7 @@ async fn every_constraint_class_is_refused_as_bad_request_naming_the_requirement
             "an absent @required member (FileSystemType)",
             "CreateFileSystem",
             json!({"SubnetIds": [subnet(&router)], "StorageCapacity": 1200}),
-            "1 validation error detected: Value null at 'fileSystemType' failed to satisfy \
+            "1 validation error detected: Value at 'fileSystemType' failed to satisfy \
              constraint: Member must not be null"
                 .to_string(),
         ),
@@ -300,6 +300,82 @@ async fn every_constraint_class_is_refused_as_bad_request_naming_the_requirement
 
     for (case, operation, request, expected) in rows {
         assert_refused(&router, case, operation, &request, &expected).await;
+    }
+}
+
+/// RULE: a clause about a `@required` member the request did NOT carry names the member
+/// and the requirement and carries NO value segment —
+/// `Value at '<member>' failed to satisfy constraint: Member must not be null` — because
+/// there is no submitted value to name; in particular it never substitutes the word
+/// `null` where a value would go, which a reader taking what follows `Value ` as the
+/// offending value would read as a value the caller never sent.
+///
+/// The table spans what the rule generalises over: the operations that declare a
+/// `@required` member, the TYPE of the absent member (a string identifier, an enumerated
+/// type, a list) and whether the request carries other members beside the absent one.
+/// The required members are the model's: SOURCE
+/// `smithy_query(query="operation", operation="CancelDataRepositoryTask,DeleteFileSystem,TagResource,RestoreVolumeFromSnapshot,DescribeFileSystemAliases", model_path="services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/com-amazonaws-fsx-awssimbaapiservice-v20180301.json")`.
+#[tokio::test]
+async fn an_absent_required_member_is_refused_with_no_value_segment() {
+    let router = emulator().await;
+
+    // (case, operation, the absent @required member's Smithy name, the rest of a request
+    // whose OTHER members are inside every constraint, so the absent one is the only
+    // thing refused)
+    let members: [(&str, &str, &str, Value); 6] = [
+        (
+            // The recorded instance this issue was filed for.
+            "a string identifier (CancelDataRepositoryTask.TaskId)",
+            "CancelDataRepositoryTask",
+            "TaskId",
+            json!({}),
+        ),
+        (
+            "another string identifier (DeleteFileSystem.FileSystemId)",
+            "DeleteFileSystem",
+            "FileSystemId",
+            json!({"ClientRequestToken": "token-1"}),
+        ),
+        (
+            "an identifier on a paginated read (DescribeFileSystemAliases.FileSystemId)",
+            "DescribeFileSystemAliases",
+            "FileSystemId",
+            json!({"MaxResults": 10}),
+        ),
+        (
+            "an enumerated type (CreateFileSystem.FileSystemType)",
+            "CreateFileSystem",
+            "FileSystemType",
+            json!({"SubnetIds": [subnet(&router)], "StorageCapacity": 1200}),
+        ),
+        (
+            "a list (TagResource.Tags)",
+            "TagResource",
+            "Tags",
+            json!({"ResourceARN": WELL_FORMED_ARN}),
+        ),
+        (
+            "an ARN beside another required member (TagResource.ResourceARN)",
+            "TagResource",
+            "ResourceARN",
+            json!({"Tags": [{"Key": "k", "Value": "v"}]}),
+        ),
+    ];
+
+    for (case, operation, member, request) in members {
+        let path = lower_camel(member);
+        let expected = format!(
+            "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+             Member must not be null"
+        );
+        let answered =
+            assert_error(&router, case, operation, &request, "BadRequest", &expected).await;
+        let stated = message(&answered);
+        assert!(
+            !stated.contains("Value null"),
+            "case {case:?}: a clause about an absent member must carry no value segment, got \
+             {stated:?}"
+        );
     }
 }
 

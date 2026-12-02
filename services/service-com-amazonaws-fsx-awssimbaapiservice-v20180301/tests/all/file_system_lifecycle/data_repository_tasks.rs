@@ -630,9 +630,8 @@ async fn a_cancel_stops_an_unfinished_task_and_is_refused_once_it_has_ended() {
          with {message:?}"
     );
     assert_eq!(
-        message,
-        format!("Data repository task '{UNHELD_TASK}' does not exist."),
-        "case \"an unheld task\": expected the refusal to name the id asked about, got \
+        message, "Data repository task does not exist.",
+        "case \"an unheld task\": expected the fixed sentence FSx words this class with, got \
          {message:?}"
     );
 }

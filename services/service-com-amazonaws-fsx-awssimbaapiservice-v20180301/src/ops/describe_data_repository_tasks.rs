@@ -229,12 +229,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             Ok(keys) => keys,
             Err(missing) => {
+                // The id that could not be reported is not part of how AWS words this
+                // error class: the sentence names the resource type only, so the missing
+                // id decides only THAT this is a refusal.
+                let _unreported: String = missing;
                 return Err(
                     DescribeDataRepositoryTasksErrorModeled::DataRepositoryTaskNotFound(
                         DataRepositoryTaskNotFound {
-                            // Built from the id the caller asked about, so the response says
-                            // WHICH of the requested ids it could not report.
-                            message: Some(data_repository_task_not_found_message(&missing)),
+                            message: Some(data_repository_task_not_found_message()),
                         },
                     )
                     .into(),

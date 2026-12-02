@@ -267,8 +267,9 @@ fn unseen_pattern_violations(
         violations.push(Violation {
             path,
             kind: ViolationKind::Pattern(pattern.to_string()),
-            // Present, so the clause reads "Value at '<member>' …" rather than the
-            // "Value null at …" form an ABSENT member takes.
+            // The value that failed the pattern, carried for any caller of the
+            // framework's own clause; this service's envelope names the member and the
+            // requirement and no value at all.
             value: Some(value.clone()),
             sensitive: false,
         });
@@ -332,14 +333,17 @@ pub(crate) fn refusal_message(violations: &[Violation]) -> Option<String> {
 }
 
 /// One violation as a clause of the envelope: the member it is about and the requirement
-/// it failed.
+/// it failed, and NO value segment.
 ///
 /// FSx names the member and the requirement and does NOT echo the refused value, which
 /// is why this is not the framework's own `Violation::message` (that interpolates the
 /// value): the recorded refusals read `Value at 'importedFileChunkSize' failed to satisfy
 /// constraint: …` and `Value at 'resourceARN' failed to satisfy constraint: …`. An ABSENT
-/// member has no value at all and takes the `Value null at …` form every AWS service
-/// states it with.
+/// member is the same clause for a stronger reason — there is no value to name at all,
+/// which is exactly what `Member must not be null` reports — so no clause of this
+/// envelope ever carries a value segment, and none substitutes a word (`null`) where one
+/// would go: a reader that takes what follows `Value ` as the submitted value would
+/// otherwise read a value the caller never sent.
 fn clause(violation: &Violation) -> String {
     // A constraint class this build does not know (`ViolationKind` is
     // `#[non_exhaustive]`) keeps the framework's own clause, so a new constraint is
@@ -347,16 +351,10 @@ fn clause(violation: &Violation) -> String {
     let Some(requirement) = requirement(&violation.kind) else {
         return violation.message();
     };
-    match violation.value {
-        Some(_) => format!(
-            "Value at '{}' failed to satisfy constraint: {requirement}",
-            violation.path
-        ),
-        None => format!(
-            "Value null at '{}' failed to satisfy constraint: {requirement}",
-            violation.path
-        ),
-    }
+    format!(
+        "Value at '{}' failed to satisfy constraint: {requirement}",
+        violation.path
+    )
 }
 
 /// The requirement a violated constraint states, one sentence per constraint class, or
@@ -519,7 +517,7 @@ mod tests {
             (
                 "an absent required member",
                 violation("fileSystemType", ViolationKind::MissingRequiredMember, None),
-                "Value null at 'fileSystemType' failed to satisfy constraint: Member must not be \
+                "Value at 'fileSystemType' failed to satisfy constraint: Member must not be \
                  null",
             ),
         ];

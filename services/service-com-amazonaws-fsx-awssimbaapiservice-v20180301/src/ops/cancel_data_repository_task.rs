@@ -202,9 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => Err(
                 CancelDataRepositoryTaskErrorModeled::DataRepositoryTaskNotFound(
                     DataRepositoryTaskNotFound {
-                        // Built from the id the caller asked about, so the response says WHICH
-                        // task could not be found.
-                        message: Some(data_repository_task_not_found_message(&input.task_id)),
+                        // FSx words this error class as one fixed sentence naming the
+                        // resource type, with no variable part — not even the id asked
+                        // about.
+                        message: Some(data_repository_task_not_found_message()),
                     },
                 )
                 .into(),

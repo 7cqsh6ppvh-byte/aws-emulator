@@ -460,10 +460,16 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     }
 }
 
-/// The `DataRepositoryTaskNotFound$Message` for a task id this store holds nothing for, from
-/// the shared wording in [`super::ontap_not_found_message`] under this resource's own name.
-pub fn data_repository_task_not_found_message(task_id: &str) -> String {
-    super::ontap_not_found_message(DATA_REPOSITORY_TASK, task_id)
+/// The `DataRepositoryTaskNotFound$Message` for a task id this store holds nothing for.
+///
+/// Amazon FSx words the not-found class of its DATA REPOSITORY resources as one FIXED
+/// sentence naming the resource type and nothing else: unlike the not-found messages that
+/// name the resource they were asked about (see [`super::file_system_not_found_message`]),
+/// it does not echo the requested id back, exactly as
+/// [`super::data_repository_association_not_found_message`] already states for the other
+/// resource of that family, so neither does this.
+pub fn data_repository_task_not_found_message() -> String {
+    within_error_message_length(format!("{DATA_REPOSITORY_TASK} does not exist."))
 }
 
 /// This resource's name as AWS writes it in prose, which the message above is built from.
