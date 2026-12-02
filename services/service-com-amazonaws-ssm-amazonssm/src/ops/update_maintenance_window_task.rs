@@ -28,6 +28,14 @@
 //! a task the update leaves TARGETLESS holds that placeholder
 //! ([`crate::state::maintenance_window_tasks::held_bound`]) whatever the request stated.
 //!
+//! A supplied `TaskInvocationParameters` structure is read against the type the TASK holds,
+//! since no update changes that: "populate only the fields that match the task type. All other
+//! fields should be empty", so a structure stating the block of another task type is refused
+//! and nothing is written, as is one whose block states text for a member the model documents
+//! as a JSON document that is no such document
+//! ([`crate::state::maintenance_window_task_parameters`]) — the same reading the register
+//! holds a registration to.
+//!
 //! An update that names a `ServiceRoleArn` HANDS this service a role to run the task as, the
 //! way the register does, so it asks for `iam:PassRole` on that role beside its own action: a
 //! caller IAM does not allow to pass it is refused `AccessDeniedException` and nothing is
@@ -398,6 +406,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // "The parameters that the task should use during execution. Populate only the fields
+        // that match the task type. All other fields should be empty": the task TYPE is the
+        // one member no update touches, so the structure an update supplies is read against
+        // the type the task holds. A block of another type, or a block member the model
+        // documents as a JSON document whose text is no document at all, is refused here —
+        // before anything of the task is written, so a task the update could not dispatch is
+        // never stored. The model declares no error for it, so it is a 400
+        // `ValidationException` ([`crate::state::maintenance_window_task_parameters`]).
+        if let Some(parameters) = input.task_invocation_parameters.as_ref() {
+            if let Some(why) =
+                crate::state::maintenance_window_task_parameters::invocation_parameters_violation(
+                    &record.task_type,
+                    parameters,
+                )
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(why));
+            }
+        }
 
         // Every member the request supplied is applied to the task the store holds, and every
         // member it left out keeps the value that task holds — unless the update replaces the

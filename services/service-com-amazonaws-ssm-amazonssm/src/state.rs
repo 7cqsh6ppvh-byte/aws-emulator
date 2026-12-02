@@ -472,6 +472,11 @@ pub mod maintenance_window_targets;
 /// the service puts there instead of the ones it was handed, and how a read addresses one.
 pub mod maintenance_window_tasks;
 
+/// Which invocation parameters a task registered with a maintenance window may state: the
+/// block that matches its task type, and the members of that block the model documents as JSON
+/// documents.
+pub mod maintenance_window_task_parameters;
+
 /// The RUNS of a maintenance window: the record one of its executions is held as, and how a
 /// read addresses one by the id it was executed under.
 pub mod maintenance_window_executions;

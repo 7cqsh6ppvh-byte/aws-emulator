@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ONE minification of a JSON document a service stores and reports back.
+//! The ONE reading of a JSON document a service takes as an opaque string member: whether the
+//! text IS a document, and the form it is reported back in.
 //!
 //! Several emulated services take a JSON document as an opaque string member — a policy,
 //! a lifecycle rule set, an approval rule template — and report it back on every read.
@@ -25,6 +26,18 @@
 //! policy document calls it; the CodeCommit approval rule template content, the RUM
 //! resource policy and the ACM PCA resource policy still hold their own). Nothing new
 //! should write another.
+
+/// Whether `text` is a JSON DOCUMENT: one complete JSON value and nothing after it.
+///
+/// The question a service that takes a JSON document as an opaque member asks before it
+/// stores one — an execution input, a function payload, a policy — and it is answered by the
+/// maintained parser rather than by a scan of the text, so two services handed the same bytes
+/// cannot disagree about whether they are a document. The caller bounds the size: the member's
+/// own modelled length has already been enforced by the time a handler reads it.
+#[must_use]
+pub fn is_json_document(text: &[u8]) -> bool {
+    ::serde_json::from_slice::<::serde_json::Value>(text).is_ok()
+}
 
 /// `document` with the insignificant whitespace between its JSON tokens removed.
 ///
@@ -148,6 +161,38 @@ mod tests {
             assert_eq!(
                 again, actual,
                 "case {case:?}: the reported form must be a fixed point, got {again:?}"
+            );
+        }
+    }
+
+    /// The rows differ along what the rule generalises over: which JSON value class the text
+    /// states (object, array, string, number, literal), whether it is complete, whether
+    /// anything follows it, and which notation it is written in.
+    #[test]
+    fn one_complete_json_value_and_nothing_after_it_is_a_document() {
+        // (what a failing assertion calls it, the text, whether it is a JSON document)
+        let rows: [(&str, &str, bool); 13] = [
+            ("an object", "{\"a\":1}", true),
+            ("an array", "[1,2,3]", true),
+            ("a string", "\"text\"", true),
+            ("a number", "17", true),
+            ("a literal", "null", true),
+            ("a document wrapped in whitespace", " \n{\"a\":1}\t ", true),
+            ("a nested document", "{\"a\":{\"b\":[{}]}}", true),
+            ("empty text", "", false),
+            ("prose", "not a document", false),
+            ("a truncated value", "{\"a\":", false),
+            ("a document with trailing text", "{} and more", false),
+            ("another notation's quoting", "'text'", false),
+            ("an unquoted member name", "{a:1}", false),
+        ];
+
+        for (case, text, document) in rows {
+            let actual = is_json_document(text.as_bytes());
+            assert_eq!(
+                actual, document,
+                "case {case:?}: expected is_json_document({text:?}) to be {document}, got \
+                 {actual}"
             );
         }
     }

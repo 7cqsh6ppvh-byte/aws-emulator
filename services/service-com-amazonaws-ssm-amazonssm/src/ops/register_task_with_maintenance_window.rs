@@ -19,6 +19,13 @@
 //! names a registered target of the same window by id, which is the reference
 //! `DeregisterTargetFromMaintenanceWindow` refuses to orphan.
 //!
+//! `TaskInvocationParameters` are "the parameters that the task should use during execution.
+//! Populate only the fields that match the task type. All other fields should be empty", so a
+//! register stating the block of ANOTHER task type is refused and writes nothing, as is one
+//! whose block states text for a member the model documents as a JSON document that is no such
+//! document ([`crate::state::maintenance_window_task_parameters`]): either way the task could
+//! never be dispatched to the surface its type names.
+//!
 //! Two members are NOT echoes of the request, because the model states what the service
 //! puts there instead: `MaxConcurrency` and `MaxErrors` hold the documented placeholder for a
 //! targetless task, and `Priority` the modelled default
@@ -301,6 +308,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
+            }
+        }
+
+        // "The parameters that the task should use during execution. Populate only the fields
+        // that match the task type. All other fields should be empty": a structure stating a
+        // block of another type, or a block member the model documents as a JSON document whose
+        // text is no document at all, is parameters no dispatch of this task could ever carry
+        // ([`crate::state::maintenance_window_task_parameters`]). Neither is a modelled error
+        // of this register, so it is a 400 `ValidationException`, raised before the window is
+        // resolved and before anything is written.
+        if let Some(parameters) = input.task_invocation_parameters.as_ref() {
+            if let Some(why) =
+                crate::state::maintenance_window_task_parameters::invocation_parameters_violation(
+                    &input.task_type,
+                    parameters,
+                )
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(why));
             }
         }
 
