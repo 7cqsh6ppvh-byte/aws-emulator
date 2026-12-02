@@ -58,6 +58,12 @@ service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { worksp
 # discoverable through `GetResources` — and, through that view, selectable by a Resource
 # Groups tag query.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Amazon EventBridge Scheduler holds the tag sets of the account's schedule groups, so
+# those are rows of the projection a reporting read — and every resource query resolved
+# against it — selects out of. Projection only: the namespace is not linked into the WRITE
+# path, so this crate's own store stays the tag home for a `scheduler` ARN a caller asks
+# THIS API to tag. See `src/state/owners.rs`.
+service-com-amazonaws-scheduler-awschronosservice = { workspace = true }
 service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 service-com-amazonaws-glue-awsglue = { workspace = true }
 service-com-amazonaws-kms-trentservice = { workspace = true }

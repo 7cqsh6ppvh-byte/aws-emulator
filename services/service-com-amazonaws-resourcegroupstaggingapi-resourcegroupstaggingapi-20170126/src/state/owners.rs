@@ -50,8 +50,8 @@
 //! service's API is discoverable here, and one it no longer holds is gone from
 //! the projection) while an ARN in its namespace stays [`Resolution::Unowned`]
 //! for a write, which keeps [`crate::state`]'s own store the tag home for the
-//! ARNs this API is asked to tag directly. AWS Systems Manager is linked that
-//! way.
+//! ARNs this API is asked to tag directly. AWS Systems Manager and Amazon
+//! EventBridge Scheduler are linked that way.
 //!
 //! [`visit`] can also serve a namespace for the resources the owner HOLDS alone,
 //! which is the narrowest way a namespace joins the write half: an ARN that
@@ -80,6 +80,7 @@ use service_com_amazonaws_glue_awsglue as owner_glue;
 use service_com_amazonaws_kms_trentservice as owner_kms;
 use service_com_amazonaws_lambda_awsgirapiservice as owner_lambda;
 use service_com_amazonaws_s3_amazons3 as owner_s3;
+use service_com_amazonaws_scheduler_awschronosservice as owner_scheduler;
 use service_com_amazonaws_secretsmanager_secretsmanager as owner_secretsmanager;
 use service_com_amazonaws_sfn_awsstepfunctions as owner_sfn;
 use service_com_amazonaws_sns_amazonsimplenotificationservice as owner_sns;
@@ -236,11 +237,14 @@ macro_rules! option_tag_pairs {
 }
 
 /// The [`Tags`] of a list of tag records whose key and value are REQUIRED (the
-/// `Tag` shape EventBridge models).
-fn plain_tag_pairs(list: &[owner_events::ops::types::Tag]) -> Tags {
-    list.iter()
-        .map(|tag| (tag.key.clone(), tag.value.clone()))
-        .collect()
+/// `Tag` shape EventBridge and EventBridge Scheduler model).
+macro_rules! plain_tag_pairs {
+    ($list:expr) => {
+        $list
+            .iter()
+            .map(|tag| (tag.key.clone(), tag.value.clone()))
+            .collect::<Tags>()
+    };
 }
 
 /// The [`Tags`] of a tag map an owning service already holds as key -> value, in the
@@ -412,13 +416,13 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
         for bus in state.lock().buses_in(region) {
             record(
                 owner_events::state::event_bus_arn(region, &bus.name),
-                plain_tag_pairs(&bus.tags),
+                plain_tag_pairs!(&bus.tags),
             );
             // A rule's ARN is the one that service MINTED for it, so a rule on
             // a bus other than the default one is reported under the form that
             // carries its bus.
             for rule in bus.rules.values() {
-                record(rule.arn.clone(), plain_tag_pairs(&rule.tags));
+                record(rule.arn.clone(), plain_tag_pairs!(&rule.tags));
             }
         }
     }
@@ -533,6 +537,22 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
         // projection reports are the ones of the serving Region.
         for topic in state.lock().topics_in_region(region) {
             record(topic.arn.clone(), pairs(&topic.tags));
+        }
+    }
+    if let Some(state) = owner_scheduler::state::service_state(engine) {
+        let mut state = state.lock();
+        // Like the owners above, what the CLOCK already owes is materialised before
+        // the projection is read: a schedule group whose `DELETING` window had
+        // elapsed by this instant was owed its removal whether or not anybody
+        // called, so it is not reported as a resource the account still holds.
+        state.settle(SystemTime::now());
+        // A schedule GROUP is the one resource of that service that carries a tag
+        // set — its own tagging operations take a schedule-group ARN alone — and it
+        // is reported under the ARN that service minted for it, which carries the
+        // Region the group lives in, so the caller's Region filter applies to these
+        // rows exactly as it does to any other owner's.
+        for group in state.groups.values() {
+            record(group.arn.clone(), plain_tag_pairs!(&group.tags));
         }
     }
     if let Some(state) = owner_ec2::state::service_state(engine) {
@@ -1279,7 +1299,7 @@ fn events<Eng: Send + Sync + 'static>(
             state.missing_tagged_resource(&resource),
         );
     };
-    let mut pairs = plain_tag_pairs(stored);
+    let mut pairs = plain_tag_pairs!(stored);
     if let Some(change) = change {
         if let Err(would_hold) = change.apply(&mut pairs) {
             return Resolution::TooManyTags(would_hold);

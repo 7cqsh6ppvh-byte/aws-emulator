@@ -569,7 +569,9 @@ pub struct QueryTagFilter {
 /// * that object DEFINES a membership for its `Type`: a [`STACK_QUERY_TYPE`]
 ///   document names the stack whose resources the group holds
 ///   ([`stack_identifier`]), and a tag query's [`TAG_FILTERS_ELEMENT`] is the
-///   documented collection ([`tag_filters`]).
+///   documented collection ([`tag_filters`]);
+/// * every resource type its [`RESOURCE_TYPE_FILTERS_ELEMENT`] names is one this
+///   service supports ([`unsupported_query_resource_types`]).
 ///
 /// A document that defines no membership is refused here rather than stored,
 /// because a group whose query cannot resolve membership is one nothing can ever
@@ -588,7 +590,59 @@ pub fn check_resource_query(query: &ResourceQuery) -> Result<(), String> {
     } else {
         tag_filters(&document)?;
     }
+    let unsupported = unsupported_query_resource_types(&document);
+    if !unsupported.is_empty() {
+        return Err(format!(
+            "{QUERY_RESOURCE_TYPES_NOT_VALID_MESSAGE}{}",
+            unsupported.join(", "),
+        ));
+    }
     Ok(())
+}
+
+/// The fixed part of the message a query naming resource types this service does
+/// not support is refused with, before the type names that failed the validation.
+///
+/// The types are not malformed — the modelled `ResourceType` pattern shapes them —
+/// they are types no resource of the account can be, so the refusal names them:
+/// a caller reading the message alone cannot tell which entry of its own list is
+/// at fault otherwise.
+pub const QUERY_RESOURCE_TYPES_NOT_VALID_MESSAGE: &str =
+    "Query not valid: One or more resource types are not valid: ";
+
+/// Whether `resource_type` is a resource type a resource query may name.
+///
+/// A query selects resources BY type, so the types it may name are the ones this
+/// service resolves resources of ([`RESOURCE_TYPES`], whose CloudFormation-style
+/// names are the vocabulary a reported membership is written in) beside the
+/// [`ALL_SUPPORTED_RESOURCE_TYPES`] wildcard, which names no type of its own. A
+/// type outside that catalog is one no resource of the account can be, so a query
+/// naming it could never select anything.
+///
+/// Type names are compared exactly: the modelled `ResourceType` pattern
+/// `^AWS::[a-zA-Z0-9]+::\w+$` admits one spelling of each name.
+pub fn supports_query_resource_type(resource_type: &str) -> bool {
+    resource_type == ALL_SUPPORTED_RESOURCE_TYPES
+        || RESOURCE_TYPES
+            .iter()
+            .any(|(_, _, supported)| *supported == resource_type)
+}
+
+/// The resource types `document` names that this service does not support, in the
+/// order the document lists them and each reported once however often it repeats.
+///
+/// Judged and de-duplicated through a set, so one document's work grows with the
+/// entries it carries rather than with their product; the document is a modelled
+/// `Query` (`length 0..4096`), so that is bounded by the request itself.
+pub fn unsupported_query_resource_types(document: &serde_json::Value) -> Vec<&str> {
+    let mut reported: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut unsupported: Vec<&str> = Vec::new();
+    for declared in declared_resource_types(document) {
+        if !supports_query_resource_type(declared) && reported.insert(declared) {
+            unsupported.push(declared);
+        }
+    }
+    unsupported
 }
 
 /// The `Query` document parsed as the JSON object the model documents it as —
@@ -1919,28 +1973,41 @@ pub const RESOURCE_TYPE_FILTERS_ELEMENT: &str = "ResourceTypeFilters";
 /// carrying it admits every type the query type supports.
 pub const ALL_SUPPORTED_RESOURCE_TYPES: &str = "AWS::AllSupported";
 
+/// The resource types a query `document`'s [`RESOURCE_TYPE_FILTERS_ELEMENT`]
+/// names, in the order the document holds them.
+///
+/// The ONE place this service reads that element, so the stored query a reader
+/// reports its types from and the submitted query whose types are validated are
+/// read the same way: a document holding no such element, holding a non-string
+/// entry, or not spelling it as the documented array names no type at all, and a
+/// document that spells it as a single string names that one type.
+pub fn declared_resource_types(document: &serde_json::Value) -> Vec<&str> {
+    match document.get(RESOURCE_TYPE_FILTERS_ELEMENT) {
+        Some(serde_json::Value::String(one)) => vec![one.as_str()],
+        Some(serde_json::Value::Array(entries)) => {
+            entries.iter().filter_map(serde_json::Value::as_str).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 impl ResourceQueryRecord {
     /// The resource types this query is limited to: the string entries of its
     /// [`RESOURCE_TYPE_FILTERS_ELEMENT`], in the order the document holds them.
     ///
     /// Read out of the stored document rather than from a second copy of it, so
     /// a reader sees exactly the types the query was created with; the document
-    /// is a modelled `Query` (`length 0..4096`), so one read is bounded. A query
-    /// whose document holds no such element, holds a non-string entry, or is not
-    /// a JSON object at all is limited to nothing, and a document that spells the
-    /// element as a single string carries that one type.
+    /// is a modelled `Query` (`length 0..4096`), so one read is bounded. A
+    /// document that is not a JSON object at all names no type, and the element
+    /// itself is read by [`declared_resource_types`].
     pub fn resource_type_filters(&self) -> Vec<String> {
         let Ok(document) = serde_json::from_str::<serde_json::Value>(&self.query) else {
             return Vec::new();
         };
-        match document.get(RESOURCE_TYPE_FILTERS_ELEMENT) {
-            Some(serde_json::Value::String(one)) => vec![one.clone()],
-            Some(serde_json::Value::Array(entries)) => entries
-                .iter()
-                .filter_map(|entry| entry.as_str().map(str::to_string))
-                .collect(),
-            _ => Vec::new(),
-        }
+        declared_resource_types(&document)
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     }
 
     /// The resource types this query LIMITS its matches to, or `None` when it
@@ -2413,6 +2480,14 @@ pub fn decode_page_token(region: &str, listing: &str, token: &str) -> Option<Str
 /// ("such as AWS::EC2::Instance") and whose shape its `^AWS::[a-zA-Z0-9]+::\w+$`
 /// pattern requires. An empty resource-type key is an ARN whose resource part is
 /// a bare id (`arn:aws:sqs:<region>:<account>:<queue-name>`).
+///
+/// The values are also the CATALOG of types a resource query may name
+/// ([`supports_query_resource_type`]): a type this table does not name is one no
+/// resource of the account can be, so a query naming it is refused rather than
+/// stored. A resource type of a service whose OTHER types are named is left out
+/// deliberately where this service supports none of its resources — an EventBridge
+/// Scheduler schedule group is a row, and an individual schedule
+/// (`arn:aws:scheduler:<region>:<account>:schedule/<group>/<name>`) is not.
 const RESOURCE_TYPES: &[(&str, &str, &str)] = &[
     ("cloudformation", "stack", "AWS::CloudFormation::Stack"),
     ("cloudwatch", "alarm", "AWS::CloudWatch::Alarm"),
@@ -2436,6 +2511,11 @@ const RESOURCE_TYPES: &[(&str, &str, &str)] = &[
     ("rds", "db", "AWS::RDS::DBInstance"),
     ("resource-groups", "group", "AWS::ResourceGroups::Group"),
     ("s3", "", "AWS::S3::Bucket"),
+    (
+        "scheduler",
+        "schedule-group",
+        "AWS::Scheduler::ScheduleGroup",
+    ),
     ("sns", "", "AWS::SNS::Topic"),
     ("sqs", "", "AWS::SQS::Queue"),
     ("ssm", "document", "AWS::SSM::Document"),
