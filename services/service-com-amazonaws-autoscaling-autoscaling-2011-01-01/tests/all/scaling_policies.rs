@@ -39,8 +39,13 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch_service;
+use service_com_amazonaws_ec2_amazonec2 as ec2_service;
+use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10 as elbv2_service;
 
-use crate::support::{borrowed, new_engine, p, query, tag_value, tag_values, xml_unescape, REGION};
+use crate::support::{
+    borrowed, create_target_group, new_engine, p, query, resource_label_for, seed_subnets,
+    tag_value, tag_values, vpc_of, xml_unescape, REGION,
+};
 
 /// The group's SCHEDULED scaling actions, in their own file beside this one: the other way
 /// its three sizes are set without a request per change, and this suite's sibling concern.
@@ -80,8 +85,10 @@ type SelectionCase<'a> = (&'a str, Params, Vec<&'a str>);
 
 /// A router carrying Amazon EC2 Auto Scaling and CloudWatch on ONE engine: the alarms a
 /// target-tracking policy mints live in CloudWatch's own store, so the readback goes
-/// through CloudWatch's own API.
-fn router() -> MultiServiceRouter {
+/// through CloudWatch's own API. Amazon EC2 and Elastic Load Balancing v2 are mounted on the
+/// same engine, so a suite that needs the target group a per-target metric is counted in
+/// creates it where that record lives.
+fn router_and_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine = new_engine();
     // A group launches from a launch template the account holds, so the one this suite's
     // groups name is put in the account's own Amazon EC2 store first.
@@ -89,28 +96,43 @@ fn router() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.register_service(autoscaling::EmulatedService::new(Arc::clone(&engine)));
     router.register_service(cloudwatch_service::EmulatedService::new(Arc::clone(&engine)));
-    router
+    router.register_service(ec2_service::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(elbv2_service::EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
 }
 
-/// Create one group and assert the create succeeded.
-async fn create_group(router: &MultiServiceRouter, name: &str) {
-    let (status, body) = query(
-        router,
-        "CreateAutoScalingGroup",
-        &[
-            ("AutoScalingGroupName", name),
-            LAUNCH_SOURCE,
-            ("MinSize", "0"),
-            ("MaxSize", "4"),
-            ("DesiredCapacity", "0"),
-            ("AvailabilityZones.member.1", "us-west-2a"),
-        ],
-    )
-    .await;
+/// The same router, for the tests that reach no other service's records.
+fn router() -> MultiServiceRouter {
+    router_and_engine().0
+}
+
+/// Create one group, attached to the target groups `attached`, and assert the create
+/// succeeded.
+async fn create_attached_group(router: &MultiServiceRouter, name: &str, attached: &[&str]) {
+    let mut params = vec![
+        p("AutoScalingGroupName", name),
+        p(LAUNCH_SOURCE.0, LAUNCH_SOURCE.1),
+        p("MinSize", "0"),
+        p("MaxSize", "4"),
+        p("DesiredCapacity", "0"),
+        p("AvailabilityZones.member.1", "us-west-2a"),
+    ];
+    for (index, arn) in attached.iter().enumerate() {
+        params.push(p(
+            format!("TargetGroupARNs.member.{}", index + 1).as_str(),
+            *arn,
+        ));
+    }
+    let (status, body) = query(router, "CreateAutoScalingGroup", &borrowed(&params)).await;
     assert_eq!(
         status, 200,
         "the group {name:?} must be created, got {status} with {body:?}"
     );
+}
+
+/// Create one group and assert the create succeeded.
+async fn create_group(router: &MultiServiceRouter, name: &str) {
+    create_attached_group(router, name, &[]).await;
 }
 
 /// POST one `PutScalingPolicy` and answer its status and body.
@@ -1189,8 +1211,19 @@ async fn a_put_naming_no_stored_group_is_refused() {
 /// `DisableScaleIn` withholds the scale-in one.
 #[tokio::test]
 async fn a_target_tracking_policy_mints_alarms_cloudwatch_resolves() {
-    let router = router();
-    create_group(&router, "asg-alarms").await;
+    let (router, engine) = router_and_engine();
+    // The per-target row names a target group the group is ATTACHED to ("you can't specify a
+    // resource label unless the target group is attached to the Auto Scaling group",
+    // `PredefinedMetricSpecification$ResourceLabel`), so the target group is created where it
+    // lives and the group is created attached to it.
+    let subnet = seed_subnets(&engine, 1)
+        .into_iter()
+        .next()
+        .expect("one seeded subnet");
+    let vpc_id = vpc_of(&router, &subnet).await;
+    let target_group_arn = create_target_group(&router, "tg-alarms", 80, "instance", &vpc_id).await;
+    let attached_label = resource_label_for(&target_group_arn);
+    create_attached_group(&router, "asg-alarms", &[target_group_arn.as_str()]).await;
 
     // The rows differ along what decides the alarm SET (whether scaling in is disabled)
     // and along the series the alarms grade (a predefined metric, the per-target request
@@ -1231,7 +1264,7 @@ async fn a_target_tracking_policy_mints_alarms_cloudwatch_resolves() {
                 ),
                 p(
                     "TargetTrackingConfiguration.PredefinedMetricSpecification.ResourceLabel",
-                    "app/my-alb/778d41231b141a0f/targetgroup/my-tg/943f017f100becff",
+                    attached_label.as_str(),
                 ),
                 p("TargetTrackingConfiguration.TargetValue", "100"),
             ],

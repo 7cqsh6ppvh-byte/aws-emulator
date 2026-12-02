@@ -379,6 +379,29 @@ pub async fn create_target_group(
     arn
 }
 
+/// The portion of an Application Load Balancer's ARN a resource label carries: "the final
+/// portion of the load balancer ARN" (`PredefinedMetricSpecification$ResourceLabel`), of a
+/// load balancer no suite here creates — the rule under test is about the TARGET GROUP half
+/// of the label.
+pub const LOAD_BALANCER_LABEL_PORTION: &str = "app/web-alb/0123456789abcdef";
+
+/// The `ResourceLabel` a target-tracking policy names the target group `target_group_arn` by.
+///
+/// "The final portion of the load balancer ARN and the final portion of the target group ARN
+/// into a single value, separated by a forward slash (/)"
+/// (`PredefinedMetricSpecification$ResourceLabel`), so the target-group half is read off the
+/// ARN Elastic Load Balancing v2 MINTED rather than written out here: the id in it is that
+/// service's to choose.
+///
+/// THE ONE COPY for the suites here that put a policy tracking the request count per target
+/// of a target group the group is attached to.
+pub fn resource_label_for(target_group_arn: &str) -> String {
+    let resource = target_group_arn
+        .rsplit_once(':')
+        .map_or(target_group_arn, |(_, resource)| resource);
+    format!("{LOAD_BALANCER_LABEL_PORTION}/{resource}")
+}
+
 /// Create one Amazon EC2 launch template over that service's own wire, so a group launches
 /// from a template the account actually holds, and answer the `(id, latest version number)`
 /// that service assigned it — values a suite naming the template by id or by version takes

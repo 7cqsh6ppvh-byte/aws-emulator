@@ -734,6 +734,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::warm_pools::too_large_warm_pool_message(size),
             ));
         }
+        // And the other side of the same rule `PutWarmPool` is held to: a group whose mixed
+        // instances policy buys Spot capacity or counts its capacity in weights maintains no
+        // warm pool ([`crate::state::warm_pools::excludes_warm_pool`]), so an update that
+        // would give such a policy to a group that HOLDS a pool is refused with that rule's
+        // own sentence rather than leaving the two standing together.
+        if group.warm_pool().is_some()
+            && crate::state::warm_pools::excludes_warm_pool(input.mixed_instances_policy.as_ref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::warm_pools::WARM_POOL_MIXED_INSTANCES_MESSAGE,
+            ));
+        }
         if let Some(configuration) = input.launch_configuration_name.as_deref() {
             if !state.launch_configurations.contains_key(configuration) {
                 return Err(crate::scaffolded::Scaffolded::validation_error(

@@ -405,6 +405,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  request",
             ));
         }
+        // The tags the group would carry are the CALLER's tags, so none of them may be named
+        // in the namespace the service keeps for the tags it writes itself
+        // ([`crate::state::group_tags::RESERVED_TAG_KEY_PREFIX`]) — a rule about WHO states
+        // the key, so a key of that namespace travels only on the in-process path another
+        // emulated service's own provisioning call arrives on
+        // ([`crate::state::tag_key_origin`]). Taken on the request, as the other writer of a
+        // group's tags takes it, so a create naming one stores neither the tag nor the group.
+        if let Some(key) = crate::state::tag_key_origin::reserved_key_refused(
+            input.tags.iter().flatten().map(|tag| tag.key.as_str()),
+            crate::state::tag_key_origin::tag_key_origin(ctx),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::group_tags::reserved_tag_key_message(key),
+            ));
+        }
         if let Some(lifetime) = input.max_instance_lifetime {
             if !crate::state::is_valid_max_instance_lifetime(lifetime) {
                 return Err(crate::scaffolded::Scaffolded::validation_error(format!(

@@ -207,6 +207,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A caller's tag is never named in the namespace the service keeps for the tags it
+        // writes itself ([`crate::state::group_tags::RESERVED_TAG_KEY_PREFIX`]) — a rule about
+        // WHO states the key, so such a key travels only on the in-process path another
+        // emulated service's own provisioning call arrives on
+        // ([`crate::state::tag_key_origin`]). Checked on the request, before the store is
+        // locked, so a call mixing one with keys of its own writes none of them.
+        if let Some(key) = crate::state::tag_key_origin::reserved_key_refused(
+            requested.iter().map(|tag| tag.key.as_str()),
+            crate::state::tag_key_origin::tag_key_origin(ctx),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::group_tags::reserved_tag_key_message(key),
+            ));
+        }
+
         let written = {
             let mut state = store.lock();
             state.materialize_due(&*self.engine, ::std::time::SystemTime::now());

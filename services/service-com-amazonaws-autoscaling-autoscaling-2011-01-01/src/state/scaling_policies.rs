@@ -451,6 +451,58 @@ pub fn min_adjustment_not_supported_message(member: &str) -> String {
 /// Scaling quota "Step adjustments per scaling policy", whose value is 20.
 pub const MAX_STEP_ADJUSTMENTS: usize = 20;
 
+/// The sentence a put whose step adjustments describe two intervals that share a value is
+/// refused with.
+///
+/// Wholly fixed text: the defect is the SHAPE of the set the request carries — which pair of
+/// its intervals meets is nothing the caller has to be told to fix it — so no bound and no
+/// adjustment of the request appears in it.
+pub const STEP_ADJUSTMENT_OVERLAP_MESSAGE: &str = "StepAdjustment intervals cannot overlap.";
+
+/// The interval ONE step adjustment selects breaches in, as the two numbers on the metric
+/// line it lies between.
+///
+/// "To trigger the adjustment when the metric is greater than or equal to 50 and less than
+/// 60, specify a lower bound of 0 and an upper bound of 10" (`StepAdjustment`): the bounds
+/// are the offsets from the alarm's breach threshold, the lower one INCLUDED in the interval
+/// and the upper one excluded, and a bound the request leaves out is unbounded on that side
+/// ("the lower bound for the difference between the alarm threshold and the CloudWatch
+/// metric. If the metric value is above the breach threshold, the lower bound is inclusive",
+/// `StepAdjustment$MetricIntervalLowerBound`).
+fn step_interval(step: &StepAdjustment) -> (f64, f64) {
+    (
+        step.metric_interval_lower_bound.unwrap_or(f64::NEG_INFINITY),
+        step.metric_interval_upper_bound.unwrap_or(f64::INFINITY),
+    )
+}
+
+/// Whether two of the intervals in `steps` share a metric value, so no single adjustment is
+/// selected for a breach of that value.
+///
+/// "The ranges of your step adjustments can't overlap" (`StepAdjustment`): a step policy
+/// answers ONE adjustment for a breach, which it can only do while its intervals are
+/// disjoint — two intervals covering the same value leave the adjustment for that value
+/// undefined. Decided on the request's own numbers: the steps are read in ascending order of
+/// their lower bound and each is weighed against the one before it, so one pass over the
+/// (quota-bounded, [`MAX_STEP_ADJUSTMENTS`]) set answers for every pair of them.
+///
+/// A step stating neither bound covers the whole line and a step stating one covers
+/// everything on that side ([`step_interval`]), so the same comparison catches a duplicated
+/// step, two unbounded-below steps and two unbounded-above steps as well as two overlapping
+/// bounded ones.
+#[must_use]
+pub fn step_adjustments_overlap(steps: &[StepAdjustment]) -> bool {
+    let mut intervals: Vec<(f64, f64)> = steps.iter().map(step_interval).collect();
+    intervals.sort_by(|left, right| {
+        left.0
+            .total_cmp(&right.0)
+            .then_with(|| left.1.total_cmp(&right.1))
+    });
+    intervals
+        .windows(2)
+        .any(|pair| pair[1].0 < pair[0].1 || (pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1))
+}
+
 /// The sentence a put carrying more steps than that is refused with, stating the quota it
 /// broke and quoting nothing from the request.
 #[must_use]
@@ -511,6 +563,16 @@ pub fn target_value_in_range(target_value: f64) -> bool {
 pub fn resource_label_required_message(predefined_metric_type: &str) -> String {
     format!("Resource label should be specified for predefined metric type {predefined_metric_type}")
 }
+
+/// The sentence a target-tracking put whose `ResourceLabel` names a target group the group
+/// is not attached to is refused with.
+///
+/// Wholly fixed text: the rule is "you can't specify a resource label unless the target group
+/// is attached to the Auto Scaling group"
+/// (`PredefinedMetricSpecification$ResourceLabel`), and the refusal states that condition
+/// rather than quoting the label, the target group or the group back at the caller.
+pub const RESOURCE_LABEL_NOT_ATTACHED_MESSAGE: &str =
+    "Target group not attached to the Auto Scaling group";
 
 /// The service's standard constraint sentence for a member the request left null, naming
 /// the member by the wire path the service reports it under.
@@ -911,15 +973,20 @@ impl WatchedAlarmMembers {
 /// `app/<name>/<id>/targetgroup/<name>/<id>`
 /// (`PredefinedMetricSpecification$ResourceLabel`), and the request-count-per-target
 /// series is published under those two resources.
+///
+/// The target-group half is read through the ONE reading of it in this crate
+/// ([`super::elbv2_targets::labelled_target_group`], which is also what the attachment rule
+/// weighs against the group's attachments), so the dimension the alarm grades and the target
+/// group the label is held to name cannot drift apart.
 #[must_use]
 pub fn resource_label_dimensions(resource_label: &str) -> Vec<(String, String)> {
     let mut dimensions = Vec::new();
-    if let Some((load_balancer, target_group)) = resource_label.split_once("/targetgroup/") {
+    if let Some((load_balancer, _)) = resource_label.split_once("/targetgroup/") {
+        let Some(target_group) = super::elbv2_targets::labelled_target_group(resource_label) else {
+            return dimensions;
+        };
         dimensions.push(("LoadBalancer".to_string(), load_balancer.to_string()));
-        dimensions.push((
-            "TargetGroup".to_string(),
-            format!("targetgroup/{target_group}"),
-        ));
+        dimensions.push(("TargetGroup".to_string(), target_group));
     }
     dimensions
 }

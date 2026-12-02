@@ -33,9 +33,12 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch_service;
+use service_com_amazonaws_ec2_amazonec2 as ec2_service;
+use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10 as elbv2_service;
 
 use crate::support::{
-    borrowed, json_rpc, new_engine, p, query, tag_value, tag_values, xml_unescape,
+    borrowed, create_target_group, json_rpc, new_engine, p, query, resource_label_for,
+    seed_subnets, tag_value, tag_values, vpc_of, xml_unescape,
 };
 
 /// The launch source every group in this suite is created from — a launch TEMPLATE,
@@ -61,10 +64,12 @@ fn group_alarm_prefix(group: &str) -> String {
     format!("TargetTracking-{group}-")
 }
 
-/// A router carrying Amazon EC2 Auto Scaling and CloudWatch on ONE engine: the alarms a
-/// target-tracking policy mints are CloudWatch's own resources, so they are read back
-/// through CloudWatch's own API.
-fn router() -> MultiServiceRouter {
+/// A router carrying Amazon EC2 Auto Scaling and CloudWatch on ONE engine, with Amazon EC2
+/// and Elastic Load Balancing v2 beside them: the alarms a target-tracking policy mints are
+/// CloudWatch's own resources, so they are read back through CloudWatch's own API, and the
+/// target group a per-target metric is counted in is Elastic Load Balancing v2's own record,
+/// so the one this suite's group is attached to is created where it lives.
+fn router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine = new_engine();
     // A group launches from a launch template the account holds, so the one this suite's
     // groups name is put in the account's own Amazon EC2 store first.
@@ -72,11 +77,33 @@ fn router() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.register_service(autoscaling::EmulatedService::new(Arc::clone(&engine)));
     router.register_service(cloudwatch_service::EmulatedService::new(Arc::clone(&engine)));
-    router
+    router.register_service(ec2_service::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(elbv2_service::EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
 }
 
-/// Create one group and assert the create succeeded.
-async fn create_group(router: &MultiServiceRouter, name: &str) {
+/// The target group every group of this suite is ATTACHED to, created over Elastic Load
+/// Balancing v2's own wire, and the `ResourceLabel` the per-target row names it by — "you
+/// can't specify a resource label unless the target group is attached to the Auto Scaling
+/// group" (`PredefinedMetricSpecification$ResourceLabel`), so the row that states a label
+/// states one of the group's own attachments.
+async fn attached_target_group(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+) -> (String, String) {
+    let subnet = seed_subnets(engine, 1)
+        .into_iter()
+        .next()
+        .expect("one seeded subnet");
+    let vpc_id = vpc_of(router, &subnet).await;
+    let arn = create_target_group(router, name, 80, "instance", &vpc_id).await;
+    let label = resource_label_for(&arn);
+    (arn, label)
+}
+
+/// Create one group, attached to `target_group_arn`, and assert the create succeeded.
+async fn create_group(router: &MultiServiceRouter, name: &str, target_group_arn: &str) {
     let (status, body) = query(
         router,
         "CreateAutoScalingGroup",
@@ -87,6 +114,7 @@ async fn create_group(router: &MultiServiceRouter, name: &str) {
             ("MaxSize", "4"),
             ("DesiredCapacity", "0"),
             ("AvailabilityZones.member.1", "us-west-2a"),
+            ("TargetGroupARNs.member.1", target_group_arn),
         ],
     )
     .await;
@@ -178,7 +206,7 @@ fn dimensions(alarm: &Value) -> Vec<(String, String)> {
 struct MetricCase {
     case: &'static str,
     predefined_metric_type: &'static str,
-    resource_label: Option<&'static str>,
+    resource_label: Option<String>,
     /// The value the policy keeps the metric at, as the request spells it — one per row, so
     /// the thresholds asserted below cannot pass by matching another row's value.
     target_value: &'static str,
@@ -189,10 +217,26 @@ struct MetricCase {
     dimensions: Vec<(String, String)>,
 }
 
-/// The resource label the per-target row names its target group by: "the final portion of
-/// the load balancer ARN and the final portion of the target group ARN into a single value,
-/// separated by a forward slash (/)" (`PredefinedMetricSpecification$ResourceLabel`).
-const RESOURCE_LABEL: &str = "app/web-alb/0123456789abcdef/targetgroup/web-tg/fedcba9876543210";
+/// The resource label the per-target row names its target group by is built from the ARN
+/// Elastic Load Balancing v2 minted for the target group the group is attached to
+/// ([`crate::support::resource_label_for`]): "the final portion of the load balancer ARN and
+/// the final portion of the target group ARN into a single value, separated by a forward
+/// slash (/)" (`PredefinedMetricSpecification$ResourceLabel`).
+///
+/// The two CloudWatch dimensions that label names, as the series is published per load
+/// balancer and per target group: the two halves of the label itself.
+fn label_dimensions(resource_label: &str) -> Vec<(String, String)> {
+    let (load_balancer, target_group) = resource_label
+        .split_once("/targetgroup/")
+        .expect("the resource label names a target group");
+    vec![
+        ("LoadBalancer".to_string(), load_balancer.to_string()),
+        (
+            "TargetGroup".to_string(),
+            format!("targetgroup/{target_group}"),
+        ),
+    ]
+}
 
 /// Every predefined metric type the model's `MetricType` enum holds, in the order it lists
 /// them, each with the series its own documentation
@@ -203,7 +247,7 @@ const RESOURCE_LABEL: &str = "app/web-alb/0123456789abcdef/targetgroup/web-tg/fe
 /// by the Auto Scaling group" for `ASGAverageNetworkOut`, and the "Average Application Load
 /// Balancer request count per target for your Auto Scaling group" for
 /// `ALBRequestCountPerTarget`.
-fn catalog(group: &str) -> Vec<MetricCase> {
+fn catalog(group: &str, resource_label: &str) -> Vec<MetricCase> {
     let group_dimension = vec![("AutoScalingGroupName".to_string(), group.to_string())];
     vec![
         MetricCase {
@@ -242,7 +286,7 @@ fn catalog(group: &str) -> Vec<MetricCase> {
         MetricCase {
             case: "the request count per Application Load Balancer target",
             predefined_metric_type: "ALBRequestCountPerTarget",
-            resource_label: Some(RESOURCE_LABEL),
+            resource_label: Some(resource_label.to_string()),
             target_value: "1000",
             namespace: "AWS/ApplicationELB",
             metric_name: "RequestCountPerTarget",
@@ -250,16 +294,7 @@ fn catalog(group: &str) -> Vec<MetricCase> {
             unit: "Count",
             // The series is published per load balancer and per target group, which are
             // the two resources the label names.
-            dimensions: vec![
-                (
-                    "LoadBalancer".to_string(),
-                    "app/web-alb/0123456789abcdef".to_string(),
-                ),
-                (
-                    "TargetGroup".to_string(),
-                    "targetgroup/web-tg/fedcba9876543210".to_string(),
-                ),
-            ],
+            dimensions: label_dimensions(resource_label),
         },
     ]
 }
@@ -274,7 +309,7 @@ fn put_params(case: &MetricCase) -> Vec<(String, String)> {
         ),
         p("TargetTrackingConfiguration.TargetValue", case.target_value),
     ];
-    if let Some(label) = case.resource_label {
+    if let Some(label) = case.resource_label.as_deref() {
         params.push(p(&format!("{PREDEFINED}.ResourceLabel"), label));
     }
     params
@@ -284,11 +319,13 @@ fn put_params(case: &MetricCase) -> Vec<(String, String)> {
 /// metric's series, and CloudWatch's own read reports every one of them.
 #[tokio::test]
 async fn a_target_tracking_policys_alarms_grade_the_series_its_metric_names() {
-    let router = router();
+    let (router, engine) = router();
     let group = "asg-tracked-series";
-    create_group(&router, group).await;
+    let (target_group_arn, resource_label) =
+        attached_target_group(&router, &engine, "tg-tracked-series").await;
+    create_group(&router, group, &target_group_arn).await;
 
-    for (index, case) in catalog(group).into_iter().enumerate() {
+    for (index, case) in catalog(group, &resource_label).into_iter().enumerate() {
         let label = case.case;
         let policy_name = format!("tracked-{index}");
         let (status, body) = put_policy(&router, group, &policy_name, &put_params(&case)).await;
@@ -422,11 +459,13 @@ async fn a_target_tracking_policys_alarms_grade_the_series_its_metric_names() {
 /// group itself is accepted without one.
 #[tokio::test]
 async fn the_resource_label_is_required_of_exactly_the_per_target_metric() {
-    let router = router();
+    let (router, engine) = router();
     let group = "asg-label-rule";
-    create_group(&router, group).await;
+    let (target_group_arn, resource_label) =
+        attached_target_group(&router, &engine, "tg-label-rule").await;
+    create_group(&router, group, &target_group_arn).await;
 
-    for (index, case) in catalog(group).into_iter().enumerate() {
+    for (index, case) in catalog(group, &resource_label).into_iter().enumerate() {
         let label = case.case;
         let needs_label = case.resource_label.is_some();
         let policy_name = format!("unlabelled-{index}");

@@ -347,6 +347,42 @@ pub fn names_a_target_group(source_type: Option<&str>, identifier: &str) -> bool
     }
 }
 
+/// The target group one target-tracking `ResourceLabel` names, in the spelling the target
+/// group's OWN ARN carries it (`targetgroup/<name>/<id>`), and `None` for a label that names
+/// no target group at all.
+///
+/// A label is "the final portion of the load balancer ARN and the final portion of the target
+/// group ARN into a single value, separated by a forward slash (/)"
+/// (`PredefinedMetricSpecification$ResourceLabel`), so the half after the separator is the
+/// target group's own resource — the same reading the metric's dimensions take of it
+/// ([`crate::state::scaling_policies::resource_label_dimensions`]).
+#[must_use]
+pub fn labelled_target_group(resource_label: &str) -> Option<String> {
+    resource_label
+        .split_once("/targetgroup/")
+        .map(|(_, target_group)| format!("targetgroup/{target_group}"))
+}
+
+/// Whether the group `group` is ATTACHED to the target group `resource_label` names.
+///
+/// "You can't specify a resource label unless the target group is attached to the Auto
+/// Scaling group" (`PredefinedMetricSpecification$ResourceLabel`): the series such a label
+/// names is the request count per target of a target group the group's instances are
+/// registered in, which only an attachment makes them. Decided against the attachments the
+/// group HOLDS, in both spellings an attachment takes ([`attached_arns`]), by comparing the
+/// target group the label names with the resource each attached ARN names — so a label
+/// naming the target group of another group, or none at all, is not one of them.
+#[must_use]
+pub fn labels_an_attached_target_group(group: &StoredGroup, resource_label: &str) -> bool {
+    let Some(labelled) = labelled_target_group(resource_label) else {
+        return false;
+    };
+    attached_arns(group)
+        .into_iter()
+        .filter_map(::service_common::arn::resource)
+        .any(|resource| resource == labelled)
+}
+
 /// The FIRST entry of `requested` that names no target group this endpoint could associate
 /// an Auto Scaling group of the Region `region` with, in request order — either because the
 /// value is not a target group ARN of that Region and account

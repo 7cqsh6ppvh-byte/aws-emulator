@@ -177,6 +177,48 @@ impl StoredGroup {
     }
 }
 
+/// The key prefix the SERVICE's own tags of a group are named under, and which a caller
+/// therefore may not write a tag in.
+///
+/// The tags Amazon EC2 Auto Scaling writes itself carry it ([`super::ec2_instances`]'s
+/// `aws:autoscaling:groupName` is one of them), so a tag a caller created under the same
+/// prefix would shadow a tag the service maintains: the namespace belongs to the service
+/// and a write into it is refused rather than stored.
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// Whether `key` names a tag in the namespace the service keeps for its own tags
+/// ([`RESERVED_TAG_KEY_PREFIX`]).
+///
+/// The prefix is matched WITHOUT regard to case: the namespace is the service's whichever
+/// case a request spells it in, so a key that differs from it only in case names the same
+/// reserved namespace rather than one of the caller's own.
+#[must_use]
+pub fn is_reserved_tag_key(key: &str) -> bool {
+    key.get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX))
+}
+
+/// The sentence a write of a tag in that namespace is refused with: fixed text and the one
+/// variable part, the KEY the request asked for — which is what the caller has to change.
+#[must_use]
+pub fn reserved_tag_key_message(key: &str) -> String {
+    format!("Your account is not allowed to create tag {key}")
+}
+
+/// The first key of `keys` that is in the reserved namespace, in the order the request wrote
+/// them, and `None` when every one of them is a key a caller may own.
+///
+/// One reading for every writer of a group's tags — the create that carries tags and the tag
+/// write itself — so neither can store a tag the other would refuse. The request is refused
+/// WHOLE on the first such key, so a call mixing a reserved key with keys of its own stores
+/// none of them.
+pub fn first_reserved_tag_key<'a, I>(keys: I) -> Option<&'a str>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    keys.into_iter().find(|key| is_reserved_tag_key(key))
+}
+
 /// Why a request that writes a group's tags cannot be applied. Each variant states what
 /// about the requested tag could not be resolved; [`TagWriteRefusal::message`] words it.
 #[derive(Debug, Clone)]

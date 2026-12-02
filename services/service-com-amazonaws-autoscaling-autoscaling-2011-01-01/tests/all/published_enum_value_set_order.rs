@@ -28,7 +28,10 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::client_error_refusal_wording::{
     PREDEFINED_METRIC_TYPE_PARAMETER, PREDEFINED_METRIC_TYPE_PATH, PUBLISHED_METRIC_TYPES,
 };
-use crate::support::{borrowed, new_engine, p, query, router_with, tag_value, xml_unescape};
+use crate::support::{
+    borrowed, create_target_group, emulator, new_engine, p, query, resource_label_for,
+    router_with, seed_subnets, tag_value, vpc_of, xml_unescape,
+};
 
 /// The values the model this emulator ships declares for the enumerated type a
 /// target-tracking policy names its predefined metric from, in the order it declares them
@@ -54,14 +57,16 @@ const LAUNCH_SOURCE: (&str, &str) = ("LaunchTemplate.LaunchTemplateName", "lt-1"
 
 /// A resource label naming one Application Load Balancer target group, in the form that
 /// member documents (`PredefinedMetricSpecification$ResourceLabel`): the final portion of
-/// the load balancer ARN and of the target group ARN, separated by a forward slash.
+/// the load balancer ARN and of the target group ARN, separated by a forward slash. The
+/// target group it names is one no account holds, which is all the rows that carry it beside
+/// a metric type OUTSIDE the set need — such a put is refused for the metric type.
 const RESOURCE_LABEL: &str =
     "app/my-alb/778d41231b141a0f/targetgroup/my-alb-target-group/943f017f100becff";
 
-/// Create one group with a launch template, in one Availability Zone, and assert the
-/// create succeeded.
-async fn create_group(router: &MultiServiceRouter, name: &str) {
-    let params = vec![
+/// Create one group with a launch template, in one Availability Zone, attached to the target
+/// groups `attached`, and assert the create succeeded.
+async fn create_attached_group(router: &MultiServiceRouter, name: &str, attached: &[&str]) {
+    let mut params = vec![
         p("AutoScalingGroupName", name),
         p(LAUNCH_SOURCE.0, LAUNCH_SOURCE.1),
         p("MinSize", "0"),
@@ -69,11 +74,23 @@ async fn create_group(router: &MultiServiceRouter, name: &str) {
         p("DesiredCapacity", "0"),
         p("AvailabilityZones.member.1", "us-west-2a"),
     ];
+    for (index, arn) in attached.iter().enumerate() {
+        params.push(p(
+            format!("TargetGroupARNs.member.{}", index + 1).as_str(),
+            *arn,
+        ));
+    }
     let (status, body) = query(router, "CreateAutoScalingGroup", &borrowed(&params)).await;
     assert_eq!(
         status, 200,
         "creating the group {name:?}: expected HTTP 200, got {status} with {body:?}"
     );
+}
+
+/// Create one group with a launch template, in one Availability Zone, and assert the
+/// create succeeded.
+async fn create_group(router: &MultiServiceRouter, name: &str) {
+    create_attached_group(router, name, &[]).await;
 }
 
 /// The parameters of a target-tracking put whose predefined metric type is `metric_type`,
@@ -346,16 +363,29 @@ async fn a_second_broken_member_does_not_move_the_stated_set() {
 /// cannot pass by refusing every value.
 #[tokio::test]
 async fn every_declared_metric_type_is_accepted_and_read_back() {
-    let router = router_with(new_engine());
-    create_group(&router, "asg-enum-accepted").await;
+    // Elastic Load Balancing v2 is mounted beside this service, on one engine: the metric
+    // counted per target names a target group the group is ATTACHED to ("you can't specify a
+    // resource label unless the target group is attached to the Auto Scaling group",
+    // `PredefinedMetricSpecification$ResourceLabel`), and that target group is that service's
+    // own record.
+    let (router, engine) = emulator();
+    let subnet = seed_subnets(&engine, 1)
+        .into_iter()
+        .next()
+        .expect("one seeded subnet");
+    let vpc_id = vpc_of(&router, &subnet).await;
+    let target_group_arn =
+        create_target_group(&router, "tg-enum-accepted", 80, "instance", &vpc_id).await;
+    let attached_label = resource_label_for(&target_group_arn);
+    create_attached_group(&router, "asg-enum-accepted", &[target_group_arn.as_str()]).await;
 
     for accepted in DECLARED_METRIC_TYPES {
         // The request count per target is counted per target group, so that one metric
-        // needs the resource label naming it.
+        // needs the resource label naming the target group the group is attached to.
         let extra: Vec<(&str, &str)> = if accepted == "ALBRequestCountPerTarget" {
             vec![(
                 "TargetTrackingConfiguration.PredefinedMetricSpecification.ResourceLabel",
-                RESOURCE_LABEL,
+                attached_label.as_str(),
             )]
         } else {
             Vec::new()

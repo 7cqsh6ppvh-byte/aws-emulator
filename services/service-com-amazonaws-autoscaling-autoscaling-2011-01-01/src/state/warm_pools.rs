@@ -66,7 +66,9 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::ops::types::{InstanceReusePolicy, WarmPoolConfiguration};
+use crate::ops::types::{
+    InstanceReusePolicy, InstancesDistribution, MixedInstancesPolicy, WarmPoolConfiguration,
+};
 
 use super::{
     AutoScalingState, GroupLaunch, HeldTransition, LaunchDestination, LifecycleEndpoint,
@@ -174,6 +176,70 @@ pub fn too_large_warm_pool_message(size: i32) -> String {
         super::MAX_GROUP_CAPACITY
     )
 }
+
+/// The capacity the group holds that is NOT On-Demand, for the eligibility rule below: the
+/// percentage of the capacity above the base that a distribution stating none spreads onto
+/// On-Demand Instances is [`super::group_defaults::DEFAULT_ON_DEMAND_PERCENTAGE_ABOVE_BASE_CAPACITY`],
+/// the whole of it, so a distribution is asking for Spot Instances exactly when it states a
+/// smaller share than that ("expressed as a number … if set to 100, only On-Demand Instances
+/// are used", `InstancesDistribution$OnDemandPercentageAboveBaseCapacity`).
+fn requests_spot_instances(distribution: &InstancesDistribution) -> bool {
+    distribution
+        .on_demand_percentage_above_base_capacity
+        .unwrap_or(super::group_defaults::DEFAULT_ON_DEMAND_PERCENTAGE_ABOVE_BASE_CAPACITY)
+        < super::group_defaults::DEFAULT_ON_DEMAND_PERCENTAGE_ABOVE_BASE_CAPACITY
+}
+
+/// Whether a mixed instances policy gives its group's capacity in WEIGHTS: "the number of
+/// capacity units provided by each instance type"
+/// (`LaunchTemplateOverrides$WeightedCapacity`), so one instance of the group is worth
+/// something other than one unit of its capacity.
+fn weights_its_instances(policy: &MixedInstancesPolicy) -> bool {
+    policy
+        .launch_template
+        .as_ref()
+        .and_then(|launch_template| launch_template.overrides.as_ref())
+        .is_some_and(|overrides| {
+            overrides.iter().any(|entry| {
+                entry
+                    .weighted_capacity
+                    .as_deref()
+                    .is_some_and(|weight| !weight.is_empty())
+            })
+        })
+}
+
+/// Whether the mixed instances policy `policy` is one a warm pool CANNOT be added beside.
+///
+/// A warm pool holds instances the group starts from, each one unit of the capacity it will
+/// contribute once it moves into service: the pool is therefore maintained only for a group
+/// whose capacity is counted in instances and bought as On-Demand Instances. A policy that
+/// buys Spot capacity ([`requests_spot_instances`]) or states its capacity in weights
+/// ([`weights_its_instances`]) breaks one of those, so the pool cannot be maintained for it
+/// and the request that asks for one is refused instead of stored
+/// ([`WARM_POOL_MIXED_INSTANCES_MESSAGE`]). A group launching from no mixed instances policy
+/// at all buys neither, so it may hold a pool.
+#[must_use]
+pub fn excludes_warm_pool(policy: Option<&MixedInstancesPolicy>) -> bool {
+    policy.is_some_and(|policy| {
+        weights_its_instances(policy)
+            || policy
+                .instances_distribution
+                .as_ref()
+                .is_some_and(requests_spot_instances)
+    })
+}
+
+/// The sentence a warm-pool put against such a group is refused with.
+///
+/// Wholly fixed text — the rule is about the configuration the group already holds, so
+/// nothing of the request appears in it — stating the two configurations that exclude a pool
+/// and the one mixed instances configuration that keeps it.
+pub const WARM_POOL_MIXED_INSTANCES_MESSAGE: &str =
+    "You can't add a warm pool to an Auto Scaling group that requests Spot Instances or uses a \
+     mixed instances policy with Spot allocation or instance weights. Warm pools support mixed \
+     instances policies only when they are configured for On-Demand Instances without instance \
+     weights.";
 
 /// The sentence a delete of a warm pool that still holds instances, asked for without the
 /// force option, is refused with — the `ResourceInUseFault` the operation models ("the

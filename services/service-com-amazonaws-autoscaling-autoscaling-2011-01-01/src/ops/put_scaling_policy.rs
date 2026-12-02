@@ -269,6 +269,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let region = group.region.clone();
+        // Whether the target group a `ResourceLabel` of this put names is one the group is
+        // ATTACHED to — taken here, while the group is in hand, and weighed with the rest of
+        // the configuration's rules below ([`policies::RESOURCE_LABEL_NOT_ATTACHED_MESSAGE`]).
+        let labels_an_attached_target_group = input
+            .target_tracking_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.predefined_metric_specification.as_ref())
+            .and_then(|specification| specification.resource_label.as_deref())
+            .map(|resource_label| {
+                crate::state::elbv2_targets::labels_an_attached_target_group(group, resource_label)
+            });
 
         if !policies::POLICY_TYPES.contains(&policy_type.as_str()) {
             return Err(crate::scaffolded::Scaffolded::validation_error(
@@ -277,6 +288,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let members = policies::policy_members_of_type(&policy_type);
         check_policy_input(&input, members)?;
+        // "You can't specify a resource label unless the target group is attached to the Auto
+        // Scaling group" (`PredefinedMetricSpecification$ResourceLabel`): the series the label
+        // names is counted over the targets of that target group, which the group's instances
+        // are only while the group is attached to it. Refused on the request, so no policy
+        // tracking a series the group has no targets in is stored or read back.
+        if members.target_tracking && labels_an_attached_target_group == Some(false) {
+            return Err(refuse(policies::RESOURCE_LABEL_NOT_ATTACHED_MESSAGE));
+        }
 
         let held = state.scaling_policies.get(&key).cloned();
         // The ARN, the creation time and the alarm identity are minted once per policy
@@ -508,6 +527,18 @@ fn check_policy_input(
             .is_some_and(|steps| steps.len() > policies::MAX_STEP_ADJUSTMENTS)
     {
         return Err(refuse(policies::too_many_step_adjustments_message()));
+    }
+    // "The ranges of your step adjustments can't overlap" (`StepAdjustment`): the policy
+    // answers ONE adjustment for a breach, so two of its intervals covering the same metric
+    // value would leave the adjustment for that value undefined. Refused on the request, so
+    // no such policy is stored and no read of the group reports one.
+    if members.step
+        && input
+            .step_adjustments
+            .as_ref()
+            .is_some_and(|steps| policies::step_adjustments_overlap(steps))
+    {
+        return Err(refuse(policies::STEP_ADJUSTMENT_OVERLAP_MESSAGE));
     }
     if members.target_tracking {
         let Some(configuration) = input.target_tracking_configuration.as_ref() else {

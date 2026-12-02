@@ -85,6 +85,11 @@ pub mod group_configuration;
 /// the one projection every read of a stored tag reports.
 pub mod group_tags;
 
+/// Who is naming the tag keys one request carries: a client, or another emulated service over
+/// the in-process callback — which is what decides whether a key in the namespace AWS keeps
+/// for its own tags may be written.
+pub mod tag_key_origin;
+
 pub use group_tags::{
     named_tag_resources, propagates_at_launch, requested_keys_by_group, stored_tag, stored_tags,
     tag_description, tagged_group_name, too_many_tags_in_one_call_message, too_many_tags_message,

@@ -191,9 +191,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::absent_group_message_as_no_such_group`]). The group is resolved
         // FIRST, before any member of the request is checked, so a name no group answers to
         // is refused for that rather than for what the request carried.
-        if !state.groups.contains_key(&group_name) {
+        let Some(group) = state.groups.get(&group_name) else {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::absent_group_message_as_no_such_group(&group_name),
+            ));
+        };
+        // And the group has to be one a pool can be maintained for: a warm pool holds
+        // instances the group starts, each worth one unit of On-Demand capacity, so a group
+        // whose mixed instances policy buys Spot capacity or counts its capacity in weights
+        // cannot hold one ([`crate::state::warm_pools::excludes_warm_pool`]). Taken against
+        // the configuration the group HOLDS, before any member of the request is stored, so
+        // the group keeps no warm-pool configuration at all.
+        if crate::state::warm_pools::excludes_warm_pool(group.mixed_instances_policy.as_ref()) {
+            crate::state::audit(
+                ctx.parts(),
+                "PutWarmPool",
+                &group_name,
+                "refused: the group's mixed instances policy supports no warm pool",
+            );
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::warm_pools::WARM_POOL_MIXED_INSTANCES_MESSAGE,
             ));
         }
         // The sizes a warm pool is bounded by are RELATIVE to the group's own capacity, so
