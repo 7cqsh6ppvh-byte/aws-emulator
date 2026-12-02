@@ -22,7 +22,7 @@ use service_com_amazonaws_medialive_medialive::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, error_code, medialive};
+use crate::wire::{call, error_code, error_message, medialive};
 
 /// A created channel to hang a schedule on. A schedule operation does not depend
 /// on the channel's lifecycle state, so the test does not wait for `CREATING` to
@@ -426,10 +426,9 @@ async fn batch_update_schedule_refuses_a_schedule_past_its_ceiling() {
 
 /// Rule: a `BatchUpdateSchedule` request is ONE update of the schedule — it is
 /// refused with `UnprocessableEntityException` (422) and changes nothing unless
-/// every action in it is one the schedule can hold: a name unique within the
+/// every action it CREATES is one the schedule can hold: a name unique within the
 /// schedule, exactly one action type, exactly one start mode, a fixed `Time` in
-/// UTC format, a follow reference naming another action that will exist, and a
-/// delete naming an action the schedule holds.
+/// UTC format and a follow reference naming another action that will exist.
 ///
 /// Each row names the member path the refusal reports it at, which is what
 /// `UnprocessableEntityException$ValidationErrors` carries ("Path to the source of
@@ -444,7 +443,7 @@ async fn batch_update_schedule_refuses_a_request_the_schedule_rules_reject() {
     let one = json!({ "timedMetadataSettings": { "id3": "QUJD" } });
 
     // (case, request body, the element path the refusal names)
-    let table: [(&str, Value, &str); 14] = [
+    let table: [(&str, Value, &str); 13] = [
         (
             "a name already in the schedule",
             creates(vec![action("keeper", one.clone(), immediately())]),
@@ -556,11 +555,6 @@ async fn batch_update_schedule_refuses_a_request_the_schedule_rules_reject() {
                 immediately(),
             )]),
             "creates/scheduleActions/0/scheduleActionSettings",
-        ),
-        (
-            "a delete naming an action the schedule does not hold",
-            json!({ "deletes": { "actionNames": ["ghost"] } }),
-            "deletes/actionNames/0",
         ),
     ];
 
@@ -952,6 +946,342 @@ async fn every_schedule_operation_refuses_a_channel_that_does_not_exist() {
             error_code(status, &response),
             "NotFoundException",
             "case {case:?}: expected NotFoundException, got {response}"
+        );
+    }
+}
+
+/// The two actions every suite below starts a schedule with, both immediate so
+/// they are reported in the order they were added.
+fn seed_actions() -> Vec<Value> {
+    ["early", "late"]
+        .into_iter()
+        .map(|name| {
+            action(
+                name,
+                json!({ "timedMetadataSettings": { "id3": "QUJD" } }),
+                immediately(),
+            )
+        })
+        .collect()
+}
+
+/// A channel whose schedule already holds [`seed_actions`].
+async fn seeded_channel(router: &MultiServiceRouter) -> String {
+    let channel_id = channel(router).await;
+    let (status, body) = update(router, &channel_id, creates(seed_actions())).await;
+    assert_eq!(
+        status, 200,
+        "seeding the schedule: expected 200, got {status}: {body}"
+    );
+    channel_id
+}
+
+/// The action names a `BatchUpdateSchedule` response reported under one of its
+/// two result members, in the order it reported them.
+fn result_names(body: &Value, side: &str) -> Vec<String> {
+    body[side]["scheduleActions"]
+        .as_array()
+        .map(|actions| {
+            actions
+                .iter()
+                .map(|action| action["actionName"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One row of the absent-delete table: the case, the request, the names the
+/// response reported deleted, the names it reported created, and the schedule the
+/// batch leaves behind.
+type AbsentDeleteCase = (
+    &'static str,
+    Value,
+    Vec<&'static str>,
+    Vec<&'static str>,
+    Vec<&'static str>,
+);
+
+/// Rule: a delete asks for a name not to be in the schedule once the request has
+/// been applied, so it is idempotent — a name the schedule does not hold has
+/// nothing to remove, so the batch is accepted (200), that name contributes no
+/// action to `deletes.scheduleActions` ("List of actions that have been deleted
+/// from the schedule"), and every other delete and create in the same batch is
+/// applied.
+///
+/// The table spans what the rule generalises over: how many absent names a batch
+/// carries, whether they sit beside present deletes, beside creates, or alone, and
+/// whether one is repeated.
+#[tokio::test]
+async fn a_delete_naming_an_action_the_schedule_does_not_hold_is_a_no_op() {
+    let extra = action(
+        "extra",
+        json!({ "staticImageDeactivateSettings": {} }),
+        at_time("2030-01-01T00:00:00Z"),
+    );
+
+    // (case, request, the names reported deleted, the names reported created, the
+    // schedule the batch leaves)
+    let table: [AbsentDeleteCase; 6] = [
+        (
+            "one absent name, alone",
+            json!({ "deletes": { "actionNames": ["ghost"] } }),
+            vec![],
+            vec![],
+            vec!["early", "late"],
+        ),
+        (
+            "an absent name beside a present one",
+            json!({ "deletes": { "actionNames": ["ghost", "early"] } }),
+            vec!["early"],
+            vec![],
+            vec!["late"],
+        ),
+        (
+            "a present name beside an absent one, the present one last",
+            json!({ "deletes": { "actionNames": ["late", "phantom"] } }),
+            vec!["late"],
+            vec![],
+            vec!["early"],
+        ),
+        (
+            "an absent name beside a create in the same batch",
+            json!({
+                "creates": { "scheduleActions": [extra.clone()] },
+                "deletes": { "actionNames": ["ghost"] },
+            }),
+            vec![],
+            vec!["extra"],
+            vec!["early", "late", "extra"],
+        ),
+        (
+            "several absent names, one of them repeated",
+            json!({ "deletes": { "actionNames": ["ghost", "ghost", "phantom"] } }),
+            vec![],
+            vec![],
+            vec!["early", "late"],
+        ),
+        (
+            "an absent name beside a delete whose name is created again",
+            json!({
+                "creates": { "scheduleActions": [action(
+                    "early",
+                    json!({ "staticImageDeactivateSettings": {} }),
+                    at_time("2030-01-01T00:00:00Z"),
+                )] },
+                "deletes": { "actionNames": ["ghost", "early"] },
+            }),
+            vec!["early"],
+            vec!["early"],
+            vec!["late", "early"],
+        ),
+    ];
+
+    for (case, request, deleted, created, remaining) in table {
+        let router = medialive();
+        let channel_id = seeded_channel(&router).await;
+
+        let (status, body) = update(&router, &channel_id, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the absent delete to be a no-op (200), got {status}: {body}"
+        );
+        assert_eq!(
+            result_names(&body, "deletes"),
+            deleted,
+            "case {case:?}: expected deletes.scheduleActions to report {deleted:?}, got {:?}",
+            body["deletes"]
+        );
+        assert_eq!(
+            result_names(&body, "creates"),
+            created,
+            "case {case:?}: expected creates.scheduleActions to report {created:?}, got {:?}",
+            body["creates"]
+        );
+
+        let (status, read) = describe(&router, &channel_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeSchedule: expected 200, got {status}: {read}"
+        );
+        assert_eq!(
+            reported_names(&read),
+            remaining,
+            "case {case:?}: expected the schedule to hold {remaining:?}, got {:?}",
+            read["scheduleActions"]
+        );
+    }
+}
+
+/// Rule: because a delete is idempotent, deleting the same name twice is the same
+/// outcome as deleting it once — the second batch is accepted and reports no
+/// deleted action — while a batch that also breaks a create rule is still refused
+/// whole, so an absent delete rescues nothing.
+#[tokio::test]
+async fn deleting_a_name_twice_answers_the_same_as_deleting_it_once() {
+    let router = medialive();
+    let channel_id = seeded_channel(&router).await;
+
+    for round in 1..=3_u32 {
+        let (status, body) = update(
+            &router,
+            &channel_id,
+            json!({ "deletes": { "actionNames": ["early"] } }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "round {round}: expected 200, got {status}: {body}"
+        );
+        let expected: Vec<&str> = if round == 1 { vec!["early"] } else { vec![] };
+        assert_eq!(
+            result_names(&body, "deletes"),
+            expected,
+            "round {round}: expected deletes.scheduleActions to report {expected:?}, got {:?}",
+            body["deletes"]
+        );
+    }
+
+    // An absent delete does not make a batch whose create breaks a rule
+    // acceptable: the batch is still refused whole and nothing in it is applied.
+    let (status, body) = update(
+        &router,
+        &channel_id,
+        json!({
+            "creates": { "scheduleActions": [action(
+                "late",
+                json!({ "staticImageDeactivateSettings": {} }),
+                immediately(),
+            )] },
+            "deletes": { "actionNames": ["ghost"] },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 422,
+        "expected a colliding create to be refused even beside an absent delete, got {status}: {body}"
+    );
+
+    let (status, read) = describe(&router, &channel_id).await;
+    assert_eq!(status, 200, "DescribeSchedule: got {status}: {read}");
+    assert_eq!(
+        reported_names(&read),
+        ["late"],
+        "expected the refused batch to leave the schedule alone, got {:?}",
+        read["scheduleActions"]
+    );
+}
+
+/// Rule: a refused `BatchUpdateSchedule` states, in the exception's `message`, the
+/// `ActionName` of each action it rejected and the rule that action broke — the
+/// action name is "the main reference to an action once it is added to the
+/// schedule", and the message is the only place the refusal spells it out — rather
+/// than a count of problems. A name already in the schedule is worded "actionName:
+/// <name> error: Cannot create actionName=<name> in schedule because it already
+/// exists".
+///
+/// The table spans the rules a create can break and the number of actions one
+/// batch gets wrong; the names are the request's own, so two rows collide on
+/// different names.
+#[tokio::test]
+async fn a_refused_batch_names_the_offending_action_and_the_rule_in_its_message() {
+    let one = json!({ "timedMetadataSettings": { "id3": "QUJD" } });
+    let fresh = action("fresh", one.clone(), immediately());
+    let collides_with_early = action("early", one.clone(), immediately());
+    let collides_with_late = action("late", one.clone(), immediately());
+    let no_start = action("no-start", one.clone(), json!({}));
+    let local_time = action("local-time", one.clone(), at_time("2030-01-01T00:00:00"));
+
+    // (case, request, the message the refusal carries, how many validationErrors
+    // entries it reports)
+    let table: [(&str, Value, String, usize); 6] = [
+        (
+            "a created name already in the schedule",
+            creates(vec![collides_with_early.clone()]),
+            "actionName: early error: Cannot create actionName=early in schedule \
+             because it already exists"
+                .to_string(),
+            1,
+        ),
+        (
+            "another name already in the schedule, behind an acceptable action",
+            creates(vec![fresh.clone(), collides_with_late.clone()]),
+            "actionName: late error: Cannot create actionName=late in schedule \
+             because it already exists"
+                .to_string(),
+            1,
+        ),
+        (
+            "a name created twice in one batch",
+            creates(vec![
+                action("twice", one.clone(), immediately()),
+                action("twice", one.clone(), immediately()),
+            ]),
+            "actionName: twice error: action name twice is created twice in this request".to_string(),
+            1,
+        ),
+        (
+            "no start mode at all",
+            creates(vec![no_start.clone()]),
+            "actionName: no-start error: exactly one start mode must be selected, 0 were"
+                .to_string(),
+            1,
+        ),
+        (
+            "a fixed time that is not UTC format",
+            creates(vec![local_time.clone()]),
+            "actionName: local-time error: time 2030-01-01T00:00:00 is not UTC format \
+             yyyy-mm-ddThh:mm:ss.nnnZ"
+                .to_string(),
+            1,
+        ),
+        (
+            "two actions in one batch, each breaking a different rule",
+            creates(vec![collides_with_early.clone(), local_time.clone()]),
+            "actionName: early error: Cannot create actionName=early in schedule \
+             because it already exists, actionName: local-time error: time \
+             2030-01-01T00:00:00 is not UTC format yyyy-mm-ddThh:mm:ss.nnnZ"
+                .to_string(),
+            2,
+        ),
+    ];
+
+    for (case, request, message, problems) in table {
+        let router = medialive();
+        let channel_id = seeded_channel(&router).await;
+
+        let (status, body) = update(&router, &channel_id, request).await;
+        assert_eq!(
+            status, 422,
+            "case {case:?}: expected 422, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(status, &body),
+            "UnprocessableEntityException",
+            "case {case:?}: expected UnprocessableEntityException, got {body}"
+        );
+        let answered = error_message(&body);
+        assert_eq!(
+            answered, message,
+            "case {case:?}: expected the message {message:?}, got {answered:?}"
+        );
+        let reported = body["validationErrors"].as_array().map_or(0, Vec::len);
+        assert_eq!(
+            reported, problems,
+            "case {case:?}: expected {problems} validationErrors entry/entries, got {:?}",
+            body["validationErrors"]
+        );
+
+        // One update: the refused batch wrote nothing.
+        let (status, read) = describe(&router, &channel_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeSchedule: expected 200, got {status}: {read}"
+        );
+        assert_eq!(
+            reported_names(&read),
+            ["early", "late"],
+            "case {case:?}: expected the refused batch to leave the schedule alone, got {:?}",
+            read["scheduleActions"]
         );
     }
 }

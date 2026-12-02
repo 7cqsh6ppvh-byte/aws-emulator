@@ -331,8 +331,9 @@ pub use account_configuration::{
 };
 
 pub use schedules::{
-    parse_action_time, AppliedSchedule, ChannelSchedule, ChannelScheduleScope, ScheduleActionRecord,
-    ScheduleRefusal, MAX_SCHEDULE_ACTIONS, SCHEDULE_ACTION_RETENTION,
+    parse_action_time, schedule_problems_message, AppliedSchedule, ChannelSchedule,
+    ChannelScheduleScope, ScheduleActionProblem, ScheduleActionRecord, ScheduleRefusal,
+    MAX_SCHEDULE_ACTIONS, SCHEDULE_ACTION_RETENTION,
 };
 
 pub(crate) use alarm_template_groups::alarm_template_group_output;

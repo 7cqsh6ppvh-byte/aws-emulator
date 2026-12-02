@@ -224,18 +224,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// A request the service cannot apply is `UnprocessableEntityException` (422),
 /// whose `ValidationErrors` is "A collection of validation error responses" — one
-/// entry per problem, each naming the member it was found at. A schedule that
+/// entry per problem, each naming the member it was found at — beside a `message`
+/// that names the offending ACTION and the rule it broke, since the action name is
+/// "the main reference to an action once it is added to the schedule" and the
+/// message is the only place the refusal states it in words. A schedule that
 /// would outgrow the emulator's ceiling is `TooManyRequestsException` (429).
 fn refused(refusal: crate::state::ScheduleRefusal) -> BatchUpdateScheduleError {
     match refusal {
-        crate::state::ScheduleRefusal::Invalid(errors) => {
+        crate::state::ScheduleRefusal::Invalid(problems) => {
             BatchUpdateScheduleErrorModeled::UnprocessableEntityException(
                 UnprocessableEntityException {
-                    message: Some(format!(
-                        "{} schedule action problem(s) in this request",
-                        errors.len()
-                    )),
-                    validation_errors: Some(errors),
+                    message: Some(crate::state::schedule_problems_message(&problems)),
+                    validation_errors: Some(
+                        problems
+                            .into_iter()
+                            .map(crate::state::ScheduleActionProblem::into_validation_error)
+                            .collect(),
+                    ),
                 },
             )
         }

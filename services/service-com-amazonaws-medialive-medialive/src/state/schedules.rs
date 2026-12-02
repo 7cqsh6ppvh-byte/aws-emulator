@@ -374,15 +374,69 @@ fn channel_problems(
     problems
 }
 
+/// One problem with ONE action of a `BatchUpdateSchedule` request, as both parts
+/// of the refusal report it: the entry of
+/// `UnprocessableEntityException$ValidationErrors` that says where the problem is
+/// and what it is, plus the `ActionName` the problem was found at — "the main
+/// reference to an action once it is added to the schedule", and the only handle
+/// a caller has on the action it has to rewrite.
+///
+/// A schedule problem is always ABOUT one action, so the name travels with it and
+/// the refusal's `message` can name it ([`Self::message`]) instead of counting the
+/// problems.
+#[derive(Debug)]
+pub struct ScheduleActionProblem {
+    /// The offending action's `ActionName`, exactly as the request spelled it.
+    action_name: String,
+    /// The problem itself, at the member path it was found at.
+    detail: ValidationError,
+}
+
+impl ScheduleActionProblem {
+    /// One problem as the refusal's `message` words it: the action it is about,
+    /// then the rule it broke.
+    pub fn message(&self) -> String {
+        format!(
+            "actionName: {} error: {}",
+            self.action_name,
+            self.detail.error_message.as_deref().unwrap_or_default()
+        )
+    }
+
+    /// The `ValidationErrors` entry for this problem.
+    pub fn into_validation_error(self) -> ValidationError {
+        self.detail
+    }
+}
+
+/// The `message` a refused `BatchUpdateSchedule` carries: every problem it found,
+/// each naming its action and the rule that action broke, rather than how many
+/// there were — the message is the only place the refusal states the action name
+/// in words, and a caller rewriting the batch needs it.
+pub fn schedule_problems_message(problems: &[ScheduleActionProblem]) -> String {
+    problems
+        .iter()
+        .map(ScheduleActionProblem::message)
+        .collect::<Vec<String>>()
+        .join(", ")
+}
+
+/// The message the refusal of a created action whose name is already taken
+/// carries. FIXED text, with the name the request carried filling it twice.
+fn name_already_exists_message(name: &str) -> String {
+    format!("Cannot create actionName={name} in schedule because it already exists")
+}
+
 /// Why [`ChannelSchedule::apply`] stored nothing. The whole request is one
 /// update: either every create and delete in it applies, or none does.
 #[derive(Debug)]
 pub enum ScheduleRefusal {
     /// The request does not describe a schedule the service can apply. One
-    /// [`ValidationError`] per problem found, each naming the member path it was
-    /// found at, which is what `UnprocessableEntityException$ValidationErrors`
-    /// carries ("A collection of validation error responses").
-    Invalid(Vec<ValidationError>),
+    /// [`ScheduleActionProblem`] per problem found, each naming the action and
+    /// the member path it was found at, which is what
+    /// `UnprocessableEntityException$ValidationErrors` carries ("A collection of
+    /// validation error responses") beside the message.
+    Invalid(Vec<ScheduleActionProblem>),
     /// Applying the request's creates would push this schedule past
     /// [`MAX_SCHEDULE_ACTIONS`].
     Full {
@@ -569,34 +623,24 @@ impl ChannelSchedule {
         scope: &ChannelScheduleScope,
         now: SystemTime,
     ) -> Result<AppliedSchedule, ScheduleRefusal> {
-        let mut problems: Vec<ValidationError> = Vec::new();
+        let mut problems: Vec<ScheduleActionProblem> = Vec::new();
 
-        // Deletes name actions the schedule holds; a name it does not hold is not
-        // deletable. A repeated name asks for the same deletion twice, which is
-        // the one deletion.
-        //
-        // The model documents no outcome for deleting an absent name, so the
-        // reading here is the one its error channel supports: `ActionName` is "the
-        // main reference to an action once it is added to the schedule", a name
-        // the schedule does not hold references no action, and a request naming
-        // something the service cannot act on is what
-        // `UnprocessableEntityException$ValidationErrors` reports — the same
-        // channel every other rule in this file answers through.
+        // A delete asks for a name NOT to be in the schedule once the request has
+        // been applied, so it is idempotent: the model states no constraint
+        // requiring a deleted name to exist, and a name the schedule does not hold
+        // already satisfies the request — there is nothing to remove, so it
+        // removes nothing, reports no deleted action (the result is "List of
+        // actions that have been deleted from the schedule") and leaves the rest
+        // of the batch to apply. A repeated name asks for the same deletion twice,
+        // which is the one deletion.
         let mut doomed: BTreeSet<String> = BTreeSet::new();
-        // The same names in the order the request listed them, so the response
-        // reports the deleted actions in the order they were asked for rather than
-        // in the set's own.
+        // The names the schedule actually holds, in the order the request listed
+        // them, so the response reports the deleted actions in the order they were
+        // asked for rather than in the set's own.
         let mut in_request_order: Vec<String> = Vec::new();
-        for (index, name) in deletes.iter().enumerate() {
-            if self.actions.contains_key(name) {
-                if doomed.insert(name.clone()) {
-                    in_request_order.push(name.clone());
-                }
-            } else {
-                problems.push(problem(
-                    &format!("deletes/actionNames/{index}"),
-                    &format!("action name {name} is not in the schedule"),
-                ));
+        for name in deletes {
+            if self.actions.contains_key(name) && doomed.insert(name.clone()) {
+                in_request_order.push(name.clone());
             }
         }
 
@@ -617,27 +661,30 @@ impl ChannelSchedule {
             let path = format!("creates/scheduleActions/{index}");
             let name = action.action_name.as_str();
             if let Err(message) = super::non_empty_identity("actionName", name) {
-                problems.push(problem(&format!("{path}/actionName"), &message));
+                problems.push(action_problem(name, &format!("{path}/actionName"), &message));
                 continue;
             }
             if minted.contains(name) {
-                problems.push(problem(
+                problems.push(action_problem(
+                    name,
                     &format!("{path}/actionName"),
                     &format!("action name {name} is created twice in this request"),
                 ));
                 continue;
             }
             if self.actions.contains_key(name) && !doomed.contains(name) {
-                problems.push(problem(
+                problems.push(action_problem(
+                    name,
                     &format!("{path}/actionName"),
-                    &format!("action name {name} is already in the schedule"),
+                    &name_already_exists_message(name),
                 ));
                 continue;
             }
 
             let settings = selected_action_settings(&action.schedule_action_settings);
             if settings != 1 {
-                problems.push(problem(
+                problems.push(action_problem(
+                    name,
                     &format!("{path}/scheduleActionSettings"),
                     &format!(
                         "exactly one action setting must be selected, {settings} were"
@@ -648,25 +695,34 @@ impl ChannelSchedule {
             // What the action references in the channel it is being added to: a
             // reference the channel does not declare names nothing the channel
             // could execute, so the request is refused rather than stored.
-            problems.extend(channel_problems(
-                &format!("{path}/scheduleActionSettings"),
-                &action.schedule_action_settings,
-                scope,
-            ));
+            problems.extend(
+                channel_problems(
+                    &format!("{path}/scheduleActionSettings"),
+                    &action.schedule_action_settings,
+                    scope,
+                )
+                .into_iter()
+                .map(|detail| ScheduleActionProblem {
+                    action_name: name.to_string(),
+                    detail,
+                }),
+            );
 
             let start = &action.schedule_action_start_settings;
             let modes = usize::from(start.fixed_mode_schedule_action_start_settings.is_some())
                 + usize::from(start.follow_mode_schedule_action_start_settings.is_some())
                 + usize::from(start.immediate_mode_schedule_action_start_settings.is_some());
             if modes != 1 {
-                problems.push(problem(
+                problems.push(action_problem(
+                    name,
                     &format!("{path}/scheduleActionStartSettings"),
                     &format!("exactly one start mode must be selected, {modes} were"),
                 ));
             }
             if let Some(fixed) = start.fixed_mode_schedule_action_start_settings.as_ref() {
                 if parse_action_time(&fixed.time).is_none() {
-                    problems.push(problem(
+                    problems.push(action_problem(
+                        name,
                         &format!("{path}/scheduleActionStartSettings/fixedModeScheduleActionStartSettings/time"),
                         &format!(
                             "time {} is not UTC format yyyy-mm-ddThh:mm:ss.nnnZ",
@@ -679,7 +735,8 @@ impl ChannelSchedule {
                 let reference = follow.reference_action_name.as_str();
                 let resolves = reference != name && post_apply.contains(reference);
                 if !resolves {
-                    problems.push(problem(
+                    problems.push(action_problem(
+                        name,
                         &format!("{path}/scheduleActionStartSettings/followModeScheduleActionStartSettings/referenceActionName"),
                         &format!("reference action name {reference} is not another action in the schedule"),
                     ));
@@ -730,6 +787,19 @@ impl ChannelSchedule {
 /// ([`super::validation_problem`]); this is the schedule slice's name for it.
 fn problem(element_path: &str, error_message: &str) -> ValidationError {
     super::validation_problem(element_path, error_message)
+}
+
+/// The same problem, reported AT the created action it was found on: the entry
+/// `ValidationErrors` carries, plus the `ActionName` the refusal's message names.
+fn action_problem(
+    action_name: &str,
+    element_path: &str,
+    error_message: &str,
+) -> ScheduleActionProblem {
+    ScheduleActionProblem {
+        action_name: action_name.to_string(),
+        detail: problem(element_path, error_message),
+    }
 }
 
 /// How many of the 17 action types `settings` selects.
