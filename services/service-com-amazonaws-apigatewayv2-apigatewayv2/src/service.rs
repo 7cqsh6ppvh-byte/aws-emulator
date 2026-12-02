@@ -149,11 +149,6 @@
 //! delivers, and is pinned by `tests/all/empty_answer_framing.rs`.
 
 mod connections_endpoint;
-// What a `ContentHandlingStrategy` the enum does not declare names when a request carries
-// one: no payload conversion, so the member is read as carrying no value. Applied at the
-// protocol seam below, which is where the reading has to happen; that module states the
-// whole rule.
-mod content_handling_strategy;
 mod data_plane;
 mod invoke;
 mod jwt;
@@ -166,6 +161,11 @@ mod lenient_boolean;
 // response a later call can read.
 mod metrics;
 mod portal;
+// What a value an ENUMERATED member's own value set does not list names when a request body
+// carries one: no value for that member at all, so the member is read as unstated. Applied at
+// the protocol seam below, which is where the reading has to happen; that module states the
+// whole rule.
+mod unlisted_enum_value;
 // `pub` for the operations that authorize: every operation whose model declares
 // `AccessDeniedException` asks `authorization::authorize` before it reads this service's
 // store.
@@ -270,12 +270,20 @@ fn stated_violation(violation: &Violation) -> Option<String> {
     // Only the FIRST violation of a refusal is offered here, so a request that breaks
     // several rules at once is stated in the framework's envelope, which lists them all.
     match (violation.path.as_str(), &violation.kind) {
-        // `CreateApi$ProtocolType` / `ProtocolType`, the enum of the protocols this
-        // control plane serves. The catalog is the generated `PROTOCOL_TYPE_VALUES`
-        // rather than the violation's own list, because the sentence lists the protocols
-        // in the catalog's order and the violation carries them in the model's
-        // declaration order.
-        ("protocolType", ViolationKind::EnumValue(_)) => Some(format!(
+        // `CreateApi$ProtocolType` / `ProtocolType`, the `@required` member naming the
+        // protocol this control plane serves the api on. The catalog is the generated
+        // `PROTOCOL_TYPE_VALUES` rather than the violation's own list, because the sentence
+        // lists the protocols in the catalog's order and the violation carries them in the
+        // model's declaration order.
+        //
+        // A value the enum does not list names NO protocol, which is what an absent member
+        // states too ([`unlisted_enum_value`] reads such a value as a member stating
+        // nothing), so both arrive here as the absence of a required member and both are
+        // worded with the one sentence that lists the protocols there are.
+        (
+            "protocolType",
+            ViolationKind::MissingRequiredMember | ViolationKind::EnumValue(_),
+        ) => Some(format!(
             "Invalid protocol specified. Must be one of [{}]",
             crate::ops::types::PROTOCOL_TYPE_VALUES.join(", ")
         )),
@@ -483,11 +491,12 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
         request: &'a RtRequest,
         input_schema: &Schema,
     ) -> Result<Box<dyn aws_smithy_schema::serde::ShapeDeserializer + 'a>, ProtocolError> {
-        // The model's own codec, reading the two members this service reads itself:
+        // The model's own codec, with the two readings of a body member this service makes
+        // itself:
         //
-        // * a content-handling member whose strategy the enum does not declare names no
-        //   conversion, so it is read as carrying no value rather than refused before a
-        //   handler runs ([`content_handling_strategy`]);
+        // * an ENUMERATED member of the body whose value its own value set does not list
+        //   states no value for that member, so it is read as unstated rather than refused
+        //   before a handler runs ([`unlisted_enum_value`]);
         // * a `boolean` member of the body carried as the string `"true"`/`"false"` names
         //   that boolean ([`lenient_boolean`]).
         //
@@ -496,9 +505,9 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
             .entry
             .protocol()
             .deserialize_input(request, input_schema)?;
-        Ok(content_handling_strategy::reading(
-            lenient_boolean::reading(inner),
-        ))
+        Ok(unlisted_enum_value::reading(lenient_boolean::reading(
+            inner,
+        )))
     }
 
     fn serialize_output(

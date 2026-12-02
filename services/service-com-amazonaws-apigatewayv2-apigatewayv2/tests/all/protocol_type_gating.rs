@@ -337,16 +337,31 @@ fn expected_message(case: &str) -> &'static str {
              of HTTP"
         }
         "RouteSettings$DataTraceEnabled, nested under DefaultRouteSettings" => {
-            "Currently, RouteSettings DataTraceEnabled is not permitted for APIs with a \
-             protocol type of HTTP"
+            EXECUTION_LOGS_UNSUPPORTED_ON_HTTP
         }
         "RouteSettings$LoggingLevel, nested under one RouteSettings entry" => {
-            "Currently, RouteSettings LoggingLevel is not permitted for APIs with a \
-             protocol type of HTTP"
+            EXECUTION_LOGS_UNSUPPORTED_ON_HTTP
         }
         other => panic!("case {other:?} carries no expected refusal sentence"),
     }
 }
+
+/// The sentence a stage that asks for CloudWatch EXECUTION LOGS on an HTTP api is refused
+/// with. Both members that switch them — a route setting's logging level and its data tracing,
+/// each documented "Supported only for WebSocket APIs" — ask for the one facility, so the
+/// refusal names that facility rather than the member, and names the protocol as the member
+/// does.
+const EXECUTION_LOGS_UNSUPPORTED_ON_HTTP: &str =
+    "Execution logs are not supported on protocolType HTTP";
+
+/// The sentence a route asking for JWT authorization on an api of the other protocol is
+/// refused with: a JWT route's decision is made by a JWT authorizer, whose configuration is
+/// "Supported only for HTTP APIs" (`Authorizer$JwtConfiguration`), so the sentence names the
+/// authorization TYPE asked for and the protocol that serves it. `pub(crate)` because the
+/// suite that drives every authorization type reads the same sentence
+/// (`crate::route_authorizer_pairing`).
+pub(crate) const JWT_RESTRICTED_TO_HTTP: &str =
+    "Currently, JWT authorization type is restricted to APIs with a protocol type of HTTP";
 
 /// The `ProtocolType` an api of `protocol_type` is NOT: the enum is `HTTP | WEBSOCKET`.
 fn other_protocol(protocol_type: &str) -> &'static str {
@@ -709,4 +724,163 @@ async fn an_api_s_own_protocol_restricted_members_are_gated_by_its_protocol_type
             "case {case:?}: expected only the accepted CreateApi to have minted an api"
         );
     }
+}
+
+/// RULE: what one protocol alone implements may be a VALUE of a member every api carries —
+/// `Route$AuthorizationType` `JWT`, whose decision is made by a JWT authorizer and whose
+/// configuration is "Supported only for HTTP APIs" (`Authorizer$JwtConfiguration`). A route
+/// asking for it on an api of the other protocol is refused for the PROTOCOL, naming the type
+/// asked for and the protocol that serves it, and the refusal comes BEFORE anything about the
+/// authorizer the route would name — so a route of a WebSocket api cannot be JWT-authorized by
+/// any id at all, while an HTTP api's route is.
+#[tokio::test]
+async fn jwt_authorization_is_restricted_to_an_http_apis_routes() {
+    let emulator = emulator();
+    let case = "a JWT route";
+
+    // The WebSocket api, which serves no JWT authorization: each row names a different
+    // `AuthorizerId` — none at all, an id no authorizer carries, and the id of the one
+    // authorizer kind such an api holds — so the refusal is about the TYPE and not the id.
+    let socket = create_api(&emulator, case, "gating-jwt-socket", WEBSOCKET_PROTOCOL_TYPE).await;
+    let (status, authorizer) = call(
+        &emulator,
+        "POST",
+        &format!("/v2/apis/{socket}/authorizers"),
+        Some(json!({
+            "name": "socket-request-auth",
+            "authorizerType": "REQUEST",
+            "identitySource": ["route.request.querystring.token"],
+            "authorizerUri": "arn:aws:apigateway:eu-west-1:lambda:path/2015-03-31/functions/\
+                              arn:aws:lambda:eu-west-1:000000000000:function:auth/invocations"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected 201 from CreateAuthorizer, got {status} {authorizer}"
+    );
+    let request_authorizer = as_str(&authorizer, "authorizerId");
+
+    for (index, (label, authorizer_id)) in [
+        ("naming no authorizer at all", None),
+        ("naming an id no authorizer carries", Some("zzzz999zzz".to_string())),
+        (
+            "naming the one authorizer kind the api holds",
+            Some(request_authorizer.clone()),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut request = json!({
+            "routeKey": format!("jwtaction{index}"),
+            "authorizationType": "JWT"
+        });
+        if let Some(authorizer_id) = authorizer_id {
+            request["authorizerId"] = json!(authorizer_id);
+        }
+        let (status, refused) = call(
+            &emulator,
+            "POST",
+            &format!("/v2/apis/{socket}/routes"),
+            Some(request),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {label:?}: expected 400 from CreateRoute, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "BadRequestException",
+            "case {label:?}: expected BadRequestException, got {refused}"
+        );
+        assert_eq!(
+            as_str(&refused, "message"),
+            JWT_RESTRICTED_TO_HTTP,
+            "case {label:?}: expected the restriction's own sentence, got {refused}"
+        );
+    }
+    // A refused create stored nothing.
+    assert_eq!(
+        listed(&emulator, case, &format!("/v2/apis/{socket}/routes")).await,
+        0,
+        "case {case:?}: expected the refused creates to have stored no route"
+    );
+
+    // The same patch is refused the same way, and leaves the route it names as it was.
+    let (status, open) = call(
+        &emulator,
+        "POST",
+        &format!("/v2/apis/{socket}/routes"),
+        Some(json!({ "routeKey": "openaction" })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected 201 for the open route, got {status} {open}"
+    );
+    let route_uri = format!("/v2/apis/{socket}/routes/{}", as_str(&open, "routeId"));
+    let (status, patched) = call(
+        &emulator,
+        "PATCH",
+        &route_uri,
+        Some(json!({ "authorizationType": "JWT", "authorizerId": request_authorizer })),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected 400 from UpdateRoute, got {status} {patched}"
+    );
+    assert_eq!(
+        as_str(&patched, "message"),
+        JWT_RESTRICTED_TO_HTTP,
+        "case {case:?}: expected the restriction's own sentence from UpdateRoute, got {patched}"
+    );
+    let (_, after) = call(&emulator, "GET", &route_uri, None).await;
+    assert_eq!(
+        after, open,
+        "case {case:?}: expected the refused patch to leave the route as it was, got {after}"
+    );
+
+    // And an HTTP api's route IS authorized that way, on the authorizer that decides it: the
+    // restriction is the protocol's, not the type's.
+    let http = create_api(&emulator, case, "gating-jwt-http", HTTP_PROTOCOL_TYPE).await;
+    let (status, jwt_authorizer) = call(
+        &emulator,
+        "POST",
+        &format!("/v2/apis/{http}/authorizers"),
+        Some(json!({
+            "name": "http-jwt-auth",
+            "authorizerType": "JWT",
+            "identitySource": ["$request.header.Authorization"],
+            "jwtConfiguration": { "issuer": "https://gating-issuer.test/oauth2" }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected 201 from CreateAuthorizer on the HTTP api, got {status} \
+         {jwt_authorizer}"
+    );
+    let (status, created) = call(
+        &emulator,
+        "POST",
+        &format!("/v2/apis/{http}/routes"),
+        Some(json!({
+            "routeKey": "GET /jwt",
+            "authorizationType": "JWT",
+            "authorizerId": as_str(&jwt_authorizer, "authorizerId")
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected 201 from CreateRoute on the HTTP api, got {status} {created}"
+    );
+    assert_eq!(
+        as_str(&created, "authorizationType"),
+        "JWT",
+        "case {case:?}: expected the HTTP api's route to carry JWT authorization, got {created}"
+    );
 }

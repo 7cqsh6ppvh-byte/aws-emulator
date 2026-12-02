@@ -477,13 +477,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::parameter_mapping::stored_parameters`).
             updated.request_parameters =
                 crate::state::parameter_mapping::stored_parameters(parameters);
+            // The patch STATED the map, so it is part of the integration's configuration and
+            // is reported as the map it is — the empty map a caller clears it with included
+            // (`crate::state::MaterializedIntegrationMaps`).
+            updated.materialized_maps.request_parameters = true;
         }
         if let Some(templates) = input.request_templates {
             updated.request_templates = templates.into_iter().collect();
+            updated.materialized_maps.request_templates = true;
         }
         if let Some(parameters) = input.response_parameters {
             updated.response_parameters =
                 crate::state::parameter_mapping::stored_selected_parameters(parameters);
+            updated.materialized_maps.response_parameters = true;
         }
         if let Some(expression) = input.template_selection_expression {
             updated.template_selection_expression = crate::state::cleared_by_empty(expression);

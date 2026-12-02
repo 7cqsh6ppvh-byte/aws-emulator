@@ -69,6 +69,24 @@ pub fn invalid_authorizer_reference_message(authorization_type: &str) -> String 
     UNRESOLVED_AUTHORIZER_MESSAGE.to_string()
 }
 
+/// The thing a route asking for JWT authorization asks for, as the refusal of a route of an
+/// api that cannot be authorized that way names it.
+///
+/// A JWT route's decision is made by a JWT authorizer, whose configuration is "Supported only
+/// for HTTP APIs" (`Authorizer$JwtConfiguration`), so only an HTTP api's routes can carry the
+/// type at all: the member is carried by a route of either protocol — every route has an
+/// `AuthorizationType` — and it is the VALUE that one protocol alone implements, which is the
+/// refusal [`ProtocolRefusal::RestrictedTo`] words (see [`super::protocol_restriction`]).
+/// `configured` says whether THIS request asks for it.
+pub fn jwt_authorization_restriction(configured: bool) -> ProtocolRestrictedMember<'static> {
+    ProtocolRestrictedMember::http_only_value(JWT_AUTHORIZATION_RESTRICTION, configured)
+}
+
+/// How that refusal names the authorization type it refuses: the type as a request spells it,
+/// followed by what it is. Pinned against the catalog value by this module's own test, so the
+/// phrase cannot drift from the type it names.
+const JWT_AUTHORIZATION_RESTRICTION: &str = "JWT authorization type";
+
 /// `Ok(())`, or why this route's authorization configuration cannot hold together — the
 /// message for the operation's `BadRequestException`.
 ///
@@ -118,10 +136,52 @@ mod tests {
 
     use super::{
         authorizer_type_authorizing, invalid_authorizer_reference_message,
-        validate_route_authorization, CUSTOM_AUTHORIZATION_TYPE, JWT_AUTHORIZATION_TYPE,
-        UNRESOLVED_AUTHORIZER_MESSAGE,
+        jwt_authorization_restriction, validate_route_authorization, CUSTOM_AUTHORIZATION_TYPE,
+        JWT_AUTHORIZATION_TYPE, UNRESOLVED_AUTHORIZER_MESSAGE,
     };
     use crate::state::{Authorizer, AUTHORIZER_TYPE_JWT, AUTHORIZER_TYPE_REQUEST};
+
+    /// RULE: the refusal of a route asking for JWT authorization on an api that cannot be
+    /// authorized that way names the authorization TYPE and the protocol that serves it, and
+    /// names that type as the catalog spells it.
+    #[test]
+    fn the_jwt_restriction_names_the_catalog_value_and_the_protocol_that_serves_it() {
+        let restricted = jwt_authorization_restriction(true);
+        assert!(
+            restricted.member.starts_with(JWT_AUTHORIZATION_TYPE),
+            "expected the restriction to name {JWT_AUTHORIZATION_TYPE:?}, got {:?}",
+            restricted.member
+        );
+        assert_eq!(
+            restricted.supported_by,
+            crate::state::HTTP_PROTOCOL_TYPE,
+            "expected the restriction to name the protocol that serves JWT authorization, got \
+             {:?}",
+            restricted.supported_by
+        );
+        let refused = crate::state::validate_protocol_restricted_members(
+            crate::state::WEBSOCKET_PROTOCOL_TYPE,
+            &[restricted],
+        );
+        assert_eq!(
+            refused,
+            Err(format!(
+                "Currently, {JWT_AUTHORIZATION_TYPE} authorization type is restricted to APIs \
+                 with a protocol type of {}",
+                crate::state::HTTP_PROTOCOL_TYPE
+            )),
+            "expected the restriction's own sentence, got {refused:?}"
+        );
+        // A request that does not ask for it is refused nothing, whatever the protocol.
+        assert_eq!(
+            crate::state::validate_protocol_restricted_members(
+                crate::state::WEBSOCKET_PROTOCOL_TYPE,
+                &[jwt_authorization_restriction(false)],
+            ),
+            Ok(()),
+            "a route that asks for no JWT authorization must not be refused"
+        );
+    }
 
     /// An api's authorizer map holding one authorizer of each modelled type.
     fn authorizers() -> BTreeMap<String, Authorizer> {

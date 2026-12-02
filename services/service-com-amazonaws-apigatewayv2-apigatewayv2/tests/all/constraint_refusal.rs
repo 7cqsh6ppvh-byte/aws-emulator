@@ -19,6 +19,11 @@
 //! catalogs, every value of the enums, each of which must be ACCEPTED. The recorded
 //! cases that filed the issue — `ProtocolType: 'FTP'` and `TimeoutInMillis: 30001` — are
 //! ONE row each.
+//!
+//! An enumerated member is refused only where it is `@required`: a value outside the set
+//! states NO value for that member, so the request is refused for the absence of a member
+//! the model requires, and an OPTIONAL member carrying such a value is SERVED as one that
+//! named nothing (`tests/all/unlisted_enum_values.rs` states that whole rule).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -76,16 +81,6 @@ fn refusal_rows() -> Vec<RefusalRow> {
             body: json!({ "name": "empty-protocol", "protocolType": "" }),
         },
         RefusalRow {
-            case: "an IpAddressType outside the enum",
-            method: "POST",
-            uri: "/v2/apis",
-            body: json!({
-                "name": "bad-ip-type",
-                "protocolType": "HTTP",
-                "ipAddressType": "IPv4"
-            }),
-        },
-        RefusalRow {
             case: "a required member absent: CreateApi with no Name",
             method: "POST",
             uri: "/v2/apis",
@@ -117,17 +112,6 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 "integrationType": "FTP",
                 "integrationUri": "https://example.com/upstream",
                 "payloadFormatVersion": "1.0"
-            }),
-        },
-        RefusalRow {
-            case: "a ConnectionType outside the enum",
-            method: "POST",
-            uri: "/v2/apis/{api}/integrations",
-            body: json!({
-                "integrationType": "HTTP_PROXY",
-                "integrationUri": "https://example.com/upstream",
-                "payloadFormatVersion": "1.0",
-                "connectionType": "PRIVATE"
             }),
         },
         RefusalRow {
@@ -164,12 +148,6 @@ fn refusal_rows() -> Vec<RefusalRow> {
             }),
         },
         RefusalRow {
-            case: "an AuthorizationType outside the enum",
-            method: "POST",
-            uri: "/v2/apis/{api}/routes",
-            body: json!({ "routeKey": "GET /bad-auth", "authorizationType": "LAMBDA" }),
-        },
-        RefusalRow {
             case: "an AuthorizerType outside the enum",
             method: "POST",
             uri: "/v2/apis/{api}/authorizers",
@@ -178,12 +156,6 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 "authorizerType": "LAMBDA",
                 "identitySource": ["$request.header.Authorization"]
             }),
-        },
-        RefusalRow {
-            case: "an IpAddressType outside the enum on a patch",
-            method: "PATCH",
-            uri: "/v2/apis/{api}",
-            body: json!({ "ipAddressType": "both" }),
         },
     ]
 }

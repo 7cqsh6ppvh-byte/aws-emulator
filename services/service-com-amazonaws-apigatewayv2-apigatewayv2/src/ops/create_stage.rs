@@ -239,14 +239,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ClientCertificateId",
                 input.client_certificate_id.is_some(),
             ),
-            crate::state::ProtocolRestrictedMember::websocket_only(
+            // The two members a stage's route settings switch its CloudWatch EXECUTION LOGS
+            // with: a request carrying either asked for the logs themselves, which only a
+            // WebSocket api's stages push, so both are refused in the facility's own words
+            // (`crate::state::EXECUTION_LOGS_FACILITY`).
+            crate::state::ProtocolRestrictedMember::websocket_only_facility(
                 "RouteSettings DataTraceEnabled",
+                crate::state::EXECUTION_LOGS_FACILITY,
                 route_settings_blocks
                     .iter()
                     .any(|settings| settings.data_trace_enabled == Some(true)),
             ),
-            crate::state::ProtocolRestrictedMember::websocket_only(
+            crate::state::ProtocolRestrictedMember::websocket_only_facility(
                 "RouteSettings LoggingLevel",
+                crate::state::EXECUTION_LOGS_FACILITY,
                 route_settings_blocks
                     .iter()
                     .any(|settings| settings.logging_level.is_some()),

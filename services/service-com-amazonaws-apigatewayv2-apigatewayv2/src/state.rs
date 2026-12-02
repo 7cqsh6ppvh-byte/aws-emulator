@@ -31,6 +31,7 @@ pub mod cors_origin;
 pub mod duplicate_identity;
 pub mod domain_name_transport;
 pub mod ec2_subnets;
+pub mod integration_maps;
 pub mod integration_response_key;
 pub mod integration_subtype;
 pub mod invoke_plane_transport;
@@ -65,6 +66,10 @@ pub use wire_status::{
 /// What every `Update…` handler stores for an optional string member a request carries —
 /// see [`patch`], the one statement of that reading.
 pub use patch::cleared_by_empty;
+
+/// Which of an integration's mapping maps its stored configuration carries whether or not
+/// they hold an entry — see [`integration_maps`], the one statement of that reading.
+pub use integration_maps::MaterializedIntegrationMaps;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime};
@@ -1838,6 +1843,9 @@ pub struct Integration {
     pub request_parameters: BTreeMap<String, String>,
     pub request_templates: BTreeMap<String, String>,
     pub response_parameters: BTreeMap<String, BTreeMap<String, String>>,
+    /// Which of the three maps above this integration's stored configuration carries
+    /// whether or not they hold an entry. See [`MaterializedIntegrationMaps`].
+    pub materialized_maps: MaterializedIntegrationMaps,
     pub template_selection_expression: Option<String>,
     /// The expression this integration's own responses are selected by, resolved at write
     /// time from the parent api's protocol: "Supported only for WebSocket APIs"
@@ -1904,32 +1912,48 @@ impl Integration {
             integration_uri: self.integration_uri.clone(),
             passthrough_behavior: self.passthrough_behavior.clone(),
             payload_format_version: self.payload_format_version.clone(),
-            request_parameters: Some(
-                self.request_parameters
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            ),
-            request_templates: Some(
-                self.request_templates
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            ),
-            response_parameters: Some(
-                self.response_parameters
-                    .iter()
-                    .map(|(selection, parameters)| {
-                        (
-                            selection.clone(),
-                            parameters
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect(),
-                        )
-                    })
-                    .collect(),
-            ),
+            // An integration's three mapping maps — `RequestParameters`, `RequestTemplates`
+            // and `ResponseParameters` — are neither `@required` nor given a `@default` by
+            // the model, so WHICH of them an integration reports is part of its own stored
+            // configuration: a map holding entries is reported, a map a write MATERIALIZED
+            // ([`MaterializedIntegrationMaps`]) is reported as the empty map it is, and a map
+            // no write ever stated is reported as NO member at all — an absent member and an
+            // empty one are different facts to a client that tests a member's presence to
+            // decide whether a mapping was configured. This is the single projection every
+            // reader of an integration goes through, so the create, the readers, the listing
+            // and the patch all report one integration the same way.
+            request_parameters: (!self.request_parameters.is_empty()
+                || self.materialized_maps.request_parameters)
+                .then(|| {
+                    self.request_parameters
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect()
+                }),
+            request_templates: (!self.request_templates.is_empty()
+                || self.materialized_maps.request_templates)
+                .then(|| {
+                    self.request_templates
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect()
+                }),
+            response_parameters: (!self.response_parameters.is_empty()
+                || self.materialized_maps.response_parameters)
+                .then(|| {
+                    self.response_parameters
+                        .iter()
+                        .map(|(selection, parameters)| {
+                            (
+                                selection.clone(),
+                                parameters
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect(),
+                            )
+                        })
+                        .collect()
+                }),
             template_selection_expression: self.template_selection_expression.clone(),
             timeout_in_millis: Some(self.timeout_in_millis),
             tls_config: self.tls_config.clone(),
@@ -2131,8 +2155,8 @@ pub fn validate_authorizer_config(
 /// with, and how the service refuses one that is not — see [`route_authorization`].
 pub use route_authorization::{
     authorizer_type_authorizing, invalid_authorizer_reference_message,
-    validate_route_authorization, CUSTOM_AUTHORIZATION_TYPE, JWT_AUTHORIZATION_TYPE,
-    UNRESOLVED_AUTHORIZER_MESSAGE,
+    jwt_authorization_restriction, validate_route_authorization, CUSTOM_AUTHORIZATION_TYPE,
+    JWT_AUTHORIZATION_TYPE, UNRESOLVED_AUTHORIZER_MESSAGE,
 };
 
 /// The one `RouteResponseKey` a route response may carry, and the sentence any other is

@@ -250,6 +250,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "RouteResponseSelectionExpression",
                 input.route_response_selection_expression.is_some(),
             ),
+            // And the one VALUE of a member every route carries that only an HTTP api's
+            // routes can be authorized by: a JWT route's decision is made by a JWT
+            // authorizer, whose configuration is "Supported only for HTTP APIs"
+            // (`crate::state::jwt_authorization_restriction`). Weighed HERE, with the
+            // protocol gate, rather than with the authorizer reference below — the api's
+            // protocol decides whether the type can be asked for at all, before anything
+            // about the authorizer it would name.
+            crate::state::jwt_authorization_restriction(
+                input.authorization_type.as_deref()
+                    == Some(crate::state::JWT_AUTHORIZATION_TYPE),
+            ),
         ];
         // NOT in that list: `RequestParameters`. Its documentation carries the same
         // "Supported only for WebSocket APIs" clause, but the recorded service ACCEPTS the

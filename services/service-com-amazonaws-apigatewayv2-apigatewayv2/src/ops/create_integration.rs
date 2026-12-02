@@ -460,6 +460,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::parameter_mapping`). An entry carried with nothing behind it
         // names no source for its parameter, so it configures no mapping and no key is
         // kept for it (`crate::state::parameter_mapping::stored_parameters`).
+        // Which of the three mapping maps this write STATES, whether or not the map it
+        // carries holds an entry: a stated map is part of the integration's configuration and
+        // is reported as the (possibly empty) map it is, while a map no write ever stated is
+        // reported as no member at all (`crate::state::MaterializedIntegrationMaps`).
+        let materialized_maps = crate::state::MaterializedIntegrationMaps {
+            request_parameters: input.request_parameters.is_some(),
+            request_templates: input.request_templates.is_some(),
+            response_parameters: input.response_parameters.is_some(),
+        };
         let request_parameters = crate::state::parameter_mapping::stored_parameters(
             input.request_parameters.unwrap_or_default(),
         );
@@ -551,6 +560,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             request_parameters,
             request_templates: input.request_templates.unwrap_or_default().into_iter().collect(),
             response_parameters,
+            materialized_maps,
             template_selection_expression: input.template_selection_expression,
             // The expression this integration's responses are selected by: fixed text the
             // service supplies, and only for an api whose protocol has integration

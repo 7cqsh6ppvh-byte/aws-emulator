@@ -734,13 +734,6 @@ async fn a_request_that_identifies_no_endpoint_is_refused_and_persists_nothing()
                 }
             }),
         ),
-        (
-            "a try-it state outside the modelled catalog",
-            json!({
-                "restEndpointIdentifier": { "identifierParts": held.parts.clone() },
-                "tryItState": "MAYBE"
-            }),
-        ),
     ];
 
     for (case, request) in rows {
@@ -813,6 +806,72 @@ async fn a_request_that_identifies_no_endpoint_is_refused_and_persists_nothing()
         Some(held.invoke_url(REGION)),
         "expected the page to carry the accepted request's endpoint, got {fetched}"
     );
+}
+
+/// RULE: a `TryItState` the enum does not list states no state, so the create is served as
+/// one that named none and the page carries the state the service supplies
+/// (`tests/all/unlisted_enum_values.rs` states that whole rule, over every enumerated member
+/// of this service).
+#[tokio::test]
+async fn a_try_it_state_outside_the_catalog_leaves_the_page_on_the_supplied_state() {
+    let emulator = emulator_with_rest_apis();
+    let product_id = product(&emulator, "TryItState").await;
+    let collection = pages_of(&product_id);
+    let held = held_endpoint(
+        &emulator,
+        &json!({
+            "restApiId": "tryitstate",
+            "stage": "prod",
+            "method": "GET",
+            "path": "/orders"
+        }),
+    )
+    .await;
+
+    // The state a page whose create named none carries (`crate::state::DEFAULT_TRY_IT_STATE`),
+    // out of the catalog `smithy_query(query="shape", shape="TryItState")` declares.
+    const SUPPLIED_TRY_IT_STATE: &str = "DISABLED";
+
+    // The rows differ in the FORM of the unlisted value: a word of a later model, a listed
+    // word in the wrong case, and the empty string.
+    for (case, unlisted) in [
+        ("a word no model lists", "MAYBE"),
+        ("a listed word in the wrong case", "enabled"),
+        ("the empty string", ""),
+    ] {
+        let (status, created) = call(
+            &emulator,
+            "POST",
+            &collection,
+            Some(json!({
+                "restEndpointIdentifier": { "identifierParts": held.parts.clone() },
+                "tryItState": unlisted
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected 201 from CreateProductRestEndpointPage for {unlisted:?}, got \
+             {status} {created}"
+        );
+        assert_eq!(
+            as_str(&created, "tryItState"),
+            SUPPLIED_TRY_IT_STATE,
+            "case {case:?}: expected the supplied TryItState, got {created}"
+        );
+        let page_id = as_str(&created, "productRestEndpointPageId");
+        let (status, fetched) =
+            call(&emulator, "GET", &format!("{collection}/{page_id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from GetProductRestEndpointPage, got {status} {fetched}"
+        );
+        assert_eq!(
+            as_str(&fetched, "tryItState"),
+            SUPPLIED_TRY_IT_STATE,
+            "case {case:?}: expected the read-back page to carry the supplied state, got {fetched}"
+        );
+    }
 }
 
 #[tokio::test]

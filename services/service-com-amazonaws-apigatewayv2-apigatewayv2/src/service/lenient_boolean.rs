@@ -23,9 +23,9 @@
 //!
 //! The body is deserialized before any handler runs, so a handler never sees such a
 //! request: the codec refused it and nothing was stored. The one place to state how a
-//! value is read is the protocol seam [`crate::service`] already owns, where the
-//! content-handling reading beside this one lives ([`super::content_handling_strategy`],
-//! whose module header states the whole seam's reasoning).
+//! value is read is the protocol seam [`crate::service`] already owns, where the reading of
+//! an enumerated member beside this one lives ([`super::unlisted_enum_value`], whose module
+//! header states the whole seam's reasoning).
 //!
 //! A member whose value comes from the request's URI, query string or headers is NOT read
 //! here: such a value is TEXT, and the framework's binding deserializer already reads a
@@ -41,7 +41,7 @@ use aws_smithy_schema::serde::{SerdeError, ShapeDeserializer};
 use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_types::{BigDecimal, BigInteger, Blob, DateTime, Document};
 
-use super::content_handling_strategy::InnerDeserializer;
+use super::unlisted_enum_value::InnerDeserializer;
 
 /// The input deserializer a request is read through, reading a boolean member the way this
 /// service reads one (see the module header). Called from the protocol seam, which hands

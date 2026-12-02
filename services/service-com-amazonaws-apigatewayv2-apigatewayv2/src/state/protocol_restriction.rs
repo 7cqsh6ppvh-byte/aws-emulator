@@ -20,7 +20,13 @@
 //! * a member that only SELECTS something — a selection expression — is named as the
 //!   service's prose names it ("the route response selection expression for the route",
 //!   `CreateRoute$RouteResponseSelectionExpression`) and is "not necessary", because such
-//!   an expression would simply never be evaluated under the other protocol.
+//!   an expression would simply never be evaluated under the other protocol;
+//! * a member that switches a FACILITY the other protocol's APIs do not run is refused by
+//!   naming that facility ("Execution logs are not supported on protocolType HTTP"), because
+//!   what the request asked for is the facility and several members may switch one;
+//! * a VALUE only one protocol's APIs implement — not the member carrying it, which an api of
+//!   either protocol carries — is named with the protocol that HAS it ("Currently, JWT
+//!   authorization type is restricted to APIs with a protocol type of HTTP").
 //!
 //! Which sentence a member takes is therefore a property of the MEMBER, carried on
 //! [`ProtocolRestrictedMember`], not of the operation that happened to receive it.
@@ -39,7 +45,26 @@ pub enum ProtocolRefusal {
     /// the feature in prose, as the member's own documentation words it, and reads
     /// "a <feature> is not necessary".
     NotNecessary,
+    /// The member switches a FACILITY whose implementation one protocol's APIs alone have,
+    /// so the refusal names that facility rather than the member, and names the protocol the
+    /// way the member does: "<Facility> are not supported on protocolType <protocol>". More
+    /// than one member may switch one facility — a stage's logging level and its data tracing
+    /// are both the execution logs it pushes — and a request carrying either asked for the
+    /// facility, so both are refused in the facility's own words.
+    FacilityUnsupported(&'static str),
+    /// A VALUE the member may carry whose behaviour one protocol's APIs alone implement. The
+    /// MEMBER is carried by an api of either protocol, so the sentence names the thing asked
+    /// for and the protocol that HAS it rather than the api's own: "Currently, <thing> is
+    /// restricted to APIs with a protocol type of <supporting protocol>".
+    RestrictedTo,
 }
+
+/// The facility a stage's `RouteSettings$LoggingLevel` and `RouteSettings$DataTraceEnabled`
+/// switch, as the refusal of a stage that asks for it names it: the entries the stage pushes
+/// to CloudWatch Logs about the calls it served. Both members are documented "Supported only
+/// for WebSocket APIs" and both "affect the log entries pushed to Amazon CloudWatch Logs"
+/// (`RouteSettings$DataTraceEnabled`), so they switch the one facility and share its sentence.
+pub const EXECUTION_LOGS_FACILITY: &str = "Execution logs";
 
 /// One request member the model restricts to APIs of a single `ProtocolType`.
 ///
@@ -96,6 +121,30 @@ impl<'a> ProtocolRestrictedMember<'a> {
         }
     }
 
+    /// A member whose documentation reads "Supported only for WebSocket APIs" and which
+    /// switches `facility` — the thing the refusal names instead of the member (see
+    /// [`ProtocolRefusal::FacilityUnsupported`]).
+    pub fn websocket_only_facility(
+        member: &'a str,
+        facility: &'static str,
+        configured: bool,
+    ) -> Self {
+        Self {
+            refusal: ProtocolRefusal::FacilityUnsupported(facility),
+            ..Self::websocket_only(member, configured)
+        }
+    }
+
+    /// A VALUE whose behaviour only HTTP APIs implement, carried by a member an api of either
+    /// protocol carries: the refusal names the thing asked for and the protocol that has it
+    /// (see [`ProtocolRefusal::RestrictedTo`]).
+    pub fn http_only_value(member: &'a str, configured: bool) -> Self {
+        Self {
+            refusal: ProtocolRefusal::RestrictedTo,
+            ..Self::http_only(member, configured)
+        }
+    }
+
     /// The sentence this member's refusal carries, for an api of `protocol_type`.
     fn refusal_message(&self, protocol_type: &str) -> String {
         match self.refusal {
@@ -111,6 +160,15 @@ impl<'a> ProtocolRestrictedMember<'a> {
                 "Currently, {} is not necessary for APIs with  a protocol type of \
                  {protocol_type}",
                 feature_phrase(self.member)
+            ),
+            ProtocolRefusal::FacilityUnsupported(facility) => {
+                format!("{facility} are not supported on protocolType {protocol_type}")
+            }
+            // The protocol this form names is the SUPPORTING one, not the api's: what the
+            // sentence states is where the thing asked for is served.
+            ProtocolRefusal::RestrictedTo => format!(
+                "Currently, {} is restricted to APIs with a protocol type of {}",
+                self.member, self.supported_by
             ),
         }
     }

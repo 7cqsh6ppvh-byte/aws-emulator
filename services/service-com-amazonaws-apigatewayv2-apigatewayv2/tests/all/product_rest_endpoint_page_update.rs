@@ -815,6 +815,69 @@ async fn a_page_is_patched_only_through_its_own_product_and_minted_id() {
     );
 }
 
+/// RULE: a `TryItState` the enum does not list states no state, so the patch is served as one
+/// that named none — the stored state is left exactly as it was
+/// (`tests/all/unlisted_enum_values.rs` states that whole rule, over every enumerated member
+/// of this service).
+#[tokio::test]
+async fn a_patch_naming_a_try_it_state_outside_the_catalog_leaves_the_stored_state_alone() {
+    let emulator = emulator_with_rest_apis();
+    let case = "a try-it state outside the catalog";
+    let held = held_endpoint(
+        &emulator,
+        &json!({
+            "restApiId": "unlistedst",
+            "stage": "prod",
+            "method": "GET",
+            "path": "/orders"
+        }),
+    )
+    .await;
+    // A state that is NOT the one a create supplies, so a patch that left it alone is told
+    // apart from one that reset it.
+    let (uri, _created) = page_under_a_fresh_product(
+        &emulator,
+        case,
+        json!({
+            "restEndpointIdentifier": { "identifierParts": held.parts.clone() },
+            "tryItState": "ENABLED"
+        }),
+    )
+    .await;
+
+    // The rows differ in the FORM of the unlisted value: a word no model lists, a listed word
+    // in the wrong case, and the empty string.
+    for (label, unlisted) in [
+        ("a word no model lists", "MAYBE"),
+        ("a listed word in the wrong case", "enabled"),
+        ("the empty string", ""),
+    ] {
+        let (status, patched) = call(
+            &emulator,
+            "PATCH",
+            &uri,
+            Some(json!({ "tryItState": unlisted })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200 from UpdateProductRestEndpointPage for {unlisted:?}, \
+             got {status} {patched}"
+        );
+        assert_eq!(
+            as_str(&patched, "tryItState"),
+            "ENABLED",
+            "case {label:?}: expected the stored TryItState to be left alone, got {patched}"
+        );
+        let after = get_page(&emulator, label, &uri).await;
+        assert_eq!(
+            as_str(&after, "tryItState"),
+            "ENABLED",
+            "case {label:?}: expected the read-back page to carry the stored state, got {after}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_patch_whose_values_are_invalid_is_refused_and_persists_nothing() {
     let emulator = emulator_with_rest_apis();
@@ -855,14 +918,6 @@ async fn a_patch_whose_values_are_invalid_is_refused_and_persists_nothing() {
         (
             "display content naming both alternatives",
             json!({ "displayContent": { "none": {}, "overrides": { "body": "both" } } }),
-        ),
-        (
-            "a try-it state outside the modelled catalog",
-            json!({ "tryItState": "MAYBE" }),
-        ),
-        (
-            "a try-it state in the wrong case",
-            json!({ "tryItState": "enabled" }),
         ),
         (
             "an empty overriding body",

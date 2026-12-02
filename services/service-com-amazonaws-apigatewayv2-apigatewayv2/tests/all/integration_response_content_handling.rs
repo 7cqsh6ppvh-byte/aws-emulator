@@ -14,10 +14,11 @@
 //! something this API has a reading for rather than something it cannot read, which is what
 //! the recorded service serves such a write with HTTP 200 for.
 //!
-//! The rule belongs to the ENUM, so every member of this model that targets it is held to
-//! it: the integration response's (`CreateIntegrationResponse`,
-//! `UpdateIntegrationResponse`) and the integration's own (`CreateIntegration`,
-//! `UpdateIntegration`).
+//! The rule belongs to every ENUMERATED member of this service, so this suite drives it on
+//! the four members that target this one: the integration response's
+//! (`CreateIntegrationResponse`, `UpdateIntegrationResponse`) and the integration's own
+//! (`CreateIntegration`, `UpdateIntegration`). `tests/all/unlisted_enum_values.rs` states the
+//! rule over the other members that carry it.
 //!
 //! The tables span what the rule generalises over: every value the model's own catalog
 //! declares (so a value added to it is covered here without editing this suite), and the
@@ -25,8 +26,8 @@
 //! word of another vocabulary, a value of another enum of this model, surrounding
 //! whitespace, the empty string, and the long token the recorded write carried, which is ONE
 //! row. The last two tests pin the EDGES of the rule: a value that is no string at all is
-//! still the codec's business, and every other enum member of this model is still judged by
-//! its own value set.
+//! still the codec's business, and a member that states nothing where the model REQUIRES one,
+//! or a value past a declared numeric bound, is still refused.
 
 use serde_json::{json, Value};
 
@@ -403,33 +404,28 @@ async fn a_value_that_is_no_string_is_still_refused() {
     }
 }
 
-/// RULE (the other edge): the reading is this one enum's. Every other enum member of this
-/// model is judged by its own value set exactly as the model declares it, so a value outside
-/// one is still refused `400 BadRequestException`.
+/// RULE (the other edge): the reading states only what an unlisted value NAMES, and nothing
+/// else about a member changes. A `@required` enumerated member carrying one states nothing,
+/// so the write is refused for that member's absence, and a member of another constraint
+/// class — a numeric window — is still judged by its own declared bound.
 #[tokio::test]
-async fn a_value_outside_another_enum_of_this_model_is_still_refused() {
+async fn a_required_member_stating_nothing_and_a_declared_bound_are_still_refused() {
     let emulator = emulator();
     let api_id = websocket_api(&emulator, "content-handling-other-enums").await;
 
-    // (case, method, uri, body) — one write per enum member, spanning a create and a patch.
+    // (case, method, uri, body) — the `@required` enumerated member, and a numeric window.
     let rows: Vec<(&str, &str, String, Value)> = vec![
         (
-            "an IntegrationType outside its enum",
+            "an IntegrationType outside its enum, which states no type at all",
             "POST",
             format!("/v2/apis/{api_id}/integrations"),
             json!({ "integrationType": "MOCKED" }),
         ),
         (
-            "a PassthroughBehavior outside its enum",
+            "a TimeoutInMillis one past its declared window",
             "POST",
             format!("/v2/apis/{api_id}/integrations"),
-            json!({ "integrationType": "MOCK", "passthroughBehavior": "ALWAYS" }),
-        ),
-        (
-            "an IpAddressType outside its enum, on a patch",
-            "PATCH",
-            format!("/v2/apis/{api_id}"),
-            json!({ "ipAddressType": "IPv4" }),
+            json!({ "integrationType": "MOCK", "timeoutInMillis": 30_001 }),
         ),
     ];
     for (case, method, uri, body) in rows {

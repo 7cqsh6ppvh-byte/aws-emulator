@@ -105,6 +105,11 @@ struct Row {
     /// The `AuthorizerType` whose minted id the route names.
     names: &'static str,
     accepted: bool,
+    /// The sentence the refusal carries where it is NOT the one this authorization type's own
+    /// association failure states: a route asking for JWT authorization on an api of the
+    /// protocol that does not serve it is refused for the PROTOCOL, before anything about the
+    /// authorizer it names (`crate::protocol_type_gating::JWT_RESTRICTED_TO_HTTP`).
+    refused_with: Option<&'static str>,
 }
 
 fn rows() -> Vec<Row> {
@@ -115,6 +120,7 @@ fn rows() -> Vec<Row> {
             authorization_type: "JWT",
             names: "JWT",
             accepted: true,
+            refused_with: None,
         },
         Row {
             case: "an HTTP api's JWT route on its REQUEST authorizer",
@@ -122,6 +128,7 @@ fn rows() -> Vec<Row> {
             authorization_type: "JWT",
             names: "REQUEST",
             accepted: false,
+            refused_with: None,
         },
         Row {
             case: "an HTTP api's CUSTOM route on its REQUEST authorizer",
@@ -129,6 +136,7 @@ fn rows() -> Vec<Row> {
             authorization_type: "CUSTOM",
             names: "REQUEST",
             accepted: true,
+            refused_with: None,
         },
         Row {
             case: "an HTTP api's CUSTOM route on its JWT authorizer",
@@ -136,6 +144,7 @@ fn rows() -> Vec<Row> {
             authorization_type: "CUSTOM",
             names: "JWT",
             accepted: false,
+            refused_with: None,
         },
         Row {
             case: "an HTTP api's open route on its JWT authorizer",
@@ -143,6 +152,7 @@ fn rows() -> Vec<Row> {
             authorization_type: "NONE",
             names: "JWT",
             accepted: true,
+            refused_with: None,
         },
         Row {
             case: "an HTTP api's IAM route on its REQUEST authorizer",
@@ -150,6 +160,7 @@ fn rows() -> Vec<Row> {
             authorization_type: "AWS_IAM",
             names: "REQUEST",
             accepted: true,
+            refused_with: None,
         },
         // A WebSocket api admits only the REQUEST authorizer
         // (`validate_authorizer_config` refuses a JWT one there), so its rows name that
@@ -160,6 +171,7 @@ fn rows() -> Vec<Row> {
             authorization_type: "CUSTOM",
             names: "REQUEST",
             accepted: true,
+            refused_with: None,
         },
         Row {
             case: "a WebSocket api's JWT route on its REQUEST authorizer",
@@ -167,8 +179,17 @@ fn rows() -> Vec<Row> {
             authorization_type: "JWT",
             names: "REQUEST",
             accepted: false,
+            refused_with: Some(crate::protocol_type_gating::JWT_RESTRICTED_TO_HTTP),
         },
     ]
+}
+
+/// The sentence a refused row carries: this authorization type's own association failure,
+/// unless the row states another.
+fn refusal_message(row: &Row) -> String {
+    row.refused_with
+        .map(str::to_string)
+        .unwrap_or_else(|| invalid_authorizer_reference_message(row.authorization_type))
 }
 
 #[tokio::test]
@@ -254,8 +275,8 @@ async fn a_route_is_authorized_only_by_an_authorizer_of_the_kind_its_type_names(
         );
         assert_eq!(
             as_str(&body, "message"),
-            invalid_authorizer_reference_message(row.authorization_type),
-            "case {:?}: expected the authorization type's own refusal, got {body}",
+            refusal_message(&row),
+            "case {:?}: expected the refusal this row states, got {body}",
             row.case
         );
         // A refused create stored nothing: the api holds no route under that key.
@@ -318,9 +339,8 @@ async fn a_route_is_authorized_only_by_an_authorizer_of_the_kind_its_type_names(
         );
         assert_eq!(
             as_str(&patched, "message"),
-            invalid_authorizer_reference_message(row.authorization_type),
-            "case {:?}: expected the authorization type's own refusal from UpdateRoute, got \
-             {patched}",
+            refusal_message(&row),
+            "case {:?}: expected the same refusal from UpdateRoute, got {patched}",
             row.case
         );
         let (_, after) = call(&emulator, "GET", &uri, None).await;

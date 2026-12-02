@@ -971,6 +971,11 @@ impl ImportedIntegration {
             request_parameters: self.request_parameters,
             request_templates: BTreeMap::new(),
             response_parameters: self.response_parameters,
+            // An OpenAPI definition states a mapping only where its integration extension
+            // declares one, so an imported integration materializes no map: a map it holds
+            // nothing under is a mapping nothing configured
+            // (`crate::state::MaterializedIntegrationMaps`).
+            materialized_maps: crate::state::MaterializedIntegrationMaps::default(),
             template_selection_expression: None,
             // "Supported only for WebSocket APIs" — an imported api is an HTTP one, so it
             // has no integration responses to select among and reports no expression for

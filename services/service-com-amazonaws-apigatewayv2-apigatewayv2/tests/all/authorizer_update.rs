@@ -532,21 +532,62 @@ fn refusal_rows() -> Vec<Refusal> {
             status: 400,
             code: None,
         },
-        Refusal {
-            case: "an authorizer type outside the modelled enum",
-            protocol: "HTTP",
-            create: json!({
-                "name": "http-auth",
-                "authorizerType": "REQUEST",
-                "authorizerUri": lambda_uri("http-auth"),
-                "authorizerPayloadFormatVersion": "2.0",
-                "identitySource": ["$request.header.Authorization"]
-            }),
-            patch: json!({ "authorizerType": "TOKEN" }),
-            status: 400,
-            code: None,
-        },
     ]
+}
+
+/// RULE: an `AuthorizerType` the enum does not list states no type, so the patch is served as
+/// one that named none — the stored type is left exactly as it was and a later reader sees the
+/// record it saw before (`tests/all/unlisted_enum_values.rs` states that whole rule, over
+/// every enumerated member of this service).
+#[tokio::test]
+async fn a_patch_naming_an_authorizer_type_outside_the_enum_states_no_type() {
+    let case = "an authorizer type outside the modelled enum";
+    let emulator = emulator();
+    let api_id = create_api(&emulator, case, "HTTP").await;
+    let created = create_authorizer(
+        &emulator,
+        case,
+        &api_id,
+        &json!({
+            "name": "http-auth",
+            "authorizerType": "REQUEST",
+            "authorizerUri": lambda_uri("http-auth"),
+            "authorizerPayloadFormatVersion": "2.0",
+            "identitySource": ["$request.header.Authorization"]
+        }),
+    )
+    .await;
+    let authorizer_id = as_str(&created, "authorizerId");
+
+    // The rows differ in the FORM of the unlisted value: a word of another vocabulary, a
+    // listed word in the wrong case, and the empty string.
+    for (label, unlisted) in [
+        ("a word of another vocabulary", "TOKEN"),
+        ("a listed word in the wrong case", "request"),
+        ("the empty string", ""),
+    ] {
+        let (status, patched) = patch(
+            &emulator,
+            &api_id,
+            &authorizer_id,
+            &json!({ "authorizerType": unlisted }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200 from UpdateAuthorizer for {unlisted:?}, got {status} \
+             {patched}"
+        );
+        let (status, fetched) = get_authorizer(&emulator, &api_id, &authorizer_id).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200 from GetAuthorizer, got {status} {fetched}"
+        );
+        assert_eq!(
+            fetched, created,
+            "case {label:?}: expected the stored authorizer to be left exactly as it was"
+        );
+    }
 }
 
 #[tokio::test]

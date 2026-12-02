@@ -237,6 +237,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "RouteResponseSelectionExpression",
                 input.route_response_selection_expression.is_some(),
             ),
+            // And the VALUE only an HTTP api's routes can be authorized by, the same gate
+            // `CreateRoute` applies (`crate::state::jwt_authorization_restriction`), over the
+            // type THIS request asks for.
+            crate::state::jwt_authorization_restriction(
+                input.authorization_type.as_deref()
+                    == Some(crate::state::JWT_AUTHORIZATION_TYPE),
+            ),
         ];
         // NOT in that list: `RequestParameters`, for the reason `CreateRoute` states — the
         // recorded service accepts the member on a route of an api of either protocol, so

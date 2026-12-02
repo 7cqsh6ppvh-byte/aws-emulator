@@ -246,14 +246,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ClientCertificateId",
                 input.client_certificate_id.is_some(),
             ),
-            crate::state::ProtocolRestrictedMember::websocket_only(
+            // The same two members, refused in the words of the one facility they switch —
+            // see `crate::ops::create_stage`, whose gate this mirrors.
+            crate::state::ProtocolRestrictedMember::websocket_only_facility(
                 "RouteSettings DataTraceEnabled",
+                crate::state::EXECUTION_LOGS_FACILITY,
                 route_settings_blocks
                     .iter()
                     .any(|settings| settings.data_trace_enabled == Some(true)),
             ),
-            crate::state::ProtocolRestrictedMember::websocket_only(
+            crate::state::ProtocolRestrictedMember::websocket_only_facility(
                 "RouteSettings LoggingLevel",
+                crate::state::EXECUTION_LOGS_FACILITY,
                 route_settings_blocks
                     .iter()
                     .any(|settings| settings.logging_level.is_some()),
