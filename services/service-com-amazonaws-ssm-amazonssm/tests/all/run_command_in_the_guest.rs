@@ -123,14 +123,17 @@ pub(crate) async fn send(
         .to_string()
 }
 
-/// Move the instant the clock owes `command_id`'s invocations their terminal status to now,
-/// so a case about WHAT the guest answered does not wait out the span — the same way this
-/// crate's other clock-owed suites move an owed instant through the store rather than
-/// sleeping for it. One case below leaves it alone and waits on the real clock instead.
-pub(crate) fn finish_due(emulator: &Emulator, command_id: &str) {
-    // `pub(crate)`: the invocation-LISTING suite
-    // (`tests/all/command_invocation_listing.rs`) needs the same move, and a second copy of
-    // it would reach into the store a second way.
+/// How far out [`hold_pending`] moves the owed instant: long enough that the invocation is
+/// still before it however slowly the host gets from the send to the read, and the case is
+/// decided by the store rather than by the clock.
+const HELD_BEFORE_DUE: Duration = Duration::from_secs(3_600);
+
+/// Move the instant the clock owes `command_id`'s invocations their move off `Pending` to
+/// `at`, through the store — the same way this crate's other clock-owed suites move an owed
+/// instant rather than waiting on the clock to reach it. `hold_delivery` moves the instant a
+/// node that has still to pick the script up is owed its delivery at as well, which only a
+/// case holding an invocation BEFORE its move needs.
+fn due_at(emulator: &Emulator, command_id: &str, at: SystemTime, hold_delivery: bool) {
     let state = emulator.ssm_state();
     let mut store = state.lock();
     let command = store
@@ -139,9 +142,40 @@ pub(crate) fn finish_due(emulator: &Emulator, command_id: &str) {
         .unwrap_or_else(|| panic!("the store must hold the command {command_id}"));
     for invocation in command.invocations.values_mut() {
         if let Some(outcome) = invocation.outcome.as_mut() {
-            outcome.due_at = SystemTime::now();
+            outcome.due_at = at;
+        }
+        if hold_delivery {
+            if let Some(awaited) = invocation.awaiting.as_mut() {
+                awaited.due_at = at;
+            }
         }
     }
+}
+
+/// Move the instant the clock owes `command_id`'s invocations their terminal status to now,
+/// so a case about WHAT the guest answered does not wait out the span. One case below leaves
+/// it alone and waits on the real clock instead.
+pub(crate) fn finish_due(emulator: &Emulator, command_id: &str) {
+    // `pub(crate)`: the invocation-LISTING suite
+    // (`tests/all/command_invocation_listing.rs`) needs the same move, and a second copy of
+    // it would reach into the store a second way.
+    due_at(emulator, command_id, SystemTime::now(), false);
+}
+
+/// Hold `command_id`'s invocations BEFORE the instant their move off `Pending` is owed, by
+/// pushing that instant out through the store — so a case about what a caller reads while an
+/// invocation has not run yet reads a held invocation however long the host took to get from
+/// the send to the read, instead of racing the span that move is owed after.
+///
+/// `pub(crate)` for the same reason [`finish_due`] is: a suite reading an invocation that has
+/// not run holds it the same way, and the two moves belong together in one place.
+pub(crate) fn hold_pending(emulator: &Emulator, command_id: &str) {
+    due_at(
+        emulator,
+        command_id,
+        SystemTime::now() + HELD_BEFORE_DUE,
+        true,
+    );
 }
 
 /// Look at the invocation until it reaches a terminal status, up to a deadline far longer

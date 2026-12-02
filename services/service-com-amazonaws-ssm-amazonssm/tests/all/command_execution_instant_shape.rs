@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use super::ec2_instance_managed_nodes::{
     launched_long_enough_ago, Emulator, Grant, AL2023_NAME_PATTERN, REGION, SSM_CORE_POLICY_ARN,
 };
-use super::run_command_in_the_guest::{finish_due, finished, send};
+use super::run_command_in_the_guest::{finish_due, finished, hold_pending, send};
 
 /// The three members whose form this suite pins.
 const INSTANT_MEMBERS: [&str; 2] = ["ExecutionStartDateTime", "ExecutionEndDateTime"];
@@ -173,34 +173,56 @@ async fn a_finished_invocation_states_its_instants_to_the_millisecond() {
 /// — rather than an instant it could not have.
 #[tokio::test]
 async fn an_invocation_that_has_not_run_reports_the_empty_string() {
-    let case = "an invocation still pending";
     let emulator = Emulator::new();
-    let instance = node(&emulator, case).await;
+    let instance = node(&emulator, "an invocation still pending").await;
 
-    // Sent and read WITHOUT making its terminal move due, so the read lands while the
-    // invocation is still the one a send answers with.
-    let command_id = send(&emulator, case, &instance, &["echo pending"]).await;
-    let (status, read) = emulator
-        .ssm(
-            REGION,
-            "GetCommandInvocation",
-            &json!({"CommandId": command_id, "InstanceId": instance}),
-        )
-        .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: the read must be served, got {status}: {read}"
-    );
-    assert_eq!(
-        read["Status"].as_str(),
-        Some("Pending"),
-        "case {case:?}: the invocation must still be Pending, got {read}"
-    );
-    for member in ["ExecutionStartDateTime", "ExecutionEndDateTime", "ExecutionElapsedTime"] {
+    // The rows span the scripts the rule generalises over: whatever the guest would go on to
+    // do, an invocation whose plugin has not started reports no instant for it.
+    let rows: [(&str, Vec<&str>); 3] = [
+        ("a script the guest would perform", vec!["echo pending"]),
+        (
+            "a script of several lines",
+            vec!["echo first", "echo second"],
+        ),
+        (
+            "a command the guest has no program for",
+            vec!["definitely-not-a-program"],
+        ),
+    ];
+
+    for (case, commands) in rows {
+        let command_id = send(&emulator, case, &instance, &commands).await;
+        // Held BEFORE the instant its terminal move is owed, so the read lands on the
+        // invocation a send answers with whatever the host was doing in between — the store
+        // decides the case, not how fast the host got here.
+        hold_pending(&emulator, &command_id);
+        let (status, read) = emulator
+            .ssm(
+                REGION,
+                "GetCommandInvocation",
+                &json!({"CommandId": command_id, "InstanceId": instance}),
+            )
+            .await;
         assert_eq!(
-            read[member],
-            Value::String(String::new()),
-            "case {case:?}: {member} must be the empty string before the plugin ran, got {read}"
+            status, 200,
+            "case {case:?}: the read must be served, got {status}: {read}"
         );
+        assert_eq!(
+            read["Status"].as_str(),
+            Some("Pending"),
+            "case {case:?}: the invocation must still be Pending, got {read}"
+        );
+        for member in [
+            "ExecutionStartDateTime",
+            "ExecutionEndDateTime",
+            "ExecutionElapsedTime",
+        ] {
+            assert_eq!(
+                read[member],
+                Value::String(String::new()),
+                "case {case:?}: {member} must be the empty string before the plugin ran, got \
+                 {read}"
+            );
+        }
     }
 }
