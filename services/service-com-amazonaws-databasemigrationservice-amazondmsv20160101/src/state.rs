@@ -2,8 +2,9 @@
 
 //! Engine state for the com-amazonaws-databasemigrationservice-amazondmsv20160101 service.
 //!
-//! This module owns the replication-instance, endpoint, replication-task and
-//! replication-subnet-group records the implemented operations read and write, the
+//! This module owns the replication-instance, endpoint, replication-task,
+//! replication-subnet-group and serverless replication-configuration records the
+//! implemented operations read and write, the
 //! resource-id minting the DMS ARNs are built from, the identifier rules the member docs
 //! publish, the single place where a clock-owed status transition is materialised
 //! ([`settle`]), and the readings of the facts DMS resolves against ANOTHER service
@@ -31,6 +32,11 @@ pub mod endpoint_settings;
 /// reports.
 pub mod instance_profiles;
 
+/// The DMS Serverless replication CONFIGURATION: the record `CreateReplicationConfig`
+/// persists, the compute parameters it resolves a caller's `ComputeConfig` into, and the
+/// one projection every operation that answers with a `ReplicationConfig` goes through.
+pub mod replication_configs;
+
 /// The RUN of a replication task: the full load it performs between the endpoints' own
 /// data planes, the per-task and per-table accounting that load records, and the stop a
 /// task with no phase after it arrives at.
@@ -48,6 +54,11 @@ pub use filters::{check_filter_names, unrecognized_filter_name_message};
 pub use instance_profiles::{
     instance_profile_name_in_use_message, network_type_refusal, InstanceProfileRecord,
     INSTANCE_PROFILE_RESOURCE_TYPE, MAX_INSTANCE_PROFILES,
+};
+pub use replication_configs::{
+    compute_config_refusal, replication_config_not_found_message, resolve_compute_config,
+    ComputeConfigRefusal, ReplicationConfigRecord, CAPACITY_UNITS, DEFAULT_MIN_CAPACITY_UNITS,
+    MAX_REPLICATION_CONFIGS, REPLICATION_CONFIG_ARN_MEMBER,
 };
 pub use task_run::{advance_task_runs, TaskRun, FULL_LOAD_ONLY_FINISHED, STOPPED_NORMALLY};
 pub use task_settings::{
@@ -164,9 +175,11 @@ pub const DEFAULT_SSL_MODE: &str = "none";
 /// each name an alternative the caller has to ask for (`iam`, `kerberos`).
 pub const DEFAULT_AUTHENTICATION_METHOD: &str = "password";
 
-/// Whether an endpoint a caller created is read-only. `Endpoint$IsReadOnly`: "When set
+/// Whether a resource a caller created is read-only. `Endpoint$IsReadOnly`: "When set
 /// to true, this endpoint is managed by DMS as part of a zero-ETL integration and
-/// cannot be modified or deleted directly" — which a caller-created endpoint is not.
+/// cannot be modified or deleted directly" — which a caller-created endpoint is not, and
+/// neither is a caller-created replication configuration, whose own
+/// `ReplicationConfig$IsReadOnly` publishes the same rule.
 pub const DEFAULT_IS_READ_ONLY: bool = false;
 
 /// The expanded engine name each `EngineName` value carries, which is what
@@ -1139,6 +1152,10 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     pub replication_tasks: BTreeMap<String, ReplicationTaskRecord>,
     /// `ReplicationTaskIdentifier` -> ARN, so a duplicate create is refused.
     pub task_arn_by_identifier: BTreeMap<String, String>,
+    /// Every DMS Serverless replication configuration this emulator holds, keyed by ARN.
+    pub replication_configs: BTreeMap<String, ReplicationConfigRecord>,
+    /// `ReplicationConfigIdentifier` -> ARN, so a duplicate create is refused.
+    pub config_arn_by_identifier: BTreeMap<String, String>,
     /// Bumped once per created resource, so a describe can scan in creation order.
     pub next_sequence: u64,
     /// Bumped once per minted resource id, so two ids minted in the same instant
@@ -1303,11 +1320,47 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
         records
     }
 
+    /// The replication configurations this emulator holds, oldest first.
+    pub fn ordered_replication_configs(&self) -> Vec<&ReplicationConfigRecord> {
+        let mut records: Vec<&ReplicationConfigRecord> =
+            self.replication_configs.values().collect();
+        records.sort_by_key(|record| record.sequence);
+        records
+    }
+
     /// The replication tasks this emulator holds, oldest first.
     pub fn ordered_tasks(&self) -> Vec<&ReplicationTaskRecord> {
         let mut records: Vec<&ReplicationTaskRecord> = self.replication_tasks.values().collect();
         records.sort_by_key(|record| record.sequence);
         records
+    }
+
+    /// The endpoint `arn` names, when it names one of `endpoint_type` the account holds.
+    ///
+    /// The ONE resolution every operation that migrates between two endpoints makes
+    /// (`CreateReplicationTask`, `CreateReplicationConfig`), so both read the same store in
+    /// the same order and report the same two sentences; each maps [`EndpointRefusal`] onto
+    /// its own modelled errors, which is all that differs between them.
+    pub fn endpoint_of_type(
+        &self,
+        member: &str,
+        arn: &str,
+        endpoint_type: &str,
+    ) -> Result<&EndpointRecord, EndpointRefusal> {
+        let Some(endpoint) = self.endpoints.get(arn) else {
+            return Err(EndpointRefusal::NotFound(endpoint_not_found_message(arn)));
+        };
+        if endpoint.endpoint_type != endpoint_type {
+            return Err(EndpointRefusal::TypeMismatch(
+                endpoint_type_mismatch_message(
+                    member,
+                    arn,
+                    endpoint_type,
+                    &endpoint.endpoint_type,
+                ),
+            ));
+        }
+        Ok(endpoint)
     }
 
     /// 32 bytes derived from `domain`, a per-store counter and the wall clock, so
@@ -1599,6 +1652,51 @@ pub fn endpoint_identifier_in_use_message(identifier: &str) -> String {
 /// reported identically.
 pub fn instance_identifier_in_use_message(identifier: &str, existing_arn: &str) -> String {
     format!("replication instance {identifier} already exists as {existing_arn}")
+}
+
+/// DMS's sentence for an endpoint ARN that is written as one but names no endpoint the
+/// account holds, naming the ARN the CALLER sent.
+///
+/// One wording for the one fact, so every operation that resolves a caller-supplied
+/// endpoint ARN — `CreateReplicationTask` and `CreateReplicationConfig`, which each
+/// resolve two — reports it identically. The sentence says nothing about WHICH member
+/// carried the ARN: a source and a target that name nothing are refused with the same
+/// sentence.
+fn endpoint_not_found_message(arn: &str) -> String {
+    format!("Endpoint ARN:{arn} does not exist")
+}
+
+/// Why an endpoint ARN names an endpoint of the WRONG `EndpointType` for the member that
+/// carried it, which is a verdict on the request rather than on what the account holds.
+///
+/// A member documented as "the ARN of the source endpoint" names an endpoint whose
+/// `EndpointType` is `source`, and a target member one whose type is `target`, so an
+/// endpoint of the other type is refused rather than migrated backwards.
+fn endpoint_type_mismatch_message(
+    member: &str,
+    arn: &str,
+    expected_type: &str,
+    actual_type: &str,
+) -> String {
+    format!(
+        "{member} must name an endpoint whose EndpointType is {expected_type}, and {arn} \
+         is a {actual_type} endpoint"
+    )
+}
+
+/// Why a caller-supplied endpoint ARN does not name the endpoint the member that carried
+/// it asks for — the two refusals [`ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State::endpoint_of_type`]
+/// produces, which are different verdicts: the first is about what the account holds, the
+/// second about the request.
+///
+/// The sentence travels with the variant, so an operation only has to say which of its own
+/// modelled errors each verdict belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndpointRefusal {
+    /// The ARN names no endpoint the account holds: the absent resource.
+    NotFound(String),
+    /// The ARN names an endpoint of the other `EndpointType`.
+    TypeMismatch(String),
 }
 
 /// DMS's sentence for a service access role it cannot use, naming the role ARN the

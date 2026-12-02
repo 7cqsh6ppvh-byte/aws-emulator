@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateReplicationConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateReplicationConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateReplicationConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the two endpoint ARNs and the compute parameters against the
+//! persisted endpoints and replication subnet groups, mints a serverless replication
+//! configuration and persists it in [`crate::state`], so `DescribeReplicationConfigs`,
+//! `DeleteReplicationConfig` and the endpoint deletes that have to wait for it all read
+//! the same record. The notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -187,18 +183,187 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateReplicationConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateReplicationConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateReplicationConfig"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // `ReplicationConfigIdentifier` publishes no character or length constraints of
+        // its own — it is "a unique identifier that you want to use to create a
+        // ReplicationConfigArn" — so the only rule it carries is uniqueness, checked
+        // against the configurations the account holds below.
+        let identifier = input.replication_config_identifier;
+
+        // "Configuration parameters for provisioning an DMS Serverless replication": the
+        // compute the replication will run on, held to the rules its member docs publish
+        // before anything is persisted.
+        if let Some(refusal) = crate::state::compute_config_refusal(&input.compute_config) {
+            return Err(refusal.into_error());
+        }
+
+        // The caller may name the last field of the ARN itself; the doc bounds it at 31
+        // characters and the same identifier shape as the resource identifiers.
+        if let Some(resource_identifier) = &input.resource_identifier {
+            if let Some(refusal) = crate::state::identifier_refusal(
+                "ResourceIdentifier",
+                resource_identifier,
+                Some(crate::state::RESOURCE_IDENTIFIER_MAX_LEN),
+            ) {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // Each endpoint ARN must name an endpoint this emulator holds, of the type the
+        // member it was passed as names — the one resolution every operation that migrates
+        // between two endpoints makes.
+        store
+            .endpoint_of_type("SourceEndpointArn", &input.source_endpoint_arn, "source")
+            .map_err(endpoint_refused)?;
+        store
+            .endpoint_of_type("TargetEndpointArn", &input.target_endpoint_arn, "target")
+            .map_err(endpoint_refused)?;
+
+        // `ComputeConfig$ReplicationSubnetGroupId` "specifies a subnet group identifier to
+        // associate with the DMS Serverless replication": it names another resource, so it
+        // is resolved against the groups the account holds, and an identifier that resolves
+        // to nothing is refused with DMS's wording for it.
+        if let Some(requested) = &input.compute_config.replication_subnet_group_id {
+            // A group's identifier "is stored as a lowercase string", so the lookup folds
+            // the request's value the same way.
+            if !store
+                .replication_subnet_groups
+                .contains_key(&requested.to_lowercase())
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    crate::state::subnet_group_absent_message(requested),
+                ));
+            }
+        }
+
+        // "A unique identifier that you want to use to create a ReplicationConfigArn":
+        // unique among the configurations the account holds, so a second create under the
+        // same identifier is the resource that already exists.
+        if let Some(existing) = store.config_arn_by_identifier.get(&identifier) {
+            return Err(
+                CreateReplicationConfigErrorModeled::ResourceAlreadyExistsFault(
+                    ResourceAlreadyExistsFault {
+                        message: Some(format!(
+                            "replication configuration {identifier} already exists as {existing}"
+                        )),
+                        resource_arn: Some(existing.clone()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The emulator keeps every configuration in memory for the life of the process and
+        // this is the only operation that adds one, so the store keeps a ceiling on itself.
+        if store.replication_configs.len() >= crate::state::MAX_REPLICATION_CONFIGS {
+            return Err(
+                CreateReplicationConfigErrorModeled::ResourceQuotaExceededFault(
+                    ResourceQuotaExceededFault {
+                        message: Some(format!(
+                            "this emulator already holds the maximum of {} replication \
+                             configurations",
+                            crate::state::MAX_REPLICATION_CONFIGS
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let resource_id = match input.resource_identifier {
+            Some(resource_identifier) => resource_identifier,
+            None => store.mint_resource_id(REPLICATION_CONFIG_RESOURCE_TYPE),
+        };
+        let arn = crate::state::dms_arn(&region, REPLICATION_CONFIG_RESOURCE_TYPE, &resource_id);
+        if store.replication_configs.contains_key(&arn) {
+            return Err(
+                CreateReplicationConfigErrorModeled::ResourceAlreadyExistsFault(
+                    ResourceAlreadyExistsFault {
+                        message: Some(format!("{arn} already names a replication configuration")),
+                        resource_arn: Some(arn),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let sequence = store.next_sequence();
+        let record = crate::state::ReplicationConfigRecord {
+            arn: arn.clone(),
+            identifier: identifier.clone(),
+            source_endpoint_arn: input.source_endpoint_arn,
+            target_endpoint_arn: input.target_endpoint_arn,
+            replication_type: input.replication_type,
+            // The compute the replication will actually run on: what the request carried,
+            // with every parameter whose member doc publishes a default resolved against
+            // it.
+            compute_config: crate::state::resolve_compute_config(input.compute_config, &region),
+            replication_settings: input.replication_settings,
+            supplemental_settings: input.supplemental_settings,
+            table_mappings: input.table_mappings,
+            create_time: now,
+            // A configuration nothing has modified yet has no update time to report.
+            update_time: None,
+            tags: crate::state::tags_for(&arn, input.tags),
+            sequence,
+        };
+
+        // "Configuration parameters returned from the DMS Serverless replication after it
+        // is created", through the one projection every operation that answers with a
+        // configuration goes through. A configuration provisions nothing until a
+        // replication is started on it — it carries no status at all — so the clock owes it
+        // nothing.
+        let replication_config = record.to_shape();
+        store
+            .config_arn_by_identifier
+            .insert(identifier, arn.clone());
+        store.replication_configs.insert(arn, record);
+
+        Ok(CreateReplicationConfigOutput {
+            replication_config: Some(replication_config),
+        })
+    }
+}
+
+/// The resource-type field a DMS Serverless replication configuration's ARN carries, which
+/// is also the domain its minted resource id is drawn in.
+const REPLICATION_CONFIG_RESOURCE_TYPE: &str = "replication-config";
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the state
+/// error the operation does model rather than a 501, which would claim the operation
+/// is unimplemented.
+fn store_unavailable() -> CreateReplicationConfigError {
+    CreateReplicationConfigErrorModeled::InvalidResourceStateFault(InvalidResourceStateFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
+}
+
+/// Which of this operation's modelled errors each endpoint-resolution verdict belongs to
+/// ([`crate::state::EndpointRefusal`]): an ARN that names no endpoint is the absent
+/// resource, and one that names an endpoint of the other type is a verdict on the request.
+fn endpoint_refused(refusal: crate::state::EndpointRefusal) -> CreateReplicationConfigError {
+    match refusal {
+        crate::state::EndpointRefusal::NotFound(message) => {
+            CreateReplicationConfigErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::EndpointRefusal::TypeMismatch(message) => {
+            crate::scaffolded::Scaffolded::validation(message)
+        }
     }
 }

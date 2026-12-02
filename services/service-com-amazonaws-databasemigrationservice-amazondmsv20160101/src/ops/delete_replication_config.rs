@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteReplicationConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteReplicationConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteReplicationConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: takes the serverless replication configuration the request names out of
+//! the account — which is what frees the endpoints it held, so their own deletes can go
+//! through — and answers with the configuration that was deleted. The notes below are the
+//! scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -142,20 +137,67 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteReplicationConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteReplicationConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteReplicationConfig"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(invalid_state(
+                "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+            ));
+        };
+
+        // A `ReplicationConfigArn` that is not written as an ARN of this service names
+        // nothing to delete, so it is refused as the parameter it is before the store is
+        // looked in — the same reading every operation addressed by one makes.
+        crate::state::check_arn_member(
+            crate::state::REPLICATION_CONFIG_ARN_MEMBER,
+            &input.replication_config_arn,
+        )?;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+
+        // "This effectively deprovisions any and all replications that use this
+        // configuration. You can't delete the configuration for an DMS Serverless
+        // replication that is ongoing": a configuration leaves the account at this call,
+        // and with it the hold it had on its endpoints. Nothing in this emulator starts a
+        // replication on a configuration yet, so no configuration is ever ongoing — the
+        // operation that starts one owns that refusal.
+        let Some(record) = store.replication_configs.remove(&input.replication_config_arn) else {
+            return Err(
+                DeleteReplicationConfigErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+                    message: Some(crate::state::replication_config_not_found_message(
+                        &input.replication_config_arn,
+                    )),
+                })
+                .into(),
+            );
+        };
+        // Only while the identifier still points at the configuration that is leaving: a
+        // create that has already taken the identifier owns the entry.
+        if store
+            .config_arn_by_identifier
+            .get(&record.identifier)
+            .is_some_and(|held| *held == record.arn)
+        {
+            store.config_arn_by_identifier.remove(&record.identifier);
+        }
+
+        // "Configuration parameters returned for the DMS Serverless replication after it is
+        // deleted", through the one projection every operation that answers with a
+        // configuration goes through.
+        Ok(DeleteReplicationConfigOutput {
+            replication_config: Some(record.to_shape()),
+        })
     }
+}
+
+/// The error this operation models for a resource that cannot be used for a database
+/// migration in the state it is in. The DMS model declares no server-side fault, so the
+/// unreachable "no store" branch uses it too rather than a 501, which would claim the
+/// operation is unimplemented.
+fn invalid_state(message: String) -> DeleteReplicationConfigError {
+    DeleteReplicationConfigErrorModeled::InvalidResourceStateFault(InvalidResourceStateFault {
+        message: Some(message),
+    })
+    .into()
 }

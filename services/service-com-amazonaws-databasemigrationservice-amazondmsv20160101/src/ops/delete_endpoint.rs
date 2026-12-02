@@ -4,9 +4,10 @@
 //! IMPLEMENTED: takes the endpoint the request names out of the account — it moves to
 //! `deleting` and the store owes its removal, which is also what frees the
 //! `EndpointIdentifier` it held — and answers with the endpoint that was deleted. An
-//! endpoint a replication task still names cannot go: "All tasks associated with the
-//! endpoint must be deleted before you can delete the endpoint". The notes below are
-//! the scaffold's, kept for the next reader.
+//! endpoint a migration resource still names cannot go, whether that resource is a
+//! replication task ("All tasks associated with the endpoint must be deleted before you
+//! can delete the endpoint") or a serverless replication configuration. The notes below
+//! are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -147,10 +148,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         // "All tasks associated with the endpoint must be deleted before you can delete
-        // the endpoint": a task the account still holds names its endpoints by ARN, at
-        // either end, so an endpoint either end of one names stays. Read before the
-        // endpoint is taken mutably, oldest task first, so the refusal names the first
-        // task that holds it.
+        // the endpoint": a migration resource the account still holds names its endpoints
+        // by ARN, at either end, so an endpoint either end of one names stays. That holds
+        // for every resource that migrates between two endpoints, not only the replication
+        // task the sentence names: a DMS Serverless replication configuration names the
+        // same two endpoints and holds them the same way. Read before the endpoint is taken
+        // mutably, oldest resource first, so the refusal names the first one that holds it.
         let referencing = store
             .ordered_tasks()
             .into_iter()
@@ -158,7 +161,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 task.source_endpoint_arn == input.endpoint_arn
                     || task.target_endpoint_arn == input.endpoint_arn
             })
-            .map(|task| task.arn.clone());
+            .map(|task| Holder {
+                resource: "replication task",
+                plural: "tasks",
+                arn: task.arn.clone(),
+            })
+            .or_else(|| {
+                store
+                    .ordered_replication_configs()
+                    .into_iter()
+                    .find(|config| {
+                        config.source_endpoint_arn == input.endpoint_arn
+                            || config.target_endpoint_arn == input.endpoint_arn
+                    })
+                    .map(|config| Holder {
+                        resource: "replication config",
+                        plural: "replication configs",
+                        arn: config.arn.clone(),
+                    })
+            });
 
         let Some(endpoint) = store.endpoints.get_mut(&input.endpoint_arn) else {
             return Err(DeleteEndpointErrorModeled::ResourceNotFoundFault(
@@ -172,12 +193,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        if let Some(task_arn) = referencing {
+        if let Some(holder) = referencing {
             return Err(invalid_state(format!(
-                "endpoint {} is used by replication task {task_arn}, and all tasks \
-                 associated with the endpoint must be deleted before you can delete the \
-                 endpoint",
-                endpoint.arn
+                "endpoint {} is used by {} {}, and all {} associated with the endpoint must \
+                 be deleted before you can delete the endpoint",
+                endpoint.arn, holder.resource, holder.arn, holder.plural
             )));
         }
 
@@ -202,6 +222,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint: Some(endpoint.to_shape()),
         })
     }
+}
+
+/// The migration resource that holds an endpoint this delete was asked for: what kind of
+/// resource it is, as the refusal names it, and its ARN.
+struct Holder {
+    /// The resource kind, as the refusal names the ONE resource that holds the endpoint.
+    resource: &'static str,
+    /// The same kind in the plural, as the refusal names the class of resource that has to
+    /// be deleted first ("All tasks associated with the endpoint must be deleted").
+    plural: &'static str,
+    /// The ARN of the resource that holds the endpoint.
+    arn: String,
 }
 
 /// The error this operation models for a resource that cannot be used for a database

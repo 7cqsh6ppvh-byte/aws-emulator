@@ -237,19 +237,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         // Each of the three ARNs must name a resource this emulator holds, and each
-        // endpoint must be of the type the member it was passed as names.
-        endpoint_of_type(
-            &store,
-            "SourceEndpointArn",
-            &input.source_endpoint_arn,
-            "source",
-        )?;
-        endpoint_of_type(
-            &store,
-            "TargetEndpointArn",
-            &input.target_endpoint_arn,
-            "target",
-        )?;
+        // endpoint must be of the type the member it was passed as names — the one
+        // resolution every operation that migrates between two endpoints makes.
+        store
+            .endpoint_of_type("SourceEndpointArn", &input.source_endpoint_arn, "source")
+            .map_err(endpoint_refused)?;
+        store
+            .endpoint_of_type("TargetEndpointArn", &input.target_endpoint_arn, "target")
+            .map_err(endpoint_refused)?;
 
         let Some(instance) = store.replication_instances.get(&input.replication_instance_arn)
         else {
@@ -391,29 +386,20 @@ fn invalid_state(message: String) -> CreateReplicationTaskError {
     .into()
 }
 
-/// Resolve `arn` to a persisted endpoint of `endpoint_type`.
+/// Which of this operation's modelled errors each endpoint-resolution verdict belongs to
+/// ([`crate::state::EndpointRefusal`]).
 ///
 /// An ARN that names no endpoint is `ResourceNotFoundFault`, worded as DMS words an
-/// unresolved endpoint ARN: the fixed text, the offending ARN from the request, and
-/// no mention of which input member carried it — both `SourceEndpointArn` and
-/// `TargetEndpointArn` are refused with the same sentence. An ARN that names an
-/// endpoint of the other type is refused separately, because `SourceEndpointArn` and
-/// `TargetEndpointArn` each name an endpoint of exactly one `EndpointType`.
-fn endpoint_of_type(
-    store: &crate::state::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State,
-    member: &str,
-    arn: &str,
-    endpoint_type: &str,
-) -> Result<(), CreateReplicationTaskError> {
-    let Some(endpoint) = store.endpoints.get(arn) else {
-        return Err(not_found(format!("Endpoint ARN:{arn} does not exist")));
-    };
-    if endpoint.endpoint_type != endpoint_type {
-        return Err(crate::scaffolded::Scaffolded::validation(format!(
-            "{member} must name an endpoint whose EndpointType is {endpoint_type}, and \
-             {arn} is a {} endpoint",
-            endpoint.endpoint_type
-        )));
+/// unresolved endpoint ARN and saying nothing about which input member carried it — both
+/// `SourceEndpointArn` and `TargetEndpointArn` are refused with the same sentence. An ARN
+/// that names an endpoint of the other type is refused separately, because
+/// `SourceEndpointArn` and `TargetEndpointArn` each name an endpoint of exactly one
+/// `EndpointType`.
+fn endpoint_refused(refusal: crate::state::EndpointRefusal) -> CreateReplicationTaskError {
+    match refusal {
+        crate::state::EndpointRefusal::NotFound(message) => not_found(message),
+        crate::state::EndpointRefusal::TypeMismatch(message) => {
+            crate::scaffolded::Scaffolded::validation(message)
+        }
     }
-    Ok(())
 }

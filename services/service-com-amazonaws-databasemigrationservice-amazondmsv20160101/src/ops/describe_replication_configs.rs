@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeReplicationConfigs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeReplicationConfigs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeReplicationConfigs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the DMS Serverless replication configurations the account holds,
+//! oldest first, narrowed by the `Filters` the request carries and paged by `MaxRecords`
+//! and `Marker` — the read side of the record `CreateReplicationConfig` persists. The
+//! notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -144,20 +139,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeReplicationConfigs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeReplicationConfigsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeReplicationConfigs"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the dms emulator is mounted on an engine that holds no state for it",
+            ));
+        };
+
+        let filters = input.filters.unwrap_or_default();
+        crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
+        // This report's `MaxRecords` publishes no range of its own, so the reading every
+        // paginated DMS describe shares applies.
+        let size = crate::state::page_size(input.max_records)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        let mut store = state.lock();
+        // A read reports what the clock has already made due, so a read and a later read
+        // agree even when a transition fell between them.
+        store.settle(::std::time::SystemTime::now());
+
+        let matching: Vec<&crate::state::ReplicationConfigRecord> = store
+            .ordered_replication_configs()
+            .into_iter()
+            .filter(|record| matches_filters(record, &filters))
+            .collect();
+
+        // A filtered describe that narrows to nothing is a resource DMS could not find,
+        // not an empty answer: it raises the one error this operation models rather than
+        // reporting an empty list, which is how a client polling its teardown learns the
+        // configuration it deleted is gone. An UNFILTERED describe reports what the account
+        // holds, which may legitimately be nothing.
+        if !filters.is_empty() && matching.is_empty() {
+            return Err(
+                DescribeReplicationConfigsErrorModeled::ResourceNotFoundFault(
+                    ResourceNotFoundFault {
+                        message: Some(NO_MATCH_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let (page, marker) =
+            crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
+                record.arn.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeReplicationConfigsOutput {
+            replication_configs: Some(
+                matching[page]
+                    .iter()
+                    .map(|record| record.to_shape())
+                    .collect(),
+            ),
+            marker,
+        })
     }
+}
+
+/// What DMS says when the `Filters` a request carried match no replication configuration.
+/// Fixed text, with no variable part: the request's filters are not quoted back.
+const NO_MATCH_MESSAGE: &str = "No replication configs found matching provided filters";
+
+/// The filter names a replication-configuration report accepts.
+///
+/// This report's own `Filters` member doc publishes no catalog, so the names come from the
+/// one member of this model that publishes them for a replication configuration,
+/// `DescribeReplications$Filters`: "Valid filter names: replication-config-arn |
+/// replication-config-id" — the two handles a configuration is addressed by.
+const DOCUMENTED_FILTERS: &[&str] = &["replication-config-arn", "replication-config-id"];
+
+/// Whether `record` satisfies every filter the request carries: each filter narrows the
+/// answer to the configurations whose matching attribute is one of that filter's values.
+fn matches_filters(record: &crate::state::ReplicationConfigRecord, filters: &[Filter]) -> bool {
+    filters.iter().all(|filter| match filter.name.as_str() {
+        "replication-config-arn" => filter.values.contains(&record.arn),
+        "replication-config-id" => filter.values.contains(&record.identifier),
+        // `crate::state::check_filter_names` has already refused every other name.
+        _ => true,
+    })
 }
