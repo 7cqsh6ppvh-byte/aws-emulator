@@ -664,7 +664,12 @@ fn resolve_vpc_endpoint_target<E>(
 /// [`crate::ops::replace_route`], which resolves a target through the same function) cannot
 /// word one rule two ways; `target` is the target as the service names it
 /// ([`network_gateway_noun`], [`endpoint_target_noun`]).
-fn belongs_to_another_network<E>(
+///
+/// Shared with [`crate::ops::associate_route_table`], where the same rule holds of the pair
+/// the EDGE association binds — "an internet gateway or virtual private gateway ATTACHED TO
+/// YOUR VPC with a route table IN YOUR VPC" (`AssociateRouteTable`) — so a cross-network pair
+/// reads one way whether a caller pointed a route at it or asked to associate it.
+pub(crate) fn belongs_to_another_network<E>(
     route_table_id: &str,
     target: &str,
 ) -> crate::scaffolded::Scaffolded<E> {
@@ -680,7 +685,7 @@ fn belongs_to_another_network<E>(
 /// is — an internet gateway, a virtual private gateway, an egress-only one, and a transit
 /// gateway the route table's VPC has no attachment to — so one rule about a target that sits in
 /// another network reads one way whatever the caller pointed the route at.
-fn network_gateway_noun(gateway_id: &str) -> String {
+pub(crate) fn network_gateway_noun(gateway_id: &str) -> String {
     format!("network gateway {gateway_id}")
 }
 

@@ -22,7 +22,10 @@
 //! Re-exported from [`crate::state`], so a handler reaches these as `crate::state::<item>`
 //! like every other primitive there.
 
-use super::{tag_list_bytes, ComAmazonawsEc2Amazonec2State, MAX_STORED_RECORDS_PER_STORE};
+use std::time::Instant;
+
+use super::{tag_list_bytes, ComAmazonawsEc2Amazonec2State, PendingStateMove,
+    MAX_STORED_RECORDS_PER_STORE};
 use crate::ops::types::{InternetGateway, InternetGatewayAttachment, Route,
     RouteTable, RouteTableAssociation, RouteTableAssociationState, Tag};
 use crate::scaffolded::Scaffolded;
@@ -79,6 +82,27 @@ pub const ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED: &str = "associated";
 /// `RouteTableAssociationStateCode` enum's `disassociating` member
 /// (`smithy_query(query="shape",shape="RouteTableAssociationStateCode"`)).
 pub const ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATING: &str = "disassociating";
+
+/// The state an association that is on its way IN is reported in: the
+/// `RouteTableAssociationStateCode` enum's `associating` member
+/// (`smithy_query(query="shape",shape="RouteTableAssociationStateCode"`)).
+///
+/// The state an EDGE association — the one a route table has with a GATEWAY — starts in, the
+/// clock owing it [`ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED`] a
+/// [`super::TRANSITION_DELAY`] later: that association is provisioned asynchronously, so the
+/// call that makes one answers it in a non-terminal state and a caller reading straight after
+/// sees it on its way in.
+pub const ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATING: &str = "associating";
+
+/// The TERMINAL state of an association a disassociate took away: the
+/// `RouteTableAssociationStateCode` enum's `disassociated` member
+/// (`smithy_query(query="shape",shape="RouteTableAssociationStateCode"`)).
+///
+/// Where [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATING`] is the move the disassociating call
+/// started, this is where that move ENDS — the state an edge association is still reported in
+/// once it no longer binds anything, so a caller waiting for the documented end of a
+/// disassociation can observe it.
+pub const ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED: &str = "disassociated";
 
 /// How many routes one route table holds before a create must refuse.
 ///
@@ -433,16 +457,25 @@ pub fn main_route_table_association_not_disassociable<E>(association_id: &str) -
     ))
 }
 
-/// Refuse an association the subnet already has: HTTP 400
+/// Refuse an association the subnet or gateway the request named already has: HTTP 400
 /// [`super::RESOURCE_ALREADY_ASSOCIATED`] as well, since "each subnet in your VPC must be
-/// associated with a route table" and with exactly one — changing which one is
-/// `ReplaceRouteTableAssociation`, not a second `AssociateRouteTable`. The message names
-/// the association that is in the way, the way the attachment refusal above does.
-pub fn subnet_already_associated<E>(subnet_id: &str, route_table_id: &str) -> Scaffolded<E> {
+/// associated with a route table" and with exactly one — and a gateway's traffic likewise
+/// follows one table — so changing which one is `ReplaceRouteTableAssociation`, not a second
+/// `AssociateRouteTable`. The message names the association that is in the way, the way the
+/// attachment refusal above does.
+///
+/// ONE wording for both sides of the operation's alternative, so a caller reads the same
+/// sentence whichever endpoint it asked to associate; `resource_id` is the subnet or the
+/// gateway the REQUEST named and `route_table_id` the table the store already holds that
+/// association with.
+pub fn resource_already_associated_with_route_table<E>(
+    resource_id: &str,
+    route_table_id: &str,
+) -> Scaffolded<E> {
     Scaffolded::service_error(
         super::RESOURCE_ALREADY_ASSOCIATED,
         400,
-        format!("resource {subnet_id} is already associated with route table {route_table_id}"),
+        format!("resource {resource_id} is already associated with route table {route_table_id}"),
     )
 }
 
@@ -775,6 +808,45 @@ impl ComAmazonawsEc2Amazonec2State {
             .attachments
             .iter()
             .flatten()
+            .find_map(|attachment| attachment.vpc_id.clone())
+    }
+
+    /// Whether this account holds `gateway_id` as a gateway a route table may be associated
+    /// with: "the ID of the internet gateway or virtual private gateway"
+    /// (`AssociateRouteTableRequest$GatewayId`) — the two kinds that member documents, told
+    /// apart by the store each kind is held in, and no other resource.
+    ///
+    /// Asked BEFORE the attachment below, so "this account holds no such gateway" is never
+    /// reported as "that gateway is in another network".
+    pub fn holds_route_gateway(&self, gateway_id: &str) -> bool {
+        self.internet_gateways.contains_key(gateway_id)
+            || self.vpn_gateways.contains_key(gateway_id)
+    }
+
+    /// The VPC the gateway `gateway_id` attaches, whichever of the two kinds a
+    /// `RouteGatewayId` names it is, or `None` when it attaches none.
+    ///
+    /// [`Self::internet_gateway_attached_vpc`] one kind wider, and the ONE reading of "which
+    /// network does this gateway serve": an internet gateway reports its attachment in
+    /// `InternetGateway$Attachments`, a virtual private gateway in
+    /// `VpnGateway$VpcAttachments`, and an attachment a detach has taken down attaches
+    /// nothing — "for an internet gateway, the state is `available` when attached to a VPC;
+    /// otherwise, this value is not returned", while a virtual private gateway's entry stays
+    /// in the terminal [`super::ATTACHMENT_STATUS_DETACHED`] so a caller can see the detach
+    /// happened.
+    pub fn route_gateway_attached_vpc(&self, gateway_id: &str) -> Option<String> {
+        if self.internet_gateways.contains_key(gateway_id) {
+            return self.internet_gateway_attached_vpc(gateway_id);
+        }
+        self.vpn_gateways
+            .get(gateway_id)?
+            .view
+            .vpc_attachments
+            .iter()
+            .flatten()
+            .filter(|attachment| {
+                attachment.state.as_deref() != Some(super::ATTACHMENT_STATUS_DETACHED)
+            })
             .find_map(|attachment| attachment.vpc_id.clone())
     }
 
@@ -1258,10 +1330,15 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Record that the subnet `subnet_id` is associated with the route table
     /// `route_table_id`, and answer the `RouteTableAssociationId` it was given.
     ///
-    /// The one writer of an explicit `RouteTable$Associations` entry, so every reader of an
-    /// association reads the same record. The association id is minted out of the store's
-    /// own counter and the record holds no caller-chosen bytes, so there is nothing to
-    /// charge against the byte budget.
+    /// The one writer of an explicit `RouteTable$Associations` entry for a SUBNET, so every
+    /// reader of such an association reads the same record. The association id is minted out
+    /// of the store's own counter and the record holds no caller-chosen bytes, so there is
+    /// nothing to charge against the byte budget.
+    ///
+    /// A subnet's association HOLDS from the instant it is written
+    /// ([`ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED`]): nothing is provisioned for it, the
+    /// subnet simply uses the table's routes. The gateway form is the asynchronous one
+    /// ([`Self::associate_gateway_with_route_table`]).
     ///
     /// `None`, with nothing written, for a table the store does not hold.
     pub fn associate_subnet_with_route_table(
@@ -1305,9 +1382,188 @@ impl ComAmazonawsEc2Amazonec2State {
                     .associations
                     .iter()
                     .flatten()
+                    .filter(|association| route_table_association_is_live(association))
                     .any(|association| association.subnet_id.as_deref() == Some(subnet_id))
             })
             .map(|(route_table_id, _)| route_table_id.clone())
+    }
+
+    /// Record that the GATEWAY `gateway_id` is associated with the route table
+    /// `route_table_id` — the EDGE association — and answer the `RouteTableAssociationId` it
+    /// was given.
+    ///
+    /// "Associates … an internet gateway or virtual private gateway attached to your VPC with
+    /// a route table in your VPC. This association causes traffic from the … gateway to be
+    /// routed according to the routes in the route table" (`AssociateRouteTable`): the
+    /// record is the same `RouteTable$Associations` entry a subnet's association is, carrying
+    /// the gateway in `RouteTableAssociation$GatewayId` instead of a subnet, so
+    /// `DescribeRouteTables` reports both kinds off the one list. The id is minted out of the
+    /// store's own counter and the record holds no caller-chosen bytes, so there is nothing
+    /// to charge against the byte budget.
+    ///
+    /// Unlike a subnet's, an edge association is PROVISIONED: it is written in
+    /// [`ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATING`] and the clock owes it
+    /// [`ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED`] one [`super::TRANSITION_DELAY`] later
+    /// ([`Self::materialize_due_route_table_association_moves`] applies it), so a caller that
+    /// reads straight after the call still sees it on its way in.
+    ///
+    /// A table holds at most ONE record per gateway: a gateway associated again replaces the
+    /// terminal record its last disassociation left behind, so the table does not grow a row
+    /// per attempt.
+    ///
+    /// `None`, with nothing written, for a table the store does not hold.
+    pub fn associate_gateway_with_route_table(
+        &mut self,
+        route_table_id: &str,
+        gateway_id: &str,
+    ) -> Option<String> {
+        if !self.route_tables.contains_key(route_table_id) {
+            return None;
+        }
+        self.drop_route_table_gateway_associations(route_table_id, gateway_id);
+        let association_id = self.next_id(ROUTE_TABLE_ASSOCIATION_ID_PREFIX);
+        let route_table = self.route_tables.get_mut(route_table_id)?;
+        route_table
+            .associations
+            .get_or_insert_with(Vec::new)
+            .push(RouteTableAssociation {
+                // An edge association is not the main one either: "indicates whether this is
+                // the main route table" (`RouteTableAssociation$Main`).
+                main: Some(false),
+                route_table_association_id: Some(association_id.clone()),
+                route_table_id: Some(route_table_id.to_string()),
+                subnet_id: None,
+                gateway_id: Some(gateway_id.to_string()),
+                public_ipv4_pool: None,
+                association_state: Some(route_table_association_state(
+                    ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATING,
+                )),
+            });
+        self.route_table_association_moves.insert(
+            association_id.clone(),
+            PendingStateMove::starting_now(ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED),
+        );
+        Some(association_id)
+    }
+
+    /// The LIVE edge association the gateway `gateway_id` already has, as the route table it
+    /// is with, if it has one.
+    ///
+    /// "The action returns an association ID, which you need in order to disassociate the
+    /// route table later" and a gateway's traffic follows ONE table, so this is what an
+    /// associate asks before making a second one — the gateway's counterpart of
+    /// [`Self::route_table_associated_with_subnet`]. A record left behind in the terminal
+    /// [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED`] binds nothing, so it is not one.
+    pub fn route_table_associated_with_gateway(&self, gateway_id: &str) -> Option<String> {
+        self.route_tables
+            .iter()
+            .find(|(_, route_table)| {
+                route_table
+                    .associations
+                    .iter()
+                    .flatten()
+                    .filter(|association| route_table_association_is_live(association))
+                    .any(|association| association.gateway_id.as_deref() == Some(gateway_id))
+            })
+            .map(|(route_table_id, _)| route_table_id.clone())
+    }
+
+    /// Drop every association of ONE table that names the gateway `gateway_id`, whatever
+    /// state it is in, and forget the move the clock owed it.
+    ///
+    /// What a fresh edge association for the same gateway owes: the record it replaces is the
+    /// one that table held for that gateway, so a table carries one row per gateway rather
+    /// than one per attempt.
+    fn drop_route_table_gateway_associations(&mut self, route_table_id: &str, gateway_id: &str) {
+        let mut dropped: Vec<String> = Vec::new();
+        if let Some(associations) = self
+            .route_tables
+            .get_mut(route_table_id)
+            .and_then(|route_table| route_table.associations.as_mut())
+        {
+            associations.retain(|association| {
+                let matched = association.gateway_id.as_deref() == Some(gateway_id);
+                if matched {
+                    dropped.extend(association.route_table_association_id.clone());
+                }
+                !matched
+            });
+        }
+        for association_id in dropped {
+            self.route_table_association_moves.remove(&association_id);
+        }
+    }
+
+    /// Drop every association that names the gateway `gateway_id`, whichever table holds it
+    /// and whatever state it is in — what a GATEWAY's removal owes, for the reason
+    /// [`Self::disassociate_subnet_from_route_tables`] states for a subnet: an association is
+    /// the pair and cannot outlive either side of it. The records hold no caller-supplied
+    /// bytes, so there is nothing to give back to the budget.
+    pub fn disassociate_gateway_from_route_tables(&mut self, gateway_id: &str) {
+        let route_table_ids: Vec<String> = self.route_tables.keys().cloned().collect();
+        for route_table_id in route_table_ids {
+            self.drop_route_table_gateway_associations(&route_table_id, gateway_id);
+        }
+    }
+
+    /// Apply every route-table association move the clock has made due by `now`.
+    ///
+    /// The one place an edge association's own lifecycle advances: `associating` ->
+    /// `associated` for one an `AssociateRouteTable` made, `disassociating` ->
+    /// [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED`] for one a `DisassociateRouteTable`
+    /// started letting go of. Each move was owed at its own instant whether or not anybody
+    /// called again, so a reporting operation may apply it
+    /// ([`Self::materialize_due_transitions`] does, for every record kind at once). The state
+    /// is written onto the association the route table itself holds — the one copy every
+    /// reader reads — and the entry that owed it goes.
+    ///
+    /// An entry naming an association no stored table holds any more (a table deleted, a
+    /// gateway removed) is owed nothing and goes the same way.
+    pub fn materialize_due_route_table_association_moves(&mut self, now: Instant) {
+        if self.route_table_association_moves.is_empty() {
+            return;
+        }
+        let due: Vec<(String, String)> = self
+            .route_table_association_moves
+            .iter()
+            .filter_map(|(association_id, pending)| {
+                pending
+                    .due_by(now)
+                    .map(|to| (association_id.clone(), to.to_string()))
+            })
+            .collect();
+        for (association_id, to) in due {
+            self.route_table_association_moves.remove(&association_id);
+            let state = route_table_association_state(&to);
+            self.set_route_table_association_state(&association_id, &state);
+        }
+        let held: std::collections::BTreeSet<String> = self
+            .route_tables
+            .values()
+            .flat_map(|route_table| route_table.associations.iter().flatten())
+            .filter_map(|association| association.route_table_association_id.clone())
+            .collect();
+        self.route_table_association_moves
+            .retain(|association_id, _| held.contains(association_id));
+    }
+
+    /// Report the association `association_id` in `state`, whichever stored table holds it.
+    ///
+    /// The one WRITER of an association's `AssociationState` after the record exists, so the
+    /// move a disassociate starts and the move the clock finishes are written in one place
+    /// and every reader reads the same record.
+    fn set_route_table_association_state(
+        &mut self,
+        association_id: &str,
+        state: &RouteTableAssociationState,
+    ) {
+        for route_table in self.route_tables.values_mut() {
+            for association in route_table.associations.iter_mut().flatten() {
+                if association.route_table_association_id.as_deref() == Some(association_id) {
+                    association.association_state = Some(state.clone());
+                }
+            }
+        }
     }
 
     /// Drop every association that names the subnet `subnet_id`, whichever table holds it —
@@ -1433,9 +1689,11 @@ impl ComAmazonawsEc2Amazonec2State {
             })
     }
 
-    /// The EXPLICIT associations of the route table `route_table_id`, as the association ids
-    /// they carry: the ones an `AssociateRouteTable` made, never the implicit association a
-    /// main table is reported with.
+    /// The EXPLICIT associations of the route table `route_table_id` that still BIND
+    /// something, as the association ids they carry: the ones an `AssociateRouteTable` made,
+    /// never the implicit association a main table is reported with, and never a record left
+    /// behind in the terminal [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED`], which binds
+    /// nothing ([`route_table_association_is_live`]).
     ///
     /// They are what a delete has to find none of ("you must disassociate the route table
     /// from any subnets before you can delete it" — `DeleteRouteTable`).
@@ -1446,42 +1704,70 @@ impl ComAmazonawsEc2Amazonec2State {
             .unwrap_or_default()
             .iter()
             .filter(|association| association.main != Some(true))
+            .filter(|association| route_table_association_is_live(association))
             .filter_map(|association| association.route_table_association_id.clone())
             .collect()
     }
 
-    /// Drop the explicit association `association_id`, and answer whether one was dropped.
+    /// Drop the explicit association `association_id`, and answer the state it moved INTO.
     ///
-    /// The reverse of [`Self::associate_subnet_with_route_table`]: "after you perform this
-    /// action, the subnet no longer uses the routes in the route table" — the association is
-    /// the pair, so taking it away is removing the record of it. The records hold no
-    /// caller-supplied bytes, so there is nothing to give back to the budget.
+    /// The reverse of [`Self::associate_subnet_with_route_table`] and
+    /// [`Self::associate_gateway_with_route_table`]: "after you perform this action, the
+    /// subnet no longer uses the routes in the route table" — the association is the pair, so
+    /// what it bound stops being bound here. What happens to the RECORD is the kind of
+    /// association it is:
     ///
-    /// The answer is the state the association moved INTO
-    /// (`disassociating_route_table_association_state`), or `None` when no explicit
-    /// association carried that id and nothing was taken away — so a caller can report the
-    /// move it made and tell it from the one it did not.
+    /// * a SUBNET's holds from the instant it is made and stops at the instant it is taken
+    ///   away, so the record goes with the call;
+    /// * an EDGE association's is provisioned, so it moves to
+    ///   [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATING`] and the clock owes it the terminal
+    ///   [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED`] — the state a caller waiting for the
+    ///   end of a disassociation reads — in which it is still REPORTED while binding nothing
+    ///   ([`route_table_association_is_live`]), so the id no longer resolves as an
+    ///   association.
+    ///
+    /// The records hold no caller-supplied bytes, so there is nothing to give back to the
+    /// budget either way.
+    ///
+    /// `None`, with nothing written, when no live explicit association carried that id — so a
+    /// caller can report the move it made and tell it from the one it did not.
     pub fn disassociate_route_table(
         &mut self,
         association_id: &str,
     ) -> Option<RouteTableAssociationState> {
+        // Which kind of association this is decides what becomes of the record, so it is
+        // resolved through the one resolver of a LIVE association before anything is written.
+        let association = self.route_table_association(association_id)?;
+        if association.main == Some(true) {
+            return None;
+        }
+        let moved_into =
+            route_table_association_state(ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATING);
+        if association.gateway_id.is_some() {
+            self.set_route_table_association_state(association_id, &moved_into);
+            self.route_table_association_moves.insert(
+                association_id.to_string(),
+                PendingStateMove::starting_now(ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED),
+            );
+            return Some(moved_into);
+        }
         let mut dropped = false;
         for route_table in self.route_tables.values_mut() {
             if let Some(associations) = route_table.associations.as_mut() {
-                associations.retain(|association| {
-                    let matched = association.main != Some(true)
-                        && association.route_table_association_id.as_deref()
-                            == Some(association_id);
+                associations.retain(|held| {
+                    let matched = held.main != Some(true)
+                        && held.route_table_association_id.as_deref() == Some(association_id);
                     dropped |= matched;
                     !matched
                 });
             }
         }
-        dropped.then(disassociating_route_table_association_state)
+        self.route_table_association_moves.remove(association_id);
+        dropped.then_some(moved_into)
     }
 
-    /// The association `association_id` names, whichever stored table holds it — the implicit
-    /// association of a MAIN table as well as an explicit one a caller made.
+    /// The LIVE association `association_id` names, whichever stored table holds it — the
+    /// implicit association of a MAIN table as well as an explicit one a caller made.
     ///
     /// A READ, and the resolver for an operation that may name either: "you can also use this
     /// operation to change which table is the main route table in the VPC. Specify the main
@@ -1489,10 +1775,16 @@ impl ComAmazonawsEc2Amazonec2State {
     /// (`ReplaceRouteTableAssociation`), and for the one that may name only an association a
     /// caller MADE (`DisassociateRouteTable`), which reads the record's own `Main` member to
     /// refuse the implicit one — so an id that resolves is never reported as unknown.
+    ///
+    /// A record left behind in the terminal [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED`]
+    /// is NOT one: it is reported by `DescribeRouteTables` as the end of a disassociation but
+    /// binds nothing, so an operation that acts on an association is told there is no such
+    /// association ([`route_table_association_is_live`] draws that line, in one place).
     pub fn route_table_association(&self, association_id: &str) -> Option<RouteTableAssociation> {
         self.route_tables
             .values()
             .flat_map(|route_table| route_table.associations.iter().flatten())
+            .filter(|association| route_table_association_is_live(association))
             .find(|association| {
                 association.route_table_association_id.as_deref() == Some(association_id)
             })
@@ -1508,9 +1800,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// bound, to the named table instead — so the old record goes and a new one takes its
     /// place, with an id of its own, through the one writer of the kind of association it is
     /// ([`Self::associate_subnet_with_route_table`] for a subnet's explicit association,
+    /// [`Self::associate_gateway_with_route_table`] for a gateway's edge association,
     /// [`Self::record_main_route_table_association`] for the VPC's implicit one). A subnet is
-    /// therefore left associated with exactly one table and a VPC with exactly one main
-    /// table, which is what every reader of those records depends on.
+    /// therefore left associated with exactly one table, a gateway with exactly one, and a
+    /// VPC with exactly one main table, which is what every reader of those records depends
+    /// on.
     ///
     /// `None`, with NOTHING written, when no stored table holds that association, the store
     /// holds no table with that id, or the association binds an endpoint this store keeps no
@@ -1524,12 +1818,14 @@ impl ComAmazonawsEc2Amazonec2State {
         if !self.route_tables.contains_key(route_table_id) {
             return None;
         }
-        // What the displaced association binds — the VPC's implicit endpoint, or the one
-        // subnet it names — read BEFORE anything is written, so an association with an
-        // endpoint this store cannot rebind leaves the store exactly as it was.
+        // What the displaced association binds — the VPC's implicit endpoint, the one subnet
+        // it names, or the gateway it names — read BEFORE anything is written, so an
+        // association with an endpoint this store cannot rebind leaves the store exactly as
+        // it was.
         let main = association.main == Some(true);
         let subnet_id = association.subnet_id.clone();
-        if !main && subnet_id.is_none() {
+        let gateway_id = association.gateway_id.clone();
+        if !main && subnet_id.is_none() && gateway_id.is_none() {
             return None;
         }
         for route_table in self.route_tables.values_mut() {
@@ -1539,9 +1835,14 @@ impl ComAmazonawsEc2Amazonec2State {
                 });
             }
         }
-        match subnet_id {
-            Some(subnet_id) if !main => {
+        // The record is gone, so the move the clock owed IT is owed to nothing.
+        self.route_table_association_moves.remove(association_id);
+        match (subnet_id, gateway_id) {
+            (Some(subnet_id), _) if !main => {
                 self.associate_subnet_with_route_table(route_table_id, &subnet_id)
+            }
+            (None, Some(gateway_id)) if !main => {
+                self.associate_gateway_with_route_table(route_table_id, &gateway_id)
             }
             _ => self.record_main_route_table_association(route_table_id),
         }
@@ -1636,27 +1937,40 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 }
 
-/// The state an association is reported in: "the state of the association"
-/// (`RouteTableAssociation$AssociationState`), which for one this service holds is always
-/// [`ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED`] — an association is recorded once it holds,
-/// and there is no window in which it is on its way in or out.
+/// Whether the association `association` still BINDS what it names.
 ///
-/// The ONE place that is built, so the main association a table comes with and an explicit
-/// one a caller made cannot be reported differently.
-fn associated_state() -> RouteTableAssociationState {
+/// An association is live until its disassociation has finished: a record in the terminal
+/// [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED`] is still REPORTED — "the state of the
+/// association" (`RouteTableAssociation$AssociationState`) is how a caller observes the end
+/// of a `DisassociateRouteTable` — while the subnet or gateway it named no longer uses the
+/// table's routes. The ONE place that line is drawn, so the resolver an operation acting on
+/// an association uses, the delete that refuses a table something still uses and the
+/// already-associated check all agree about which records count.
+pub fn route_table_association_is_live(association: &RouteTableAssociation) -> bool {
+    association
+        .association_state
+        .as_ref()
+        .and_then(|state| state.state.as_deref())
+        != Some(ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATED)
+}
+
+/// An association reported in `state`, and nothing beside it: "the status message, if
+/// applicable" (`RouteTableAssociationState$StatusMessage`) explains a state this service
+/// puts no association in, every state here being one it reached by being asked to.
+///
+/// The ONE place a `RouteTableAssociationState` is built, so the main association a table
+/// comes with, an explicit one a caller made, the move a disassociate starts and the move the
+/// clock finishes cannot be reported differently.
+fn route_table_association_state(state: &str) -> RouteTableAssociationState {
     RouteTableAssociationState {
-        state: Some(ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED.to_string()),
+        state: Some(state.to_string()),
         status_message: None,
     }
 }
 
-/// The state an association that has just been taken away is reported in:
-/// [`ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATING`], the move the disassociating call
-/// started. The record itself is gone with the call, so this is the only place the state is
-/// reported from, and the ONE place it is built.
-fn disassociating_route_table_association_state() -> RouteTableAssociationState {
-    RouteTableAssociationState {
-        state: Some(ROUTE_TABLE_ASSOCIATION_STATE_DISASSOCIATING.to_string()),
-        status_message: None,
-    }
+/// The state an association that HOLDS is reported in:
+/// [`ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED`] — where a subnet's association starts and
+/// where the clock carries an edge association's.
+fn associated_state() -> RouteTableAssociationState {
+    route_table_association_state(ROUTE_TABLE_ASSOCIATION_STATE_ASSOCIATED)
 }

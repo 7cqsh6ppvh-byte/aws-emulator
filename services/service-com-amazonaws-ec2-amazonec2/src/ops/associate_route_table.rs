@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateRouteTable
-//! IMPLEMENTED: associates a stored subnet with a stored route table of the SAME VPC and
-//! answers the association's id and state (see
-//! [`crate::state::ComAmazonawsEc2Amazonec2State::associate_subnet_with_route_table`]).
+//! IMPLEMENTED: associates a stored subnet, or a stored internet gateway or virtual private
+//! gateway attached to the same VPC, with a stored route table of that VPC and answers the
+//! association's id and the state it starts in (see
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::associate_subnet_with_route_table`] and
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::associate_gateway_with_route_table`]).
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -158,9 +160,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "Associates a subnet in your VPC or an internet gateway or virtual private
         // gateway attached to your VPC with a route table": the two are alternatives, so
-        // neither and both are refusals. The gateway form is the edge association, which
-        // this emulator holds no state for either.
-        match (input.subnet_id.as_deref(), input.gateway_id.as_deref()) {
+        // neither and both are refusals.
+        let endpoint = match (input.subnet_id.as_deref(), input.gateway_id.as_deref()) {
             (None, None) => {
                 return Err(state::missing_parameter(
                     "The request must contain either the parameter subnetId or gatewayId",
@@ -171,14 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "The parameters subnetId and gatewayId cannot be used together",
                 ))
             }
-            (None, Some(_)) => {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "AssociateRouteTable with a gateway",
-                ))
-            }
-            (Some(_), None) => {}
-        }
-        let subnet_id = input.subnet_id.clone().unwrap_or_default();
+            (None, Some(gateway_id)) => Endpoint::Gateway(gateway_id.to_string()),
+            (Some(subnet_id), None) => Endpoint::Subnet(subnet_id.to_string()),
+        };
 
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();
@@ -189,26 +185,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(route_table) = store.route_tables.get(&input.route_table_id) else {
             return Err(state::invalid_route_table_id_not_found(&input.route_table_id));
         };
-        let route_table_vpc_id = route_table.vpc_id.clone();
-        let Some(subnet) = store.subnets.get(&subnet_id) else {
-            return Err(state::invalid_subnet_id_not_found(&subnet_id));
-        };
-        // "Associates a subnet IN YOUR VPC … with a route table IN YOUR VPC": a route table
-        // routes for one VPC, so a subnet of another VPC cannot be associated with it — the
-        // routes would be in a network the subnet is not in.
-        if subnet.vpc_id != route_table_vpc_id {
-            return Err(state::invalid_parameter_value(format!(
-                "route table {route_table_id} and subnet {subnet_id} \
-                 belong to different networks",
-                route_table_id = input.route_table_id,
-            )));
-        }
-        // "Each subnet in your VPC must be associated with a route table" (Amazon VPC User
-        // Guide, "Route tables"), and with exactly one: an explicit association the subnet
-        // already has is refused rather than added beside the one that holds — changing
-        // which table a subnet uses is `ReplaceRouteTableAssociation`.
-        if let Some(associated) = store.route_table_associated_with_subnet(&subnet_id) {
-            return Err(state::subnet_already_associated(&subnet_id, &associated));
+        let route_table_vpc_id = route_table.vpc_id.clone().unwrap_or_default();
+        // The other side of the pair, resolved against the store the same way: it has to be a
+        // resource of this account, and it has to be in the VPC the table routes for — the
+        // routes would otherwise be in a network that resource is not part of. Both halves of
+        // that rule are asked of each form of the association, each in the terms its own kind
+        // of endpoint is known by.
+        match &endpoint {
+            Endpoint::Subnet(subnet_id) => {
+                let Some(subnet) = store.subnets.get(subnet_id) else {
+                    return Err(state::invalid_subnet_id_not_found(subnet_id));
+                };
+                // "Associates a subnet IN YOUR VPC … with a route table IN YOUR VPC": a route
+                // table routes for one VPC, so a subnet of another VPC cannot be associated
+                // with it.
+                if subnet.vpc_id.as_deref() != Some(route_table_vpc_id.as_str()) {
+                    return Err(state::invalid_parameter_value(format!(
+                        "route table {route_table_id} and subnet {subnet_id} \
+                         belong to different networks",
+                        route_table_id = input.route_table_id,
+                    )));
+                }
+                // "Each subnet in your VPC must be associated with a route table" (Amazon VPC
+                // User Guide, "Route tables"), and with exactly one: an explicit association
+                // the subnet already has is refused rather than added beside the one that
+                // holds — changing which table a subnet uses is
+                // `ReplaceRouteTableAssociation`.
+                if let Some(associated) = store.route_table_associated_with_subnet(subnet_id) {
+                    return Err(state::resource_already_associated_with_route_table(
+                        subnet_id,
+                        &associated,
+                    ));
+                }
+            }
+            Endpoint::Gateway(gateway_id) => {
+                // "The ID of the internet gateway or virtual private gateway"
+                // (`$GatewayId`): the two kinds this member documents and no other, resolved
+                // through the store's own reading of a route gateway, so this operation and
+                // every other reader of such an attachment agree about which network a
+                // gateway serves.
+                if !store.holds_route_gateway(gateway_id) {
+                    return Err(state::invalid_gateway_id_not_found(gateway_id));
+                }
+                // "an internet gateway or virtual private gateway ATTACHED TO YOUR VPC with a
+                // route table in your VPC": a gateway attached to another VPC — or to none —
+                // carries none of this table's traffic, which is the cross-network refusal
+                // this crate words in one place.
+                if store.route_gateway_attached_vpc(gateway_id).as_deref()
+                    != Some(route_table_vpc_id.as_str())
+                {
+                    return Err(crate::ops::create_route::belongs_to_another_network(
+                        &input.route_table_id,
+                        &crate::ops::create_route::network_gateway_noun(gateway_id),
+                    ));
+                }
+                // One gateway's traffic follows ONE route table, so an edge association the
+                // gateway already has is refused rather than added beside it — moving a
+                // gateway onto another table is `ReplaceRouteTableAssociation`.
+                if let Some(associated) = store.route_table_associated_with_gateway(gateway_id) {
+                    return Err(state::resource_already_associated_with_route_table(
+                        gateway_id,
+                        &associated,
+                    ));
+                }
+            }
         }
 
         // The request is one that would have succeeded, so a dry run stops HERE: "If you
@@ -218,9 +258,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::dry_run_operation());
         }
 
-        let Some(association_id) =
-            store.associate_subnet_with_route_table(&input.route_table_id, &subnet_id)
-        else {
+        // The association is written by the store's own writer of the kind it is, each of
+        // which decides the state the record starts in: a subnet's holds at once, a gateway's
+        // is on its way in.
+        let association_id = match &endpoint {
+            Endpoint::Subnet(subnet_id) => {
+                store.associate_subnet_with_route_table(&input.route_table_id, subnet_id)
+            }
+            Endpoint::Gateway(gateway_id) => {
+                store.associate_gateway_with_route_table(&input.route_table_id, gateway_id)
+            }
+        };
+        let Some(association_id) = association_id else {
             // The table was resolved a moment ago, so this cannot happen — and if it ever
             // did, the request must not answer 200 with nothing associated.
             return Err(state::internal_error(
@@ -232,21 +281,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports it in, read back off the record so this call and `DescribeRouteTables`
         // cannot drift apart.
         let association_state = store
-            .route_tables
-            .get(&input.route_table_id)
-            .and_then(|route_table| route_table.associations.as_deref())
-            .and_then(|associations| {
-                associations
-                    .iter()
-                    .find(|association| {
-                        association.route_table_association_id.as_deref()
-                            == Some(association_id.as_str())
-                    })
-                    .and_then(|association| association.association_state.clone())
-            });
+            .route_table_association(&association_id)
+            .and_then(|association| association.association_state);
         Ok(AssociateRouteTableOutput {
             association_id: Some(association_id),
             association_state,
         })
     }
+}
+
+/// What one `AssociateRouteTable` request asked to associate with the route table: the
+/// alternative the operation's input models — "a subnet in your VPC OR an internet gateway or
+/// virtual private gateway attached to your VPC" — resolved ONCE from the request, so the
+/// validation below and the write that follows it cannot read that choice two ways.
+enum Endpoint {
+    /// `SubnetId`: the subnet whose traffic the table is to route.
+    Subnet(String),
+    /// `GatewayId`: the internet gateway or virtual private gateway whose ingress traffic the
+    /// table is to route — the EDGE association.
+    Gateway(String),
 }

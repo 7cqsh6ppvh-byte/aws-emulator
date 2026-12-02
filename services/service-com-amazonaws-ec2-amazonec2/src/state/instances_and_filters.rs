@@ -868,6 +868,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // capacity" (`FleetData$Type`), and that request was taken on at the same instant
         // whether or not anybody called.
         self.materialize_due_fleets(now);
+        // A route table's EDGE association moves `associating` -> `associated` once its due
+        // instant has passed, and `disassociating` -> `disassociated` for one a
+        // `DisassociateRouteTable` started letting go of: both were owed at their instant
+        // whether or not anybody called, the same contract as the `pending` VPC above.
+        self.materialize_due_route_table_association_moves(now);
         let carrier_gateways = &mut self.carrier_gateways;
         self.carrier_gateway_available_at
             .retain(|carrier_gateway_id, due_at| {

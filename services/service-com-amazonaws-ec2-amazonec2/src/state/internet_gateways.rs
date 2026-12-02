@@ -171,6 +171,10 @@ impl ComAmazonawsEc2Amazonec2State {
     /// define, not the one its create happened to take.
     pub fn remove_internet_gateway(&mut self, internet_gateway_id: &str) -> Option<InternetGateway> {
         let internet_gateway = self.internet_gateways.remove(internet_gateway_id)?;
+        // An EDGE association is the pair of a table and this gateway, so it cannot outlive
+        // the gateway — the same give-back a subnet's removal owes the associations that name
+        // it ([`Self::disassociate_subnet_from_route_tables`]).
+        self.disassociate_gateway_from_route_tables(internet_gateway_id);
         self.release_stored_bytes(internet_gateway_payload_bytes(
             internet_gateway.tags.as_deref().unwrap_or_default(),
         ));

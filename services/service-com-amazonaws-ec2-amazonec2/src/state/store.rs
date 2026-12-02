@@ -2245,6 +2245,23 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// map [`Self::network_acl_client_tokens`] is for an ACL, bounded the same way by
     /// [`Self::forget_route_table_client_tokens_of`] and [`MAX_CLIENT_TOKEN_CHARS`].
     pub route_table_client_tokens: HashMap<String, String>,
+    /// The move the clock owes a route table's association with a GATEWAY, by
+    /// `RouteTableAssociationId` — carried as the [`PendingStateMove`] every other owed move
+    /// of this store uses, on the same monotonic clock and the same [`TRANSITION_DELAY`]
+    /// span.
+    ///
+    /// An edge association is provisioned asynchronously: `AssociateRouteTable` answers it in
+    /// the non-terminal `associating` and the clock owes it `associated`, while
+    /// `DisassociateRouteTable` leaves it `disassociating` and the clock owes it the terminal
+    /// `disassociated`. Either move was owed at its instant whether or not anybody called
+    /// again, and [`Self::materialize_due_transitions`] applies it onto the association record
+    /// the route table itself holds ([`Self::route_tables`]) — the one copy every reader
+    /// reads.
+    ///
+    /// An association with nothing owed on it has no entry, so it stays exactly as it was
+    /// stored, and an entry naming an association no stored table holds any more is dropped
+    /// by that same sweep.
+    pub route_table_association_moves: BTreeMap<String, PendingStateMove>,
     /// Every VPC flow log the account holds, by `FlowLogId`, as the modelled
     /// [`FlowLog`] shape beside the one fact that shape carries no member for — the bytes
     /// the record was charged ([`FlowLogRecord`]) — so a member a writer sets round-trips
@@ -4245,6 +4262,9 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // minted one.
             network_acl_client_tokens: HashMap::new(),
             route_table_client_tokens: HashMap::new(),
+            // A fresh account has associated no route table with a gateway, so the clock owes
+            // no association a move.
+            route_table_association_moves: BTreeMap::new(),
             // A fresh account monitors nothing, so it holds no flow log.
             flow_logs: BTreeMap::new(),
             flow_log_delivery: FlowLogDeliveryPublisher::default(),

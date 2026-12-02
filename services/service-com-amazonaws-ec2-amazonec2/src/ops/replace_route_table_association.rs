@@ -194,11 +194,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|route_table| route_table.vpc_id.clone());
         if association_vpc_id != route_table_vpc_id {
             // The pair the request collided on, named out of the STORE: the subnet the
-            // association binds, or the network itself for the implicit association every
-            // subnet without one of its own uses.
-            let other = match association.subnet_id.as_deref() {
-                Some(subnet_id) => format!("subnet {subnet_id}"),
-                None => format!("network {}", association_vpc_id.unwrap_or_default()),
+            // association binds, the gateway it binds, or the network itself for the implicit
+            // association every subnet without one of its own uses.
+            let other = match (
+                association.subnet_id.as_deref(),
+                association.gateway_id.as_deref(),
+            ) {
+                (Some(subnet_id), _) => format!("subnet {subnet_id}"),
+                (None, Some(gateway_id)) => {
+                    crate::ops::create_route::network_gateway_noun(gateway_id)
+                }
+                (None, None) => format!("network {}", association_vpc_id.unwrap_or_default()),
             };
             return Err(state::invalid_parameter_value(format!(
                 "route table {route_table_id} and {other} \
