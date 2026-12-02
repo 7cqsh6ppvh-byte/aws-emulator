@@ -88,6 +88,11 @@ pub struct MaintenanceWindowExecutionTaskInvocationRecord {
     /// because the task's type names no call this emulator performs
     /// ([`super::maintenance_window_dispatch`]).
     pub owed_start: Option<super::maintenance_window_dispatch::OwedTaskStart>,
+    /// The WORK this dispatch handed to the service its task's `TaskArn` names, as far as how
+    /// long the dispatch takes is concerned ([`super::maintenance_window_runs::DispatchWork`]):
+    /// a call that RUNS the work answers only once that work is over, so such a dispatch is
+    /// reported as running until it does.
+    pub work: super::maintenance_window_runs::DispatchWork,
 }
 
 impl MaintenanceWindowExecutionTaskInvocationRecord {
@@ -266,6 +271,7 @@ mod tests {
             owner_information: None,
             window_target_id: None,
             owed_start: None,
+            work: super::super::maintenance_window_runs::DispatchWork::None,
         }
     }
 

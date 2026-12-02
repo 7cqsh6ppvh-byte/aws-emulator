@@ -135,6 +135,7 @@ fn seed_invocation(
         owner_information: Some("patch wave 1".to_string()),
         window_target_id: Some("22222222-3333-4444-5555-666666666666".to_string()),
         owed_start: None,
+        work: service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::DispatchWork::None,
     };
     engine
         .state::<ComAmazonawsSsmAmazonssmState>()

@@ -127,6 +127,12 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 # workspace's one construction of that client and its one reading of that command line
 # (`service_common::s3_client`, `service_common::aws_s3_cli`).
 aws-sdk-s3 = { version = "1", default-features = false }
+# The payload "the parameters for a LAMBDA task type" states for a maintenance window task
+# (`MaintenanceWindowLambdaParameters$Payload`) is a blob, and a `restJson1` call carries a
+# blob member as the base64 of its bytes, so the dispatch that invokes the function encodes it
+# with this maintained implementation rather than a hand-written one
+# (`state::maintenance_window_task_calls`).
+base64 = "0.22"
 # An ORDER-PRESERVING map: a custom inventory item's content keeps the attribute order the
 # write that registered the type stated, which is the order that type's schema is reported in
 # and the order the refusal of a write that does not match it names its attributes in

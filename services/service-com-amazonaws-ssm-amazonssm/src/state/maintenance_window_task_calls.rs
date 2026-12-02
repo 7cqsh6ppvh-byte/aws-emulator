@@ -26,10 +26,13 @@
 //! * [`super::maintenance_window_dispatch::TASK_TYPE_STEP_FUNCTIONS`] — a `StartExecution` of
 //!   the state machine the task names, carrying "the inputs for the STEP_FUNCTIONS task"
 //!   (`MaintenanceWindowStepFunctionsParameters$Input`).
-//!
-//! A `LAMBDA` task owes NOTHING here: nothing in this emulator invokes a function on a
-//! window's behalf, so such an invocation reports no `ExecutionId` rather than an id nothing
-//! minted.
+//! * [`super::maintenance_window_dispatch::TASK_TYPE_LAMBDA`] — an `Invoke` of the function the
+//!   task names, carrying "the parameters for a LAMBDA task type"
+//!   (`MaintenanceWindowLambdaParameters`): the `Payload` as the function's input, the
+//!   `ClientContext` the task passes it and the `Qualifier` naming which version or alias is
+//!   invoked. That call RUNS the work rather than submitting it
+//!   ([`super::maintenance_window_dispatch::StartKind::Awaited`]), so the dispatch lasts as
+//!   long as the function does.
 //!
 //! The document is built from what the REGISTRATION states and from the registered target this
 //! invocation is for, and from nothing else: no value is invented for a member the task did not
@@ -52,10 +55,10 @@ use crate::ops::types::{
 };
 
 use super::maintenance_window_dispatch::{
-    OwedTaskStart, AUTOMATION_EXECUTION_ID_PATH, COMMAND_ID_PATH, EXECUTION_ARN_PATH,
-    SEND_COMMAND_OPERATION, SSM_SERVICE, START_AUTOMATION_OPERATION, START_EXECUTION_OPERATION,
-    STEP_FUNCTIONS_SERVICE, TASK_TYPE_AUTOMATION, TASK_TYPE_RUN_COMMAND,
-    TASK_TYPE_STEP_FUNCTIONS,
+    OwedTaskStart, StartKind, AUTOMATION_EXECUTION_ID_PATH, COMMAND_ID_PATH, EXECUTION_ARN_PATH,
+    INVOKE_OPERATION, LAMBDA_SERVICE, SEND_COMMAND_OPERATION, SSM_SERVICE,
+    START_AUTOMATION_OPERATION, START_EXECUTION_OPERATION, STEP_FUNCTIONS_SERVICE,
+    TASK_TYPE_AUTOMATION, TASK_TYPE_LAMBDA, TASK_TYPE_RUN_COMMAND, TASK_TYPE_STEP_FUNCTIONS,
 };
 use super::maintenance_window_pseudo_parameters::InvocationIds;
 use super::maintenance_window_tasks::{MaintenanceWindowTaskRecord, WINDOW_TARGET_IDS_KEY};
@@ -70,6 +73,18 @@ const INPUT_MEMBER: &str = "input";
 
 /// The input member it names the execution in, same spelling.
 const NAME_MEMBER: &str = "name";
+
+/// The input member `Invoke` names the function in, as that service's model spells it.
+const FUNCTION_NAME_MEMBER: &str = "FunctionName";
+
+/// The input member it carries the function's input document in, same spelling.
+const INVOKE_PAYLOAD_MEMBER: &str = "Payload";
+
+/// The input member it carries the client-specific information in, same spelling.
+const CLIENT_CONTEXT_MEMBER: &str = "ClientContext";
+
+/// The input member it names the version or alias invoked in, same spelling.
+const QUALIFIER_MEMBER: &str = "Qualifier";
 
 impl ComAmazonawsSsmAmazonssmState {
     /// What ONE dispatch of `task` has to PERFORM in the service the task's `TaskArn` names,
@@ -89,27 +104,35 @@ impl ComAmazonawsSsmAmazonssmState {
         let body = match task.task_type.as_str() {
             TASK_TYPE_STEP_FUNCTIONS => state_machine_start(task, ids),
             TASK_TYPE_AUTOMATION => automation_start(task, ids),
+            TASK_TYPE_LAMBDA => function_invoke(task, ids),
             TASK_TYPE_RUN_COMMAND => self.command_send(region, task, ids)?,
             _ => return None,
         };
-        let (service, operation, id_path) = match task.task_type.as_str() {
+        let (service, operation, kind) = match task.task_type.as_str() {
             TASK_TYPE_STEP_FUNCTIONS => (
                 STEP_FUNCTIONS_SERVICE,
                 START_EXECUTION_OPERATION,
-                EXECUTION_ARN_PATH,
+                StartKind::Submitted(EXECUTION_ARN_PATH),
             ),
             TASK_TYPE_AUTOMATION => (
                 SSM_SERVICE,
                 START_AUTOMATION_OPERATION,
-                AUTOMATION_EXECUTION_ID_PATH,
+                StartKind::Submitted(AUTOMATION_EXECUTION_ID_PATH),
             ),
-            _ => (SSM_SERVICE, SEND_COMMAND_OPERATION, COMMAND_ID_PATH),
+            // "Invokes a Lambda function": the call RUNS the function and answers once it has
+            // returned, so this dispatch takes as long as the function does.
+            TASK_TYPE_LAMBDA => (LAMBDA_SERVICE, INVOKE_OPERATION, StartKind::Awaited),
+            _ => (
+                SSM_SERVICE,
+                SEND_COMMAND_OPERATION,
+                StartKind::Submitted(COMMAND_ID_PATH),
+            ),
         };
         Some(OwedTaskStart {
             service,
             operation,
             body: Value::Object(body).to_string(),
-            id_path,
+            kind,
             service_role_arn: task.service_role_arn.clone(),
             claimed_at: None,
         })
@@ -335,6 +358,68 @@ fn state_machine_start(
     input
 }
 
+/// The `Invoke` one dispatch of a `LAMBDA` task owes.
+///
+/// "For LAMBDA tasks, the value is the function name or ARN" (`MaintenanceWindowTask$TaskArn`),
+/// which is what the call names the function by, and every member "the parameters for a LAMBDA
+/// task type" (`MaintenanceWindowLambdaParameters`) states travels as the member `Invoke` takes
+/// it in: "JSON to provide to your Lambda function as input" as the invocation's `Payload`, the
+/// client-specific information the task passes it as its `ClientContext`, and the version or
+/// alias it names as its `Qualifier`. A member the registration stated nothing for is left out,
+/// so the invocation is made under that operation's own defaults — the KIND of invocation above
+/// all, which is the one that runs the function and answers what it returned.
+///
+/// The payload is a blob the registration holds the bytes of, and a `restJson1` call carries a
+/// blob member as the base64 of its bytes, which is what the seam decodes back into the
+/// request's body.
+fn function_invoke(
+    task: &MaintenanceWindowTaskRecord,
+    ids: InvocationIds<'_>,
+) -> Map<String, Value> {
+    let mut input = Map::new();
+    input.insert(
+        FUNCTION_NAME_MEMBER.to_string(),
+        Value::String(task.task_arn.clone()),
+    );
+    let Some(parameters) = task
+        .task_invocation_parameters
+        .as_ref()
+        .and_then(|held| held.lambda.as_ref())
+    else {
+        return input;
+    };
+    if let Some(payload) = parameters.payload.as_deref() {
+        // The parameters the registration states are a template, resolved against the ids of
+        // THIS dispatch ([`super::maintenance_window_pseudo_parameters`]) — so a function reads
+        // the window, the task, the run and the invocation it was invoked for where the
+        // registration names them. A payload that is not text is carried as the bytes it is.
+        let carried = match ::std::str::from_utf8(payload) {
+            Ok(text) => ids.expanded(text).into_bytes(),
+            Err(_not_text) => payload.to_vec(),
+        };
+        input.insert(
+            INVOKE_PAYLOAD_MEMBER.to_string(),
+            Value::String(::base64::Engine::encode(
+                &::base64::engine::general_purpose::STANDARD,
+                carried,
+            )),
+        );
+    }
+    if let Some(client_context) = &parameters.client_context {
+        input.insert(
+            CLIENT_CONTEXT_MEMBER.to_string(),
+            Value::String(client_context.clone()),
+        );
+    }
+    if let Some(qualifier) = &parameters.qualifier {
+        input.insert(
+            QUALIFIER_MEMBER.to_string(),
+            Value::String(qualifier.clone()),
+        );
+    }
+    input
+}
+
 /// Criteria as the serving operation's `Targets` carries them.
 fn stated_targets(targets: &[Target]) -> Value {
     Value::Array(
@@ -463,4 +548,180 @@ fn stated_cloud_watch(cloud_watch: &CloudWatchOutputConfig) -> Value {
         Value::Bool(cloud_watch.cloud_watch_output_enabled),
     );
     Value::Object(stated)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The rules this module owns, over a SET of registrations rather than one. What the whole
+    //! surface answers — a window's `LAMBDA` task really running the function it names, with
+    //! the payload the registration states — is driven through real requests in
+    //! `core/router/tests/all/ssm_maintenance_window_lambda_task_runs_the_function.rs`.
+
+    use super::*;
+
+    use crate::ops::types::{
+        MaintenanceWindowLambdaParameters, MaintenanceWindowTaskInvocationParameters,
+    };
+
+    /// The ids of the dispatch the rows below build a call for.
+    fn ids() -> InvocationIds<'static> {
+        InvocationIds {
+            window_id: "mw-0123456789abcdef0",
+            window_task_id: "11111111-1111-1111-1111-111111111111",
+            window_execution_id: "22222222-2222-2222-2222-222222222222",
+            task_execution_id: "33333333-3333-3333-3333-333333333333",
+            invocation_id: "44444444-4444-4444-4444-444444444444",
+            window_target_id: None,
+        }
+    }
+
+    /// A registered `LAMBDA` task naming `function`, carrying `parameters`.
+    fn lambda_task(
+        function: &str,
+        parameters: Option<MaintenanceWindowLambdaParameters>,
+    ) -> MaintenanceWindowTaskRecord {
+        MaintenanceWindowTaskRecord {
+            window_task_id: "11111111-1111-1111-1111-111111111111".to_string(),
+            region: "us-west-2".to_string(),
+            window_id: "mw-0123456789abcdef0".to_string(),
+            task_arn: function.to_string(),
+            task_type: TASK_TYPE_LAMBDA.to_string(),
+            targets: Vec::new(),
+            task_parameters: ::std::collections::BTreeMap::new(),
+            task_invocation_parameters: parameters.map(|lambda| {
+                MaintenanceWindowTaskInvocationParameters {
+                    lambda: Some(lambda),
+                    ..MaintenanceWindowTaskInvocationParameters::default()
+                }
+            }),
+            priority: 1,
+            max_concurrency: None,
+            max_errors: None,
+            logging_info: None,
+            service_role_arn: "arn:aws:iam::123456789012:role/window".to_string(),
+            name: None,
+            description: None,
+            cutoff_behavior: None,
+            alarm_configuration: None,
+            client_token: None,
+            registered_at: ::std::time::SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    /// The base64 of `bytes`, as the member a `restJson1` blob travels in carries it.
+    fn encoded(bytes: &[u8]) -> Value {
+        Value::String(::base64::Engine::encode(
+            &::base64::engine::general_purpose::STANDARD,
+            bytes,
+        ))
+    }
+
+    /// RULE: one dispatch of a `LAMBDA` task owes an `Invoke` of the function its `TaskArn`
+    /// names, carrying every member the registration states as the member that operation takes
+    /// it in and no member it states nothing for — with the payload's pseudo parameters
+    /// resolved against the ids of THIS dispatch.
+    ///
+    /// The rows differ along which members the registration states, what the payload holds
+    /// (nothing, a document, a template, bytes that are no text) and whether it states the
+    /// `LAMBDA` parameters at all.
+    #[test]
+    fn a_lambda_dispatch_owes_an_invoke_of_what_the_registration_states() {
+        /// One row: the case, the parameters registered, and the members the call carries
+        /// beside the function's name.
+        type InvokeRow = (
+            &'static str,
+            Option<MaintenanceWindowLambdaParameters>,
+            Vec<(&'static str, Value)>,
+        );
+
+        let rows: [InvokeRow; 6] = [
+            ("a task stating no parameters at all", None, Vec::new()),
+            (
+                "parameters stating nothing",
+                Some(MaintenanceWindowLambdaParameters::default()),
+                Vec::new(),
+            ),
+            (
+                "a payload document",
+                Some(MaintenanceWindowLambdaParameters {
+                    payload: Some(br#"{"wave":1}"#.to_vec()),
+                    ..MaintenanceWindowLambdaParameters::default()
+                }),
+                vec![("Payload", encoded(br#"{"wave":1}"#))],
+            ),
+            (
+                "a payload naming the ids of the dispatch",
+                Some(MaintenanceWindowLambdaParameters {
+                    payload: Some(
+                        br#"{"run":"{{WINDOW_EXECUTION_ID}}","call":"{{INVOCATION_ID}}"}"#
+                            .to_vec(),
+                    ),
+                    ..MaintenanceWindowLambdaParameters::default()
+                }),
+                vec![(
+                    "Payload",
+                    encoded(
+                        br#"{"run":"22222222-2222-2222-2222-222222222222","call":"44444444-4444-4444-4444-444444444444"}"#,
+                    ),
+                )],
+            ),
+            (
+                "a payload whose bytes are no text",
+                Some(MaintenanceWindowLambdaParameters {
+                    payload: Some(vec![0x00, 0xff, 0xfe]),
+                    ..MaintenanceWindowLambdaParameters::default()
+                }),
+                vec![("Payload", encoded(&[0x00, 0xff, 0xfe]))],
+            ),
+            (
+                "a client context and a qualifier",
+                Some(MaintenanceWindowLambdaParameters {
+                    client_context: Some("eyJjdXN0b20iOnt9fQ==".to_string()),
+                    qualifier: Some("patch".to_string()),
+                    ..MaintenanceWindowLambdaParameters::default()
+                }),
+                vec![
+                    (
+                        "ClientContext",
+                        Value::String("eyJjdXN0b20iOnt9fQ==".to_string()),
+                    ),
+                    ("Qualifier", Value::String("patch".to_string())),
+                ],
+            ),
+        ];
+
+        let function = "arn:aws:lambda:us-west-2:123456789012:function:SSM-patch-report";
+        for (case, parameters, carried) in rows {
+            let task = lambda_task(function, parameters);
+            let owed = ComAmazonawsSsmAmazonssmState::default()
+                .owed_task_start("us-west-2", &task, ids())
+                .unwrap_or_else(|| panic!("case {case:?}: a LAMBDA task owes a call"));
+            assert_eq!(
+                (owed.service, owed.operation),
+                (LAMBDA_SERVICE, INVOKE_OPERATION),
+                "case {case:?}: expected the invoke of the function, got {owed:?}"
+            );
+            assert_eq!(
+                owed.kind,
+                StartKind::Awaited,
+                "case {case:?}: an invoke RUNS the work, got {owed:?}"
+            );
+            let mut expected = Map::new();
+            expected.insert(
+                FUNCTION_NAME_MEMBER.to_string(),
+                Value::String(function.to_string()),
+            );
+            for (member, value) in carried {
+                expected.insert(member.to_string(), value);
+            }
+            let built: Value = ::serde_json::from_str(&owed.body)
+                .unwrap_or_else(|_| panic!("case {case:?}: the body is a document"));
+            assert_eq!(
+                built,
+                Value::Object(expected),
+                "case {case:?}: expected the members the registration states, got {}",
+                owed.body
+            );
+        }
+    }
 }

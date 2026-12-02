@@ -25,12 +25,15 @@
 //! instant this emulator can place opens no run at all. A window with no registered task has
 //! nothing to run, so an occurrence of it opens no run either.
 //!
-//! HOW FAR a run has got is the CLOCK's, not a caller's: the whole progression is computed
-//! from the instant the run opened at and the priority groups its tasks fall into
-//! ([`RunPhases`]), one span per level — the run's highest-priority tasks are dispatched a
-//! span after it opens, each invocation runs for a span, each priority group settles a span
-//! after its invocations have (which is when the next group is dispatched) and the run itself
-//! settles a span after its last group. Nothing is slept on and nothing is advanced by a
+//! HOW FAR a run has got is the CLOCK's and the WORK's, not a caller's: the progression is
+//! computed from the instant the run opened at, the priority groups its tasks fall into and
+//! how far the work each dispatch handed to another service has got ([`RunPhases`]), one span
+//! per level — the run's highest-priority tasks are dispatched a span after it opens, each
+//! invocation runs for a span OR for as long as the work it handed over takes, whichever is
+//! longer, each priority group settles a span after its invocations have (which is when the
+//! next group is dispatched) and the run itself settles a span after its last group. So a
+//! dispatch whose work is still running is reported as running, and the group queued behind it
+//! has not been dispatched at all. Nothing is slept on and nothing is advanced by a
 //! call: a read materialises what the clock already owed at the instant it was asked
 //! ([`super::ComAmazonawsSsmAmazonssmState::materialize_due`]), so two callers see the same
 //! runs whether or not either of them called, and a run is where it would be even if nobody
@@ -48,14 +51,14 @@
 //! What this module does NOT invent: the work a task would do on a node. A run records that
 //! its registered tasks were dispatched and what became of each dispatch. For each task type
 //! whose `TaskArn` names an action this emulator PERFORMS — a `RUN_COMMAND` task's command
-//! document, an `AUTOMATION` task's runbook, a `STEP_FUNCTIONS` task's state machine — the
-//! dispatch really performs it in the serving service and reports the `ExecutionId` that
-//! service minted ([`super::maintenance_window_dispatch`]); a `LAMBDA` task reports no
-//! `ExecutionId`, because nothing in this emulator invoked a function on a window's behalf.
+//! document, an `AUTOMATION` task's runbook, a `STEP_FUNCTIONS` task's state machine, a
+//! `LAMBDA` task's function — the dispatch really performs it in the serving service and
+//! reports the `ExecutionId` that service minted ([`super::maintenance_window_dispatch`]).
 //! The window's own `Cutoff` is read by the schedule series that places a run inside the
-//! window's open period; it stops no task here, because the whole of a run's progression (a
-//! handful of seconds) falls inside the shortest window the model admits (`Duration` 1..24
-//! hours), so no task of it is ever still waiting when the cutoff is reached.
+//! window's open period; it stops no task here, because a run's progression — a span per
+//! level, plus however long the work a dispatch handed over runs for, which every serving
+//! service of one bounds — falls inside the shortest window the model admits (`Duration`
+//! 1..24 hours), so no task of it is ever still waiting when the cutoff is reached.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -65,7 +68,7 @@ use super::maintenance_window_execution_tasks::MaintenanceWindowExecutionTaskRec
 use super::maintenance_window_executions::{
     MaintenanceWindowExecutionRecord, EXECUTION_STATUS_PENDING,
 };
-use super::maintenance_window_dispatch::TASK_TYPE_AUTOMATION;
+use super::maintenance_window_dispatch::{TASK_TYPE_AUTOMATION, WORK_CEILING};
 use super::maintenance_window_pseudo_parameters::InvocationIds;
 use super::maintenance_window_events::{
     WindowEvent, EXECUTION_STATE_CHANGE, INVOCATION_STATE_CHANGE, TASK_EXECUTION_STATE_CHANGE,
@@ -142,8 +145,32 @@ pub const EXECUTION_STATUS_CANCELLING: &str = "CANCELLING";
 /// stopped them.
 pub const EXECUTION_STATUS_CANCELLED: &str = "CANCELLED";
 
-/// The instants one run of a maintenance window passes through, all read off the instant it
-/// opened at and the PRIORITY GROUPS its tasks fall into.
+/// The WORK one dispatch of a maintenance-window task handed to the service its `TaskArn`
+/// names, as far as how long that dispatch takes is concerned.
+///
+/// A dispatch either hands over work that service performs while answering — a function it
+/// RUNS, which answers once the run of it is over — or submits work that service goes on
+/// doing after it has answered, or hands over nothing at all
+/// ([`super::maintenance_window_dispatch`]). Only the first says anything about how long the
+/// dispatch takes: an invocation whose function is still running is still running, however
+/// long ago the clock alone would have ended it, and one whose function has returned ended no
+/// earlier than that instant. The other two leave the dispatch to the clock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DispatchWork {
+    /// Nothing of this dispatch outlives the call that made it: the clock alone places its
+    /// end. Every dispatch starts here, and a submission stays here.
+    #[default]
+    None,
+    /// Work the serving service is still performing, which it has not answered for yet, from
+    /// the instant it was handed over.
+    Running(SystemTime),
+    /// Work it answered for at this instant, which is when the work itself was over.
+    Ended(SystemTime),
+}
+
+/// The instants one run of a maintenance window passes through, read off the instant it opened
+/// at, the PRIORITY GROUPS its tasks fall into and the WORK each group's dispatches handed to
+/// another service.
 ///
 /// "The priority of the task in the maintenance window, with 1 being the highest priority.
 /// Tasks in a maintenance window are scheduled in priority order, with tasks that have the
@@ -153,87 +180,169 @@ pub const EXECUTION_STATUS_CANCELLED: &str = "CANCELLED";
 /// while a higher-priority one runs.
 ///
 /// One [`RUN_STEP`] per level: the run is opened at the occurrence its window's schedule
-/// named, its first priority group is dispatched a step later, each invocation of a group
-/// runs for a step, the group's task executions settle a step after their invocations have —
-/// which is when the next group is dispatched — and the run itself settles a step after its
-/// last group has. A composite reaches its terminal status only once what it holds has
-/// reached one, which is what makes the levels successive rather than simultaneous.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// named, its first priority group is dispatched a step later, each invocation of a group runs
+/// for a step — or for as long as the work it handed over takes, where that is longer
+/// ([`DispatchWork`]) — the group's task executions settle a step after their invocations
+/// have, which is when the next group is dispatched, and the run itself settles a step after
+/// its last group has. A composite reaches its terminal status only once what it holds has
+/// reached one, which is what makes the levels successive rather than simultaneous — and what
+/// makes an instant UNKNOWN (`None`) while the work a level is waiting on is still running:
+/// nothing has ended yet, and nothing after it has been reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunPhases {
     /// The occurrence the window's schedule named, which is when the run opened and the
     /// `StartTime` it reports.
     pub opened_at: SystemTime,
-    /// How many priority groups the run's tasks fall into, at least one.
-    pub groups: usize,
+    /// One entry per priority group, in the order they are dispatched in.
+    groups: Vec<GroupPhase>,
+}
+
+/// The instants ONE priority group of a run passes through, each `None` while what it waits on
+/// has not finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GroupPhase {
+    /// When the run dispatched this group: a step after the group before it settled, and a
+    /// step after the run opened for the first one.
+    dispatched_at: Option<SystemTime>,
+    /// When the last of its invocations finished.
+    invocations_end_at: Option<SystemTime>,
+    /// When its task executions settled, once their invocations had.
+    tasks_end_at: Option<SystemTime>,
 }
 
 impl RunPhases {
     /// The phases of a run that opened at `opened_at` and dispatches `groups` priority groups
-    /// of tasks.
+    /// of tasks, none of them waiting on work another service is still performing.
     #[must_use]
     pub fn of(opened_at: SystemTime, groups: usize) -> Self {
-        Self {
-            opened_at,
-            groups: groups.max(1),
-        }
+        let groups = vec![Vec::new(); groups.max(1)];
+        Self::following(opened_at, &groups)
     }
 
-    /// `steps` steps after the instant the run opened at.
+    /// The phases of a run that opened at `opened_at` whose priority groups handed over `work`
+    /// — one entry per group, in dispatch order, holding the work of each of that group's
+    /// dispatches.
     ///
-    /// An instant so late that the step falls outside the span a clock reading can hold stops
-    /// where it is rather than ending the process: such a run never leaves the phase it is in,
-    /// which is what a `SystemTime` that cannot be advanced means.
+    /// The FIRST group is dispatched a step after the run opened, and each group after it the
+    /// instant the group before it settled — so a group whose predecessor is still running work
+    /// has no dispatch instant at all, and neither has anything after it.
     #[must_use]
-    fn after(&self, steps: u32) -> SystemTime {
-        self.opened_at
-            .checked_add(RUN_STEP.saturating_mul(steps))
-            .unwrap_or(self.opened_at)
+    pub fn following(opened_at: SystemTime, work: &[Vec<DispatchWork>]) -> Self {
+        // A run always dispatches at least one group, so a run asked about before its tasks
+        // are known is one group's.
+        let lone = [Vec::new()];
+        let work = if work.is_empty() { &lone[..] } else { work };
+        let mut groups: Vec<GroupPhase> = Vec::new();
+        // Nothing stands before the first group: it is dispatched a step after the run opened.
+        let mut settled_at: Option<SystemTime> = None;
+        for (index, held) in work.iter().enumerate() {
+            let dispatched_at = match index {
+                0 => step_after(opened_at),
+                _ => settled_at,
+            };
+            let invocations_end_at = group_end(dispatched_at, held);
+            let tasks_end_at = invocations_end_at.and_then(step_after);
+            groups.push(GroupPhase {
+                dispatched_at,
+                invocations_end_at,
+                tasks_end_at,
+            });
+            settled_at = tasks_end_at;
+        }
+        Self { opened_at, groups }
     }
 
-    /// How many steps into the run the priority group at `group` is dispatched: the groups
-    /// before it each take two steps — one for their invocations and one for the task
-    /// executions holding them to settle.
+    /// The phases of the priority group at `group`, or the last group's for an index past
+    /// what the run holds — a run always has one group, so there is always one to answer
+    /// with.
     #[must_use]
-    fn steps_to(group: usize) -> u32 {
-        let group = u32::try_from(group).unwrap_or(u32::MAX);
-        1u32.saturating_add(group.saturating_mul(2))
+    fn group(&self, group: usize) -> GroupPhase {
+        let last = self.groups.len().saturating_sub(1);
+        self.groups[group.min(last)]
     }
 
-    /// When the priority group at `group` was dispatched.
+    /// When the priority group at `group` was dispatched, or `None` while the group before it
+    /// is still running.
     #[must_use]
-    pub fn dispatched_at(&self, group: usize) -> SystemTime {
-        self.after(Self::steps_to(group))
+    pub fn dispatched_at(&self, group: usize) -> Option<SystemTime> {
+        self.group(group).dispatched_at
     }
 
-    /// When each invocation of that group's task executions finished.
+    /// When ONE invocation of that group finished, given the work it handed over: a step after
+    /// the group was dispatched, or when that work ended where that is later.
     #[must_use]
-    pub fn invocations_end_at(&self, group: usize) -> SystemTime {
-        self.after(Self::steps_to(group).saturating_add(1))
+    pub fn invocation_end_at(&self, group: usize, work: DispatchWork) -> Option<SystemTime> {
+        dispatch_end(self.dispatched_at(group).and_then(step_after), work)
+    }
+
+    /// When the last invocation of that group's task executions finished.
+    #[must_use]
+    pub fn invocations_end_at(&self, group: usize) -> Option<SystemTime> {
+        self.group(group).invocations_end_at
     }
 
     /// When that group's task executions settled, once their invocations had — which is when
     /// the group after it is dispatched.
     #[must_use]
-    pub fn tasks_end_at(&self, group: usize) -> SystemTime {
-        self.after(Self::steps_to(group).saturating_add(2))
+    pub fn tasks_end_at(&self, group: usize) -> Option<SystemTime> {
+        self.group(group).tasks_end_at
     }
 
     /// When the run itself settled, once its last priority group had.
     #[must_use]
-    pub fn execution_end_at(&self) -> SystemTime {
-        self.after(Self::steps_to(self.groups.saturating_sub(1)).saturating_add(3))
+    pub fn execution_end_at(&self) -> Option<SystemTime> {
+        self.group(self.groups.len().saturating_sub(1))
+            .tasks_end_at
+            .and_then(step_after)
     }
+}
+
+/// One [`RUN_STEP`] after `at`.
+///
+/// An instant so late that the step falls outside the span a clock reading can hold stops
+/// where it is rather than ending the process: such a run never leaves the phase it is in,
+/// which is what a `SystemTime` that cannot be advanced means.
+#[must_use]
+fn step_after(at: SystemTime) -> Option<SystemTime> {
+    Some(at.checked_add(RUN_STEP).unwrap_or(at))
+}
+
+/// When ONE dispatch finished: `clock_end` is where the clock alone places its end, and `work`
+/// what it handed to another service ([`DispatchWork`]).
+#[must_use]
+fn dispatch_end(clock_end: Option<SystemTime>, work: DispatchWork) -> Option<SystemTime> {
+    let clock_end = clock_end?;
+    match work {
+        DispatchWork::Running(_) => None,
+        DispatchWork::Ended(at) => Some(clock_end.max(at)),
+        DispatchWork::None => Some(clock_end),
+    }
+}
+
+/// When the LAST of a group's dispatches finished, given the instant the group was dispatched
+/// and the work each of its dispatches handed over.
+#[must_use]
+fn group_end(dispatched_at: Option<SystemTime>, held: &[DispatchWork]) -> Option<SystemTime> {
+    let clock_end = dispatched_at.and_then(step_after)?;
+    let mut last = clock_end;
+    for work in held {
+        last = last.max(dispatch_end(Some(clock_end), *work)?);
+    }
+    Some(last)
 }
 
 /// Where one dispatched thing — an invocation, or the task execution that holds it — stands
 /// at `now`, as `(status, when it ended)`.
 ///
-/// `ends_at` is when the dispatch finishes, `cancelled_at` the instant a cancel of the run
-/// reached it. A cancel STOPS every dispatch of the run that had not finished by the instant
-/// it arrived — the ones it caught before they started, which never run, and the ones it
-/// caught running, which stop where they stood — so each of them ends `CANCELLED` at that
-/// instant. One that had already finished keeps the outcome it finished with, so a cancel
-/// arriving after it changes nothing about it.
+/// `dispatched_at` is when the run dispatched it and `ends_at` when it finishes, each `None`
+/// for an instant the run has not reached: a dispatch whose priority group is still queued
+/// behind a running one has not been dispatched, and one whose work is still being performed
+/// has not finished. `cancelled_at` is the instant a cancel of the run reached it. A cancel
+/// STOPS every dispatch of the run that had not finished by the instant it arrived — the ones
+/// it caught before they started, which never run, and the ones it caught running, which stop
+/// where they stood — so each of them ends `CANCELLED` at that instant. One that had already
+/// finished keeps the outcome it finished with, so a cancel arriving after it changes nothing
+/// about it.
 ///
 /// The terminal status this answers is the status of a dispatch that finished without a
 /// failure; a level that holds others reads its own terminal status off what it holds
@@ -241,38 +350,40 @@ impl RunPhases {
 #[must_use]
 fn dispatch_progress(
     now: SystemTime,
-    dispatched_at: SystemTime,
-    ends_at: SystemTime,
+    dispatched_at: Option<SystemTime>,
+    ends_at: Option<SystemTime>,
     cancelled_at: Option<SystemTime>,
 ) -> (&'static str, Option<SystemTime>) {
     if let Some(cancelled_at) = cancelled_at {
-        if cancelled_at < ends_at {
+        if ends_at.is_none_or(|ends_at| cancelled_at < ends_at) {
             return (EXECUTION_STATUS_CANCELLED, Some(cancelled_at));
         }
     }
-    if now < dispatched_at {
+    if dispatched_at.is_none_or(|dispatched_at| now < dispatched_at) {
         return (EXECUTION_STATUS_PENDING, None);
     }
-    if now < ends_at {
+    let Some(ends_at) = ends_at.filter(|ends_at| *ends_at <= now) else {
         return (EXECUTION_STATUS_IN_PROGRESS, None);
-    }
+    };
     (EXECUTION_STATUS_SUCCESS, Some(ends_at))
 }
 
 /// Where the RUN itself stands at `now`, as `(status, when it ended)`.
 ///
-/// A cancel that reaches a run before it has finished takes it through `CANCELLING` — it is
-/// still stopping what it dispatched — to `CANCELLED` one step later, once everything it
-/// dispatched has stopped. A cancel that arrives once the run is over changes nothing about
-/// it.
+/// `ends_at` is when the run settles, `None` while the work one of its dispatches handed over
+/// is still being performed. A cancel that reaches a run before it has finished takes it
+/// through `CANCELLING` — it is still stopping what it dispatched — to `CANCELLED` one step
+/// later, once everything it dispatched has stopped. A cancel that arrives once the run is
+/// over changes nothing about it.
 #[must_use]
 fn run_progress(
     now: SystemTime,
-    phases: RunPhases,
+    dispatched_at: Option<SystemTime>,
+    ends_at: Option<SystemTime>,
     cancelled_at: Option<SystemTime>,
 ) -> (&'static str, Option<SystemTime>) {
     if let Some(cancelled_at) = cancelled_at {
-        if cancelled_at < phases.execution_end_at() {
+        if ends_at.is_none_or(|ends_at| cancelled_at < ends_at) {
             // The run is stopping for at least one step, so a caller that cancels and then
             // reads sees it `CANCELLING` rather than a run that was never in progress.
             let stopped_at = cancelled_at.checked_add(RUN_STEP).unwrap_or(cancelled_at);
@@ -282,13 +393,13 @@ fn run_progress(
             return (EXECUTION_STATUS_CANCELLED, Some(stopped_at));
         }
     }
-    if now < phases.dispatched_at(0) {
+    if dispatched_at.is_none_or(|dispatched_at| now < dispatched_at) {
         return (EXECUTION_STATUS_PENDING, None);
     }
-    if now < phases.execution_end_at() {
+    let Some(ends_at) = ends_at.filter(|ends_at| *ends_at <= now) else {
         return (EXECUTION_STATUS_IN_PROGRESS, None);
-    }
-    (EXECUTION_STATUS_SUCCESS, Some(phases.execution_end_at()))
+    };
+    (EXECUTION_STATUS_SUCCESS, Some(ends_at))
 }
 
 /// The terminal status a level holding `held` reaches: the worst outcome among them.
@@ -488,7 +599,32 @@ impl ComAmazonawsSsmAmazonssmState {
     /// finished, however long it is before a caller asks.
     pub fn advance_maintenance_windows(&mut self, now: SystemTime) {
         self.open_due_maintenance_window_runs(now);
+        self.lapse_abandoned_maintenance_window_work(now);
         self.settle_maintenance_window_runs(now);
+    }
+
+    /// End the work of every dispatch this store still holds as IN FLIGHT past the span one
+    /// such call may take at all ([`WORK_CEILING`]).
+    ///
+    /// A call that RUNS the work is performed by a task of its own, which records what the call
+    /// came to as soon as it answers and cannot answer later than that bound
+    /// ([`super::maintenance_window_dispatch`]). So a dispatch still in flight past it is one
+    /// whose task is gone — the process was stopped while the store survived it — and the work
+    /// nothing is waiting for ended when that bound ran out: a run is never left reported as
+    /// running for work nothing will answer for.
+    fn lapse_abandoned_maintenance_window_work(&mut self, now: SystemTime) {
+        for record in self
+            .maintenance_window_execution_task_invocations
+            .values_mut()
+        {
+            let DispatchWork::Running(since) = record.work else {
+                continue;
+            };
+            let lapsed = since.checked_add(WORK_CEILING).unwrap_or(since);
+            if lapsed <= now {
+                record.work = DispatchWork::Ended(lapsed);
+            }
+        }
     }
 
     /// Open the run every window owes at `now`: one per occurrence its schedule named that
@@ -570,7 +706,10 @@ impl ComAmazonawsSsmAmazonssmState {
             // The priority group this task falls into is what decides WHEN it was
             // dispatched: the groups run one after another, highest priority first.
             let group = priority_group_of(task.priority, tasks.iter().map(|held| held.priority));
-            let dispatched_at = phases.dispatched_at(group);
+            // Nothing of this run has handed work over yet, so the clock alone places the
+            // dispatch; a group the run has not reached by the time it is settled holds the
+            // instant that settle works out ([`Self::settle_maintenance_window_runs`]).
+            let dispatched_at = phases.dispatched_at(group).unwrap_or(opened_at);
             let task_execution_id = self
                 .mint_maintenance_window_run_id(super::ID_KIND_MAINTENANCE_WINDOW_EXECUTION_TASK);
             for window_target_id in invocation_targets(task) {
@@ -631,6 +770,9 @@ impl ComAmazonawsSsmAmazonssmState {
                         owner_information,
                         window_target_id,
                         owed_start,
+                        // Nothing has been handed to the serving service yet: the call this
+                        // dispatch owes is made by whichever request next reports the run.
+                        work: DispatchWork::None,
                     },
                 );
             }
@@ -673,12 +815,50 @@ impl ComAmazonawsSsmAmazonssmState {
         });
     }
 
+    /// The phases the run `window_execution_id` of `region` has reached, given the instant it
+    /// opened at: the clock's spans, held back by the work its dispatches handed to another
+    /// service and that service has not answered for yet ([`RunPhases`]).
+    ///
+    /// The groups come from the PRIORITIES the run's task executions carry, in the order they
+    /// are dispatched in, each carrying the work of every invocation of every task execution
+    /// in it — so a group is as far along as the slowest dispatch in it, and the group behind
+    /// it is dispatched only once this one has settled.
+    #[must_use]
+    fn maintenance_window_run_phases(
+        &self,
+        region: &str,
+        window_execution_id: &str,
+        opened_at: SystemTime,
+    ) -> RunPhases {
+        let tasks = self.maintenance_window_execution_tasks_of(region, window_execution_id);
+        let priorities: Vec<i32> = tasks.iter().map(|task| task.priority).collect();
+        let mut work: Vec<Vec<DispatchWork>> =
+            vec![Vec::new(); priority_groups(priorities.iter().copied())];
+        for task in tasks {
+            let group = priority_group_of(task.priority, priorities.iter().copied());
+            let Some(held) = work.get_mut(group) else {
+                continue;
+            };
+            held.extend(
+                self.maintenance_window_execution_task_invocations_of(
+                    region,
+                    window_execution_id,
+                    &task.task_execution_id,
+                )
+                .into_iter()
+                .map(|invocation| invocation.work),
+            );
+        }
+        RunPhases::following(opened_at, &work)
+    }
+
     /// Settle every run this store holds at `now`: the status and end instant each of its
     /// three levels has reached.
     ///
-    /// Read off the instant the run opened at ([`RunPhases`]) and the instant a cancel of it
-    /// arrived, so a run is exactly as far along as the clock has carried it however often
-    /// this is materialised, and the level above reads its terminal status off what it holds
+    /// Read off the instant the run opened at, the work its dispatches handed to another
+    /// service ([`RunPhases`]) and the instant a cancel of it arrived, so a run is exactly as
+    /// far along as the clock and that work have carried it however often this is
+    /// materialised, and the level above reads its terminal status off what it holds
     /// ([`rolled_up_status`]) rather than deciding one of its own. The clock only ever carries
     /// a record FORWARD ([`carried_forward`]): a record already further along than the
     /// instant it opened at would place it is left where it stands.
@@ -714,7 +894,7 @@ impl ComAmazonawsSsmAmazonssmState {
                 .into_iter()
                 .map(|task| task.priority)
                 .collect();
-            let phases = RunPhases::of(opened_at, priority_groups(priorities.iter().copied()));
+            let phases = self.maintenance_window_run_phases(&region, &window_execution_id, opened_at);
             let groups: BTreeMap<String, usize> = self
                 .maintenance_window_execution_tasks_of(&region, &window_execution_id)
                 .into_iter()
@@ -742,7 +922,10 @@ impl ComAmazonawsSsmAmazonssmState {
                 let (status, ended_at) = dispatch_progress(
                     now,
                     dispatched_at,
-                    phases.invocations_end_at(group),
+                    // This dispatch's own end: the clock's span, or the instant the work it
+                    // handed over ended where that is later — and no end at all while that
+                    // work is still being performed.
+                    phases.invocation_end_at(group, invocation.work),
                     cancelled_at,
                 );
                 let stood_at = invocation.status.clone();
@@ -773,7 +956,18 @@ impl ComAmazonawsSsmAmazonssmState {
                 invocation_statuses
                     .entry(task_execution_id.clone())
                     .or_default()
-                    .push(reached);
+                    .push(reached.clone());
+                // The instant the run DISPATCHED this invocation, once the run has reached
+                // it: a group queued behind a running one is dispatched when that group
+                // settles, so while the work ahead of it runs that instant is not knowable at
+                // all and the record keeps the one the run's own progression placed it at. A
+                // dispatch the run has not reached is the PENDING one, and nothing performs
+                // the call it owes ([`super::maintenance_window_dispatch`]).
+                if reached != EXECUTION_STATUS_PENDING {
+                    if let Some(dispatched_at) = dispatched_at {
+                        invocation.started_at = dispatched_at;
+                    }
+                }
                 // What EXPLAINS a failure is the invocation's own detail — the sentence the
                 // service that was asked to perform the work answered
                 // ([`super::maintenance_window_dispatch`]) — so the level above can state it
@@ -841,7 +1035,14 @@ impl ComAmazonawsSsmAmazonssmState {
                         at: task.ended_at.unwrap_or(now),
                     });
                 }
-                task_statuses.push(reached);
+                task_statuses.push(reached.clone());
+                // The instant the run DISPATCHED this task execution, once it has reached it —
+                // the same instant its own invocations hold.
+                if reached != EXECUTION_STATUS_PENDING {
+                    if let Some(dispatched_at) = dispatched_at {
+                        task.started_at = dispatched_at;
+                    }
+                }
                 if let Some(detail) = task.status_details.clone() {
                     task_details.push(detail);
                 }
@@ -851,7 +1052,12 @@ impl ComAmazonawsSsmAmazonssmState {
             let Some(run) = self.maintenance_window_executions.get_mut(&key) else {
                 continue;
             };
-            let (progress, ended_at) = run_progress(now, phases, cancelled_at);
+            let (progress, ended_at) = run_progress(
+                now,
+                phases.dispatched_at(0),
+                phases.execution_end_at(),
+                cancelled_at,
+            );
             let status = if ended_at.is_some() {
                 rolled_up_status(task_statuses.iter().map(String::as_str), progress)
             } else {
@@ -1049,7 +1255,12 @@ mod tests {
                 reported_invocation, invocation,
                 "case {case:?}: expected the invocation {invocation}, got {reported_invocation}"
             );
-            let (reported_run, ended_at) = run_progress(now, phases, None);
+            let (reported_run, ended_at) = run_progress(
+                now,
+                phases.dispatched_at(0),
+                phases.execution_end_at(),
+                None,
+            );
             assert_eq!(
                 reported_run, run,
                 "case {case:?}: expected the run {run}, got {reported_run}"
@@ -1115,7 +1326,12 @@ mod tests {
                 reported_invocation, invocation,
                 "case {case:?}: expected the invocation {invocation}, got {reported_invocation}"
             );
-            let (reported_run, _) = run_progress(later, phases, cancelled_at);
+            let (reported_run, _) = run_progress(
+                later,
+                phases.dispatched_at(0),
+                phases.execution_end_at(),
+                cancelled_at,
+            );
             assert_eq!(
                 reported_run, run,
                 "case {case:?}: expected the run {run}, got {reported_run}"
@@ -1125,7 +1341,12 @@ mod tests {
         // A cancel of a run that had not finished is observable as `CANCELLING` for a step,
         // so a caller that cancels and reads back sees the run stopping.
         let cancelled_at = opened_at + Duration::from_secs(step);
-        let (stopping, _) = run_progress(cancelled_at, phases, Some(cancelled_at));
+        let (stopping, _) = run_progress(
+            cancelled_at,
+            phases.dispatched_at(0),
+            phases.execution_end_at(),
+            Some(cancelled_at),
+        );
         assert_eq!(
             stopping, EXECUTION_STATUS_CANCELLING,
             "a cancel is observable: expected {EXECUTION_STATUS_CANCELLING}, got {stopping}"
@@ -1174,6 +1395,7 @@ mod tests {
             let phases = RunPhases::of(opened_at, groups);
             let dispatched_after = phases
                 .dispatched_at(reported_group)
+                .expect("a run holding no work in flight dispatches every group")
                 .duration_since(opened_at)
                 .expect("the dispatch stands after the run opened")
                 .as_secs();
@@ -1185,6 +1407,7 @@ mod tests {
             );
             let settled_after = phases
                 .execution_end_at()
+                .expect("a run holding no work in flight settles")
                 .duration_since(opened_at)
                 .expect("the run settles after it opened")
                 .as_secs();
@@ -1194,6 +1417,208 @@ mod tests {
                 "case {case:?}: expected the run to settle after its last group, got \
                  {settled_after}s"
             );
+        }
+    }
+
+    /// One row of [`the_work_a_dispatch_handed_over_decides_how_long_it_runs`]: what a failing
+    /// assertion calls it, the work the run's first group handed over, how many seconds after
+    /// the run opened that group's dispatch ends, how many its task executions settle after,
+    /// how many the group behind it is dispatched after, and how many the run settles after —
+    /// `None` for an instant the run has not reached.
+    type HeldByWorkRow = (
+        &'static str,
+        DispatchWork,
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+    );
+
+    /// RULE: a dispatch takes as long as the work it handed to the serving service, where that
+    /// is longer than the span the clock alone gives it — so a dispatch whose work is still
+    /// being performed has not finished, its task execution and its run have not either, and
+    /// the priority group queued behind it has not been dispatched at all.
+    ///
+    /// The rows differ along what became of the work: nothing handed over, work still running,
+    /// work that ended inside the clock's own span, and work that ran far past it.
+    #[test]
+    fn the_work_a_dispatch_handed_over_decides_how_long_it_runs() {
+        let opened_at = epoch(1_893_456_000);
+        let step = RUN_STEP.as_secs();
+        let after = |seconds: u64| opened_at + Duration::from_secs(seconds);
+
+        // (case, the first group's work, its invocation's end, its task executions' end, the
+        //  second group's dispatch, the run's end — each in seconds after the run opened)
+        let rows: [HeldByWorkRow; 4] = [
+            (
+                "a dispatch that handed nothing over",
+                DispatchWork::None,
+                Some(2 * step),
+                Some(3 * step),
+                Some(3 * step),
+                Some(6 * step),
+            ),
+            (
+                "work the serving service is still performing",
+                DispatchWork::Running(after(step)),
+                None,
+                None,
+                None,
+                None,
+            ),
+            (
+                "work that ended inside the span the clock gives it",
+                DispatchWork::Ended(after(1)),
+                Some(2 * step),
+                Some(3 * step),
+                Some(3 * step),
+                Some(6 * step),
+            ),
+            (
+                "work that ran far past that span",
+                DispatchWork::Ended(after(100)),
+                Some(100),
+                Some(100 + step),
+                Some(100 + step),
+                Some(100 + 4 * step),
+            ),
+        ];
+
+        for (case, work, invocation_end, tasks_end, next_dispatch, run_end) in rows {
+            let phases = RunPhases::following(opened_at, &[vec![work], vec![DispatchWork::None]]);
+            let seconds = |at: Option<SystemTime>| {
+                at.map(|at| {
+                    at.duration_since(opened_at)
+                        .expect("every phase stands after the run opened")
+                        .as_secs()
+                })
+            };
+            assert_eq!(
+                seconds(phases.invocation_end_at(0, work)),
+                invocation_end,
+                "case {case:?}: expected the dispatch to end {invocation_end:?}s in, got {:?}",
+                seconds(phases.invocation_end_at(0, work))
+            );
+            assert_eq!(
+                seconds(phases.tasks_end_at(0)),
+                tasks_end,
+                "case {case:?}: expected its task executions to settle {tasks_end:?}s in, got \
+                 {:?}",
+                seconds(phases.tasks_end_at(0))
+            );
+            assert_eq!(
+                seconds(phases.dispatched_at(1)),
+                next_dispatch,
+                "case {case:?}: expected the group behind it dispatched {next_dispatch:?}s in, \
+                 got {:?}",
+                seconds(phases.dispatched_at(1))
+            );
+            assert_eq!(
+                seconds(phases.execution_end_at()),
+                run_end,
+                "case {case:?}: expected the run to settle {run_end:?}s in, got {:?}",
+                seconds(phases.execution_end_at())
+            );
+
+            // What a caller reading long afterwards sees: a dispatch whose work is still being
+            // performed is running, and the group behind it is still waiting.
+            let later = after(100_000);
+            let (dispatched, _) =
+                dispatch_progress(later, phases.dispatched_at(0), phases.invocation_end_at(0, work), None);
+            let expected = match invocation_end {
+                Some(_) => EXECUTION_STATUS_SUCCESS,
+                None => EXECUTION_STATUS_IN_PROGRESS,
+            };
+            assert_eq!(
+                dispatched, expected,
+                "case {case:?}: expected the dispatch {expected}, got {dispatched}"
+            );
+            let (queued, _) = dispatch_progress(
+                later,
+                phases.dispatched_at(1),
+                phases.invocation_end_at(1, DispatchWork::None),
+                None,
+            );
+            let expected = match next_dispatch {
+                Some(_) => EXECUTION_STATUS_SUCCESS,
+                None => EXECUTION_STATUS_PENDING,
+            };
+            assert_eq!(
+                queued, expected,
+                "case {case:?}: expected the queued group {expected}, got {queued}"
+            );
+        }
+    }
+
+    /// RULE: work still held as in flight past the span one such call may take at all is work
+    /// nothing will answer for, so the dispatch ended when that span ran out — a run is never
+    /// left reported as running for work whose task is gone. The rows differ along how long ago
+    /// the work was handed over.
+    #[test]
+    fn work_nothing_will_answer_for_ends_when_its_call_could_no_longer_answer() {
+        let handed_over_at = epoch(1_893_456_000);
+
+        // (case, how long after the hand-over the store is materialised, the work it then
+        //  holds)
+        let rows: [(&str, Duration, DispatchWork); 3] = [
+            (
+                "the instant it was handed over",
+                Duration::ZERO,
+                DispatchWork::Running(handed_over_at),
+            ),
+            (
+                "one step short of the span that call may take",
+                WORK_CEILING - RUN_STEP,
+                DispatchWork::Running(handed_over_at),
+            ),
+            (
+                "past that span",
+                WORK_CEILING,
+                DispatchWork::Ended(handed_over_at + WORK_CEILING),
+            ),
+        ];
+
+        for (case, elapsed, expected) in rows {
+            let mut store = ComAmazonawsSsmAmazonssmState::default();
+            let mut record = running_invocation();
+            record.work = DispatchWork::Running(handed_over_at);
+            store.insert_maintenance_window_execution_task_invocation(record);
+            store.lapse_abandoned_maintenance_window_work(handed_over_at + elapsed);
+            let held = store
+                .maintenance_window_execution_task_invocation(
+                    "us-west-2",
+                    "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    "11111111-2222-3333-4444-555555555555",
+                    "66666666-7777-8888-9999-aaaaaaaaaaaa",
+                )
+                .expect("the invocation is still held");
+            assert_eq!(
+                held.work, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                held.work
+            );
+        }
+    }
+
+    /// One invocation of one run, for the rows above: what it ran against and when it started
+    /// are not what they are about.
+    fn running_invocation() -> MaintenanceWindowExecutionTaskInvocationRecord {
+        MaintenanceWindowExecutionTaskInvocationRecord {
+            region: "us-west-2".to_string(),
+            window_execution_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+            task_execution_id: "11111111-2222-3333-4444-555555555555".to_string(),
+            invocation_id: "66666666-7777-8888-9999-aaaaaaaaaaaa".to_string(),
+            execution_id: None,
+            task_type: "LAMBDA".to_string(),
+            parameters: None,
+            status: EXECUTION_STATUS_IN_PROGRESS.to_string(),
+            status_details: None,
+            started_at: epoch(1_893_456_000),
+            ended_at: None,
+            owner_information: None,
+            window_target_id: None,
+            owed_start: None,
+            work: DispatchWork::None,
         }
     }
 

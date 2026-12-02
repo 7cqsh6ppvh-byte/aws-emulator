@@ -51,6 +51,26 @@
 //! TOOK is not taken by another until that request has recorded it or its claim has lapsed
 //! ([`START_CLAIM_LEASE`]), so one dispatch performs one piece of work.
 //!
+//! # The two kinds of call, and which of them a request waits for
+//!
+//! A dispatch either SUBMITS work or RUNS it ([`StartKind`]), and the called operation says
+//! which: `SendCommand`, `StartAutomationExecution` and `StartExecution` answer as soon as the
+//! work is admitted and that service goes on doing it, while `Invoke` of a function answers
+//! only once the function has returned — "the amount of time (in seconds) that Lambda allows a
+//! function to run before stopping it […] the maximum allowed value is 1,800 seconds"
+//! (`CreateFunction$Timeout`), so such a call may take as long as that function runs.
+//!
+//! A submission is made inside the request that took it, because it answers at once. A call
+//! that RUNS the work is handed to a task that outlives the request ([`run_the_work`]): a
+//! request of this emulator cannot be held open for as long as a function may run, and it is
+//! not asked to be — what the caller reads is a dispatch that is still running, which is
+//! exactly what it is. The invocation records that the work is in flight
+//! ([`super::maintenance_window_runs::DispatchWork`]), which is what keeps it — and the task
+//! execution, the run and every priority group queued behind it — reported as running until
+//! that service answers, and no other request takes the call while it is. That task always
+//! records what the call came to, because the call itself is bounded ([`WORK_CEILING`]), so a
+//! dispatch is never left running for work nothing is waiting for.
+//!
 //! A dispatch a cancel of the run reached never ran at all — "cancels any tasks in the window
 //! that haven't already starting running", as `CancelMaintenanceWindowExecution`'s own
 //! documentation puts it — so the call it owed is given up rather than made.
@@ -64,16 +84,20 @@
 //! answered, and a call that was not made leaves the invocation reporting the failure it was
 //! refused with rather than an id nothing minted.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use ::serde_json::Value;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
-    aws_api::Refusal, function_sdk_access,
+    aws_api::{Answer, Refusal},
+    function_sdk_access, AwsAccess,
 };
 
 use super::automation::actions::aws_api_step;
+use super::maintenance_window_executions::EXECUTION_STATUS_PENDING;
 use super::maintenance_window_runs::{
-    EXECUTION_STATUS_CANCELLED, EXECUTION_STATUS_CANCELLING, EXECUTION_STATUS_FAILED,
+    DispatchWork, EXECUTION_STATUS_CANCELLED, EXECUTION_STATUS_CANCELLING,
+    EXECUTION_STATUS_FAILED,
 };
 use super::ComAmazonawsSsmAmazonssmState;
 
@@ -89,6 +113,11 @@ pub const TASK_TYPE_RUN_COMMAND: &str = "RUN_COMMAND";
 /// runbook the task names, from the same modelled enum.
 pub const TASK_TYPE_AUTOMATION: &str = "AUTOMATION";
 
+/// The `MaintenanceWindowTaskType` whose dispatch invokes the function the task names, from
+/// the same modelled enum: "for LAMBDA tasks, the value is the function name or ARN"
+/// (`MaintenanceWindowTask$TaskArn`).
+pub const TASK_TYPE_LAMBDA: &str = "LAMBDA";
+
 /// The service token the seam reaches AWS Step Functions by, which is the name an AWS SDK
 /// client of that service is built under.
 pub const STEP_FUNCTIONS_SERVICE: &str = "stepfunctions";
@@ -98,6 +127,23 @@ pub const STEP_FUNCTIONS_SERVICE: &str = "stepfunctions";
 /// value is the SSM document name or ARN" (`MaintenanceWindowTask$TaskArn`), and a document
 /// is run by Run Command and Automation — this service's own operations.
 pub const SSM_SERVICE: &str = "ssm";
+
+/// The same for AWS Lambda, which is the service a `LAMBDA` task's work is performed in: its
+/// `TaskArn` names a function, and a function is run by Lambda.
+pub const LAMBDA_SERVICE: &str = "lambda";
+
+/// The operation a dispatched `LAMBDA` task performs: "invokes a Lambda function", as
+/// `Invoke`'s own documentation puts it.
+pub const INVOKE_OPERATION: &str = "Invoke";
+
+/// The output member an answered `Invoke` names a failure of the FUNCTION in: "if present,
+/// indicates that an error occurred during function execution" (`Invoke`'s `FunctionError`),
+/// which is a failure of the work rather than of the call that ran it.
+pub const FUNCTION_ERROR_MEMBER: &str = "FunctionError";
+
+/// The output member it carries what the function ANSWERED in (`Invoke`'s `Payload`), which
+/// for a failed run is what the function reported about the failure.
+pub const PAYLOAD_MEMBER: &str = "Payload";
 
 /// The operation a dispatched `STEP_FUNCTIONS` task performs on the state machine it names.
 pub const START_EXECUTION_OPERATION: &str = "StartExecution";
@@ -132,13 +178,23 @@ pub const AUTOMATION_EXECUTION_ID_PATH: &[&str] = &["AutomationExecutionId"];
 /// role runs, and a refusal of a call it made names what the session was opened for.
 const RUNNER_SESSION_NAME: &str = "SSM-MaintenanceWindow";
 
-/// How long ONE in-process call a dispatch makes may take, from the instant this emulator
-/// begins it.
+/// How long ONE in-process call a dispatch SUBMITS work with may take, from the instant this
+/// emulator begins it.
 ///
 /// CHOSEN, not an AWS duration: a request of this emulator cannot be held open for as long as
 /// a started workflow runs — and it is not asked to be, since `StartExecution` answers as
 /// soon as the execution is admitted.
 pub const START_CEILING: Duration = Duration::from_secs(10);
+
+/// How long ONE call that RUNS the work itself may take ([`StartKind::Awaited`]).
+///
+/// The longest such a call can legitimately take, from the serving service's own published
+/// bound: "the amount of time (in seconds) that Lambda allows a function to run before
+/// stopping it [...] the maximum allowed value is 1,800 seconds" (`CreateFunction$Timeout`),
+/// so a function Lambda is still running inside that span is one this emulator is still
+/// waiting for rather than one nothing answered. It bounds no REQUEST: a call of this kind is
+/// made by a task of its own ([`run_the_work`]).
+pub const WORK_CEILING: Duration = Duration::from_secs(1_800);
 
 /// How many owed calls ONE request performs.
 ///
@@ -166,29 +222,42 @@ pub const START_CLAIM_LEASE: Duration = Duration::from_secs(120);
 /// length of `MaintenanceWindowExecutionStatusDetails` (`length 0..250`).
 const MAX_STATUS_DETAILS: usize = 250;
 
+/// WHICH kind of call one dispatch owes, which is what decides who waits for it and where the
+/// id the invocation reports comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartKind {
+    /// A SUBMISSION: the serving service answers as soon as it has admitted the work and goes
+    /// on performing it afterwards, so the answer carries an id for the work it admitted —
+    /// "the ID of the action performed in the service that actually handled the task
+    /// invocation" (`MaintenanceWindowExecutionTaskInvocationIdentity$ExecutionId`) — at the
+    /// path of its answer that operation states it at ([`COMMAND_ID_PATH`] and its siblings).
+    Submitted(&'static [&'static str]),
+    /// A RUN of the work itself: the serving service answers only once the work is over, so
+    /// the dispatch takes as long as the work does and the id it reports is the one that
+    /// service gave the request it ran it for.
+    Awaited,
+}
+
 /// The call one dispatched invocation still owes the service its task's `TaskArn` names.
 ///
 /// Held on the invocation the run recorded, so the owed call travels with the record it
 /// belongs to and is dropped with it; the whole of what making the call needs is here,
 /// because it is copied out from under the store lock and made with no guard held. WHICH call
 /// it is comes from the task's type — a state machine to start, a command to send, an
-/// Automation execution to start ([`super::maintenance_window_runs`] builds it) — so this
-/// module performs a dispatch of any of them the one way, and a task type whose work nothing
-/// in this emulator performs owes no call at all.
+/// Automation execution to start, a function to invoke ([`super::maintenance_window_runs`]
+/// builds it) — so this module performs a dispatch of any of them the one way, and a task type
+/// whose work nothing in this emulator performs owes no call at all.
 #[derive(Debug, Clone)]
 pub struct OwedTaskStart {
-    /// The service token the call is made to ([`SSM_SERVICE`] and its sibling).
+    /// The service token the call is made to ([`SSM_SERVICE`] and its siblings).
     pub service: &'static str,
     /// The operation it performs there ([`SEND_COMMAND_OPERATION`] and its siblings).
     pub operation: &'static str,
     /// The request document, built from what the task was REGISTERED with.
     pub body: String,
-    /// Where in the answer the id the invocation reports stands ([`COMMAND_ID_PATH`] and its
-    /// siblings): "the ID of the action performed in the service that actually handled the
-    /// task invocation"
-    /// (`MaintenanceWindowExecutionTaskInvocationIdentity$ExecutionId`) is that service's to
-    /// mint, so it is read out of what that service answered.
-    pub id_path: &'static [&'static str],
+    /// Whether that operation submits the work or RUNS it, and where the id the invocation
+    /// reports comes from ([`StartKind`]).
+    pub kind: StartKind,
     /// The role the task runs as, whose session the call is signed with.
     pub service_role_arn: String,
     /// When a request TOOK this call, so two requests do not make it twice; `None` for one
@@ -215,8 +284,9 @@ pub struct ClaimedStart {
 /// What one owed call came to.
 #[derive(Debug, Clone)]
 pub enum StartOutcome {
-    /// The serving service admitted the work and answered the id it minted for it.
-    Started(String),
+    /// The serving service admitted the work — or performed it, for a call that RUNS it — and
+    /// this is the id it minted for what it did, where it minted one the invocation can report.
+    Started(Option<String>),
     /// It refused the call, or the call reached it and came back a failure: this is the
     /// sentence the invocation reports.
     Refused(String),
@@ -253,18 +323,18 @@ impl ComAmazonawsSsmAmazonssmState {
     /// TAKE one owed call of `region` at `now`, or `None` when the Region owes none a request
     /// may take.
     ///
-    /// A call is takeable once the clock has DISPATCHED the invocation that owes it — the
-    /// instant its priority group was dispatched, which is the instant the invocation reports
-    /// as its own start ([`super::maintenance_window_runs`]) — because a task performs its
-    /// work when the run dispatches it and not before: "tasks in a maintenance window are
-    /// scheduled in priority order" (`MaintenanceWindowTask$Priority`), so a task of a
-    /// lower-priority group is still WAITING while a higher-priority one runs and nothing has
-    /// been asked to perform it yet. What the clock then carries is how far the dispatch has
-    /// GOT, not when the call is made, so a dispatch the clock has already carried to an
-    /// outcome still has its call made — the run owed it from the instant it dispatched it,
-    /// whoever calls next. It stays takeable while no other request holds a claim on it that
-    /// has not lapsed ([`START_CLAIM_LEASE`]). A dispatch a cancel of the run reached is not
-    /// takeable at all: the call it owed is given up
+    /// A call is takeable once the run has DISPATCHED the invocation that owes it, which is
+    /// what the clock carrying that invocation out of `PENDING` records
+    /// ([`super::maintenance_window_runs`]) — because a task performs its work when the run
+    /// dispatches it and not before: "tasks in a maintenance window are scheduled in priority
+    /// order" (`MaintenanceWindowTask$Priority`), so a task of a lower-priority group is still
+    /// WAITING while a higher-priority one runs and nothing has been asked to perform it yet.
+    /// What the clock then carries is how far the dispatch has GOT, not when the call is made,
+    /// so a dispatch the clock has already carried to an outcome still has its call made — the
+    /// run owed it from the instant it dispatched it, whoever calls next. It stays takeable
+    /// while no other request holds a claim on it that has not lapsed
+    /// ([`START_CLAIM_LEASE`]). A dispatch a cancel of the run reached is not takeable at all:
+    /// the call it owed is given up
     /// ([`Self::give_up_stopped_maintenance_window_starts`]), because such a dispatch never
     /// ran.
     pub fn claim_maintenance_window_start(
@@ -281,10 +351,11 @@ impl ComAmazonawsSsmAmazonssmState {
             if held_region != region {
                 continue;
             }
-            // The instant the RUN dispatched this invocation: a dispatch the clock has not
-            // reached yet is a task still queued behind a higher-priority group, and a task
-            // nothing has dispatched is a task nothing has been asked to perform.
-            if now < record.started_at {
+            // A dispatch the RUN has not reached: a task still queued behind a higher-priority
+            // group is one the clock has carried nowhere, and a task nothing has dispatched is
+            // a task nothing has been asked to perform. The instant it WAS dispatched at is
+            // what the record then holds as its own start.
+            if record.status == EXECUTION_STATUS_PENDING || now < record.started_at {
                 continue;
             }
             let Some(owed) = record.owed_start.as_mut() else {
@@ -316,6 +387,12 @@ impl ComAmazonawsSsmAmazonssmState {
     /// ([`super::maintenance_window_runs`]). A call that was NOT MADE leaves the dispatch owed
     /// — the claim lapses and a later request makes it — so nothing is recorded for work
     /// nothing performed.
+    ///
+    /// For a call that RAN the work ([`StartKind::Awaited`]) this is also the instant the work
+    /// itself ENDED, which is what carries the dispatch — and the levels above it — out of
+    /// running ([`DispatchWork`]); a dispatch a cancel of the run reached in the meantime is
+    /// left exactly as the cancel left it, because the run stopped reporting that work as its
+    /// own when it was cancelled.
     pub fn record_maintenance_window_start(
         &mut self,
         claimed: &ClaimedStart,
@@ -331,19 +408,72 @@ impl ComAmazonawsSsmAmazonssmState {
         let Some(record) = self.maintenance_window_execution_task_invocations.get_mut(&key) else {
             return;
         };
+        let awaited = claimed.owed.kind == StartKind::Awaited;
+        let stopped = record.status == EXECUTION_STATUS_CANCELLED
+            || record.status == EXECUTION_STATUS_CANCELLING;
+        if awaited && stopped {
+            // The cancel stopped reporting this dispatch as the run's, so what the work came
+            // to afterwards changes nothing about the record — and the work is no longer in
+            // flight as far as the run is concerned.
+            record.work = DispatchWork::None;
+            record.owed_start = None;
+            return;
+        }
         match outcome {
-            StartOutcome::Started(execution_arn) => {
-                record.execution_id = Some(execution_arn);
+            StartOutcome::Started(minted) => {
+                if let Some(minted) = minted {
+                    record.execution_id = Some(minted);
+                }
                 record.owed_start = None;
+                if awaited {
+                    record.work = DispatchWork::Ended(now);
+                }
             }
             StartOutcome::Refused(why) => {
                 record.status = EXECUTION_STATUS_FAILED.to_string();
                 record.status_details = Some(bounded_detail(&why));
                 record.ended_at = Some(now);
                 record.owed_start = None;
+                if awaited {
+                    record.work = DispatchWork::Ended(now);
+                }
             }
-            StartOutcome::NotMade => {}
+            StartOutcome::NotMade => {
+                if awaited {
+                    // Nothing ran, so the dispatch owes its call again rather than reporting a
+                    // run nothing performed: the work is not in flight and the call is owed.
+                    record.work = DispatchWork::None;
+                    record.owed_start = Some(OwedTaskStart {
+                        claimed_at: None,
+                        ..claimed.owed.clone()
+                    });
+                }
+            }
         }
+    }
+
+    /// Hand the call `claimed` over to a task of its own, recording on the invocation that the
+    /// work is now IN FLIGHT at the serving service.
+    ///
+    /// Only a call that RUNS the work is handed over ([`StartKind::Awaited`]): what it answers
+    /// is the end of the work rather than its admission, so the request that took it cannot
+    /// wait for it. The call stops being OWED at this instant — nothing else takes it while it
+    /// is in flight — and the dispatch is reported as running until the task that holds it
+    /// records what the work came to ([`Self::record_maintenance_window_start`]). `now` is the
+    /// instant it was handed over, which is what bounds how long it can be reported as running
+    /// ([`super::maintenance_window_runs`]).
+    pub fn hand_over_maintenance_window_work(&mut self, claimed: &ClaimedStart, now: SystemTime) {
+        let key = (
+            claimed.region.clone(),
+            claimed.window_execution_id.clone(),
+            claimed.task_execution_id.clone(),
+            claimed.invocation_id.clone(),
+        );
+        let Some(record) = self.maintenance_window_execution_task_invocations.get_mut(&key) else {
+            return;
+        };
+        record.work = DispatchWork::Running(now);
+        record.owed_start = None;
     }
 }
 
@@ -361,12 +491,16 @@ fn bounded_detail(why: &str) -> String {
 /// Called by every operation that reports a run of a maintenance window, BEFORE it reads the
 /// store, with no guard held — the lock is taken to claim a call and again to record what it
 /// came to, and never across the call itself.
+///
+/// A call that RUNS the work rather than submitting it is handed to a task of its own
+/// ([`run_the_work`]) and this request goes on: what such a call answers is the END of the
+/// work, which no request can be held open for.
 pub async fn advance_maintenance_window_dispatches<Eng: Send + Sync + 'static>(
-    engine: &Eng,
+    engine: &Arc<Eng>,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) {
-    let Some(state) = super::service_state(engine) else {
+    let Some(state) = super::service_state(&**engine) else {
         return;
     };
     let began = Instant::now();
@@ -385,7 +519,31 @@ pub async fn advance_maintenance_window_dispatches<Eng: Send + Sync + 'static>(
         let Some(claimed) = claimed else {
             break;
         };
-        let outcome = perform_start(engine, ctx, region, &claimed).await;
+        // The seam the call travels on is built from THIS request's context, because that is
+        // what carries the in-process callback and the session of the role the task runs as —
+        // and it outlives the request, so a call handed over below is made exactly where a
+        // call made here would have been.
+        let access = function_sdk_access(
+            &**engine,
+            ctx,
+            region,
+            &claimed.owed.service_role_arn,
+            RUNNER_SESSION_NAME,
+        );
+        let Some(access) = access else {
+            // There is no seam at all, so nothing was established about the dispatch: it stays
+            // owed rather than reporting work nothing performed.
+            continue;
+        };
+        if claimed.owed.kind == StartKind::Awaited {
+            {
+                let mut store = state.lock();
+                store.hand_over_maintenance_window_work(&claimed, SystemTime::now());
+            }
+            run_the_work(Arc::clone(engine), access, region.to_string(), claimed);
+            continue;
+        }
+        let outcome = perform_start(&access, region, &claimed, START_CEILING).await;
         // What this request did to the run, as the one record of a dispatch having been
         // performed: the ids and the call made, all of them this store's own, and nothing of
         // the input or the answer.
@@ -394,11 +552,7 @@ pub async fn advance_maintenance_window_dispatches<Eng: Send + Sync + 'static>(
             window_execution = %claimed.window_execution_id,
             invocation = %claimed.invocation_id,
             operation = %claimed.owed.operation,
-            outcome = match &outcome {
-                StartOutcome::Started(_) => "started",
-                StartOutcome::Refused(_) => "refused",
-                StartOutcome::NotMade => "stays owed",
-            },
+            outcome = outcome_reported(&outcome),
             "a maintenance window task's dispatch was performed"
         );
         let now = SystemTime::now();
@@ -418,39 +572,81 @@ pub async fn advance_maintenance_window_dispatches<Eng: Send + Sync + 'static>(
     super::maintenance_window_events::publish(ctx.callback(), region, &owed).await;
 }
 
-/// Make the call `claimed` owes, as the role the task runs as, and answer what it came to.
-async fn perform_start<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+/// How a dispatch's outcome is reported in this service's own record of having performed it.
+#[must_use]
+fn outcome_reported(outcome: &StartOutcome) -> &'static str {
+    match outcome {
+        StartOutcome::Started(_) => "started",
+        StartOutcome::Refused(_) => "refused",
+        StartOutcome::NotMade => "stays owed",
+    }
+}
+
+/// Make the call `claimed` owes in a task that OUTLIVES the request that took it, and record
+/// what the work came to when it is over.
+///
+/// Returns at once: the call runs the work itself, so it answers only once that work has
+/// finished — a function Lambda is still running, say — and the request that took it has to
+/// answer while the work is still going. The invocation is already recorded as holding work in
+/// flight ([`ComAmazonawsSsmAmazonssmState::hand_over_maintenance_window_work`]), which is
+/// what a read of the run reports until this records the end.
+fn run_the_work<Eng: Send + Sync + 'static>(
+    engine: Arc<Eng>,
+    access: AwsAccess,
+    region: String,
+    claimed: ClaimedStart,
+) {
+    ::tokio::spawn(async move {
+        let outcome = perform_start(&access, &region, &claimed, WORK_CEILING).await;
+        ::tracing::debug!(
+            region = %claimed.region,
+            window_execution = %claimed.window_execution_id,
+            invocation = %claimed.invocation_id,
+            operation = %claimed.owed.operation,
+            outcome = outcome_reported(&outcome),
+            "a maintenance window task's work was performed"
+        );
+        let Some(state) = super::service_state(&*engine) else {
+            return;
+        };
+        let now = SystemTime::now();
+        state
+            .lock()
+            .record_maintenance_window_start(&claimed, outcome, now);
+    });
+}
+
+/// Make the call `claimed` owes through `access` — the seam of the role the task runs as —
+/// inside `within`, and answer what it came to.
+async fn perform_start(
+    access: &AwsAccess,
     region: &str,
     claimed: &ClaimedStart,
+    within: Duration,
 ) -> StartOutcome {
-    let Some(access) = function_sdk_access(
-        engine,
-        ctx,
-        region,
-        &claimed.owed.service_role_arn,
-        RUNNER_SESSION_NAME,
-    ) else {
-        return StartOutcome::NotMade;
-    };
     let owed = &claimed.owed;
     match access
-        .call_within(
-            owed.service,
-            owed.operation,
-            region,
-            &owed.body,
-            START_CEILING,
-        )
+        .call_within(owed.service, owed.operation, region, &owed.body, within)
         .await
     {
-        Ok(answer) if (200..300).contains(&answer.status) => {
-            started(owed.operation, owed.id_path, &answer.body)
-        }
+        Ok(answer) if (200..300).contains(&answer.status) => match owed.kind {
+            StartKind::Submitted(id_path) => started(owed.operation, id_path, &answer.body),
+            StartKind::Awaited => ran(owed.operation, &answer),
+        },
         // What the serving service answered, worded by this crate's ONE rendering of a relayed
         // refusal ([`aws_api_step::client_error`]): its own code and its own message.
         Ok(answer) => StartOutcome::Refused(aws_api_step::client_error(owed.operation, &answer)),
+        // A call that RAN the work and never answered inside the span it was given: the work
+        // WAS handed over, so making the call again would run it twice — what the dispatch
+        // reports is that the service never answered for it, in this crate's one wording of a
+        // call that did not finish in time.
+        Err(Refusal::TimedOut) if owed.kind == StartKind::Awaited => StartOutcome::Refused(
+            format!(
+                "{} did not answer: {}",
+                owed.operation,
+                aws_api_step::not_made(&Refusal::TimedOut, within)
+            ),
+        ),
         // A call that could not be made at all establishes nothing about the dispatch, so it
         // stays owed rather than failing the invocation for a call nothing served.
         Err(Refusal::TimedOut | Refusal::NotMade(_)) => StartOutcome::NotMade,
@@ -461,9 +657,37 @@ async fn perform_start<Eng: Send + Sync + 'static>(
         Err(refused) => StartOutcome::Refused(format!(
             "{} could not be called: {}",
             owed.operation,
-            aws_api_step::not_made(&refused, START_CEILING)
+            aws_api_step::not_made(&refused, within)
         )),
     }
+}
+
+/// What a call that RAN the work came to, read off the answer of the service that ran it.
+///
+/// Such an answer reports a failure of the work ITSELF beside the status of the call — a
+/// function that raised rather than returned is reported as "FunctionError […] the error type"
+/// (`Invoke`'s output member, which every answer of a run that failed carries) — and that is
+/// the dispatch's own failure, carrying what the work reported as its detail. Everything else
+/// is work that ran to the end, and the id it reports is the one the serving service gave the
+/// request it ran: "the ID of the action performed in the service that actually handled the
+/// task invocation" (`MaintenanceWindowExecutionTaskInvocationIdentity$ExecutionId`).
+fn ran(operation: &str, answer: &Answer) -> StartOutcome {
+    let document: Value = ::serde_json::from_str(&answer.body).unwrap_or(Value::Null);
+    let failed = document
+        .get(FUNCTION_ERROR_MEMBER)
+        .and_then(Value::as_str)
+        .filter(|reported| !reported.is_empty());
+    if let Some(failed) = failed {
+        // What the work itself reported, which is the payload a failed run answers with, after
+        // the class of failure the service named: the invocation explains its failure with
+        // what the service that performed the work said about it and nothing invented here.
+        let reported = document
+            .get(PAYLOAD_MEMBER)
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        return StartOutcome::Refused(format!("{operation} reported {failed}: {reported}"));
+    }
+    StartOutcome::Started(answer.request_id.clone())
 }
 
 /// The id a served call minted for the work it admitted, read at `id_path` of the document it
@@ -481,7 +705,7 @@ fn started(operation: &str, id_path: &[&str], body: &str) -> StartOutcome {
         };
     }
     match at.as_str() {
-        Some(id) => StartOutcome::Started(id.to_string()),
+        Some(id) => StartOutcome::Started(Some(id.to_string())),
         None => StartOutcome::Refused(format!("{operation} answered no {}", id_path.join("."))),
     }
 }
@@ -490,17 +714,17 @@ fn started(operation: &str, id_path: &[&str], body: &str) -> StartOutcome {
 mod tests {
     //! The rules this module owns, over a SET of inputs rather than one dispatch. What the
     //! whole surface answers — a window's `STEP_FUNCTIONS` task really starting its state
-    //! machine, and its `RUN_COMMAND` and `AUTOMATION` tasks really sending the command and
-    //! starting the runbook — is driven through real requests in
-    //! `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs` and
+    //! machine, its `RUN_COMMAND` and `AUTOMATION` tasks really sending the command and
+    //! starting the runbook, and its `LAMBDA` task really running the function — is driven
+    //! through real requests in
+    //! `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs`,
+    //! `core/router/tests/all/ssm_maintenance_window_lambda_task_runs_the_function.rs` and
     //! `tests/all/maintenance_window_task_execution_ids.rs`.
 
     use super::*;
     use crate::state::maintenance_window_execution_task_invocations::MaintenanceWindowExecutionTaskInvocationRecord;
-    use crate::state::maintenance_window_executions::{
-        MaintenanceWindowExecutionRecord, EXECUTION_STATUS_PENDING,
-    };
-    use crate::state::maintenance_window_runs::RUN_STEP;
+    use crate::state::maintenance_window_executions::MaintenanceWindowExecutionRecord;
+    use crate::state::maintenance_window_runs::{EXECUTION_STATUS_IN_PROGRESS, RUN_STEP};
 
     /// The region every record below lives in.
     const REGION: &str = "us-west-2";
@@ -553,10 +777,11 @@ mod tests {
                 operation: START_EXECUTION_OPERATION,
                 body: r#"{"stateMachineArn":"arn:aws:states:us-west-2:123456789012:stateMachine:ssm-probe","input":"{}"}"#
                     .to_string(),
-                id_path: EXECUTION_ARN_PATH,
+                kind: StartKind::Submitted(EXECUTION_ARN_PATH),
                 service_role_arn: "arn:aws:iam::123456789012:role/window".to_string(),
                 claimed_at: None,
             }),
+            work: DispatchWork::None,
         }
     }
 
@@ -566,15 +791,15 @@ mod tests {
         epoch(1_000) + RUN_STEP
     }
 
-    /// RULE: a call is taken once the clock has DISPATCHED the invocation that owes it — never
-    /// before that instant, however long the run it belongs to has been open — is not taken
-    /// twice while a claim on it stands, and is given up for a dispatch a cancel reached. The
-    /// rows differ along the instant the claim is attempted at and the status the invocation
-    /// stands at.
+    /// RULE: a call is taken once the RUN has dispatched the invocation that owes it — which is
+    /// what carries that invocation out of `PENDING`, so never while it is still queued however
+    /// long the run it belongs to has been open — is not taken twice while a claim on it
+    /// stands, and is given up for a dispatch a cancel reached. The rows differ along the
+    /// instant the claim is attempted at and the status the invocation stands at.
     #[test]
     fn an_owed_call_is_taken_once_its_dispatch_instant_has_come() {
         // (case, the invocation's status, when the claim is attempted, taken)
-        let rows: [(&str, &str, SystemTime, bool); 6] = [
+        let rows: [(&str, &str, SystemTime, bool); 7] = [
             (
                 "before the run opened",
                 EXECUTION_STATUS_PENDING,
@@ -594,8 +819,14 @@ mod tests {
                 false,
             ),
             (
-                "the instant the invocation was dispatched",
+                "a dispatch the run has not reached, long after the run opened",
                 EXECUTION_STATUS_PENDING,
+                epoch(100_000),
+                false,
+            ),
+            (
+                "the instant the invocation was dispatched",
+                EXECUTION_STATUS_IN_PROGRESS,
                 dispatched_at(),
                 true,
             ),
@@ -681,7 +912,7 @@ mod tests {
         ];
 
         for (case, elapsed, again) in rows {
-            let mut store = owing_store(EXECUTION_STATUS_PENDING);
+            let mut store = owing_store(EXECUTION_STATUS_IN_PROGRESS);
             let first = dispatched_at();
             assert!(
                 store
@@ -707,9 +938,11 @@ mod tests {
         let rows: [(&str, StartOutcome, Option<&str>, &str, bool); 3] = [
             (
                 "a started execution",
-                StartOutcome::Started("arn:aws:states:us-west-2:123456789012:execution:m:r".to_string()),
+                StartOutcome::Started(Some(
+                    "arn:aws:states:us-west-2:123456789012:execution:m:r".to_string(),
+                )),
                 Some("arn:aws:states:us-west-2:123456789012:execution:m:r"),
-                EXECUTION_STATUS_PENDING,
+                EXECUTION_STATUS_IN_PROGRESS,
                 false,
             ),
             (
@@ -723,13 +956,13 @@ mod tests {
                 "a call nothing made",
                 StartOutcome::NotMade,
                 None,
-                EXECUTION_STATUS_PENDING,
+                EXECUTION_STATUS_IN_PROGRESS,
                 true,
             ),
         ];
 
         for (case, outcome, execution_id, status, owed) in rows {
-            let mut store = owing_store(EXECUTION_STATUS_PENDING);
+            let mut store = owing_store(EXECUTION_STATUS_IN_PROGRESS);
             let claimed = store
                 .claim_maintenance_window_start(REGION, dispatched_at())
                 .expect("the owed call is taken");
@@ -862,12 +1095,99 @@ mod tests {
         for (case, operation, id_path, body, reported) in rows {
             let outcome = started(operation, id_path, body);
             let id = match &outcome {
-                StartOutcome::Started(minted) => Some(minted.as_str()),
+                StartOutcome::Started(minted) => minted.as_deref(),
                 _ => None,
             };
             assert_eq!(
                 id, reported,
                 "case {case:?}: expected the id the answer carried, got {outcome:?}"
+            );
+        }
+    }
+
+    /// One row of [`a_call_that_ran_the_work_reports_what_the_work_came_to`]: the case, the
+    /// answer's body, the id the serving service gave the request, whether the dispatch
+    /// failed, and the id it reports.
+    type RanWorkRow = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        bool,
+        Option<&'static str>,
+    );
+
+    /// RULE: a call that RAN the work reports the failure the serving service named for the
+    /// work itself, and otherwise reports the id that service gave the request it ran it for.
+    /// The rows differ along whether the answer names a failure of the work, what it answered
+    /// and whether the service gave the request an id at all.
+    #[test]
+    fn a_call_that_ran_the_work_reports_what_the_work_came_to() {
+        // (case, the answer's body, the request id, failed, the id reported)
+        let rows: [RanWorkRow; 5] = [
+            (
+                "a function that returned",
+                r#"{"StatusCode":200,"Payload":"{\"ok\":true}"}"#,
+                Some("11111111-2222-3333-4444-555555555555"),
+                false,
+                Some("11111111-2222-3333-4444-555555555555"),
+            ),
+            (
+                "a function that returned, the service naming no request id",
+                r#"{"StatusCode":200,"Payload":"{}"}"#,
+                None,
+                false,
+                None,
+            ),
+            (
+                "a function that raised",
+                r#"{"StatusCode":200,"FunctionError":"Unhandled","Payload":"{\"errorMessage\":\"boom\"}"}"#,
+                Some("11111111-2222-3333-4444-555555555555"),
+                true,
+                None,
+            ),
+            (
+                "an answer naming an empty failure, which names none",
+                r#"{"StatusCode":200,"FunctionError":"","Payload":"{}"}"#,
+                Some("66666666-7777-8888-9999-aaaaaaaaaaaa"),
+                false,
+                Some("66666666-7777-8888-9999-aaaaaaaaaaaa"),
+            ),
+            (
+                "an answer that is no document",
+                "",
+                Some("66666666-7777-8888-9999-aaaaaaaaaaaa"),
+                false,
+                Some("66666666-7777-8888-9999-aaaaaaaaaaaa"),
+            ),
+        ];
+
+        for (case, body, request_id, failed, reported) in rows {
+            let answer = Answer {
+                status: 200,
+                body: body.to_string(),
+                error_type: None,
+                query_error_code: None,
+                request_id: request_id.map(str::to_string),
+                error_members: ::std::collections::BTreeMap::new(),
+                streams: Vec::new(),
+                blobs: Vec::new(),
+                instants: Vec::new(),
+                payload_blobs: Vec::new(),
+            };
+            let outcome = ran(INVOKE_OPERATION, &answer);
+            assert_eq!(
+                matches!(outcome, StartOutcome::Refused(_)),
+                failed,
+                "case {case:?}: expected failed={failed}, got {outcome:?}"
+            );
+            let id = match &outcome {
+                StartOutcome::Started(minted) => minted.as_deref(),
+                _ => None,
+            };
+            assert_eq!(
+                id, reported,
+                "case {case:?}: expected the id the serving service gave the run, got \
+                 {outcome:?}"
             );
         }
     }

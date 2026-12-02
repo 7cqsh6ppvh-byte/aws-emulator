@@ -492,13 +492,16 @@ fn assert_envelope(case: &str, envelope: &Value, detail_type: &str, window_id: &
     );
 }
 
-/// The task every case registers with its window: a `LAMBDA` task, whose dispatch performs no
-/// call of its own, so what each case is about is the TRANSITIONS the run publishes rather than
-/// the action a task type names.
-fn lambda_task(name: &str) -> Value {
+/// The task every case registers with its window: a `RUN_COMMAND` task naming no node and no
+/// criteria at all, so there is nothing to run a command ON and its dispatch performs no call
+/// of its own — what each case is about is the TRANSITIONS the run publishes rather than the
+/// action a task type names. (A `LAMBDA` task would really invoke its function in the Lambda
+/// service, which this suite does not mount; that dispatch is driven in
+/// `all/ssm_maintenance_window_lambda_task_runs_the_function.rs`.)
+fn dispatched_task(document: &str) -> Value {
     json!({
-        "TaskArn": format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}"),
-        "TaskType": "LAMBDA",
+        "TaskArn": document,
+        "TaskType": "RUN_COMMAND",
         "Priority": 1,
     })
 }
@@ -538,7 +541,7 @@ async fn each_level_of_a_run_publishes_its_own_state_change() {
             detail_type,
         )
         .await;
-        let task = lambda_task("window-state-change");
+        let task = dispatched_task("AWS-UpdateSSMAgent");
         let window = window_running(
             &router,
             &engine,

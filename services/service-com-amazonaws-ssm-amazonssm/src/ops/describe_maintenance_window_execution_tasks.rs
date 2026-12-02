@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are made before this read takes the store, with no guard held
         // (`crate::state::maintenance_window_dispatch`).
         crate::state::maintenance_window_dispatch::advance_maintenance_window_dispatches(
-            &*self.engine,
+            &self.engine,
             ctx,
             &region,
         )

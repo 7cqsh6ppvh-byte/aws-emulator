@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in the window that haven't already starting running" distinguishes. Made with no
         // guard held (`crate::state::maintenance_window_dispatch`).
         crate::state::maintenance_window_dispatch::advance_maintenance_window_dispatches(
-            &*self.engine,
+            &self.engine,
             ctx,
             &region,
         )
@@ -203,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with no guard of this store held, by the one seam that drains what the walk recorded
         // (`crate::state::maintenance_window_dispatch`).
         crate::state::maintenance_window_dispatch::advance_maintenance_window_dispatches(
-            &*self.engine,
+            &self.engine,
             ctx,
             &region,
         )

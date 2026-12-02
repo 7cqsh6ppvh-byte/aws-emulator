@@ -305,11 +305,11 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
             "rate(30 minutes)".to_string(),
             Duration::from_secs(40 * 60),
             vec![TaskSpec {
-                // A `LAMBDA` task names a function this emulator's window runner does not
-                // invoke, so its dispatch performs no call at all and settles on the status
-                // the clock's own progression reached.
-                task_type: "LAMBDA",
-                task_arn: "arn:aws:lambda:us-west-2:123456789012:function:patch-report",
+                // A `RUN_COMMAND` task naming no node and no criteria at all: there is nothing
+                // to run a command ON, so its dispatch performs no call and settles on the
+                // status the clock's own progression reached.
+                task_type: "RUN_COMMAND",
+                task_arn: "AWS-UpdateSSMAgent",
                 priority: 1,
                 targets: None,
                 invocation_parameters: None,
@@ -361,8 +361,8 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
             "cron(0/1 * * * ? *)".to_string(),
             Duration::from_secs(4 * 60),
             vec![TaskSpec {
-                task_type: "LAMBDA",
-                task_arn: "arn:aws:lambda:us-west-2:123456789012:function:every-minute",
+                task_type: "RUN_COMMAND",
+                task_arn: "AWS-RunShellScript",
                 priority: 1,
                 targets: None,
                 invocation_parameters: None,
@@ -375,13 +375,15 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
             "cron(15 3 * * ? *)".to_string(),
             Duration::from_secs(3 * 86_400),
             vec![TaskSpec {
-                // Not a `STEP_FUNCTIONS` task: dispatching one really starts the state
-                // machine its `TaskArn` names, through the Step Functions service
-                // (`crate::state::maintenance_window_dispatch`), and this suite mounts this
-                // service alone — so the task types here are the ones whose work this service
-                // performs itself or does not perform at all. The `STEP_FUNCTIONS` dispatch is
-                // driven across both services in
+                // Not a `STEP_FUNCTIONS` or a `LAMBDA` task: dispatching one really starts the
+                // state machine, or runs the function, its `TaskArn` names, through that
+                // service (`crate::state::maintenance_window_dispatch`), and this suite mounts
+                // this service alone — so the task types here are the ones whose work this
+                // service performs itself or does not perform at all. The `STEP_FUNCTIONS`
+                // dispatch is driven across both services in
                 // `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs`,
+                // the `LAMBDA` one in
+                // `core/router/tests/all/ssm_maintenance_window_lambda_task_runs_the_function.rs`,
                 // and the `RUN_COMMAND` and `AUTOMATION` dispatches a window performs against
                 // a real managed node in `tests/all/maintenance_window_task_execution_ids.rs`.
                 task_type: "AUTOMATION",
@@ -745,8 +747,8 @@ async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
                 case,
                 &window,
                 &TaskSpec {
-                    task_type: "LAMBDA",
-                    task_arn: "arn:aws:lambda:us-west-2:123456789012:function:never-run",
+                    task_type: "RUN_COMMAND",
+                    task_arn: "AWS-UpdateSSMAgent",
                     priority: 1,
                     targets: None,
                     invocation_parameters: None,
@@ -780,8 +782,8 @@ async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
         "a disabled window",
         &window,
         &TaskSpec {
-            task_type: "LAMBDA",
-            task_arn: "arn:aws:lambda:us-west-2:123456789012:function:disabled",
+            task_type: "RUN_COMMAND",
+            task_arn: "AWS-UpdateSSMAgent",
             priority: 1,
             targets: None,
             invocation_parameters: None,
@@ -943,8 +945,8 @@ async fn a_cancel_stops_a_run_that_is_still_going() {
         case,
         &window,
         &TaskSpec {
-            task_type: "LAMBDA",
-            task_arn: "arn:aws:lambda:us-west-2:123456789012:function:cancel-me",
+            task_type: "RUN_COMMAND",
+            task_arn: "AWS-RunShellScript",
             priority: 1,
             targets: None,
             invocation_parameters: None,
@@ -1092,8 +1094,8 @@ async fn a_cancel_stops_a_run_that_is_still_going() {
         case,
         &settled_window,
         &TaskSpec {
-            task_type: "LAMBDA",
-            task_arn: "arn:aws:lambda:us-west-2:123456789012:function:finished",
+            task_type: "RUN_COMMAND",
+            task_arn: "AWS-RunPatchBaseline",
             priority: 1,
             targets: None,
             invocation_parameters: None,
@@ -1187,9 +1189,9 @@ async fn the_tasks_of_a_run_are_dispatched_in_priority_order() {
     // Registered out of priority order, so the order reported follows the priority rather
     // than the order they were registered in.
     let tasks = [
-        ("arn:aws:lambda:us-west-2:123456789012:function:late", 10),
-        ("arn:aws:lambda:us-west-2:123456789012:function:first", 1),
-        ("arn:aws:lambda:us-west-2:123456789012:function:also-first", 1),
+        ("AWS-RunPatchBaseline", 10),
+        ("AWS-RunShellScript", 1),
+        ("AWS-UpdateSSMAgent", 1),
     ];
     for (task_arn, priority) in tasks {
         register_task(
@@ -1197,7 +1199,7 @@ async fn the_tasks_of_a_run_are_dispatched_in_priority_order() {
             case,
             &window,
             &TaskSpec {
-                task_type: "LAMBDA",
+                task_type: "RUN_COMMAND",
                 task_arn,
                 priority,
                 targets: None,
@@ -1295,8 +1297,8 @@ async fn reading_a_window_s_runs_leaves_them_where_they_were() {
         case,
         &window,
         &TaskSpec {
-            task_type: "LAMBDA",
-            task_arn: "arn:aws:lambda:us-west-2:123456789012:function:stable",
+            task_type: "RUN_COMMAND",
+            task_arn: "AWS-ConfigureAWSPackage",
             priority: 1,
             targets: None,
             invocation_parameters: None,
