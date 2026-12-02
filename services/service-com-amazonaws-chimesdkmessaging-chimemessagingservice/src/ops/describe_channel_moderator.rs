@@ -175,6 +175,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
+        // a value is an ARN, so an ARN that names no channel, and one that names no app
+        // instance identity — the moderator addressed, or the `x-amz-chime-bearer` the
+        // call is made as — are refused on the INPUT rather than decided as access to a
+        // resource they never named.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            crate::state::ArnMember::Identity(&input.channel_moderator_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
         let store = state.lock();
         // One gate: a channel ARN this service cannot resolve, a PRIVATE channel the
         // caller is not in and a caller BANNED from it are all the modelled
@@ -211,5 +225,28 @@ fn forbidden(message: &str) -> DescribeChannelModeratorError {
         code: Some("Forbidden".to_string()),
         message: Some(message.to_string()),
     })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> DescribeChannelModeratorError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => {
+            DescribeChannelModeratorErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            DescribeChannelModeratorErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+        }
+    }
     .into()
 }

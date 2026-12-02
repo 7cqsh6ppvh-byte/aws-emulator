@@ -176,6 +176,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its modelled length, are refused by the boundary validator before this handler
         // runs, so reaching here means every member is one the channel can hold.
         let now = crate::state::now_millis();
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
+        // a value is an ARN, so one that names no channel — or an `x-amz-chime-bearer`
+        // that names no app instance identity — is refused on the INPUT rather than
+        // decided as access to a resource it never named.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
         let mut store = state.lock();
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
@@ -218,5 +230,26 @@ fn forbidden(message: &str) -> UpdateChannelError {
         code: Some("Forbidden".to_string()),
         message: Some(message.to_string()),
     })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> UpdateChannelError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => {
+            UpdateChannelErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            UpdateChannelErrorModeled::UnauthorizedClientException(UnauthorizedClientException {
+                code: Some("Unauthorized".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+    }
     .into()
 }

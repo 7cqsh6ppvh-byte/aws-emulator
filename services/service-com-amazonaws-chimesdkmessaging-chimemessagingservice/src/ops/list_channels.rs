@@ -176,6 +176,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The `x-amz-chime-bearer` header names the caller this listing is answered for,
+        // and the `ChimeArn` pattern says only that a value is an ARN: a bearer that names
+        // no app instance identity leaves the request with no caller this service can act
+        // for, which is the modelled `UnauthorizedClientException` rather than a decision
+        // about the app instance's channels.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
         // The `AppInstanceArn` is the owner this listing pages: an ARN that satisfies
         // `ChimeArn`'s modelled pattern but names no app instance resolves to no owner at
         // all, so the request is refused on its input rather than answered with the empty
@@ -303,4 +314,20 @@ fn bad_request(message: String) -> ListChannelsError {
         message: Some(message),
     })
     .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> ListChannelsError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => bad_request(message.to_string()),
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            ListChannelsErrorModeled::UnauthorizedClientException(UnauthorizedClientException {
+                code: Some("Unauthorized".to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
+    }
 }

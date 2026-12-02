@@ -219,6 +219,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The `x-amz-chime-bearer` header names the identity that creates the channel —
+        // its first member and moderator — and `MemberArns` / `ModeratorArns` name the
+        // identities seeded beside it, so each has to name an app instance identity: the
+        // `ChimeArn` pattern says only that a value is an ARN. A bearer this service cannot
+        // resolve is an identity problem (401); a seeded ARN of another resource kind is a
+        // defect in the request (400).
+        let mut members = vec![crate::state::ArnMember::Bearer(Some(&input.chime_bearer))];
+        members.extend(
+            input
+                .member_arns
+                .iter()
+                .chain(input.moderator_arns.iter())
+                .flatten()
+                .map(|arn| crate::state::ArnMember::Identity(arn.as_str())),
+        );
+        if let Some(refusal) = crate::state::input_arn_refusal(&members) {
+            return Err(input_arn_refused(refusal));
+        }
+
         // The channel's ARN is derived from the `AppInstanceArn` it is created under, so
         // the ARN has to name an app instance: an ARN that satisfies `ChimeArn`'s modelled
         // pattern but names no app instance is refused on its input rather than used as
@@ -455,4 +474,20 @@ fn bad_request(message: String) -> CreateChannelError {
         message: Some(message),
     })
     .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> CreateChannelError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => bad_request(message.to_string()),
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            CreateChannelErrorModeled::UnauthorizedClientException(UnauthorizedClientException {
+                code: Some("Unauthorized".to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
+    }
 }

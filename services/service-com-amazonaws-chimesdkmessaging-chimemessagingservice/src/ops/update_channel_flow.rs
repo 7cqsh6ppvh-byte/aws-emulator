@@ -165,6 +165,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The `ChannelFlowArn` must name a CHANNEL FLOW before this update resolves one:
+        // the `ChimeArn` pattern says only that the value is an ARN, so an ARN of any
+        // other resource kind is refused on the INPUT — the modelled
+        // `BadRequestException` — rather than decided as access to a channel flow it
+        // never named. This operation's refusal does not name the member's kind, so it
+        // carries the generic sentence.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::ChannelFlow(&input.channel_flow_arn),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
         // The processors a channel flow carries are declared the same way by the two
         // operations that write them, so they are read the same way: the modelled value
         // catalogs first, which needs nothing but the request.
@@ -196,6 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = crate::state::now_millis();
+
         let mut store = state.lock();
         // Resolved again under the write lock: the flow can have been deleted while the
         // processors above were being resolved, and a deleted channel flow is not written
@@ -238,4 +251,22 @@ fn forbidden(message: &str) -> UpdateChannelFlowError {
         message: Some(message.to_string()),
     })
     .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> UpdateChannelFlowError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => bad_request(message.to_string()),
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            UpdateChannelFlowErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+            .into()
+        }
+    }
 }

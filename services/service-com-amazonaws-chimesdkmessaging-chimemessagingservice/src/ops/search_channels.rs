@@ -170,12 +170,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The model documents the `x-amz-chime-bearer` header as mandatory for this
-        // operation, and the search is defined relative to it: the channels the bearer
-        // belongs to. Without one there is nothing to search over.
-        let bearer = input.chime_bearer.as_deref().ok_or_else(|| {
-            bad_request("the x-amz-chime-bearer header is required".to_string())
-        })?;
+        // The search is defined relative to the caller the `x-amz-chime-bearer` header
+        // names, and each `SearchField` value is documented as an `AppInstanceUserArn`. A
+        // bearer this service cannot resolve to an app instance identity — absent, or an
+        // ARN of another resource kind — is an IDENTITY problem (the modelled
+        // `UnauthorizedClientException`, 401), while a field value that names no identity
+        // is a defect in the request (the modelled `BadRequestException`, 400): neither is
+        // a search this service can run, so neither is answered with a result.
+        let bearer = crate::state::resolved_bearer(input.chime_bearer.as_deref())
+            .map_err(input_arn_refused)?;
         for field in &input.fields {
             if !SEARCH_FIELD_KEY_VALUES.contains(&field.key.as_str()) {
                 return Err(bad_request(format!(
@@ -189,6 +192,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     field.operator
                 )));
             }
+        }
+        // A `SearchFieldKey` is one dimension of the channel to search on, so the list may
+        // name each key ONCE: a second field on the same key either repeats it or asks for
+        // a different set of values or a different operator on it, and no channel can
+        // satisfy both readings at once. The whole list is refused rather than one of its
+        // readings silently winning.
+        if let Some(refusal) = duplicate_search_fields(&input.fields) {
+            return Err(bad_request(refusal.to_string()));
+        }
+        let field_values: Vec<crate::state::ArnMember<'_>> = input
+            .fields
+            .iter()
+            .flat_map(|field| field.values.iter())
+            .map(|value| crate::state::ArnMember::Identity(value.as_str()))
+            .collect();
+        if let Some(refusal) = crate::state::input_arn_refusal(&field_values) {
+            return Err(input_arn_refused(refusal));
         }
         // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
         // maximum, so a caller that asks for no size still gets a bounded page.
@@ -253,6 +273,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The sentence a `Fields` list that names one `SearchFieldKey` more than once is refused
+/// with, or `None` for a list whose keys are all distinct.
+///
+/// The whole sentence is fixed text, as Amazon Chime SDK Messaging words this refusal: it
+/// names neither the duplicated key nor how many entries the list carried.
+fn duplicate_search_fields(fields: &[SearchField]) -> Option<&'static str> {
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    fields
+        .iter()
+        .any(|field| !seen.insert(field.key.as_str()))
+        .then_some(DUPLICATE_SEARCH_FIELDS_MESSAGE)
+}
+
+/// What the service states for a `Fields` list that names a key twice
+/// ([`duplicate_search_fields`]).
+const DUPLICATE_SEARCH_FIELDS_MESSAGE: &str =
+    "Provided list of search fields contains duplicates or conflicts.";
+
 /// Whether `channel`'s membership set satisfies one requested `field`.
 ///
 /// `EQUALS` holds when the channel's members are exactly the requested ARNs, `INCLUDES`
@@ -293,5 +331,26 @@ fn bad_request(message: String) -> SearchChannelsError {
         code: Some("BadRequest".to_string()),
         message: Some(message),
     })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> SearchChannelsError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => {
+            SearchChannelsErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            SearchChannelsErrorModeled::UnauthorizedClientException(UnauthorizedClientException {
+                code: Some("Unauthorized".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+    }
     .into()
 }

@@ -88,6 +88,16 @@ fn token_exception(operation: &str, reason: &str) -> String {
 /// The `Message` an ARN this service holds no channel FLOW for is refused with.
 const UNRESOLVABLE_APP_INSTANCE: &str =
     "An invalid App Instance ARN was supplied for the input parameter.";
+/// The `Message` an ARN that cannot name the resource KIND its member addresses is refused
+/// with, where the operation's wording does not name that kind: the whole sentence is fixed
+/// text, with no value from the request in it.
+const INVALID_ARN: &str = "An invalid ARN was supplied for the input parameter.";
+/// The `Message` a member documented as a CHANNEL's ARN is refused with when its value
+/// names no channel: this refusal names the kind the member addresses.
+const INVALID_CHANNEL_ARN: &str = "An invalid Channel ARN was supplied for the input parameter.";
+/// The `Message` a `ChannelFlowArn` that names a channel flow this service holds none of is
+/// refused with, on an operation that models `NotFoundException`.
+const CHANNEL_FLOW_NOT_FOUND: &str = "The specified channel flow was not found.";
 
 /// Every error shape `DescribeChannelFlow` declares, from
 /// `smithy_query(query="operation", operation="DescribeChannelFlow")` — `errors`:
@@ -520,11 +530,12 @@ async fn an_arn_that_names_no_stored_channel_flow_is_forbidden() {
 
     // (case, the ChannelFlowArn to describe)
     //
-    // Six shapes of ARN that name no channel flow this store holds: a flow id nothing
-    // created, a flow under another app instance, a flow that was deleted, a channel's
-    // ARN rather than a flow's, and the same flow id under another account and another
-    // region. Each must be the SAME terminal refusal; the recorded AWS response this rule
-    // was filed from is one row of this table (a channel flow whose create was rejected).
+    // Five shapes of ARN that DO name a channel flow but none this store holds: a flow id
+    // nothing created, a flow under another app instance, a flow that was deleted, and the
+    // same flow id under another account and another region. Each must be the SAME terminal
+    // refusal; the recorded AWS response this rule was filed from is one row of this table
+    // (a channel flow whose create was rejected). An ARN that names no channel flow AT ALL
+    // is a different refusal — one on the input — and is the table after this one.
     let rows: Vec<(&str, String)> = vec![
         (
             "a channel flow id nothing created",
@@ -535,10 +546,6 @@ async fn an_arn_that_names_no_stored_channel_flow_is_forbidden() {
             format!("{OTHER_APP_INSTANCE}/channel-flow/never-created"),
         ),
         ("a channel flow that was deleted", deleted.clone()),
-        (
-            "a channel's ARN rather than a channel flow's",
-            format!("{APP_INSTANCE}/channel/abc123"),
-        ),
         (
             "the live flow's id under another account",
             live.replace("111122223333", "444455556666"),
@@ -583,6 +590,50 @@ async fn an_arn_that_names_no_stored_channel_flow_is_forbidden() {
             reply.error_shape(),
             "ForbiddenException",
             "case {case:?}: expected x-amzn-errortype to name ForbiddenException, got {:?}",
+            reply.error_type
+        );
+    }
+
+    // An ARN of another resource KIND cannot name a channel flow at all, so it is refused
+    // on the input — HTTP 400 `BadRequestException`, `Code` `BadRequest` — with the
+    // sentence that refusal owes: inside this service's app-instance scope the CHANNEL
+    // sentence, the kind these requests address and the one the API words a sentence for,
+    // and the generic sentence for a value outside that scope. The rows span the kinds a
+    // caller confuses a channel flow's ARN with.
+    for (case, arn, message) in [
+        (
+            "a channel's ARN rather than a channel flow's",
+            format!("{APP_INSTANCE}/channel/abc123"),
+            INVALID_CHANNEL_ARN,
+        ),
+        (
+            "the app instance's own ARN",
+            APP_INSTANCE.to_string(),
+            INVALID_CHANNEL_ARN,
+        ),
+        (
+            "an identity of the app instance",
+            format!("{APP_INSTANCE}/user/alice"),
+            INVALID_CHANNEL_ARN,
+        ),
+        (
+            "another vendor's ARN of the same shape",
+            format!("{APP_INSTANCE}/channel-flow/abc123").replace(":chime:", ":s3:"),
+            INVALID_ARN,
+        ),
+    ] {
+        let reply = emulator.describe_channel_flow(&arn).await;
+        assert_eq!(
+            (reply.status, reply.code(), reply.message()),
+            (400, "BadRequest", message),
+            "case {case:?} ({arn}): expected HTTP 400 BadRequest {message:?}, got {} {:?}",
+            reply.status,
+            reply.body
+        );
+        assert_eq!(
+            reply.error_shape(),
+            "BadRequestException",
+            "case {case:?}: expected x-amzn-errortype to name BadRequestException, got {:?}",
             reply.error_type
         );
     }
@@ -1045,9 +1096,11 @@ async fn an_update_naming_no_stored_channel_flow_is_forbidden() {
         gone.status, gone.body
     );
 
-    // (case, the ChannelFlowArn the update names) — the same six shapes of unresolvable
-    // ARN the readers are refused for, because an update is a write of a flow this store
-    // has to resolve first.
+    // (case, the ChannelFlowArn the update names) — the same shapes of ARN the readers are
+    // refused for, because an update is a write of a flow this store has to resolve first.
+    // Each one NAMES a channel flow, so the refusal is about the resource; an ARN that
+    // names no channel flow at all is refused on the input instead, which is the row after
+    // this table.
     let rows: Vec<(&str, String)> = vec![
         (
             "a channel flow id nothing created",
@@ -1058,10 +1111,6 @@ async fn an_update_naming_no_stored_channel_flow_is_forbidden() {
             format!("{OTHER_APP_INSTANCE}/channel-flow/never-created"),
         ),
         ("a channel flow that was deleted", deleted.clone()),
-        (
-            "a channel's ARN rather than a channel flow's",
-            format!("{APP_INSTANCE}/channel/abc123"),
-        ),
         (
             "the live flow's id under another account",
             live.replace("111122223333", "444455556666"),
@@ -1105,6 +1154,45 @@ async fn an_update_naming_no_stored_channel_flow_is_forbidden() {
         );
     }
 
+    // An ARN of another resource KIND cannot name a channel flow at all, so the update is
+    // refused on its input — HTTP 400 `BadRequestException` — before this store is asked
+    // to resolve a flow for it, with the CHANNEL sentence for a value inside this service's
+    // app-instance scope and the generic one for a value outside it.
+    for (case, arn, message) in [
+        (
+            "a channel's ARN rather than a channel flow's",
+            format!("{APP_INSTANCE}/channel/abc123"),
+            INVALID_CHANNEL_ARN,
+        ),
+        (
+            "the app instance's own ARN",
+            APP_INSTANCE.to_string(),
+            INVALID_CHANNEL_ARN,
+        ),
+        (
+            "another vendor's ARN of the same shape",
+            format!("{APP_INSTANCE}/channel-flow/abc123").replace(":chime:", ":sqs:"),
+            INVALID_ARN,
+        ),
+    ] {
+        let reply = emulator
+            .update_channel_flow(
+                &arn,
+                &json!({
+                    "Name": "renamed",
+                    "Processors": [processor("p", 1, "ABORT", "ASYNC", PROCESSOR_LAMBDA)],
+                }),
+            )
+            .await;
+        assert_eq!(
+            (reply.status, reply.code(), reply.message()),
+            (400, "BadRequest", message),
+            "case {case:?} ({arn}): expected HTTP 400 BadRequest {message:?}, got {} {:?}",
+            reply.status,
+            reply.body
+        );
+    }
+
     // A refused update created nothing: the two flows this case minted are still the only
     // ones, one of them deleted.
     let listed = emulator
@@ -1122,7 +1210,7 @@ async fn an_update_naming_no_stored_channel_flow_is_forbidden() {
     assert_eq!(
         arns,
         vec![live.as_str()],
-        "case \"after six refused updates\": expected only the live channel flow, got {:?}",
+        "case \"after every refused update\": expected only the live channel flow, got {:?}",
         listed.body
     );
 }
@@ -1656,8 +1744,10 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
     // (case, the token the request carries, the reason the refusal must state)
     let rows: Vec<(&str, String, String)> = vec![
         (
-            "text that is not this service's token encoding",
-            "not-a-token".to_string(),
+            // The reader accepts both of base64's alphabets and does not require the
+            // padding, so only a character outside the alphabet makes a value unreadable.
+            "text carrying characters outside the token encoding",
+            "not a token!".to_string(),
             "decoding error; possible tampering detected".to_string(),
         ),
         (
@@ -1672,6 +1762,23 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             // the big-endian envelope id 0x7a7a = 31354.
             "enp6".to_string(),
             "invalid payload wrapping schema 31354".to_string(),
+        ),
+        (
+            // `-` and `_` are base64's URL-safe alphabet, which the reader takes as `+`
+            // and `/`, and the length is not a multiple of four, which it pads out: the
+            // leading two bytes it reads are 0x69 0xB7.
+            "a value in the URL-safe alphabet, with no padding",
+            "abc-def_ghi".to_string(),
+            "invalid payload wrapping schema 27063".to_string(),
+        ),
+        (
+            // base64 of the three bytes 0xFF 0xF8 0x00: the leading two read as the
+            // envelope id -8, because the number the refusal states is the SIGNED 16-bit
+            // reading of those bytes — which is what a token whose first byte has its high
+            // bit set is reported as.
+            "a token whose envelope id reads as a negative number",
+            "//gA".to_string(),
+            "invalid payload wrapping schema -8".to_string(),
         ),
         (
             "a token this service issued, with its tail altered",
@@ -1751,48 +1858,72 @@ async fn an_association_is_refused_without_the_resources_and_the_role() {
     let unknown_channel = format!("{APP_INSTANCE}/channel/never-created");
     let unknown_flow = format!("{APP_INSTANCE}/channel-flow/never-created");
 
-    // (case, the ChannelArn, the ChannelFlowArn, the expected Message)
-    let rows: Vec<(&str, String, String, &str)> = vec![
+    // (case, the ChannelArn, the ChannelFlowArn, the expected status, Code and Message)
+    //
+    // Three refusals, one per reason: a channel this service cannot resolve for the caller
+    // is an ACCESS decision (403), an ARN that cannot name a channel flow at all is a
+    // defect in the INPUT (400), and a well-formed channel-flow ARN this service holds no
+    // flow for — under this app instance or another — is an ABSENT dependency (404), which
+    // is the error this operation's own model declares for it.
+    let rows: Vec<(&str, String, String, u16, &str, &str)> = vec![
         (
             "a channel ARN this service holds no channel for",
             unknown_channel.clone(),
             flow.clone(),
+            403,
+            "Forbidden",
             INSUFFICIENT_ACCESS,
         ),
         (
             "a channel under another app instance",
             format!("{OTHER_APP_INSTANCE}/channel/never-created"),
             flow.clone(),
+            403,
+            "Forbidden",
             INSUFFICIENT_ACCESS,
         ),
         (
             "a channel flow ARN this service holds no flow for",
             channel.clone(),
             unknown_flow.clone(),
-            UNRESOLVABLE_APP_INSTANCE,
+            404,
+            "NotFound",
+            CHANNEL_FLOW_NOT_FOUND,
         ),
         (
             "a channel flow held under another app instance",
             channel.clone(),
             foreign_flow.clone(),
-            UNRESOLVABLE_APP_INSTANCE,
+            404,
+            "NotFound",
+            CHANNEL_FLOW_NOT_FOUND,
         ),
         (
             "a channel's own ARN in place of a channel flow's",
             channel.clone(),
             channel.clone(),
-            UNRESOLVABLE_APP_INSTANCE,
+            400,
+            "BadRequest",
+            INVALID_CHANNEL_ARN,
+        ),
+        (
+            "an app instance's ARN in place of a channel's",
+            APP_INSTANCE.to_string(),
+            flow.clone(),
+            400,
+            "BadRequest",
+            INVALID_CHANNEL_ARN,
         ),
     ];
 
-    for (case, channel_arn, channel_flow_arn, message) in rows {
+    for (case, channel_arn, channel_flow_arn, status, code, message) in rows {
         let reply = emulator
             .associate_channel_flow(&channel_arn, &channel_flow_arn)
             .await;
         assert_eq!(
             (reply.status, reply.code(), reply.message()),
-            (403, "Forbidden", message),
-            "case {case:?}: expected HTTP 403 Forbidden {message:?} from \
+            (status, code, message),
+            "case {case:?}: expected HTTP {status} {code} {message:?} from \
              AssociateChannelFlow, got {} {:?}",
             reply.status,
             reply.body

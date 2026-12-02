@@ -38,6 +38,10 @@ sha2 = { workspace = true }
 # `Processor.Configuration.Lambda.ResourceArn` against the emulator's own Lambda service
 # through the in-process callback, which needs Lambda's own client.
 aws-sdk-lambda = { version = "1", default-features = false }
+# The base64 a `NextToken` is carried in, decoded the way the service READS one: either
+# alphabet, padding optional, trailing bits ignored — which the strict decoder in
+# `aws-smithy-types` cannot express.
+base64 = "0.22"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

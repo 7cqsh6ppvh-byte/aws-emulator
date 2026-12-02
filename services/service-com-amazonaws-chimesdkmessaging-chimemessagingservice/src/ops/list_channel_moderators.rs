@@ -186,6 +186,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let page_size = usize::try_from(requested).unwrap_or(0);
 
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
+        // a value is an ARN, so one that names no channel — or an `x-amz-chime-bearer`
+        // that names no app instance identity — is refused on the INPUT rather than
+        // decided as access to a resource it never named.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
         let store = state.lock();
         let token_key = store.page_token_key();
         // One gate: a channel ARN this service cannot resolve, a PRIVATE channel the
@@ -269,5 +281,28 @@ fn forbidden(message: &str) -> ListChannelModeratorsError {
         code: Some("Forbidden".to_string()),
         message: Some(message.to_string()),
     })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> ListChannelModeratorsError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => {
+            ListChannelModeratorsErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            ListChannelModeratorsErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+        }
+    }
     .into()
 }

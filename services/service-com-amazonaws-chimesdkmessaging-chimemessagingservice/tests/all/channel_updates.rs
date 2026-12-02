@@ -789,10 +789,13 @@ async fn a_refused_put_channel_expiration_settings_leaves_the_settings_alone() {
         Some("ForbiddenException"),
     ));
     refusals.push((
+        // The model leaves `ChimeBearer` optional on this operation, so a request without
+        // the header reaches the handler and carries no caller it can act for: that is an
+        // identity refusal (401 `UnauthorizedClientException`), not a schema one.
         "no x-amz-chime-bearer header".to_string(),
         emulator.put_expiration_settings(None, &arn, &accepted).await,
-        400,
-        Some("BadRequestException"),
+        401,
+        Some("UnauthorizedClientException"),
     ));
     refusals.push((
         "an ARN naming no channel".to_string(),

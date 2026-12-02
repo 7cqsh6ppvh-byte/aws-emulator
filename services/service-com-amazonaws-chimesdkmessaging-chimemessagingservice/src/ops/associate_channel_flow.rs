@@ -199,6 +199,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // Each ARN this request carries has to name the KIND of resource its member
+        // addresses before anything is resolved: a `ChimeArn` pattern says only that a
+        // value is an ARN, so an ARN that names no channel, no channel flow, or no app
+        // instance identity is a defect in the REQUEST rather than an access decision
+        // about the resource it would have named.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            // The association is a sub-resource of the channel
+            // (`PUT /channels/{ChannelArn}/channel-flow`), and the flow it names is read
+            // the same way as on every other operation that takes one.
+            crate::state::ArnMember::ChannelFlow(&input.channel_flow_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
         let mut store = state.lock();
         // The channel flow's own app instance, read before the channel is taken for
         // writing so one lookup of each resource serves the whole handler.
@@ -222,11 +238,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The channel flow has to be one this service holds UNDER THE CHANNEL'S APP
         // INSTANCE: a channel flow processes the messages of channels in its own app
-        // instance, so an ARN naming a flow held elsewhere — or none at all — names a
-        // scope this request cannot resolve, which is what this service answers for an
-        // unresolvable `ChannelFlowArn`.
+        // instance, so an ARN naming a flow held elsewhere — or none at all — names no
+        // channel flow this request can associate. That is an ABSENT dependency, and this
+        // operation models `NotFoundException` for exactly it.
         if flow_app_instance.as_deref() != Some(channel.app_instance_arn.as_str()) {
-            return Err(forbidden(crate::state::UNRESOLVABLE_APP_INSTANCE));
+            return Err(AssociateChannelFlowErrorModeled::NotFoundException(NotFoundException {
+                code: Some("NotFound".to_string()),
+                message: Some(crate::state::CHANNEL_FLOW_NOT_FOUND_MESSAGE.to_string()),
+            })
+            .into());
         }
 
         // One channel, one channel flow: the stored association is REPLACED, so a second
@@ -238,13 +258,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse the request with the modelled 403 and the sentence the refusal owes: this
-/// service answers an ARN it cannot resolve for the caller — a channel's or a channel
-/// flow's — and a caller without the role the action needs with one terminal client error.
+/// Refuse the request with the modelled 403 and the sentence the refusal owes: a channel
+/// ARN this service cannot resolve for the caller, and a caller without the role the
+/// action needs, are one terminal client error.
 fn forbidden(message: &str) -> AssociateChannelFlowError {
     AssociateChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
         code: Some("Forbidden".to_string()),
         message: Some(message.to_string()),
     })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> AssociateChannelFlowError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => {
+            AssociateChannelFlowErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            AssociateChannelFlowErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+        }
+    }
     .into()
 }

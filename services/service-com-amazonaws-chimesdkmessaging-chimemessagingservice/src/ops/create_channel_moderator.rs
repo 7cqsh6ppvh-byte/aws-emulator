@@ -184,6 +184,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now = crate::state::now_millis();
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
+        // a value is an ARN, so an ARN that names no channel, and one that names no app
+        // instance identity — the moderator addressed, or the `x-amz-chime-bearer` the
+        // call is made as — are refused on the INPUT rather than decided as access to a
+        // resource they never named.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            crate::state::ArnMember::Identity(&input.channel_moderator_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
         let mut store = state.lock();
         // A channel ARN this service cannot resolve names a channel scope the caller
         // cannot reach, which is the modelled `ForbiddenException` — the only terminal
@@ -239,5 +253,28 @@ fn forbidden(message: &str) -> CreateChannelModeratorError {
         code: Some("Forbidden".to_string()),
         message: Some(message.to_string()),
     })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> CreateChannelModeratorError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => {
+            CreateChannelModeratorErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(message.to_string()),
+            })
+        }
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            CreateChannelModeratorErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+        }
+    }
     .into()
 }

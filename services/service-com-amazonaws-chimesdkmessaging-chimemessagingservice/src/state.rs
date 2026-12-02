@@ -602,6 +602,243 @@ pub fn names_messaging_resource(arn: &str) -> bool {
     }
 }
 
+/// Whether `arn` names a CHANNEL of this service — an app instance's ARN extended by
+/// `/channel/<id>`, which is what `CreateChannel` mints.
+#[must_use]
+pub fn names_channel(arn: &str) -> bool {
+    names_app_instance_child(arn, "channel")
+}
+
+/// Whether `arn` names a CHANNEL FLOW of this service — an app instance's ARN extended by
+/// `/channel-flow/<id>`, which is what `CreateChannelFlow` mints.
+#[must_use]
+pub fn names_channel_flow(arn: &str) -> bool {
+    names_app_instance_child(arn, "channel-flow")
+}
+
+/// Whether `arn` names one of the two IDENTITIES an app instance owns — an
+/// `AppInstanceUser` (`…/user/<id>`) or an `AppInstanceBot` (`…/bot/<id>`).
+///
+/// Those are the only principals this service's identity-typed members can name: the model
+/// documents `x-amz-chime-bearer` as "the ARN of the AppInstanceUser or AppInstanceBot that
+/// makes the API call", and a channel's member, ban, moderator and search value as
+/// `AppInstanceUserArn`s.
+#[must_use]
+pub fn names_app_instance_identity(arn: &str) -> bool {
+    names_app_instance_child(arn, "user") || names_app_instance_child(arn, "bot")
+}
+
+/// Whether `arn` names a `<child_type>/<id>` child of an app instance of this family, read
+/// through the workspace's one ARN parse ([`::service_common::arn`]) so every kind of ARN
+/// this service admits is read the same way.
+///
+/// A resource of this family is always REGIONAL and always belongs to an account — every ARN
+/// this service mints carries both fields — so a value that leaves either empty names no
+/// resource of it, however its resource path reads.
+fn names_app_instance_child(arn: &str, child_type: &str) -> bool {
+    let Some(parsed) = ::service_common::arn::parse(arn) else {
+        return false;
+    };
+    if parsed.vendor != ARN_SERVICE || parsed.region.is_empty() || parsed.account.is_empty() {
+        return false;
+    }
+    let tokens: Vec<&str> = parsed.resource.split('/').collect();
+    matches!(
+        tokens.as_slice(),
+        ["app-instance", id, child, child_id]
+            if !id.is_empty() && !child_id.is_empty() && *child == child_type
+    )
+}
+
+/// What the service states when a member documented as the ARN of a CHANNEL carries an ARN
+/// that names no channel.
+///
+/// Every member of this service typed `ChimeArn` satisfies one pattern
+/// (`smithy_query(query="shape",shape="ChimeArn")`), which says only that the value is an
+/// ARN — it cannot say WHICH resource kind the member names. So telling "this ARN is
+/// syntactically fine but is not the kind of resource this member addresses" from "the
+/// caller may not reach the resource it names" is the handler's, and the first of those is
+/// a refusal on the INPUT: the modelled `BadRequestException` (HTTP 400, `Code`
+/// `BadRequest`), which every operation that takes such a member declares.
+///
+/// The sentence NAMES a kind where the API's own wording does, as it does for a channel. It
+/// is fixed text, with no value from the request in it.
+pub const INVALID_CHANNEL_ARN_MESSAGE: &str =
+    "An invalid Channel ARN was supplied for the input parameter.";
+
+/// [`INVALID_CHANNEL_ARN_MESSAGE`]'s generic form: what the service states for a value that
+/// names no resource in its APP-INSTANCE SCOPE at all ([`unadmitted_arn`]) — text that is no
+/// ARN, another vendor's ARN, or an ARN of this family that hangs off no app instance — so
+/// there is no kind for the refusal to name.
+pub const INVALID_ARN_MESSAGE: &str = "An invalid ARN was supplied for the input parameter.";
+
+/// What the service states for a value in its app-instance scope that names the wrong kind
+/// where the member it arrived in needs an app instance IDENTITY.
+///
+/// The counterpart of [`INVALID_CHANNEL_ARN_MESSAGE`] for the family's identity kind, and
+/// distinct from [`INVALID_BEARER_MESSAGE`]: this one refuses an INPUT PARAMETER, while that
+/// one refuses the caller the `x-amz-chime-bearer` header names.
+pub const INVALID_APP_INSTANCE_USER_ARN_MESSAGE: &str =
+    "An invalid app instance user ARN was supplied for the input parameter.";
+
+/// What the service states when the `x-amz-chime-bearer` header cannot be resolved to an
+/// app instance identity — absent, or an ARN that names no `AppInstanceUser` or
+/// `AppInstanceBot` ([`names_app_instance_identity`]).
+///
+/// A bearer the service cannot resolve is an IDENTITY problem rather than a schema one: the
+/// request carries no usable caller, so it is refused with the modelled
+/// `UnauthorizedClientException` (HTTP 401, `Code` `Unauthorized`) — "the client is not
+/// currently authorized to make the request" — rather than with a permission denial, which
+/// says the identity is usable and the action is not. The header's NAME is part of the fixed
+/// sentence; no value from the request is.
+pub const INVALID_BEARER_MESSAGE: &str =
+    "An invalid app instance user ARN was supplied for the x-amz-chime-bearer HTTP header.";
+
+/// What the service states when a `ChannelFlowArn` that DOES name a channel flow resolves to
+/// none this service holds, on an operation whose model declares `NotFoundException` (HTTP
+/// 404, `Code` `NotFound`, documented "One or more of the resources in the request does not
+/// exist in the system"): an absent dependency is reported as absent rather than as a
+/// permission denial.
+pub const CHANNEL_FLOW_NOT_FOUND_MESSAGE: &str = "The specified channel flow was not found.";
+
+/// What an ARN-typed input member of this service NAMES, as the model documents that member.
+///
+/// One admission check for every such member ([`input_arn_refusal`]), so no two operations
+/// can disagree about which ARNs a member admits or how the refusal is worded.
+#[derive(Debug, Clone, Copy)]
+pub enum ArnMember<'a> {
+    /// A member documented as the ARN of a channel (`ChannelArn`).
+    Channel(&'a str),
+    /// A `ChannelFlowArn` (`ChannelFlowArn`), on any operation that takes one.
+    ChannelFlow(&'a str),
+    /// A member documented as the ARN of an app instance identity: `MemberArn`,
+    /// `ChannelModeratorArn`, `AppInstanceUserArn`, a `SearchChannels` field value.
+    Identity(&'a str),
+    /// The `x-amz-chime-bearer` header as the request carried it — `None` when it carried
+    /// none, which is a bearer the service cannot resolve either.
+    Bearer(Option<&'a str>),
+}
+
+impl ArnMember<'_> {
+    /// The sentence a refusal of THIS member states for a value inside this service's
+    /// app-instance scope that names the wrong KIND there.
+    ///
+    /// The API words a sentence for two kinds: an app instance IDENTITY, which the members
+    /// documented as `AppInstanceUserArn`s need, and a CHANNEL, which is the kind named for
+    /// every other member of this slice — the channel is the resource those requests
+    /// address, and the API words no sentence of its own for a channel flow.
+    fn kind_message(self) -> &'static str {
+        match self {
+            Self::Identity(_) => INVALID_APP_INSTANCE_USER_ARN_MESSAGE,
+            Self::Channel(_) | Self::ChannelFlow(_) | Self::Bearer(_) => {
+                INVALID_CHANNEL_ARN_MESSAGE
+            }
+        }
+    }
+}
+
+/// The refusal class an unadmissible input ARN owes: the error SHAPE and `Code` differ by
+/// what the member is, so the handler that raises it maps this onto the variant its own
+/// model declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputArnRefusal {
+    /// The modelled `BadRequestException`, HTTP 400, `Code` `BadRequest`.
+    BadRequest(&'static str),
+    /// The modelled `UnauthorizedClientException`, HTTP 401, `Code` `Unauthorized`.
+    UnauthorizedClient(&'static str),
+}
+
+/// The refusal the first member of `members` that cannot name its documented resource KIND
+/// owes, or `None` when every one of them can.
+///
+/// Read FIRST by every handler that takes such a member, before the request's resources are
+/// resolved and before any permission decision: a value that cannot name the kind its
+/// member addresses is a defect in the request, not an access decision about a resource.
+#[must_use]
+pub fn input_arn_refusal(members: &[ArnMember<'_>]) -> Option<InputArnRefusal> {
+    members.iter().find_map(|member| match *member {
+        // A member documented as a CHANNEL's ARN names that kind whatever its value reads
+        // as: the value had to name a channel, so the channel is the kind the refusal
+        // states.
+        ArnMember::Channel(arn) => (!names_channel(arn))
+            .then_some(InputArnRefusal::BadRequest(INVALID_CHANNEL_ARN_MESSAGE)),
+        ArnMember::ChannelFlow(arn) => (!names_channel_flow(arn))
+            .then(|| InputArnRefusal::BadRequest(unadmitted_arn(*member, arn))),
+        ArnMember::Identity(arn) => (!names_app_instance_identity(arn))
+            .then(|| InputArnRefusal::BadRequest(unadmitted_arn(*member, arn))),
+        ArnMember::Bearer(bearer) => bearer
+            .is_none_or(|arn| !names_app_instance_identity(arn))
+            .then_some(InputArnRefusal::UnauthorizedClient(INVALID_BEARER_MESSAGE)),
+    })
+}
+
+/// The sentence a value that cannot name the kind `member` addresses is refused with.
+///
+/// Three readings, because the three say different things to the caller:
+///
+/// * a value that names no resource in this service's APP-INSTANCE SCOPE at all — one
+///   without even the six colon-separated fields an ARN is written with
+///   ([`::service_common::arn::has_arn_fields`]), one of another vendor, or one of this
+///   family that hangs off no app instance — takes the generic [`INVALID_ARN_MESSAGE`],
+///   which names no kind, because every resource this service addresses hangs off an app
+///   instance and the value names none of them;
+/// * a value inside that scope that names a CHANNEL takes [`INVALID_CHANNEL_ARN_MESSAGE`]
+///   whatever member carried it, so a caller that put a channel's ARN where another kind
+///   belongs is told which kind it supplied;
+/// * every other value inside that scope takes the sentence for the kind the MEMBER needs
+///   ([`ArnMember::kind_message`]).
+fn unadmitted_arn(member: ArnMember<'_>, arn: &str) -> &'static str {
+    if !addresses_app_instance_scope(arn) {
+        return INVALID_ARN_MESSAGE;
+    }
+    if names_a_channel(arn) {
+        INVALID_CHANNEL_ARN_MESSAGE
+    } else {
+        member.kind_message()
+    }
+}
+
+/// Whether `arn` names a resource in this service's APP-INSTANCE SCOPE: an ARN of this
+/// family whose resource field is the app instance itself or something under it.
+///
+/// Every resource this service addresses — a channel, a channel flow, an identity — hangs
+/// off an app instance, so a value outside that scope names none of the kinds it could have
+/// meant, which is what the refusal for it states.
+fn addresses_app_instance_scope(arn: &str) -> bool {
+    ::service_common::arn::has_arn_fields(arn)
+        && ::service_common::arn::vendor(arn) == Some(ARN_SERVICE)
+        && ::service_common::arn::resource(arn)
+            .is_some_and(|resource| resource.split('/').next() == Some("app-instance"))
+}
+
+/// Whether `arn`'s resource path names a CHANNEL of this family, however the rest of the
+/// value reads.
+///
+/// Looser than [`names_channel`], which answers whether the value is a channel ARN this
+/// service can RESOLVE: this one answers which kind a value the service is refusing names,
+/// so a channel ARN with an empty id or a deeper path under one still reads as a channel's.
+/// The kind is the resource SEGMENT, so a channel flow (`channel-flow`) is not a channel.
+fn names_a_channel(arn: &str) -> bool {
+    ::service_common::arn::vendor(arn) == Some(ARN_SERVICE)
+        && ::service_common::arn::resource(arn)
+            .is_some_and(|resource| resource.split('/').any(|segment| segment == "channel"))
+}
+
+/// The app instance identity the `x-amz-chime-bearer` header names, or the refusal an
+/// unresolvable bearer owes ([`InputArnRefusal`]).
+///
+/// What a handler whose `ChimeBearer` member is OPTIONAL calls: the model leaves the header
+/// off the required list, so the framework admits a request without one, and the bearer is
+/// then one more value this service resolves — absent and present-but-naming-no-identity are
+/// the SAME failure, because either way the request carries no caller the service can act
+/// for.
+pub fn resolved_bearer(bearer: Option<&str>) -> Result<&str, InputArnRefusal> {
+    match bearer {
+        Some(arn) if names_app_instance_identity(arn) => Ok(arn),
+        _ => Err(InputArnRefusal::UnauthorizedClient(INVALID_BEARER_MESSAGE)),
+    }
+}
+
 /// A channel flow minted by `CreateChannelFlow`: the container for the processor Lambda
 /// functions messages sent to an associated channel go through.
 #[derive(Debug, Clone)]
@@ -1339,8 +1576,9 @@ pub enum NextTokenRefusal {
     /// The token's wrapper could not be decoded at all, so nothing can be read out of it.
     Decoding,
     /// The wrapper decoded, and names an envelope schema this service does not issue
-    /// tokens under: the schema number the token itself carries.
-    WrappingSchema(u16),
+    /// tokens under: the schema number the token itself carries, read as the SIGNED 16-bit
+    /// integer the refusal reports it as.
+    WrappingSchema(i16),
     /// The envelope is this service's, but the payload inside it is not one this store
     /// sealed — a payload assembled by the caller, altered on the way back, or sealed by
     /// another store.
@@ -1443,7 +1681,7 @@ pub fn identity_of(identity_arn: &str, names: &IdentityNameDirectory) -> Identit
 /// one — and it is deliberately a low number no text token can begin with, so a value a
 /// caller assembled out of printable characters is reported as the unknown schema it
 /// names rather than as a payload that failed to unseal.
-const NEXT_TOKEN_SCHEMA: u16 = 1;
+const NEXT_TOKEN_SCHEMA: i16 = 1;
 
 /// How many bytes the envelope id occupies at the front of a decoded token.
 const NEXT_TOKEN_SCHEMA_BYTES: usize = 2;
@@ -1469,16 +1707,15 @@ pub fn encode_next_token(key: ::service_common::page_tokens::PageTokenKey, curso
 /// The cursor inside a `NextToken`, or WHY the token yielded none.
 ///
 /// The three failures are the three steps of unwrapping it, and each is reported as its
-/// own [`NextTokenRefusal`]: a value that does not decode as base64 (or is too short to
-/// carry an envelope id), a value wrapped under an envelope schema this service does not
-/// issue, and a payload this store's key did not seal — which is what an issued token
-/// altered on the way back comes out as.
+/// own [`NextTokenRefusal`]: a value whose characters are not the token encoding at all (or
+/// that is too short to carry an envelope id), a value wrapped under an envelope schema this
+/// service does not issue, and a payload this store's key did not seal — which is what an
+/// issued token altered on the way back comes out as.
 pub fn decode_next_token(
     key: ::service_common::page_tokens::PageTokenKey,
     token: &str,
 ) -> Result<String, NextTokenRefusal> {
-    let wrapped =
-        ::aws_smithy_types::base64::decode(token).map_err(|_| NextTokenRefusal::Decoding)?;
+    let wrapped = decode_token_bytes(token).ok_or(NextTokenRefusal::Decoding)?;
     // A value too short to carry an envelope id cannot be unwrapped at all, which is the
     // same failure as one that does not decode.
     let (envelope, payload) = wrapped
@@ -1486,12 +1723,46 @@ pub fn decode_next_token(
         .ok_or(NextTokenRefusal::Decoding)?;
     let envelope: [u8; NEXT_TOKEN_SCHEMA_BYTES] =
         envelope.try_into().map_err(|_| NextTokenRefusal::Decoding)?;
-    let schema = u16::from_be_bytes(envelope);
+    let schema = i16::from_be_bytes(envelope);
     if schema != NEXT_TOKEN_SCHEMA {
         return Err(NextTokenRefusal::WrappingSchema(schema));
     }
     key.cursor_of(payload).ok_or(NextTokenRefusal::Decryption)
 }
+
+/// The bytes a presented `NextToken` carries, or `None` for a value that is not the token
+/// encoding at all.
+///
+/// A continuation token is base64, and the service READS both of base64's alphabets, treats
+/// the trailing padding as optional and ignores the trailing bits of a final partial group:
+/// `-` and `_` carry the same two values as `+` and `/`. So a token read back from a URL, or
+/// one a client re-encoded, still yields the bytes it was issued as — and a
+/// caller-assembled value made of those characters yields the bytes it spells, which the
+/// envelope schema those bytes name is then reported on, rather than being answered as a
+/// value that could not be read at all. Only a value carrying a character outside the
+/// alphabet is that.
+fn decode_token_bytes(token: &str) -> Option<Vec<u8>> {
+    let normalized: String = token
+        .chars()
+        .map(|character| match character {
+            '-' => '+',
+            '_' => '/',
+            other => other,
+        })
+        .collect();
+    ::base64::Engine::decode(&TOKEN_BASE64, normalized).ok()
+}
+
+/// How a presented `NextToken` is decoded ([`decode_token_bytes`]): base64 with its padding
+/// OPTIONAL and the trailing bits of a final partial group ignored, which is what a reader
+/// of a token it did not issue has to accept — the only alternative is to report a value it
+/// could in fact read as unreadable.
+const TOKEN_BASE64: ::base64::engine::GeneralPurpose = ::base64::engine::GeneralPurpose::new(
+    &::base64::alphabet::STANDARD,
+    ::base64::engine::GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(::base64::engine::DecodePaddingMode::Indifferent),
+);
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///

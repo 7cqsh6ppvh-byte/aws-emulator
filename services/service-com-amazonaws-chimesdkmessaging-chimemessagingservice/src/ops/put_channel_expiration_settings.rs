@@ -174,12 +174,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The model documents the `x-amz-chime-bearer` header as mandatory for this
-        // operation even though the member itself is optional, and the caller it names is
-        // what the channel's authorization rule is decided on.
-        let bearer = input.chime_bearer.as_deref().ok_or_else(|| {
-            bad_request("the x-amz-chime-bearer header is required".to_string())
-        })?;
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before the channel is resolved: the `ChannelArn` has to name a
+        // channel, and the `x-amz-chime-bearer` header — which the model leaves optional
+        // while documenting it as mandatory — has to name an app instance identity, since
+        // the channel's authorization rule is decided on the caller it names. A bearer
+        // this service cannot resolve is an identity problem, not a schema one.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+        let bearer = crate::state::resolved_bearer(input.chime_bearer.as_deref())
+            .map_err(input_arn_refused)?;
         // `ExpirationDays` outside the modelled range and an `ExpirationCriterion`
         // outside its catalog are refused by the boundary validator before this handler
         // runs, so reaching here means the settings are ones a channel can hold.
@@ -226,6 +233,26 @@ fn bad_request(message: String) -> PutChannelExpirationSettingsError {
         message: Some(message),
     })
     .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(
+    refusal: crate::state::InputArnRefusal,
+) -> PutChannelExpirationSettingsError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => bad_request(message.to_string()),
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            PutChannelExpirationSettingsErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+            .into()
+        }
+    }
 }
 
 /// Refuse the request with the modelled 403 and the sentence the refusal owes: a channel
