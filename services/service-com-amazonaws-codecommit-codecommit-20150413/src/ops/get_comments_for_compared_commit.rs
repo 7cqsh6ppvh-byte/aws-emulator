@@ -276,25 +276,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The comment threads filed on this comparison: the after side always has
-        // to match, and a named before side narrows the comparison further, while
-        // an absent one reports every comment posted on that after commit. A
-        // comment posted on a PULL REQUEST is filed under that pull request rather
-        // than on the comparison alone, so it is not one of these. A reply
-        // is reported inside its own thread, not as a thread of its own.
-        let mut roots: Vec<&crate::state::CommentRecord> = repository
-            .comments
-            .values()
-            .filter(|comment| {
-                comment.in_reply_to.is_none()
-                    && comment.pull_request_id.is_none()
-                    && comment.comparison.after_commit_id == input.after_commit_id
-                    && before_commit_id.is_none_or(|before_commit_id| {
-                        comment.comparison.before_commit_id.as_deref() == Some(before_commit_id)
-                    })
-            })
-            .collect();
-        roots.sort_by_key(|comment| comment.sequence);
+        // The comment entries of this comparison: the after side always has to
+        // match, and a named before side narrows the comparison further, while an
+        // absent one reports every comment posted on that after commit. A comment
+        // posted on a PULL REQUEST is filed under that pull request rather than on
+        // the comparison alone, so it is not one of these. One entry is one PLACE
+        // in the comparison, carrying every comment posted there — the grouping is
+        // `crate::state`'s, shared with the pull request's comment read.
+        let groups = crate::state::comment_location_groups(repository, |comment| {
+            comment.pull_request_id.is_none()
+                && comment.comparison.after_commit_id == input.after_commit_id
+                && before_commit_id.is_none_or(|before_commit_id| {
+                    comment.comparison.before_commit_id.as_deref() == Some(before_commit_id)
+                })
+        });
 
         // The page the continuation token names: an offset into that order, so
         // paging is stable while nothing is posted.
@@ -303,7 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => token
                 .parse::<usize>()
                 .ok()
-                .filter(|offset| *offset <= roots.len())
+                .filter(|offset| *offset <= groups.len())
                 .ok_or_else(|| {
                     GetCommentsForComparedCommitErrorModeled::InvalidContinuationTokenException(
                         InvalidContinuationTokenException {
@@ -314,24 +309,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 })?,
         };
-        let end = roots.len().min(start.saturating_add(page_size));
+        let end = groups.len().min(start.saturating_add(page_size));
 
-        // The reply edges of the whole repository, built once for the whole page:
-        // a reply is reported inside its root's thread, and the walk itself is
-        // `crate::state`'s, shared with the pull request's comment read.
-        let replies = crate::state::reply_index(repository);
-        let data: Vec<CommentsForComparedCommit> = roots[start..end]
+        let data: Vec<CommentsForComparedCommit> = groups[start..end]
             .iter()
-            .map(|root| CommentsForComparedCommit {
+            .map(|group| CommentsForComparedCommit {
                 repository_name: Some(repository.name.clone()),
-                before_commit_id: root.comparison.before_commit_id.clone(),
-                after_commit_id: Some(root.comparison.after_commit_id.clone()),
-                before_blob_id: root.comparison.before_blob_id.clone(),
-                after_blob_id: root.comparison.after_blob_id.clone(),
-                location: root.location.clone(),
+                before_commit_id: group.comparison.before_commit_id.clone(),
+                after_commit_id: Some(group.comparison.after_commit_id.clone()),
+                before_blob_id: group.comparison.before_blob_id.clone(),
+                after_blob_id: group.comparison.after_blob_id.clone(),
+                location: group.location.cloned(),
                 comments: Some(
-                    crate::state::comment_thread(&replies, root)
-                        .into_iter()
+                    group
+                        .comments
+                        .iter()
                         .map(|comment| comment.comment_as(&caller_arn))
                         .collect(),
                 ),
@@ -340,7 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetCommentsForComparedCommitOutput {
             comments_for_compared_commit_data: Some(data),
-            next_token: (end < roots.len()).then(|| end.to_string()),
+            next_token: (end < groups.len()).then(|| end.to_string()),
         })
     }
 }

@@ -23,6 +23,8 @@
 pub mod approval_rule_content;
 /// The EventBridge envelope a change to an approval rule template is published as.
 pub mod approval_rule_template_events;
+/// How a read of a repository's comments is grouped into the entries it reports.
+mod comment_groups;
 pub mod conflict_report;
 /// Which KMS key a repository is encrypted under: the selector forms this service
 /// accepts, and the resolution of one to the key it names.
@@ -53,6 +55,7 @@ pub mod trigger_destination_access;
 pub mod trigger_notifications;
 
 pub use approval_rule_content::*;
+pub use comment_groups::*;
 pub use encryption_key::*;
 pub use triggers::*;
 
@@ -2070,10 +2073,17 @@ impl CommentRecord {
             author_arn: Some(self.author_arn.clone()),
             deleted: self.deleted,
             client_request_token: self.client_request_token.clone(),
-            caller_reactions: self
-                .reactions
-                .get(caller_arn)
-                .map(|reaction| vec![reaction.clone()]),
+            // "The emoji reactions to a comment, if any, submitted by the user
+            // whose credentials are associated with the call to the API": a caller
+            // that has reacted with nothing has an EMPTY list of its own
+            // reactions, not no list at all, so the member is always reported —
+            // the same reading as `reactionCounts` above.
+            caller_reactions: Some(
+                self.reactions
+                    .get(caller_arn)
+                    .map(|reaction| vec![reaction.clone()])
+                    .unwrap_or_default(),
+            ),
             reaction_counts: Some(reaction_counts),
         }
     }
@@ -2085,8 +2095,8 @@ impl CommentRecord {
 /// [`comment_thread`] walks these edges per root, so without this index each step
 /// would rescan the whole map and rendering one page would cost roots x comments.
 /// The edges live here rather than in one reader because a reply is reported
-/// inside its root's thread by every read of a comment thread — the comparison's
-/// and the pull request's alike — so both walk the same stored edges.
+/// inside the thread it was posted into by every read of a comment, which is why
+/// [`comment_location_groups`] builds them once for a whole read.
 pub fn reply_index(repository: &Repository) -> HashMap<&str, Vec<&CommentRecord>> {
     let mut index: HashMap<&str, Vec<&CommentRecord>> = HashMap::new();
     for comment in repository.comments.values() {
@@ -2101,8 +2111,9 @@ pub fn reply_index(repository: &Repository) -> HashMap<&str, Vec<&CommentRecord>
 }
 
 /// One comment thread: the root comment, then the comments replying to it, each
-/// level in the order it was posted. A comment and its replies are one entry of a
-/// comment read, which is why they are collected together.
+/// level in the order it was posted. A comment and its replies are reported
+/// together inside the entry for the place they sit in, which is why they are
+/// collected together.
 ///
 /// Each comment is expanded AT MOST ONCE, tracked in `expanded`: the reply edges
 /// are stored data, so a record whose `in_reply_to` named itself or an ancestor
@@ -4094,12 +4105,21 @@ fn long_term_caller_identity<Eng: Send + Sync + 'static>(
     sts_state::long_term_identity(guard.as_deref(), access_key_id)
 }
 
-/// A `SystemTime` as the modeled timestamp type.
+/// A `SystemTime` as the modeled timestamp type, at the resolution the protocol
+/// carries.
+///
+/// This service is awsJson1_1, which carries a timestamp as epoch seconds with a
+/// fractional part, and the date type every AWS SDK hands a caller holds
+/// MILLISECONDS. A stored instant the host clock reports more finely than that is
+/// therefore reported to the millisecond: a caller that reads the value through an
+/// SDK date type and sends it back reads back what the service reported, which it
+/// cannot when the service emits a precision the type cannot hold. Every date this
+/// service reports goes through here, so no two of them are encoded differently.
 pub fn to_date_time(time: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     ::aws_smithy_types::DateTime::from_secs_and_nanos(
         i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
-        since_epoch.subsec_nanos(),
+        since_epoch.subsec_millis() * 1_000_000,
     )
 }
 

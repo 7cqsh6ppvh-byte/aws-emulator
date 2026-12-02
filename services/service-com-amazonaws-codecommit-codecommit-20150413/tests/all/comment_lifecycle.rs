@@ -879,8 +879,9 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
         )
         .await;
         let comment = read(&fixture.router, DEFAULT_ACCESS_KEY_ID, &comment_id).await;
-        assert!(
-            comment.pointer("/comment/callerReactions").is_none(),
+        assert_eq!(
+            comment.pointer("/comment/callerReactions"),
+            Some(&json!([])),
             "case {removal:?}: expected the caller's reaction removed, got {comment}"
         );
         assert_eq!(

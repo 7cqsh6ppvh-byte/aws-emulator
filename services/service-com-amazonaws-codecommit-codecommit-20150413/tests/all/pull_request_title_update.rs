@@ -156,6 +156,30 @@ pub(crate) fn apart_from(pull_request: &Value, name: &str) -> Value {
     rest
 }
 
+/// Return once the clock has left the millisecond `reported` names.
+///
+/// A date is reported at the resolution the protocol carries, which is
+/// MILLISECONDS, so two writes inside one millisecond are reported at the same
+/// instant however finely the host clock runs. A test that asserts an activity
+/// instant MOVED therefore makes its write in a later millisecond than the one
+/// already reported. It polls the clock for that condition rather than waiting any
+/// fixed time, and the condition holds within a millisecond.
+pub(crate) fn once_the_reported_millisecond_has_passed(reported: Option<&Value>) {
+    let Some(reported) = reported.and_then(Value::as_f64) else {
+        return;
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let reported_millis = (reported * 1_000.0).round() as u128;
+    while std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        <= reported_millis
+    {
+        std::thread::yield_now();
+    }
+}
+
 /// One accepted `UpdatePullRequestTitle` call, answering the pull request the
 /// operation reported.
 async fn retitle(opened: &Opened, title: &str) -> Value {
@@ -257,6 +281,9 @@ async fn every_title_the_member_admits_replaces_it_and_nothing_else() {
             member(&before, "/title")
         );
 
+        // A date is reported to the millisecond, so the write that must move the
+        // activity instant is made in a later millisecond than the one reported.
+        once_the_reported_millisecond_has_passed(before.pointer("/lastActivityDate"));
         let answered = retitle(&opened, &title).await;
         assert_eq!(
             member(&answered, "/title").as_deref(),

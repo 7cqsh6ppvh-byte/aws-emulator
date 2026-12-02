@@ -20,7 +20,10 @@ use serde_json::{json, Value};
 use crate::repository_lifecycle::{base64, call, emulator_with_engine, is_comment_id, ok, string_at};
 
 /// The file every comparison in this suite is built around.
-const FILE_PATH: &str = "docs/notes.md";
+///
+/// `pub(crate)` so the sibling grouping suite anchors its comments in the same
+/// file of this same fixture.
+pub(crate) const FILE_PATH: &str = "docs/notes.md";
 /// The before version: three lines.
 const BEFORE_CONTENT: &[u8] = b"one\ntwo\nthree\n";
 /// The after version: a fourth line, so a position valid in the after version is
@@ -33,18 +36,22 @@ const CALLER_AKID: &str = "AKIDTESTKEY";
 
 /// One repository holding two commits of [`FILE_PATH`]: the before and the after
 /// of a comparison.
+///
+/// `pub(crate)` so the sibling suite that asserts how a comment read is GROUPED
+/// ([`crate::comment_listing_groups`]) posts onto this same fixture rather than a
+/// second copy of it.
 #[derive(Debug, Clone)]
-struct Comparison {
-    repository: String,
-    before_commit_id: String,
-    after_commit_id: String,
-    before_blob_id: String,
-    after_blob_id: String,
+pub(crate) struct Comparison {
+    pub(crate) repository: String,
+    pub(crate) before_commit_id: String,
+    pub(crate) after_commit_id: String,
+    pub(crate) before_blob_id: String,
+    pub(crate) after_blob_id: String,
 }
 
 /// Build that repository through the implemented write path, so every id in the
 /// comparison is one the service itself stored.
-async fn comparison(
+pub(crate) async fn comparison(
     router: &smithy_server_runtime::MultiServiceRouter,
     repository: &str,
 ) -> Comparison {
@@ -563,6 +570,28 @@ async fn a_read_reports_only_the_comments_of_the_comparison_it_names() {
     }
 }
 
+/// Seven distinct places in the comparison [`comparison`] builds: one line of
+/// each version of the commented file, the after version holding four lines and the
+/// before version three. A place is a `(filePath, filePosition,
+/// relativeFileVersion)` triple, so each row is an entry of its own in a comment
+/// read.
+fn places() -> Vec<Value> {
+    (0..7)
+        .map(|index| {
+            let (version, file_position) = if index < 4 {
+                ("AFTER", index + 1)
+            } else {
+                ("BEFORE", index - 3)
+            };
+            json!({
+                "filePath": FILE_PATH,
+                "filePosition": file_position,
+                "relativeFileVersion": version,
+            })
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn paging_follows_max_results_and_its_published_bounds() {
     use service_com_amazonaws_codecommit_codecommit_20150413::state::{
@@ -572,10 +601,11 @@ async fn paging_follows_max_results_and_its_published_bounds() {
     let (router, _engine) = emulator_with_engine();
     let comparison = comparison(&router, "paged").await;
 
-    // Seven comments on one comparison, so every page size below is exercised
-    // with a partial last page.
+    // Seven comments, each at its own place in the one comparison: a read reports
+    // one entry per place, so seven places are seven entries and every page size
+    // below is exercised with a partial last page.
     let mut expected: Vec<String> = Vec::new();
-    for index in 0..7 {
+    for (index, place) in places().into_iter().enumerate() {
         let response = ok(
             &router,
             "PostCommentForComparedCommit",
@@ -584,6 +614,7 @@ async fn paging_follows_max_results_and_its_published_bounds() {
                 "beforeCommitId": comparison.before_commit_id,
                 "afterCommitId": comparison.after_commit_id,
                 "content": format!("comment {index}"),
+                "location": place,
                 "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
         )

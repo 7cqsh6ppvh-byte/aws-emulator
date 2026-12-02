@@ -26,8 +26,9 @@ use serde_json::{json, Value};
 
 use crate::harness::{error_with_message, PULL_REQUEST_DOES_NOT_EXIST};
 use crate::pull_request_title_update::{
-    already_closed_message, apart_from, assert_refused, events, member, opened, stored, Opened,
-    Refusal, Text, ACCEPTED_TEXT, CLIENT_ERROR_STATUS, ID_REFUSALS, STATUS_CLOSED,
+    already_closed_message, apart_from, assert_refused, events, member,
+    once_the_reported_millisecond_has_passed, opened, stored, Opened, Refusal, Text, ACCEPTED_TEXT,
+    CLIENT_ERROR_STATUS, ID_REFUSALS, STATUS_CLOSED,
 };
 use crate::repository_lifecycle::ok;
 
@@ -100,6 +101,9 @@ async fn every_description_the_member_admits_replaces_it_and_nothing_else() {
             "case {case:?}: the fixture must open with no description, got {before}"
         );
 
+        // A date is reported to the millisecond, so the write that must move the
+        // activity instant is made in a later millisecond than the one reported.
+        once_the_reported_millisecond_has_passed(before.pointer("/lastActivityDate"));
         let answered = redescribe(&opened, &description).await;
         assert_eq!(
             member(&answered, "/description").as_deref(),

@@ -412,33 +412,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The comment threads filed on this pull request, oldest first. A comment
+        // The comment entries of this pull request, oldest place first. A comment
         // posted on the bare comparison of two commits carries no pull request and
-        // is not one of these, and a reply is reported inside its own thread rather
-        // than as a thread of its own. A named comparison narrows the threads to
-        // the ones filed on exactly those two commits.
-        let mut roots: Vec<&crate::state::CommentRecord> = repository
-            .comments
-            .values()
-            .filter(|comment| {
-                comment.in_reply_to.is_none()
-                    && comment.pull_request_id == Some(pull_request_id)
-                    && after_commit_id
-                        .is_none_or(|after| comment.comparison.after_commit_id == after)
-                    && before_commit_id.is_none_or(|before| {
-                        comment.comparison.before_commit_id.as_deref() == Some(before)
-                    })
-            })
-            .collect();
-        roots.sort_by_key(|comment| comment.sequence);
-        let ordered: Vec<String> = roots
-            .iter()
-            .map(|comment| comment.comment_id.clone())
-            .collect();
+        // is not one of these. A named comparison narrows the entries to the ones
+        // filed on exactly those two commits. One entry is one PLACE in the
+        // comparison, carrying every comment posted there — the grouping is
+        // `crate::state`'s, shared with the comparison's comment read.
+        let groups = crate::state::comment_location_groups(repository, |comment| {
+            comment.pull_request_id == Some(pull_request_id)
+                && after_commit_id.is_none_or(|after| comment.comparison.after_commit_id == after)
+                && before_commit_id.is_none_or(|before| {
+                    comment.comparison.before_commit_id.as_deref() == Some(before)
+                })
+        });
+        let positions: Vec<usize> = (0..groups.len()).collect();
 
         // A continuation token belongs to the listing it was issued for: the same
         // pull request, read on the same repository and narrowed to the same
-        // comparison, so a token cannot carry a position from one set of threads
+        // comparison, so a token cannot carry a position from one set of entries
         // into another. The page sizes are this operation's own published ones.
         let scope = format!(
             "GetCommentsForPullRequest/{pull_request_id}/{}/{}/{}",
@@ -448,7 +439,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let (page, next_token) = crate::state::page_of_at_most(
             &scope,
-            &ordered,
+            &positions,
             input.next_token.as_deref(),
             input.max_results,
             crate::state::COMMENTS_PAGE_MAX,
@@ -456,23 +447,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(page_refusal)?;
 
-        // The reply edges of the whole repository, built once for the whole page;
-        // the walk is `crate::state`'s, shared with the comparison's comment read.
-        let replies = crate::state::reply_index(repository);
         let data: Vec<CommentsForPullRequest> = page
             .iter()
-            .filter_map(|comment_id| repository.comments.get(comment_id))
-            .map(|root| CommentsForPullRequest {
+            .filter_map(|position| groups.get(*position))
+            .map(|group| CommentsForPullRequest {
                 pull_request_id: Some(pull_request_id.to_string()),
                 repository_name: Some(repository.name.clone()),
-                before_commit_id: root.comparison.before_commit_id.clone(),
-                after_commit_id: Some(root.comparison.after_commit_id.clone()),
-                before_blob_id: root.comparison.before_blob_id.clone(),
-                after_blob_id: root.comparison.after_blob_id.clone(),
-                location: root.location.clone(),
+                before_commit_id: group.comparison.before_commit_id.clone(),
+                after_commit_id: Some(group.comparison.after_commit_id.clone()),
+                before_blob_id: group.comparison.before_blob_id.clone(),
+                after_blob_id: group.comparison.after_blob_id.clone(),
+                location: group.location.cloned(),
                 comments: Some(
-                    crate::state::comment_thread(&replies, root)
-                        .into_iter()
+                    group
+                        .comments
+                        .iter()
                         .map(|comment| comment.comment_as(&caller_arn))
                         .collect(),
                 ),

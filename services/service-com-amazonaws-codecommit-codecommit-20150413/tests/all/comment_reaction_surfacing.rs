@@ -341,7 +341,7 @@ async fn a_comment_nobody_reacted_to_reports_an_empty_reaction_count_map() {
                 );
                 assert_eq!(
                     comment.get("callerReactions"),
-                    None,
+                    Some(&json!([])),
                     "case {label:?} on {path} as {access_key_id}: expected no reaction of the \
                      caller's own, got {comment}"
                 );
@@ -401,7 +401,7 @@ async fn reaction_counts_count_principals_while_caller_reactions_name_the_asking
             );
             assert_eq!(
                 comment.get("callerReactions"),
-                own.map(|own| json!([own])).as_ref(),
+                Some(&own.map_or_else(|| json!([]), |own| json!([own]))),
                 "case {access_key_id} on {path}: expected {own:?} as the caller's own, \
                  got {comment}"
             );
@@ -429,7 +429,7 @@ async fn reaction_counts_count_principals_while_caller_reactions_name_the_asking
         );
         assert_eq!(
             comment.get("callerReactions"),
-            None,
+            Some(&json!([])),
             "case {removal:?} by {access_key_id}: expected the caller to hold none, got {comment}"
         );
     }

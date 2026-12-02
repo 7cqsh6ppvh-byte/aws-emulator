@@ -134,6 +134,29 @@ fn read_body(pull_request_id: &str) -> Value {
     json!({ "pullRequestId": pull_request_id })
 }
 
+/// Seven distinct places in the comparison the fixture's pull request is between:
+/// one line of each version of the commented file, the after version holding
+/// [`AFTER_LINES`] lines and the before version two. A place is a `(filePath,
+/// filePosition, relativeFileVersion)` triple — a position past a version's last
+/// line is a place too, since a `filePosition` is only required to be a line
+/// number — so each row is an entry of its own in a comment read.
+fn places() -> Vec<Value> {
+    (0..7)
+        .map(|index| {
+            let (version, file_position) = if index < 4 {
+                ("AFTER", index + 1)
+            } else {
+                ("BEFORE", index - 3)
+            };
+            json!({
+                "filePath": PATH,
+                "filePosition": file_position,
+                "relativeFileVersion": version,
+            })
+        })
+        .collect()
+}
+
 /// Post one row's comment and its chain of replies, and report the comment ids the
 /// service minted, root first.
 async fn post_thread(router: &MultiServiceRouter, pr: &PullRequest, case: &ThreadCase) -> Vec<String> {
@@ -431,10 +454,11 @@ async fn paging_follows_max_results_and_its_published_bounds() {
     let (router, _engine) = emulator_with_engine();
     let pr = pull_request_on(&router, "pull-request-comment-reads-paged").await;
 
-    // Seven threads, so every page size below is exercised with a partial last
-    // page.
+    // Seven threads, each at its own place in the pull request's comparison: a read
+    // reports one entry per place, so seven places are seven entries and every page
+    // size below is exercised with a partial last page.
     let mut expected: Vec<String> = Vec::new();
-    for index in 0..7 {
+    for (index, place) in places().into_iter().enumerate() {
         let posted = ok(
             &router,
             "PostCommentForPullRequest",
@@ -444,6 +468,7 @@ async fn paging_follows_max_results_and_its_published_bounds() {
                 "beforeCommitId": pr.before_commit,
                 "afterCommitId": pr.after_commit,
                 "content": format!("comment {index}"),
+                "location": place,
                 "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
         )
