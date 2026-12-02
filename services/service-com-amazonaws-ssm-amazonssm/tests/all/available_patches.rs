@@ -121,7 +121,11 @@ fn invalid_filter_key_message(key: &str) -> String {
 /// How many pages a walk may take before the test gives up: every read below reports fewer
 /// patches than this at the smallest page size it serves, so a walk that reaches it is
 /// looping rather than paging.
-const MAX_PAGES: usize = 300;
+///
+/// A product's own catalogue is a vendor's year of releases, each publishing an update of
+/// every kind it publishes and one per package where it publishes packages, so the walk of
+/// one product at the smallest page size takes a page per patch of it.
+const MAX_PAGES: usize = 2_000;
 
 /// The request body of one read: one `Filters` entry per pair, and none at all for an empty
 /// table row.

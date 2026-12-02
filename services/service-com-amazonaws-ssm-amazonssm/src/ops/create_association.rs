@@ -434,8 +434,11 @@ fn refusal(rejection: AssociationCreateRejection) -> CreateAssociationError {
                 .into()
         }
         // The store's own total guard is no modelled failure of the service, so it is
-        // refused as a bad request rather than as one of the modelled errors.
-        AssociationCreateRejection::StoreFull => {
+        // refused as a bad request rather than as one of the modelled errors — and so is a
+        // `ScheduleOffset` named without `ApplyOnlyAtCronInterval`, which is a combination of
+        // members that cannot hold together.
+        AssociationCreateRejection::StoreFull
+        | AssociationCreateRejection::ScheduleOffsetWithoutCronInterval => {
             crate::scaffolded::Scaffolded::validation(rejection.message())
         }
     }

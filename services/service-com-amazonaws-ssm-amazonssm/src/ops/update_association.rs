@@ -580,6 +580,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             applied.target_locations = named;
         }
         applied.schedule_offset = input.schedule_offset.or(applied.schedule_offset);
+        // "To use offsets, you must specify the ApplyOnlyAtCronInterval parameter"
+        // (`ScheduleOffset`), held to the offset THIS call names.
+        //
+        // An offset the version in force already carries is NOT re-examined here: an update
+        // that names neither member carries the offset forward while
+        // `ApplyOnlyAtCronInterval`, modelled with a default of `false`, reads as named
+        // false — and that is the configuration such an update leaves behind
+        // (`tests/all/association_version_listing.rs` pins it: a later update naming neither
+        // member reports the offset the create set beside `ApplyOnlyAtCronInterval` false).
+        // So what the rule is held against is what the CALL asks for, which is the only thing
+        // it can refuse without un-asking an earlier write that was itself held to it.
+        if let Some(why) = crate::state::associations::schedule_offset_rejection(
+            input.schedule_offset,
+            input.apply_only_at_cron_interval,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
         applied.duration = input.duration.or(applied.duration);
         applied.alarm_configuration = input
             .alarm_configuration

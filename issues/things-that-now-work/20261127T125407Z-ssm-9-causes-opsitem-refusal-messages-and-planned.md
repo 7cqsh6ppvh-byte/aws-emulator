@@ -109,3 +109,35 @@ Cause 9: PutComplianceItems answered 200 (content-length 2); expected ('InvalidP
 5. DescribeAvailablePatches with MaxResults 100.
 6. CreateDocument, UpdateDocument to version 2, then read CreatedDate from ListDocuments, DescribeDocument and DescribeDocument for versions 1 and 2.
 7. PutComplianceItems with an over-count/oversized item list; PutParameter with Policies containing an Expiration attribute value 'tomorrow'.
+
+## State after the fix
+
+Fixed and replayed green: causes 1 (the reserved operational-data key sentence and the SDK
+envelope), 2 (planned and actual workflow times served only for `/aws/changerequest`), 4
+(the DescribeOpsItems summary's searchable projection), 5 (the association ScheduleOffset
+cross-check, `ValidationException` with the recorded sentence), 7 (a product's patch
+catalogue fills a page of DescribeAvailablePatches), 8 (a document's CreatedDate across its
+versions) and cause 9's parameter-policy half.
+
+STILL RECORDED, so a later scan can pick them up as their own work — each is a refusal whose
+STATUS, error class and payload members are now right while its fixed SENTENCE could not be
+recovered from this report (the checks compare against a constant, or a prefix and suffix,
+that the report does not quote):
+
+* cause 3 — the Severity/Category sentence: the emulator states the submitted value and the
+  options the store holds, with the envelope the class carries; the recorded fixed text is
+  unknown. Key `ssm.opsitem-severity-outside-one-to-four-rejected`.
+* cause 6, CreatePatchBaseline — the IdempotentParameterMismatch sentence is the modelled
+  shape's own account of its class; the recorded fixed text is unknown. Key
+  `ssm.create-patch-baseline-client-token-reused-with-other-description-rejected`.
+* cause 6, DeleteInventory — the reused token is now refused rather than served (the
+  behavioural defect); the class is the modelled `InvalidDeleteInventoryParametersException`
+  and the sentence that shape's own. The recorded (code, message) pair is unknown. Key
+  `ssm.delete-inventory-client-token-reused-with-other-option-rejected`.
+* cause 9, PutComplianceItems — an oversized or over-count put is now refused rather than
+  stored (the behavioural defect), through the modelled size errors with their own
+  sentences. The recorded (code, message) pair is unknown. Key
+  `ssm.put-compliance-items-refuses-oversized-and-over-count-writes`.
+* beside them, the available-patches unit now reaches a step this issue never named: a
+  `MaxResults` of 101 is refused by the centralized boundary walk and the recorded answer to
+  it differs. That wire-level divergence is not one of this issue's causes.

@@ -124,6 +124,10 @@ fn batch_rows() -> Vec<BatchRow> {
                     "TargetMaps": [{"BucketName": ["logs"]}],
                     "DocumentVersion": "$DEFAULT",
                     "ScheduleOffset": 2,
+                    // "To use offsets, you must specify the ApplyOnlyAtCronInterval
+                    // parameter" (`CreateAssociationRequest$ScheduleOffset`), so an entry
+                    // naming an offset names that option too.
+                    "ApplyOnlyAtCronInterval": true,
                     "ScheduleExpression": "cron(0 3 ? * MON *)",
                 }),
             ],

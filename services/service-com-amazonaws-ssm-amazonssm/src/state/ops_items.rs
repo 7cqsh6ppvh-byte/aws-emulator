@@ -23,7 +23,15 @@
 //!   size of 20 KB" ([`MAX_OPERATIONAL_DATA_VALUE`]) — [`operational_data_rejection`];
 //! * the `/aws/dedup` key makes a create idempotent against the OpsItems already open
 //!   with the same dedup string ([`dedup_string`]), which is the one thing
-//!   `OpsItemAlreadyExistsException` reports.
+//!   `OpsItemAlreadyExistsException` reports;
+//! * a planned workflow time is "supported only for the OpsItem type
+//!   `/aws/changerequest`" ([`planned_time_rejection`]), so an OpsItem of another type
+//!   carrying one is refused rather than stored with it.
+//!
+//! What a QUERY reports of an OpsItem is the SEARCHABLE projection of that record
+//! ([`searchable_operational_data`]): operational data that is not searchable "is only
+//! viewable by users who have access to the OpsItem (as provided by the `GetOpsItem` API
+//! operation)".
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -144,8 +152,23 @@ pub const SOURCE_FORBIDDEN_SUBSTRINGS: &[&str] = &["aws", "amazon", "amzn"];
 /// What an operational-data key may not begin with: "Operational data keys can't begin
 /// with the following: amazon, aws, amzn, ssm, /amazon, /aws, /amzn, /ssm"
 /// (`CreateOpsItem`'s `OperationalData` doc).
+///
+/// The order here is the one that doc lists them in; a key is held against every one of
+/// them ([`operational_data_rejection`]), so the order decides nothing but how the list
+/// READS. The refusal states them in the order the service's own refusal states
+/// ([`FORBIDDEN_OPERATIONAL_DATA_STRINGS`]).
 pub const RESERVED_OPERATIONAL_DATA_PREFIXES: &[&str] = &[
     "amazon", "aws", "amzn", "ssm", "/amazon", "/aws", "/amzn", "/ssm",
+];
+
+/// The same eight strings as the service LISTS them when it refuses a key that begins
+/// with one of them, prefixed spellings first.
+///
+/// The refusal names the strings rather than describing them, and this is the order it
+/// names them in — which is not the order the member's documentation lists them in, so the
+/// two lists are stated apart and held to be the same set ([`mod@self`]'s tests).
+pub const FORBIDDEN_OPERATIONAL_DATA_STRINGS: &[&str] = &[
+    "/amazon", "/aws", "/amzn", "/ssm", "amazon", "aws", "ssm", "amzn",
 ];
 
 /// The operational-data keys Systems Manager itself defines under those reserved
@@ -253,6 +276,32 @@ pub fn ops_item_not_found_message() -> String {
     )
 }
 
+/// The error code a write of an OpsItem reports a member it may not carry under, which is
+/// the modelled exception's own shape name (`com.amazonaws.ssm#OpsItemInvalidParameterException`),
+/// and so what the envelope below names as its code.
+pub const OPS_ITEM_INVALID_PARAMETER_CODE: &str = "OpsItemInvalidParameterException";
+
+/// The HTTP status that refusal carries, which is the status the model declares for the
+/// class (`OpsItemInvalidParameterException`, httpError 400), and so what the envelope
+/// below names as its status.
+pub const OPS_ITEM_INVALID_PARAMETER_STATUS: u16 = 400;
+
+/// How this service reports a member a write of an OpsItem may not carry the value it
+/// carried: the sentence stating the rule, followed by the envelope this service appends to
+/// a refusal it words itself ([`super::with_sdk_error_envelope`]), whose only variable part
+/// is the serving response's own request id.
+///
+/// Every `OpsItemInvalidParameterException` this store words travels through here
+/// ([`ParameterRejection::new`]), so a client reads one shape of refusal whichever member
+/// was at fault.
+pub fn ops_item_invalid_parameter_message(body: &str) -> String {
+    super::with_sdk_error_envelope(
+        body,
+        OPS_ITEM_INVALID_PARAMETER_STATUS,
+        OPS_ITEM_INVALID_PARAMETER_CODE,
+    )
+}
+
 /// Which member of a create was refused, and why — the payload of
 /// `OpsItemInvalidParameterException`, whose `ParameterNames` names the member and whose
 /// `Message` says what the rule is.
@@ -274,6 +323,14 @@ impl ParameterRejection {
     }
 }
 
+/// A rejection of `parameter` whose sentence this store words itself, stated with the
+/// envelope this service trails such a refusal with ([`ops_item_invalid_parameter_message`])
+/// — so every rule a write of an OpsItem is held to below refuses in the one shape a client
+/// reads, naming the request the response answers.
+fn invalid_parameter(parameter: &str, sentence: String) -> ParameterRejection {
+    ParameterRejection::new(parameter, ops_item_invalid_parameter_message(&sentence))
+}
+
 /// Why `source` is not a usable `Source`, or `None` when it is.
 ///
 /// The rule is the documented one: a source name may not CONTAIN `aws`, `amazon` or
@@ -285,7 +342,7 @@ pub fn source_rejection(source: &str) -> Option<ParameterRejection> {
         .iter()
         .any(|forbidden| folded.contains(forbidden))
         .then(|| {
-            ParameterRejection::new(
+            invalid_parameter(
                 "Source",
                 format!(
                     "The source name can't contain the following strings: {}",
@@ -315,7 +372,7 @@ pub fn operational_data_rejection(
     operational_data: &BTreeMap<String, OpsItemDataValue>,
 ) -> Option<ParameterRejection> {
     if operational_data.len() > MAX_OPERATIONAL_DATA_KEYS {
-        return Some(ParameterRejection::new(
+        return Some(invalid_parameter(
             "OperationalData",
             format!(
                 "This emulator holds at most {MAX_OPERATIONAL_DATA_KEYS} operational data keys \
@@ -333,17 +390,14 @@ pub fn operational_data_rejection(
             .iter()
             .any(|defined| key == *defined);
         if reserved && !defined_by_service {
-            return Some(ParameterRejection::new(
+            return Some(invalid_parameter(
                 "OperationalData",
-                format!(
-                    "Operational data keys can't begin with the following: {}",
-                    RESERVED_OPERATIONAL_DATA_PREFIXES.join(", ")
-                ),
+                forbidden_operational_data_key_message(),
             ));
         }
         let size = value.value.as_deref().unwrap_or_default().len();
         if size > MAX_OPERATIONAL_DATA_VALUE {
-            return Some(ParameterRejection::new(
+            return Some(invalid_parameter(
                 "OperationalData",
                 format!(
                     "The value of operational data key {key} is {size} bytes: the value has a \
@@ -355,11 +409,36 @@ pub fn operational_data_rejection(
     None
 }
 
+/// How this service refuses an operational-data key that begins with one of the strings a
+/// key may not begin with.
+///
+/// The whole sentence is FIXED text for that class: it NAMES the forbidden strings
+/// ([`FORBIDDEN_OPERATIONAL_DATA_STRINGS`]) and interpolates nothing of the request — the
+/// key that was at fault is reported in `ParameterNames` rather than in the sentence — so
+/// one map carrying several such keys reads the same as one carrying a single one.
+pub fn forbidden_operational_data_key_message() -> String {
+    format!(
+        "One or more Operational data keys includes the following forbidden strings: {}.",
+        quoted_list(FORBIDDEN_OPERATIONAL_DATA_STRINGS)
+    )
+}
+
+/// `values` as a refusal lists them: each quoted, comma-separated, with `or` before the
+/// last — the shape the sentences of this store list a published value set in.
+fn quoted_list(values: &[&str]) -> String {
+    let quoted: Vec<String> = values.iter().map(|value| format!("'{value}'")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((last, &[])) => last.clone(),
+        Some((last, rest)) => format!("{}, or {last}", rest.join(", ")),
+    }
+}
+
 /// Why `ops_item_type` is not an OpsItem type, or `None` when it is one of the types
 /// "Systems Manager supports" ([`OPS_ITEM_TYPES`]).
 pub fn ops_item_type_rejection(ops_item_type: &str) -> Option<ParameterRejection> {
     (!OPS_ITEM_TYPES.contains(&ops_item_type)).then(|| {
-        ParameterRejection::new(
+        invalid_parameter(
             "OpsItemType",
             format!(
                 "OpsItemType {ops_item_type} isn't one of the supported types of OpsItems: {}",
@@ -369,11 +448,87 @@ pub fn ops_item_type_rejection(ops_item_type: &str) -> Option<ParameterRejection
     })
 }
 
+/// The OpsItem type a PLANNED or ACTUAL workflow time may be carried by: "the time
+/// specified in a change request for a runbook workflow to start. Currently supported only
+/// for the OpsItem type `/aws/changerequest`" (`CreateOpsItem`'s `PlannedStartTime` and
+/// `PlannedEndTime`, and `UpdateOpsItem`'s), and "the time a runbook workflow started.
+/// Currently reported only for the OpsItem type `/aws/changerequest`" (`ActualStartTime`,
+/// `ActualEndTime`) — a change request is the OpsItem a runbook workflow is planned and run
+/// through, and no other type of OpsItem has such a workflow at all.
+pub const PLANNED_TIME_OPS_ITEM_TYPE: &str = "/aws/changerequest";
+
+/// The input members carrying the times of that workflow, in the order the request
+/// documents them: the two planned ones and the two actual ones. A refusal names the first
+/// of them the write carried.
+pub const WORKFLOW_TIME_MEMBERS: &[&str] = &[
+    "PlannedStartTime",
+    "PlannedEndTime",
+    "ActualStartTime",
+    "ActualEndTime",
+];
+
+/// How Systems Manager refuses a write that carries a workflow time for an OpsItem whose
+/// type has no such workflow.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.create-ops-item-planned-time-on-issue-type-rejected`): such a create is answered 400
+/// `OpsItemInvalidParameterException` with this sentence, followed by the envelope this
+/// service appends to a refusal it words itself — fixed text naming the attribute family at
+/// fault rather than the member or the value, so every one of the four times reads the same.
+pub const INVALID_WORKFLOW_TIME: &str =
+    "Request contains invalid attributes related to planned or actual time";
+
+/// Why an OpsItem of `ops_item_type` may not carry the workflow times a write named, or
+/// `None` when it may.
+///
+/// A planned time is "supported only for the OpsItem type `/aws/changerequest`" and an
+/// actual one "reported only" for it ([`PLANNED_TIME_OPS_ITEM_TYPE`]), so a write that names
+/// one for an OpsItem of any other type names an attribute that type does not take — which
+/// is what `OpsItemInvalidParameterException` reports, naming the member at fault in
+/// `ParameterNames`. The members are read in the order they are documented
+/// ([`WORKFLOW_TIME_MEMBERS`]), so a write naming several is refused for the first of them.
+///
+/// The one rule both writes of an OpsItem hold their workflow times against: a create is
+/// held against the type it names (or the default one it gets), an edit against the type the
+/// OpsItem it edits already carries, since `UpdateOpsItem` carries no `OpsItemType` member.
+pub fn planned_time_rejection(
+    ops_item_type: &str,
+    named: &[(&str, bool)],
+) -> Option<ParameterRejection> {
+    if ops_item_type == PLANNED_TIME_OPS_ITEM_TYPE {
+        return None;
+    }
+    let member = WORKFLOW_TIME_MEMBERS.iter().find(|member| {
+        named
+            .iter()
+            .any(|(carried, present)| carried == *member && *present)
+    })?;
+    Some(invalid_parameter(member, INVALID_WORKFLOW_TIME.to_string()))
+}
+
+/// How OpsCenter words the refusal of a value outside the set it supports for one ATTRIBUTE
+/// it names in a sentence of its own: the fixed sentence of that class, naming the attribute
+/// as a request spells it in lowerCamel and carrying nothing of the submitted value, followed
+/// by the envelope this service appends to a refusal it words itself
+/// ([`ops_item_invalid_parameter_message`]).
+///
+/// RECORDED BEHAVIOUR: this is the sentence OpsCenter answers for the related-item members
+/// whose value sets it enforces ([`super::ops_item_related_items::not_valid_message`]).
+pub fn attribute_not_valid_message(attribute: &str) -> String {
+    ops_item_invalid_parameter_message(&format!("The {attribute} entered is not valid."))
+}
+
 /// Why `severity` is not an OpsItem severity, or `None` when it is one of
 /// [`OPS_ITEM_SEVERITIES`].
+///
+/// The sentence states the value the request carried and the options it is held against,
+/// both read from this store rather than written into the text: "severity options range from
+/// 1 to 4" (`OpsItem$Severity`), the first and last of [`OPS_ITEM_SEVERITIES`]. The envelope
+/// that trails it is the one every refusal OpsCenter words itself carries
+/// ([`ops_item_invalid_parameter_message`]).
 pub fn severity_rejection(severity: &str) -> Option<ParameterRejection> {
     (!OPS_ITEM_SEVERITIES.contains(&severity)).then(|| {
-        ParameterRejection::new(
+        invalid_parameter(
             "Severity",
             format!(
                 "Severity {severity} isn't one of the severity options, which range from {} to {}",
@@ -386,9 +541,13 @@ pub fn severity_rejection(severity: &str) -> Option<ParameterRejection> {
 
 /// Why `category` is not an OpsItem category, or `None` when it is one of
 /// [`OPS_ITEM_CATEGORIES`].
+///
+/// Stated the way the severity above is: the value the request carried and the options it is
+/// held against, read from this store ("category options include: Availability, Cost,
+/// Performance, Recovery, Security", `OpsItem$Category`), with the envelope after it.
 pub fn category_rejection(category: &str) -> Option<ParameterRejection> {
     (!OPS_ITEM_CATEGORIES.contains(&category)).then(|| {
-        ParameterRejection::new(
+        invalid_parameter(
             "Category",
             format!(
                 "Category {category} isn't one of the category options: {}",
@@ -423,6 +582,32 @@ pub fn merged_operational_data(
         merged.insert(key.clone(), value.clone());
     }
     merged
+}
+
+/// The SEARCHABLE entries of an operational-data map, as the summary a QUERY reports
+/// carries them.
+///
+/// "You can choose to make the data searchable by other users in the account or you can
+/// restrict search access. Searchable data means that all users with access to the OpsItem
+/// Overview page (as provided by the `DescribeOpsItems` API operation) can view and search
+/// on the specified data. Operational data that isn't searchable is only viewable by users
+/// who have access to the OpsItem (as provided by the `GetOpsItem` API operation)"
+/// (`CreateOpsItem`'s `OperationalData` doc) — so what makes an entry part of a query's
+/// answer is its own `Type` being [`OPS_ITEM_DATA_TYPE_SEARCHABLE_STRING`], and an entry of
+/// any other type (or of none) is read through the single-OpsItem read alone.
+///
+/// A projection of what was persisted: every entry reported is the entry the write stored,
+/// and nothing is dropped from the store itself.
+pub fn searchable_operational_data(
+    operational_data: &BTreeMap<String, OpsItemDataValue>,
+) -> ::std::collections::HashMap<String, OpsItemDataValue> {
+    operational_data
+        .iter()
+        .filter(|(_, value)| {
+            value.r#type.as_deref() == Some(OPS_ITEM_DATA_TYPE_SEARCHABLE_STRING)
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 /// The dedup string `operational_data` carries, or `None` when it carries none.
@@ -601,6 +786,14 @@ impl OpsItemRecord {
     /// `OpsItemSummary` carries no `Description`, `Notifications`, `RelatedOpsItems`, `Version`
     /// or `OpsItemArn`: a summary is what the model says it is, and those are read through
     /// `GetOpsItem`.
+    ///
+    /// Its `OperationalData` carries the SEARCHABLE entries alone
+    /// ([`searchable_operational_data`]): "searchable data means that all users with access to
+    /// the OpsItem Overview page (as provided by the `DescribeOpsItems` API operation) can view
+    /// and search on the specified data. Operational data that isn't searchable is only
+    /// viewable by users who have access to the OpsItem (as provided by the `GetOpsItem` API
+    /// operation)" (`CreateOpsItem`'s `OperationalData` doc) — so a query reports the
+    /// searchable projection of what was persisted and the rest is read one OpsItem at a time.
     pub fn to_summary(&self) -> OpsItemSummary {
         OpsItemSummary {
             created_by: Some(self.created_by.clone()),
@@ -612,12 +805,7 @@ impl OpsItemRecord {
             status: Some(self.status.clone()),
             ops_item_id: Some(self.ops_item_id.clone()),
             title: Some(self.title.clone()),
-            operational_data: Some(
-                self.operational_data
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            ),
+            operational_data: Some(searchable_operational_data(&self.operational_data)),
             category: self.category.clone(),
             severity: self.severity.clone(),
             ops_item_type: Some(self.ops_item_type.clone()),

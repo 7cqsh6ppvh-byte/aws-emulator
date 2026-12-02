@@ -339,6 +339,26 @@ pub fn deleted_or_missing_type_message(type_name: &str) -> String {
     format!("The given TypeName {type_name} is either deleted or doesn't exist")
 }
 
+/// How this service refuses a `DeleteInventory` that reuses a `ClientToken` the Region has
+/// already served with a request that asks for something ELSE.
+///
+/// `DeleteInventoryRequest$ClientToken` is an `@idempotencyToken`: a repeat of one delete
+/// under the token it carried is that same delete, so it neither counts nor removes anything
+/// twice ([`super::ComAmazonawsSsmAmazonssmState::inventory_deletion_of_token`]). A call
+/// under that token asking for a DIFFERENT delete — another type, another schema option,
+/// another dry-run choice — is therefore not a retry of it, and serving it would both honour
+/// a request the token says was already answered and record a second deletion under one
+/// token.
+///
+/// The sentence is the modelled error's own account of its class: "one or more of the
+/// parameters specified for the delete operation isn't valid. Verify all parameters and try
+/// again." (`smithy_query(query="shape",
+/// shape="InvalidDeleteInventoryParametersException")`), fixed text interpolating nothing of
+/// the request.
+pub const DELETE_INVENTORY_TOKEN_PARAMETERS_DIFFER: &str =
+    "One or more of the parameters specified for the delete operation isn't valid. Verify \
+     all parameters and try again.";
+
 /// Whether `type_name` is a name of the caller's own inventory namespace: "Custom inventory
 /// type names will start with Custom" (`InventoryItemSchema$TypeName`).
 ///
@@ -411,6 +431,21 @@ pub struct InventoryDeletionRecord {
 }
 
 impl InventoryDeletionRecord {
+    /// What a call has to ASK FOR to be a repeat of this delete rather than another one: the
+    /// type it addressed, whether it removed the schema with the data, and whether it was a
+    /// dry run.
+    ///
+    /// Everything a `DeleteInventory` request carries beside its idempotency token, so two
+    /// calls under one token either ask for the same delete or do not
+    /// ([`DELETE_INVENTORY_TOKEN_PARAMETERS_DIFFER`]).
+    pub fn request_fingerprint(&self) -> (&str, Option<&str>, bool) {
+        (
+            self.type_name.as_str(),
+            self.schema_delete_option.as_deref(),
+            self.dry_run,
+        )
+    }
+
     /// This deletion as the modelled `InventoryDeletionStatusItem` reports it: what it
     /// addressed, when it ran, the status it reached and the summary of what it found.
     ///

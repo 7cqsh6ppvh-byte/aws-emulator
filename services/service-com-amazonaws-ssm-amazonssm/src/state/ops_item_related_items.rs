@@ -41,15 +41,11 @@ pub const ASSOCIATION_TYPES: &[&str] = &["IsParentOf", "RelatesTo"];
 pub const RESOURCE_TYPES: &[&str] = &["AWS::SSMIncidents::IncidentRecord", "AWS::SSM::Document"];
 
 /// The wire code of the refusal of a value outside those sets, which is the modelled
-/// exception's own shape name (`com.amazonaws.ssm#OpsItemInvalidParameterException`), and
-/// so what the frame below names as its error code.
-pub const INVALID_PARAMETER_CODE: &str = "OpsItemInvalidParameterException";
-
-/// The HTTP status that refusal carries, which is the status the model declares for it
-/// (`OpsItemInvalidParameterException`, httpError 400), and so what the frame below names
-/// as its status.
-pub const INVALID_PARAMETER_STATUS: u16 = 400;
-
+/// exception's own shape name (`com.amazonaws.ssm#OpsItemInvalidParameterException`) —
+/// stated once for every refusal OpsCenter words itself, beside the status it carries
+/// ([`super::ops_items::OPS_ITEM_INVALID_PARAMETER_CODE`],
+/// [`super::ops_items::OPS_ITEM_INVALID_PARAMETER_STATUS`]).
+///
 /// The member OpsCenter reports as refused when the related item's resource type is not
 /// one it supports: the service names this member `AssociatedResourceType`, which is not
 /// the wire member name a request spells it under.
@@ -60,12 +56,12 @@ pub const ASSOCIATED_RESOURCE_TYPE_MEMBER: &str = "AssociatedResourceType";
 /// lowerCamel and carrying nothing of the submitted value, followed by the frame this
 /// service appends to a refusal it worded itself ([`super::with_sdk_error_envelope`], whose
 /// only variable part is the serving response's own request id).
+///
+/// One wording, shared with the attributes of an OpsItem itself whose value sets this store
+/// enforces ([`super::ops_items::attribute_not_valid_message`]): the class is the same, so
+/// the sentence is written once.
 pub fn not_valid_message(member: &str) -> String {
-    super::with_sdk_error_envelope(
-        &format!("The {member} entered is not valid."),
-        INVALID_PARAMETER_STATUS,
-        INVALID_PARAMETER_CODE,
-    )
+    super::ops_items::attribute_not_valid_message(member)
 }
 
 /// The member an already-associated resource collided on, which is what Systems Manager

@@ -146,6 +146,13 @@ pub enum AssociationCreateRejection {
     /// "The schedule is invalid" (`InvalidSchedule`), carrying that error's own wording
     /// ([`super::associations::schedule_rejection`]).
     InvalidSchedule { why: &'static str },
+    /// An offset named for an association that is not applied only at its cron interval:
+    /// "to use offsets, you must specify the ApplyOnlyAtCronInterval parameter"
+    /// (`CreateAssociationRequest$ScheduleOffset`). Not a modelled failure of the
+    /// operation — it is a combination of members that cannot hold together, which is what
+    /// `ValidationException` reports — so the single create answers it as a bad request
+    /// ([`super::associations::SCHEDULE_OFFSET_WITHOUT_CRON_INTERVAL`]).
+    ScheduleOffsetWithoutCronInterval,
     /// "The output location isn't valid or doesn't exist" (`InvalidOutputLocation`).
     InvalidOutputLocation,
     /// "Both Targets and TargetMaps can't be specified together"
@@ -174,6 +181,9 @@ impl AssociationCreateRejection {
             }
             Self::InvalidParameters => super::commands::INVALID_PARAMETERS.to_string(),
             Self::InvalidSchedule { why } => (*why).to_string(),
+            Self::ScheduleOffsetWithoutCronInterval => {
+                super::associations::SCHEDULE_OFFSET_WITHOUT_CRON_INTERVAL.to_string()
+            }
             Self::InvalidOutputLocation => INVALID_OUTPUT_LOCATION.to_string(),
             Self::InvalidTargetMaps => super::associations::TARGETS_AND_TARGET_MAPS.to_string(),
             Self::AssociationAlreadyExists => ASSOCIATION_ALREADY_EXISTS.to_string(),
@@ -289,6 +299,17 @@ impl ComAmazonawsSsmAmazonssmState {
             if let Some(why) = super::associations::schedule_rejection(expression) {
                 return Err(AssociationCreateRejection::InvalidSchedule { why });
             }
+        }
+        // "To use offsets, you must specify the ApplyOnlyAtCronInterval parameter"
+        // (`ScheduleOffset`): an offset is a wait measured from the scheduled day, so it is
+        // admitted only with the option that keeps the association to its schedule.
+        if super::associations::schedule_offset_rejection(
+            version.schedule_offset,
+            version.apply_only_at_cron_interval,
+        )
+        .is_some()
+        {
+            return Err(AssociationCreateRejection::ScheduleOffsetWithoutCronInterval);
         }
         // "An Amazon Simple Storage Service (Amazon S3) bucket where you want to store the
         // output details of the request" (`OutputLocation`): a location that names no bucket

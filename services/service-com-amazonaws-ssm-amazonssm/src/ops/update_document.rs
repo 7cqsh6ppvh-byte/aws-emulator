@@ -429,7 +429,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 inherited_cloud_providers,
             ),
             attachment_names: crate::state::attachment_names(input.attachments.as_deref()),
-            created_date: now,
+            // "The date when the document was created" (`DocumentDescription$CreatedDate`,
+            // and the same member of `DocumentIdentifier`, `DocumentVersionInfo` and
+            // `GetDocumentResult`, each documented as the date the DOCUMENT was created):
+            // appending a version to a document does not create the document, so the version
+            // this update appends carries the date the document was created at
+            // ([`crate::state::DocumentRecord::created_date`]) rather than the instant of
+            // this call — which is what keeps every read of the document reporting one date
+            // as it gains versions, however the read selects a version.
+            created_date: record.created_date(),
             // "The status of the SSM document": a version Systems Manager is still
             // registering for an existing document is `Updating`, which is what this
             // update's own response reports; the registration itself completes with this

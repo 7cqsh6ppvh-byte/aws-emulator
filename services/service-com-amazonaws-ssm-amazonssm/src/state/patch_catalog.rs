@@ -499,13 +499,19 @@ impl EffectivePatchRecord {
 ///
 /// The Windows catalogue holds the updates the vendor published under its own article ids
 /// ([`super::published_windows_updates`]) — the entries a client names in a baseline and looks up
-/// by Knowledge Base id — beside one stand-in patch per published product per monthly
+/// by Knowledge Base id — beside the stand-in patches of each published product per monthly
 /// release: the products, product families, classifications and severities of those are the
 /// ones that operating system's own published metadata holds
 /// ([`PUBLISHED_PATCH_METADATA`]), and their release instants are the last
 /// [`MONTHLY_RELEASES`] monthly releases on or before `at` — so a catalogue read invents no
 /// product and no property value, and a patch released after the instant a read is made at
 /// is not in it.
+///
+/// One release of one product publishes SEVERAL patches, one per update the catalogue
+/// publishes for it ([`published_patches_per_release`]): a vendor's monthly release is an
+/// update of each kind it publishes, one per package where it publishes packages, so a read
+/// of one product's catalogue reports a vendor's year of updates rather than a single patch
+/// per month.
 pub fn published_patches(operating_system: &str, at: SystemTime) -> Vec<PublishedPatch> {
     let releases = monthly_releases(at, MONTHLY_RELEASES);
     let mut patches = Vec::new();
@@ -517,9 +523,12 @@ pub fn published_patches(operating_system: &str, at: SystemTime) -> Vec<Publishe
         .iter()
         .filter(|group| group.operating_system == operating_system)
     {
+        let per_release = published_patches_per_release(group);
         for product in group.products {
             for release in &releases {
-                patches.push(published_patch(group, product, release, ordinal));
+                for slot in 0..per_release {
+                    patches.push(published_patch(group, product, release, ordinal, slot));
+                }
             }
             ordinal += 1;
         }
@@ -832,6 +841,26 @@ fn monthly_release(months_from_zero: i64) -> Option<MonthlyRelease> {
     })
 }
 
+/// How many patches the catalogue publishes for ONE product in one monthly release.
+///
+/// A vendor's monthly release is not one patch: it is an update of each KIND that vendor
+/// publishes — a classification for the operating systems that publish classifications, a
+/// package priority for the Debian-based ones that publish priorities instead — and, where
+/// the distribution publishes its patches as PACKAGES, one such update per package
+/// ([`PublishedPatchGroup`]). So the updates of one release of one product are the cross
+/// product of the value lists that group publishes for those properties, each update being
+/// one `slot` of the release ([`published_patch`]), and a property the group publishes
+/// nothing for contributes the one update it would otherwise multiply.
+///
+/// The catalogue's length per product follows from that metadata and the release window
+/// ([`MONTHLY_RELEASES`]): a product of a group publishing ten classifications holds ten
+/// updates per release, one publishing five classifications of seven packages holds
+/// thirty-five.
+fn published_patches_per_release(group: &PublishedPatchGroup) -> u64 {
+    let published = |values: &[&str]| values.len().max(1) as u64;
+    published(group.classifications) * published(group.priorities) * published(group.packages)
+}
+
 /// The value at `position` of a published property's values, cycling through them, or
 /// `None` when the operating system publishes no value for that property at all.
 fn rotated(values: &'static [&'static str], position: u64) -> Option<&'static str> {
@@ -842,36 +871,50 @@ fn rotated(values: &'static [&'static str], position: u64) -> Option<&'static st
     values.get(index).copied()
 }
 
-/// One published patch: the patch of one product in one monthly release.
+/// One published patch: one of the updates of one product in one monthly release.
 ///
 /// Every property it carries is the value `group`'s published metadata holds for it at this
 /// patch's position in that group's rotation, so the catalogue invents no property value
-/// and a later read reports the patch an earlier read reported.
+/// and a later read reports the patch an earlier read reported. `slot` is which of that
+/// release's updates of the product this patch is ([`published_patches_per_release`]), and
+/// it moves the patch on through the rotation the way a further release would — so the
+/// updates of one release differ from each other the way two releases' do.
 fn published_patch(
     group: &PublishedPatchGroup,
     product: &'static str,
     release: &MonthlyRelease,
     ordinal: u64,
+    slot: u64,
 ) -> PublishedPatch {
     let operating_system = group.operating_system;
     // This patch's position in the rotation through the values its group publishes: the
-    // product's own ordinal moved on by the release, so each product has its own sequence
-    // and each release moves every product on. A property with its own stride
+    // product's own ordinal moved on by the release and by which update of it this is, so
+    // each product has its own sequence, each release moves every product on, and the updates
+    // within a release walk the published kinds and packages. A property with its own stride
     // ([`SEVERITY_STRIDE`]) is rotated from its own position, so it does not follow from the
     // classification.
-    let position = ordinal + CLASSIFICATION_STRIDE * release.month_ordinal;
+    let position = ordinal + CLASSIFICATION_STRIDE * release.month_ordinal + slot;
     let severity_position = ordinal + SEVERITY_STRIDE * release.month_ordinal;
     let classification = rotated(group.classifications, position);
     let windows = operating_system == PATCH_SET_OPERATING_SYSTEM;
     // "The Microsoft Knowledge Base ID of the patch. Applies to Windows patches only":
-    // one id per product per release, which is what makes it unique within the catalogue.
+    // one id per update of a product in a release. The digits are the release, the product
+    // and the update within it, each at its own place value, so two patches of this
+    // catalogue carry one id only where a place value wraps: the release window holds
+    // [`MONTHLY_RELEASES`] CONSECUTIVE months (so the first place is injective over it), a
+    // group publishes fewer than a hundred products, and the operating system whose patches
+    // carry these ids publishes fewer than a hundred updates per release
+    // ([`published_patches_per_release`] over the Windows groups, which publish no packages).
     let kb_number = windows.then(|| {
         format!(
             "KB{}",
-            KB_NUMBER_BASE + (release.month_ordinal % 1_000) * 100 + ordinal % 100
+            KB_NUMBER_BASE
+                + (release.month_ordinal % 100) * 10_000
+                + (ordinal % 100) * 100
+                + slot % 100
         )
     });
-    let id = patch_id(operating_system, product, release.month_ordinal);
+    let id = patch_id(operating_system, product, release.month_ordinal, slot);
     let mut title = format!(
         "{}-{:02} {} for {}",
         release.year,
@@ -1011,18 +1054,20 @@ fn bug_id(position: u64) -> String {
     format!("{}", 1_400_000 + position * 13 % 100_000)
 }
 
-/// The catalogue's own id for the patch of `product` in one release: "The ID of the
+/// The catalogue's own id for one update of `product` in one release: "The ID of the
 /// patch… This ID isn't the same as the Microsoft Knowledge Base ID" (`Patch$Id`), so it
 /// is derived from the patch's identity rather than from the id the vendor publishes —
 /// which makes it stable across reads and unique within the catalogue, and keeps it inside
 /// the modelled `PatchId` length (1..100).
-fn patch_id(operating_system: &str, product: &str, month_ordinal: u64) -> String {
+fn patch_id(operating_system: &str, product: &str, month_ordinal: u64, slot: u64) -> String {
     let mut digest = Sha256::new();
     digest.update(operating_system.as_bytes());
     digest.update([0]);
     digest.update(product.as_bytes());
     digest.update([0]);
     digest.update(month_ordinal.to_be_bytes());
+    digest.update([0]);
+    digest.update(slot.to_be_bytes());
     rendered_patch_id(digest)
 }
 

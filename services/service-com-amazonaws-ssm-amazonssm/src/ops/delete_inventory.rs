@@ -245,10 +245,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A repeat of a request this Region has already served is the SAME deletion: the
         // token makes the call idempotent, so it neither counts nor removes anything twice.
+        // A call under that token asking for a DIFFERENT delete is no retry of it at all, and
+        // is refused rather than served as a second deletion under one token.
         let client_token = crate::state::non_empty(input.client_token.as_deref());
         if let Some(held) = client_token
             .and_then(|token| store.inventory_deletion_of_token(&region, token))
         {
+            let asked_for = (
+                input.type_name.as_str(),
+                input.schema_delete_option.as_deref(),
+                input.dry_run,
+            );
+            if held.request_fingerprint() != asked_for {
+                return Err(
+                    DeleteInventoryErrorModeled::InvalidDeleteInventoryParametersException(
+                        InvalidDeleteInventoryParametersException {
+                            message: Some(
+                                custom::DELETE_INVENTORY_TOKEN_PARAMETERS_DIFFER.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
             return Ok(DeleteInventoryOutput {
                 deletion_id: Some(held.deletion_id.clone()),
                 type_name: Some(held.type_name.clone()),

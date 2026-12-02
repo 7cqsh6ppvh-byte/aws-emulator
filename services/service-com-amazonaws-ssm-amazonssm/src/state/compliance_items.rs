@@ -71,7 +71,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use ::service_common::page_tokens::PageTokenKey;
 
-use crate::ops::types::{ComplianceExecutionSummary, ComplianceItem};
+use crate::ops::types::{ComplianceExecutionSummary, ComplianceItem, ComplianceItemEntry};
 
 use super::instance_patch_states::InstancePatchStateRecord;
 use super::instance_patches::PatchComplianceRow;
@@ -160,6 +160,123 @@ pub fn item_ceiling_message() -> String {
         "This emulator holds at most {MAX_COMPLIANCE_ITEMS} compliance items across every \
          Region"
     )
+}
+
+/// How many compliance items ONE put may report about a resource.
+///
+/// The EMULATOR's own ceiling on the WORK one call makes this process do, named as the
+/// emulator's: every entry of a put is held in the one store this plane owns — whose total is
+/// itself bounded ([`MAX_COMPLIANCE_ITEMS`]) — and is walked by every later read and roll-up
+/// of that resource, so one call may carry at most a tenth of what the whole store holds. It
+/// is therefore BELOW the modelled `ComplianceItemEntryList` length (0..10,000), which is the
+/// bound the boundary walk enforces on the list itself; this one bounds the call. A put past
+/// it is refused through the modelled `TotalSizeLimitExceededException` and writes nothing —
+/// "this call overwrites existing compliance information on the resource", so a refused put
+/// leaves the items the resource already held standing.
+pub const MAX_COMPLIANCE_ITEMS_PER_PUT: usize = MAX_COMPLIANCE_ITEMS / 10;
+
+/// How many bytes of item CONTENT one put may carry, over every item in it: what the
+/// modelled `TotalSizeLimitExceededException` states — "the size of inventory data has
+/// exceeded the total size limit for the resource".
+///
+/// The emulator's own ceiling beside the count: the modelled `ComplianceItemDetails` bounds
+/// one detail value at 4,096 bytes and bounds neither the map nor the list of items, so a put
+/// well inside the count ceiling can still carry megabytes of content for this store to hold.
+pub const MAX_COMPLIANCE_PUT_BYTES: usize = 1024 * 1024;
+
+/// How many detail pairs ONE compliance item may carry.
+///
+/// The emulator's own ceiling too, beside the ones above and for the same reason: "a 'Key':
+/// 'Value' tag combination for the compliance item" (`ComplianceItemEntry$Details`) is a map
+/// the model bounds the length of neither side of, so without this one item could carry a
+/// caller-chosen key space. An item past it is refused through the modelled
+/// `ItemSizeLimitExceededException`, the error that states "the inventory item size has
+/// exceeded the size limit".
+pub const MAX_COMPLIANCE_ITEM_DETAILS: usize = 100;
+
+/// How many bytes ONE compliance item's own content — its id, its title and its detail keys
+/// and values — may carry.
+///
+/// The emulator's own ceiling, which bounds an item that carries few details with large
+/// values the way the count above bounds one that carries many: the modelled
+/// `ComplianceItemDetails` bounds one value at 4,096 bytes and the map not at all, so the two
+/// together are what bound an item's size. Past it the item is refused through the same
+/// modelled `ItemSizeLimitExceededException`.
+pub const MAX_COMPLIANCE_ITEM_BYTES: usize = 20 * 1024;
+
+/// The sentence the modelled `ItemSizeLimitExceededException` states — "the inventory item
+/// size has exceeded the size limit" (`smithy_query(query="shape",
+/// shape="ItemSizeLimitExceededException")`) — as this service words that class: fixed text
+/// for the class, naming nothing of the request, the way the sibling bounds of this crate
+/// word theirs.
+pub const COMPLIANCE_ITEM_TOO_LARGE: &str = "The inventory item size has exceeded the size \
+                                            limit.";
+
+/// The sentence the modelled `TotalSizeLimitExceededException` states — "the size of
+/// inventory data has exceeded the total size limit for the resource" (the same query of that
+/// shape) — as this service words that class.
+pub const COMPLIANCE_PUT_TOO_LARGE: &str = "The size of inventory data has exceeded the \
+                                            total size limit for the resource.";
+
+/// Why a put of compliance items cannot be served, which also says WHICH modelled refusal
+/// states it: an item that is too large is `ItemSizeLimitExceededException`, a put carrying
+/// too much of them `TotalSizeLimitExceededException`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompliancePutRejection {
+    /// One item carries more than one item may ([`MAX_COMPLIANCE_ITEM_DETAILS`],
+    /// [`MAX_COMPLIANCE_ITEM_BYTES`]).
+    Item(String),
+    /// The put carries more items, or more item content, than one put may
+    /// ([`MAX_COMPLIANCE_ITEMS_PER_PUT`], [`MAX_COMPLIANCE_PUT_BYTES`]).
+    Total(String),
+}
+
+/// Why the items a put carries cannot be written, or `None` when they can.
+///
+/// Held to before anything reads the store, so a refused put reads nothing and writes
+/// nothing: the item count is a length, and each item's own size is read off the request the
+/// call already carries. The put's count is decided first — it is what bounds how much of the
+/// request is walked at all — then each item in the order the put states them, and last what
+/// the put carries in total.
+pub fn compliance_put_rejection(items: &[ComplianceItemEntry]) -> Option<CompliancePutRejection> {
+    if items.len() > MAX_COMPLIANCE_ITEMS_PER_PUT {
+        return Some(CompliancePutRejection::Total(
+            COMPLIANCE_PUT_TOO_LARGE.to_string(),
+        ));
+    }
+    let mut carried = 0usize;
+    for item in items {
+        let details = item.details.as_ref().map_or(0, HashMap::len);
+        if details > MAX_COMPLIANCE_ITEM_DETAILS {
+            return Some(CompliancePutRejection::Item(
+                COMPLIANCE_ITEM_TOO_LARGE.to_string(),
+            ));
+        }
+        let bytes = compliance_item_bytes(item);
+        if bytes > MAX_COMPLIANCE_ITEM_BYTES {
+            return Some(CompliancePutRejection::Item(
+                COMPLIANCE_ITEM_TOO_LARGE.to_string(),
+            ));
+        }
+        carried = carried.saturating_add(bytes);
+    }
+    (carried > MAX_COMPLIANCE_PUT_BYTES).then(|| {
+        CompliancePutRejection::Total(COMPLIANCE_PUT_TOO_LARGE.to_string())
+    })
+}
+
+/// How many bytes one item's own content carries: its id, its title and each detail key and
+/// value, which is everything of the item this store holds that a caller sizes.
+fn compliance_item_bytes(item: &ComplianceItemEntry) -> usize {
+    let text = |value: Option<&String>| value.map_or(0, String::len);
+    text(item.id.as_ref())
+        + text(item.title.as_ref())
+        + item
+            .details
+            .iter()
+            .flatten()
+            .map(|(key, value)| key.len() + value.len())
+            .sum::<usize>()
 }
 
 /// The `UploadType` that replaces every item the resource holds of the put's compliance

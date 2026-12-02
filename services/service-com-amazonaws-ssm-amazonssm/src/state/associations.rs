@@ -252,6 +252,39 @@ pub fn association_not_found_for_node(document_name: &str, instance_id: &str) ->
     )
 }
 
+/// How this service states a `ScheduleOffset` named without the option an offset needs:
+/// "To use offsets, you must specify the `ApplyOnlyAtCronInterval` parameter. This option
+/// tells the system not to run an association immediately after you create it"
+/// (`CreateAssociationRequest$ScheduleOffset`, `UpdateAssociationRequest$ScheduleOffset`).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.create-association-schedule-offset-without-cron-interval-only-rejected`): a write
+/// naming an offset for an association that is not applied only at its cron interval is
+/// answered 400 `ValidationException` with this sentence — fixed text naming the member and
+/// the option, with nothing of the request in it.
+pub const SCHEDULE_OFFSET_WITHOUT_CRON_INTERVAL: &str =
+    "ScheduleOffset is not supported for non ApplyOnlyAtCronInterval associations.";
+
+/// Why the `ScheduleOffset` a write of an association names cannot be applied, or `None`
+/// when it can.
+///
+/// An offset is "the number of days to wait after the scheduled day to run an association",
+/// and "to use offsets, you must specify the ApplyOnlyAtCronInterval parameter" — the option
+/// that keeps the association from running outside its schedule. So an offset is admitted
+/// only together with that option: with it unset the association would run as soon as it was
+/// written and the days it was asked to wait would mean nothing.
+///
+/// The one rule both writes of an association hold an offset against, applied to the offset
+/// the CALL names: an offset an update carries forward from the version in force was held to
+/// this rule by the write that named it.
+pub fn schedule_offset_rejection(
+    schedule_offset: Option<i32>,
+    apply_only_at_cron_interval: bool,
+) -> Option<&'static str> {
+    (schedule_offset.is_some() && !apply_only_at_cron_interval)
+        .then_some(SCHEDULE_OFFSET_WITHOUT_CRON_INTERVAL)
+}
+
 /// How this service states an `AssociationVersion` the association does not hold.
 /// `InvalidAssociationVersion`'s own documentation is "The version you specified isn't
 /// valid. Use ListAssociationVersions to view all versions of an association according to

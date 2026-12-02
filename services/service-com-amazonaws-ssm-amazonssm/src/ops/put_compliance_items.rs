@@ -17,10 +17,13 @@
 //! WHAT IT REFUSES, in the order AWS decides them: the caller's own identity-based policies
 //! decide the call before anything is resolved (`AccessDeniedException`, widened in below);
 //! `ManagedInstance` is "currently the only supported resource type", so any other is
-//! `InvalidResourceType` naming the rejected type; a `ResourceId` naming no managed node of
-//! the Region is `InvalidResourceId`; an eleventh custom compliance type on one resource is
-//! `ComplianceTypeCountLimitExceededException`; and a put past the emulator's own item
-//! ceiling is `TotalSizeLimitExceededException`. Each of them writes nothing.
+//! `InvalidResourceType` naming the rejected type; an item carrying more than one item may is
+//! `ItemSizeLimitExceededException` and a put carrying more items than one put may is
+//! `TotalSizeLimitExceededException` ([`crate::state::compliance_items::compliance_put_rejection`]);
+//! a `ResourceId` naming no managed node of the Region is `InvalidResourceId`; an eleventh
+//! custom compliance type on one resource is `ComplianceTypeCountLimitExceededException`; and a
+//! put past the emulator's own item ceiling is `TotalSizeLimitExceededException`. Each of them
+//! writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -251,6 +254,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::invalid_resource_type(
                 compliance::unsupported_resource_type_message(&input.resource_type),
             ));
+        }
+
+        // How much ONE put may write is bounded before anything reads the store: the items
+        // and their details are the caller's, and they are what this store then holds and
+        // every later read of that resource walks, so a put past either ceiling is refused
+        // and nothing oversized is ever stored. An item that is too large is the modelled
+        // `ItemSizeLimitExceededException` ("the inventory item size has exceeded the size
+        // limit") and a put carrying too many of them the modelled
+        // `TotalSizeLimitExceededException` ("the size of inventory data has exceeded the
+        // total size limit for the resource").
+        match compliance::compliance_put_rejection(&input.items) {
+            Some(compliance::CompliancePutRejection::Item(message)) => {
+                return Err(PutComplianceItemsErrorModeled::ItemSizeLimitExceededException(
+                    ItemSizeLimitExceededException {
+                        // `TypeName` names an INVENTORY type on this shape, and a compliance
+                        // put addresses no inventory type at all, so none is reported.
+                        type_name: None,
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            Some(compliance::CompliancePutRejection::Total(message)) => {
+                return Err(
+                    PutComplianceItemsErrorModeled::TotalSizeLimitExceededException(
+                        TotalSizeLimitExceededException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            None => {}
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

@@ -290,28 +290,41 @@ async fn patch_state(router: &MultiServiceRouter, case: &str, instance_id: &str)
 }
 
 /// The compliance items `ListComplianceItems` reports for `instance_id` under `filters`.
+///
+/// Walked to the LAST page: a node's patch compliance is one item per patch the run
+/// reported, which is more than the largest page this read serves
+/// (`smithy_query(query="operation", operation="ListComplianceItems")`: `MaxResults` range
+/// 1..50), so the items of a node are collected page by page.
 async fn compliance_items(
     router: &MultiServiceRouter,
     case: &str,
     instance_id: &str,
     filters: Value,
 ) -> Vec<Value> {
-    let reported = call_ok(
-        router,
-        case,
-        "ListComplianceItems",
-        &json!({
+    let mut collected: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut body = json!({
             "ResourceIds": [instance_id],
             "ResourceTypes": [RESOURCE_TYPE_MANAGED_INSTANCE],
             "Filters": filters,
             "MaxResults": 50,
-        }),
-    )
-    .await;
-    reported["ComplianceItems"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+        });
+        if let Some(token) = &token {
+            body["NextToken"] = json!(token);
+        }
+        let reported = call_ok(router, case, "ListComplianceItems", &body).await;
+        collected.extend(
+            reported["ComplianceItems"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        match reported["NextToken"].as_str() {
+            Some(next) => token = Some(next.to_string()),
+            None => return collected,
+        }
+    }
 }
 
 /// RULE: the baseline that should be used for a patch group is the one registered for it and

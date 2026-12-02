@@ -243,6 +243,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_deref()
                     .and_then(ops_items::category_rejection)
             })
+            // "Currently supported only for the OpsItem type /aws/changerequest"
+            // (`PlannedStartTime`, `PlannedEndTime`) and "currently reported only" for it
+            // (`ActualStartTime`, `ActualEndTime`): the type this create resolved is what
+            // decides whether the OpsItem it would open has a runbook workflow at all, so an
+            // OpsItem of another type carrying one of those times is refused rather than
+            // stored with attributes that type never reports.
+            .or_else(|| {
+                ops_items::planned_time_rejection(
+                    &ops_item_type,
+                    &[
+                        ("PlannedStartTime", input.planned_start_time.is_some()),
+                        ("PlannedEndTime", input.planned_end_time.is_some()),
+                        ("ActualStartTime", input.actual_start_time.is_some()),
+                        ("ActualEndTime", input.actual_end_time.is_some()),
+                    ],
+                )
+            })
             .or_else(|| ops_items::operational_data_rejection(&operational_data));
         if let Some(rejection) = rejection {
             return Err(CreateOpsItemErrorModeled::OpsItemInvalidParameterException(
