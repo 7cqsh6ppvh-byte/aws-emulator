@@ -217,17 +217,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The function is too large": the same published function-size quota the create
         // path applies — code is stored by whichever call carries it, so an update cannot
-        // store code past what CloudFront runs either.
+        // store code past what CloudFront runs either. The refusal carries the code and the
+        // status alone ([`crate::state::function_size_limit_exceeded`]).
         if input.function_code.len() > crate::state::MAX_FUNCTION_CODE_BYTES {
             return Err(UpdateFunctionErrorModeled::FunctionSizeLimitExceeded(
-                FunctionSizeLimitExceeded {
-                    message: Some(format!(
-                        "The function is too large: the code is {} bytes and at most {} bytes \
-                         are allowed per function",
-                        input.function_code.len(),
-                        crate::state::MAX_FUNCTION_CODE_BYTES
-                    )),
-                },
+                crate::state::function_size_limit_exceeded(),
             )
             .into());
         }

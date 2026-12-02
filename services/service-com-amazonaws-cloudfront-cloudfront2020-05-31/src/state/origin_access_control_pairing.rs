@@ -59,8 +59,9 @@ use super::*;
 /// [`ComAmazonawsCloudfrontCloudfront20200531State::unknown_origin_access_control`]'s, and an
 /// origin that names no control at all — an absent or empty `OriginAccessControlId`, which
 /// [`resolve_distribution_config`] stores as the empty string — is fronted by nothing and pairs
-/// with everything. A type this emulator cannot place is not judged either, so a control is
-/// refused only where the pairing is KNOWN to be wrong.
+/// with everything. A type this emulator cannot place is not judged either, and neither is an
+/// address a multi-tenant template has not resolved yet, so a control is refused only where the
+/// pairing is KNOWN to be wrong.
 pub fn mismatched_origin_access_control<Eng: Send + Sync + 'static>(
     engine: &Eng,
     config: &DistributionConfig,
@@ -83,6 +84,18 @@ pub fn mismatched_origin_access_control<Eng: Send + Sync + 'static>(
             if bucket != (origin_type == crate::service::origin_access::S3_ORIGIN_TYPE) {
                 return Some(origin.domain_name.clone());
             }
+        }
+        // A TEMPLATED address is no address yet: the members of a multi-tenant
+        // distribution's origin may name the parameters its `TenantConfig` declares
+        // ([`parameter_references`]), and CloudFront substitutes each tenant's value for them
+        // when it serves that tenant — so what a fetch of this origin is addressed to is not
+        // known at the call that stores the configuration, and nothing about the kind of
+        // service answering there can be read off the template. This rule refuses a control
+        // only where the pairing is KNOWN to be wrong, so a templated address is not judged;
+        // the member the origin is SPECIFIED with above states its kind whatever the address
+        // spells, and is what decides for such an origin.
+        if !parameter_references(&origin.domain_name).is_empty() {
+            return None;
         }
         // Which service answers at the address this origin is reached at, for an address this
         // emulator published one of its own resource's data planes at.

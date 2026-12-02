@@ -6,13 +6,14 @@
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is "Flag to set if you
 //! want a request to be forwarded to the origin even if the profile specified by the
 //! field-level encryption query argument, fle-profile, is unknown"
-//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` boolean the
-//! model gives no default and no server-side override: the submitted boolean is persisted and
-//! answered verbatim by every call that reports the configuration. A configuration that
-//! states the whole section is read as stated; one that states none carries the mapping the
-//! service supplies, which maps nothing and so forwards every request whose named profile it
-//! cannot resolve — the sibling mapping the service supplies is not empty (it covers the one
-//! content type field-level encryption reads fields out of), so
+//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` boolean read off
+//! the section the request states: the submitted boolean is persisted and answered verbatim by
+//! every call that reports the configuration where that section's mapping maps NOTHING, and a
+//! section whose mapping maps at least one query argument is stored forwarding what it cannot
+//! resolve whichever way the request set it. A configuration that states no section at all
+//! carries the mapping the service supplies, which maps nothing and so forwards every request
+//! whose named profile it cannot resolve — the sibling mapping the service supplies is not
+//! empty (it covers the one content type field-level encryption reads fields out of), so
 //! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is `false` on it.
 //!
 //! WHAT the rows span is the SPELLING of the request document, which is no part of the value:
@@ -20,8 +21,9 @@
 //! prolog in front of it, with the optional `Comment` left out and stated, and with the
 //! section's own `QueryArgProfiles` wrapper stated and left out — each under BOTH settings of
 //! the flag, and once with no section at all. A deserializer that loses a section for one of
-//! those spellings answers the supplied mapping's flag instead of the submitted one, which is
-//! exactly what this suite catches.
+//! those spellings answers the supplied mapping instead of the submitted one, which is exactly
+//! what this suite catches: the mapping it reports is asserted beside the flag, so a lost
+//! section cannot hide behind a flag the service would have set anyway.
 //!
 //! Every assertion goes through the router, so each case exercises routing, restXml
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -32,7 +34,7 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::distribution_lifecycle::{emulator, Answer};
+use crate::distribution_lifecycle::{emulator, Answer, Node};
 use crate::field_level_encryption_config_lifecycle::{create_config, get_config_document};
 use crate::field_level_encryption_profile_lifecycle::store_profile;
 
@@ -98,7 +100,7 @@ const ROWS: &[Row] = &[
         case: "the namespaced payload element, the flag OFF, the wrapper stated",
         spelling: PLAIN,
         submitted: Some(false),
-        expected: false,
+        expected: true,
     },
     Row {
         case: "the same document under an XML prolog, the flag OFF",
@@ -107,7 +109,7 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: false,
+        expected: true,
     },
     Row {
         case: "an XML prolog and a comment, the flag ON",
@@ -127,7 +129,7 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: false,
+        expected: true,
     },
     Row {
         case: "the section stating its wrapper BEFORE its flag, the flag OFF",
@@ -136,7 +138,7 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: false,
+        expected: true,
     },
     Row {
         case: "the whole document written with newlines and indentation, the flag OFF",
@@ -147,7 +149,7 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: false,
+        expected: true,
     },
     Row {
         case: "indented, with the wrapper before the flag, the flag ON",
@@ -284,9 +286,28 @@ fn reported(answer: &Answer, under: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// How many query arguments the stored configuration has to report as mapped for `row`: the one
+/// mapping a row that states the wrapper carries, and none for a row that states the section
+/// without its wrapper or states no section at all.
+///
+/// Asserted beside the flag, because the flag alone does not separate a section this service
+/// read from one it LOST: a lost section is supplied as a mapping that maps nothing and
+/// forwards what it cannot resolve, which is the same flag a section carrying a mapping is
+/// stored with.
+fn mapped_query_args(row: &Row) -> usize {
+    usize::from(row.submitted.is_some() && row.spelling.wrapper)
+}
+
+/// The number of query arguments the `QueryArgProfiles` wrapper under `node` reports as mapped.
+fn reported_mappings(node: &Node) -> usize {
+    node.at("QueryArgProfileConfig/QueryArgProfiles/Items")
+        .map(|items| items.children_named("QueryArgProfile").len())
+        .unwrap_or_default()
+}
+
 /// RULE: the flag the create answers, and the flag the configuration reader answers, are the
-/// one the request submitted — whatever spelling the request used — and the supplied mapping's
-/// own for a request that stated no section.
+/// one the rule decides for the request — whatever spelling the request used — beside the
+/// mapping that request submitted.
 #[tokio::test]
 async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
     let router: MultiServiceRouter = emulator();
@@ -309,6 +330,18 @@ async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
             Some(expected.as_str()),
             "case {case:?}: the create must report ForwardWhenQueryArgProfileIsUnknown \
              {expected}, got {on_create:?} in {}",
+            created.raw
+        );
+        let wanted = mapped_query_args(row);
+        let listed = created
+            .root()
+            .at("FieldLevelEncryptionConfig")
+            .map(reported_mappings)
+            .unwrap_or_default();
+        assert_eq!(
+            listed, wanted,
+            "case {case:?}: the create must report {wanted} mapped query arguments, got \
+             {listed} in {}",
             created.raw
         );
 
@@ -334,6 +367,13 @@ async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
             Some(expected.as_str()),
             "case {case:?}: the reader must report ForwardWhenQueryArgProfileIsUnknown \
              {expected}, got {on_read:?} in {}",
+            read.raw
+        );
+        let listed = reported_mappings(read.root());
+        assert_eq!(
+            listed, wanted,
+            "case {case:?}: the reader must report {wanted} mapped query arguments, got \
+             {listed} in {}",
             read.raw
         );
     }

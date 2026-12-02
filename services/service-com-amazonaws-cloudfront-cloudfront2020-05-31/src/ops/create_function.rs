@@ -192,17 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The function is too large": `FunctionBlob` admits more on the wire than
         // CloudFront's published function-size quota allows, so code within the model but
-        // past that quota is refused with the modelled 413.
+        // past that quota is refused with the modelled 413. The refusal carries the code and
+        // the status alone ([`crate::state::function_size_limit_exceeded`]).
         if input.function_code.len() > crate::state::MAX_FUNCTION_CODE_BYTES {
             return Err(CreateFunctionErrorModeled::FunctionSizeLimitExceeded(
-                FunctionSizeLimitExceeded {
-                    message: Some(format!(
-                        "The function is too large: the code is {} bytes and at most {} bytes \
-                         are allowed per function",
-                        input.function_code.len(),
-                        crate::state::MAX_FUNCTION_CODE_BYTES
-                    )),
-                },
+                crate::state::function_size_limit_exceeded(),
             )
             .into());
         }

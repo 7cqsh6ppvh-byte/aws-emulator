@@ -21,9 +21,10 @@
 //!   the empty text) and does not forward a body whose content type it does not cover.
 //! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` — "Flag to set if you want a
 //!   request to be forwarded to the origin even if the profile specified by the field-level
-//!   encryption query argument, fle-profile, is unknown" — is a REQUIRED member the model
-//!   gives no default, so a configuration that states a query argument section is stored with
-//!   the flag that section submitted, whatever its mappings map.
+//!   encryption query argument, fle-profile, is unknown" — is the one member of a STATED
+//!   section the service decides: a section whose mapping maps at least one query argument is
+//!   stored forwarding what it cannot resolve whichever way the request set the flag, and only
+//!   a section that maps NOTHING keeps the setting it submitted.
 //!
 //! Neither rule is a property of one request document's form, so the table below spans what
 //! they generalise over: whether the configuration states a content type section at all,
@@ -104,8 +105,10 @@ fn supplied() -> ExpectedContentType {
 struct Row {
     config: Config,
     /// What `ForwardWhenQueryArgProfileIsUnknown` has to read back as: the flag the request
-    /// stated, or the supplied mapping's own — which maps nothing, so it forwards every
-    /// request whose named profile it cannot resolve — for a request that states no section.
+    /// stated for a section that maps nothing, the forwarding setting a section that maps at
+    /// least one query argument is stored with whatever it stated, and the supplied mapping's
+    /// own — which maps nothing, so it forwards every request whose named profile it cannot
+    /// resolve — for a request that states no section.
     forwards_unknown_profile: bool,
     content_type: ExpectedContentType,
 }
@@ -129,8 +132,8 @@ fn rows(profile: &str) -> Vec<Row> {
         },
         Row {
             config: Config::new(
-                "no content type section, three query argument mappings, submitted NOT \
-                 forwarding",
+                "no content type section, three query argument mappings, the flag submitted \
+                 off and stored set",
                 "fle-sections-supplied-many-false",
                 Some("three mappings and no content type section"),
                 Some(Section::new(
@@ -143,7 +146,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 )),
                 None,
             ),
-            forwards_unknown_profile: false,
+            forwards_unknown_profile: true,
             content_type: supplied(),
         },
         // A configuration that states one: stored as stated, including its own flag.
@@ -203,7 +206,7 @@ fn rows(profile: &str) -> Vec<Row> {
                     ]),
                 )),
             ),
-            forwards_unknown_profile: false,
+            forwards_unknown_profile: true,
             content_type: ExpectedContentType {
                 forward_when_unknown: true,
                 mappings: Some(vec![

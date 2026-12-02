@@ -29,8 +29,10 @@
 //!   resolve: `ForwardWhenContentTypeIsUnknown` / `ForwardWhenQueryArgProfileIsUnknown` true
 //!   forwards the body as the viewer sent it, and false means "an error is returned" — `400`
 //!   from CloudFront itself, with `X-Cache: Error from cloudfront` and no origin request, so the
-//!   origin never sees the fields at all. Each flag is read as the control plane STORED it,
-//!   which is the setting the configuration's own request submitted for it
+//!   origin never sees the fields at all. Each flag is read as the control plane STORED it:
+//!   `ForwardWhenContentTypeIsUnknown` as its own request submitted it, and
+//!   `ForwardWhenQueryArgProfileIsUnknown` as submitted where the mapping beside it maps
+//!   nothing and set where that mapping maps a query argument
 //!   (`field_level_encryption_query_arg_forwarding.rs` states that rule).
 //!
 //! The rows differ along what those rules generalise over: the form of the pattern that
@@ -881,6 +883,11 @@ const STRICT_PATTERN: &str = "/strict/*";
 /// and does not forward a request that names one.
 const NAMED_STRICT_PATTERN: &str = "/named-strict/*";
 
+/// The path pattern of the behaviour whose configuration maps NO query argument to a profile
+/// and submits the flag's off position, which is the one the service leaves off — so a request
+/// naming a profile is refused there.
+const NAMED_REFUSING_PATTERN: &str = "/named-refusing/*";
+
 /// RULE: the profile a request names in its `fle-profile` query argument takes precedence over
 /// the one its content type selects, and a request no profile is selected for is forwarded as
 /// the viewer sent it or refused by CloudFront, as the flag of the mapping that did not resolve
@@ -922,8 +929,9 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     .await;
     // The default behaviour's configuration: the content type selects one profile by default,
     // the query argument the other, and an unknown content type is forwarded. Its query
-    // argument section submits the flag's off position, so the flag it is STORED with refuses
-    // a request naming any other profile, and the rows below read that flag as stored.
+    // argument section MAPS a query argument, so the flag it is STORED with forwards a request
+    // naming a profile it cannot resolve whichever way the create set it, and the rows below
+    // read that flag as stored.
     let forwarding = created_config(
         &topology,
         case,
@@ -962,6 +970,21 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
         },
     )
     .await;
+    // And a fourth: the same section that maps NO query argument, under the flag's OFF position
+    // — the one setting the service leaves as submitted, since the mapping maps nothing — so a
+    // request naming a profile asks for encryption this configuration cannot give and is
+    // refused.
+    let named_refusing = created_config(
+        &topology,
+        case,
+        &FleConfig {
+            reference: "fle-selection-named-refusing",
+            content_types: &[(FORM_MEDIA_TYPE, &content_type_profile)],
+            forward_unknown_content_type: true,
+            query_args: Some((&[], false)),
+        },
+    )
+    .await;
     let (id, _arn, edge) = topology
         .created_distribution(
             case,
@@ -972,6 +995,7 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
                 &[
                     (STRICT_PATTERN, &strict),
                     (NAMED_STRICT_PATTERN, &named_strict),
+                    (NAMED_REFUSING_PATTERN, &named_refusing),
                 ],
             ),
         )
@@ -1035,10 +1059,25 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     );
     assert_verbatim(&received, case, "secret_field", "4111111111111111");
 
-    // A profile the mapping does not carry, on a configuration whose query argument section
-    // submitted the flag's off position: such a request asks for encryption the configuration
-    // cannot give, so the flag the configuration is STORED with does not forward it —
-    // CloudFront's own refusal, and the origin never sees the body.
+    // A profile the mapping does not carry, on the behaviour whose query argument section maps
+    // NOTHING and submitted the flag's off position: such a request asks for encryption the
+    // configuration cannot give, so the flag the configuration is STORED with does not forward
+    // it — CloudFront's own refusal, and the origin never sees the body.
+    let case = "a query argument naming a profile on a mapping that maps none, not forwarded";
+    let answered = post_form(
+        &topology,
+        &domain,
+        &format!("/named-refusing/post?{PROFILE_QUERY_ARG}=no-such-profile"),
+        FORM_MEDIA_TYPE,
+        &body,
+    )
+    .await;
+    assert_refused(&answered, case, "4111111111111111");
+
+    // The same request on the DEFAULT behaviour, whose section maps a query argument: the flag
+    // it is stored with forwards what it cannot resolve, so the body reaches the origin as the
+    // viewer sent it — and the content type's default profile does not step in for a request
+    // that named one.
     let case = "a query argument naming a profile the mapping does not carry";
     let answered = post_form(
         &topology,
@@ -1048,7 +1087,15 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
         &body,
     )
     .await;
-    assert_refused(&answered, case, "4111111111111111");
+    assert_eq!(
+        answered.status, 200,
+        "case {case:?}: expected the origin's 200, got {} with {:?}",
+        answered.status, answered.body
+    );
+    let raw = received_body(&answered.body, case);
+    let received = fields(&raw);
+    assert_verbatim(&received, case, "secret_field", "4111111111111111");
+    assert_verbatim(&received, case, "card_number", "5500005555555559");
 
     // The same request on the behaviour whose section submitted the flag's on position: a
     // request naming a profile that section does not carry travels on, so the body reaches the

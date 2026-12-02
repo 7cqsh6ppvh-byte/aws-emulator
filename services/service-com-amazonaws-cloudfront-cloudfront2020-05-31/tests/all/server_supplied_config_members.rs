@@ -24,9 +24,10 @@
 //!   configuration carries (an update of one cannot leave it out), is the mapping that maps
 //!   nothing: a `QueryArgProfiles` wrapper stating `Quantity` 0 beside the flag that forwards
 //!   a request naming a profile it cannot resolve, since such a mapping designates none. A
-//!   member the request DOES state is never resolved: a stated
-//!   `QueryArgProfileConfig` keeps its own required
-//!   `ForwardWhenQueryArgProfileIsUnknown`
+//!   member the request DOES state is never resolved, with the one exception the service
+//!   decides: a stated `QueryArgProfileConfig` keeps its own required
+//!   `ForwardWhenQueryArgProfileIsUnknown` where its mapping maps nothing, and is stored
+//!   forwarding what it cannot resolve where its mapping maps a query argument
 //!   (`field_level_encryption_query_arg_forwarding.rs` states that rule over its own table).
 //!
 //! Each table spans what the rule generalises over: which members the request states at all,
@@ -459,12 +460,16 @@ impl FleRow {
     }
 
     /// The `ForwardWhenQueryArgProfileIsUnknown` the stored configuration carries: the one
-    /// this request submitted, since the member is required and the model gives it no
-    /// default — or, for a configuration that states no section at all, the flag of the
-    /// mapping the service supplies, which maps nothing and so forwards every request whose
-    /// named profile it cannot resolve.
+    /// this request submitted where the section it stated maps NOTHING, the forwarding setting
+    /// the service stores for a section whose mapping maps at least one query argument — or,
+    /// for a configuration that states no section at all, the flag of the mapping the service
+    /// supplies, which maps nothing and so forwards every request whose named profile it
+    /// cannot resolve.
     fn expected_flag(&self) -> bool {
-        self.query_arg_flag.unwrap_or(true)
+        match self.query_arg_flag {
+            None => true,
+            Some(flag) => flag || self.query_arg_mappings.is_some_and(|count| count > 0),
+        }
     }
 
     /// How many mappings the stored `QueryArgProfiles` wrapper carries, or `None` when the

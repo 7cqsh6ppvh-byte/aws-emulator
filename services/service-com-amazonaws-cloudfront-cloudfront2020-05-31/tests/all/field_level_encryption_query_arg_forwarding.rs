@@ -10,13 +10,15 @@
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is "Flag to set if you
 //! want a request to be forwarded to the origin even if the profile specified by the
 //! field-level encryption query argument, fle-profile, is unknown"
-//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a REQUIRED boolean the model
-//! gives no default and no server-side override: the configuration is stored with the setting
-//! its request submitted for it, whatever its `QueryArgProfiles` map, so a request submitting
-//! the off position reads back off.
+//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), and it is the one member of a
+//! stated section the SERVICE decides: a section whose `QueryArgProfiles` map at least one
+//! query argument is stored forwarding what it cannot resolve whichever way the request set the
+//! flag, and only a section that maps NOTHING reads back with the setting it submitted — so a
+//! request submitting the off position over an empty mapping reads back off.
 //! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is the other section's own
-//! member and is stored exactly as submitted too, and a configuration that states no content
-//! type section at all carries the mapping the service supplies for it.
+//! member, a REQUIRED boolean with no default and no override, so it is stored exactly as
+//! submitted, and a configuration that states no content type section at all carries the
+//! mapping the service supplies for it.
 //!
 //! The rule holds of the STORED configuration, so every reader reports it: the create's own
 //! answer, `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, the listing's summary,
@@ -46,7 +48,9 @@ use crate::field_level_encryption_profile_lifecycle::store_profile;
 struct Row {
     config: Config,
     /// What `ForwardWhenQueryArgProfileIsUnknown` must read back as — the flag the request
-    /// submitted, or the supplied mapping's flag for a request that states no section.
+    /// submitted for a mapping that maps nothing, the forwarding setting for one that maps at
+    /// least one query argument, or the supplied mapping's flag for a request that states no
+    /// section.
     forwards: bool,
 }
 
@@ -70,17 +74,17 @@ fn rows(profile: &str) -> Vec<Row> {
         },
         Row {
             config: Config::new(
-                "one query argument mapping, submitted NOT forwarding",
+                "one query argument mapping, the flag submitted off",
                 "fle-forwarding-one-false",
                 None,
                 Some(Section::new(false, Some(vec![mapped("fle-profile")]))),
                 None,
             ),
-            forwards: false,
+            forwards: true,
         },
         Row {
             config: Config::new(
-                "three query argument mappings, submitted NOT forwarding",
+                "three query argument mappings, the flag submitted off",
                 "fle-forwarding-many-false",
                 Some("several mappings"),
                 Some(Section::new(
@@ -93,7 +97,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 )),
                 None,
             ),
-            forwards: false,
+            forwards: true,
         },
         Row {
             config: Config::new(
@@ -104,7 +108,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 Some(Section::new(false, Some(vec![mapped("fle-profile")]))),
                 Some(Section::new(false, Some(Vec::new()))),
             ),
-            forwards: false,
+            forwards: true,
         },
         Row {
             config: Config::new(
@@ -226,8 +230,8 @@ async fn created(router: &MultiServiceRouter, row: &Row) -> (String, String, Ans
     (id, etag, answer)
 }
 
-/// A configuration reports the forwarding flag its request submitted, and every reader of
-/// the stored configuration reports that value.
+/// A configuration is stored with the forwarding flag the rule decides for its request, and
+/// every reader of the stored configuration reports that value.
 #[tokio::test]
 async fn a_configuration_is_stored_with_the_forwarding_flag_its_request_submitted() {
     let router = emulator();
@@ -276,7 +280,7 @@ async fn an_update_stores_the_same_flag_and_the_readback_is_a_fixed_point() {
         let (id, etag, _) = created(&router, &row).await;
 
         // The same document again, through the update: the flag the update stores is the one
-        // the request submitted, as on the create.
+        // the create stored, since both resolve the submitted section the same way.
         let updated = update_config(&router, &id, &row.config.xml(), Some(&etag)).await;
         assert_eq!(
             updated.status, 200,

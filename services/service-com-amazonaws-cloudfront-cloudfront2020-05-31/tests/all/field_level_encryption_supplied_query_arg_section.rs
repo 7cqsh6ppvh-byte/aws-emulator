@@ -19,9 +19,12 @@
 //! `ForwardWhenContentTypeIsUnknown` stays unset, and the two supplied flags differ for that
 //! reason.
 //!
-//! A section the request DOES state is persisted and answered verbatim under either setting
-//! of its flag: the supplied value is what fills an ABSENT section, never an answer computed
-//! over a stated one.
+//! A section the request DOES state is persisted and answered as the service stores it: under
+//! either setting of its flag where its mapping maps NOTHING, and forwarding what it cannot
+//! resolve where its mapping maps something. The supplied value is what fills an ABSENT
+//! section, never an answer computed over a stated one — which is why a section stated with an
+//! empty mapping and the flag off reads back off, over a configuration the supplied section had
+//! set it on for.
 //!
 //! The rows differ along what the rule generalises over: the comment carried (absent, empty,
 //! text), how many content types the section beside it maps (one, two), whether each of those
@@ -32,9 +35,9 @@
 //! `GetFieldLevelEncryptionConfig` and the `FieldLevelEncryptionSummary` a listing carries.
 //!
 //! The second test closes it as an invariant: an update that STATES the section over a
-//! configuration created without one moves the stored flag to the submitted setting, under
-//! either setting — so the value every reader answers is stored rather than recomputed from
-//! the mapping beside it.
+//! configuration created without one moves the stored flag — to the submitted setting where
+//! the stated mapping maps nothing, and to forwarding where it maps a query argument — so the
+//! value every reader answers is stored rather than fixed by the service.
 //!
 //! The harness (the router, the request helpers, the configuration writer and the profile
 //! every mapping points at) is the configuration suites', reused rather than copied.
@@ -57,6 +60,10 @@ const SUPPLIED_FORWARDING: bool = true;
 /// Both settings of a required boolean, which the update rows span.
 const SETTINGS: [bool; 2] = [true, false];
 
+/// How many query arguments a row that STATES the query argument section maps ([`Row::config`]
+/// writes exactly one).
+const STATED_MAPPINGS: usize = 1;
+
 /// One row: the configuration a client submits, and the flag every reader has to answer for
 /// it.
 struct Row {
@@ -75,10 +82,15 @@ struct Row {
 }
 
 impl Row {
-    /// What `ForwardWhenQueryArgProfileIsUnknown` has to read back as: the flag the request
-    /// stated, or the supplied section's own for a request that stated no section.
+    /// What `ForwardWhenQueryArgProfileIsUnknown` has to read back as: for a row that states
+    /// the section — which maps [`STATED_MAPPINGS`] query argument below — the forwarding the
+    /// service stores for a mapping that maps something, whichever way the row set the flag;
+    /// and the supplied section's own flag for a row that states no section at all.
     fn expected(&self) -> bool {
-        self.submitted.unwrap_or(SUPPLIED_FORWARDING)
+        match self.submitted {
+            Some(flag) => flag || STATED_MAPPINGS > 0,
+            None => SUPPLIED_FORWARDING,
+        }
     }
 
     /// This row as the `FieldLevelEncryptionConfig` a client submits, with every mapping that
@@ -143,8 +155,8 @@ const ROWS: &[Row] = &[
         content_types: &[("text/html", true)],
         content_type_forwarding: true,
     },
-    // The contrast: a section the request STATES keeps the flag it submitted, so the supplied
-    // value above is not an answer every configuration gets.
+    // The contrast: a section the request STATES is the stored one, mapping what that request
+    // mapped, so the supplied section above is not an answer every configuration gets.
     Row {
         case: "a stated query argument section whose flag is off",
         reference: "fle-supplied-query-arg-stated-off",
@@ -323,9 +335,10 @@ async fn every_reader_reports_the_supplied_query_argument_section() {
     }
 }
 
-/// RULE (the invariant): the flag is STORED, not recomputed — an update that states the
-/// section over a configuration created without one moves the stored flag to the submitted
-/// setting, whichever setting that is, and every reader follows.
+/// RULE (the invariant): the flag is STORED, not fixed by the service — an update that states
+/// the section over a configuration created without one moves the stored flag, to the submitted
+/// setting where the stated mapping maps nothing and to forwarding where it maps a query
+/// argument, and every reader follows.
 #[tokio::test]
 async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
     let router = emulator();
@@ -364,8 +377,8 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
         );
 
         // The same configuration, now STATING the section — one mapping, the flag this row
-        // submits — so what the readers answer afterwards can only have come from the
-        // request.
+        // submits — which the service stores forwarding what it cannot resolve, and the
+        // mapping it reports is the one the request stated.
         let stated = Config::new(
             case,
             &base.caller_reference,
@@ -382,10 +395,11 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
             "case {case:?}: expected HTTP 200 from the update, got {} with {}",
             updated.status, updated.raw
         );
+        let mapping_forwarding = submitted || STATED_MAPPINGS > 0;
         assert_query_arg_section(
             configuration(&updated, case, "the update's answer"),
-            submitted,
-            1,
+            mapping_forwarding,
+            STATED_MAPPINGS,
             case,
             "the update's answer",
             &updated.raw,
@@ -394,8 +408,8 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
         let read = get_config(&router, &id).await;
         assert_query_arg_section(
             configuration(&read, case, "the read after the update"),
-            submitted,
-            1,
+            mapping_forwarding,
+            STATED_MAPPINGS,
             case,
             "the read after the update",
             &read.raw,
@@ -404,11 +418,47 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
         let document = get_config_document(&router, &id).await;
         assert_query_arg_section(
             document.root(),
-            submitted,
-            1,
+            mapping_forwarding,
+            STATED_MAPPINGS,
             case,
             "the configuration read after the update",
             &document.raw,
+        );
+
+        // And the section stated with an EMPTY mapping keeps the flag the request submitted —
+        // which is what shows the stored flag is the request's wherever the service does not
+        // decide it: the supplied section had it set, and this update moves it to `submitted`.
+        let empty = Config::new(
+            case,
+            &base.caller_reference,
+            base.comment.as_deref(),
+            Some(Section::new(submitted, Some(Vec::new()))),
+            Some(content_type()),
+        );
+        let version = document.header("etag").to_string();
+        let emptied = update_config(&router, &id, &empty.xml(), Some(&version)).await;
+        assert_eq!(
+            emptied.status, 200,
+            "case {case:?}: expected HTTP 200 from the update that empties the mapping, got {} \
+             with {}",
+            emptied.status, emptied.raw
+        );
+        assert_query_arg_section(
+            configuration(&emptied, case, "the update that empties the mapping"),
+            submitted,
+            0,
+            case,
+            "the update that empties the mapping",
+            &emptied.raw,
+        );
+        let read = get_config(&router, &id).await;
+        assert_query_arg_section(
+            configuration(&read, case, "the read after the mapping was emptied"),
+            submitted,
+            0,
+            case,
+            "the read after the mapping was emptied",
+            &read.raw,
         );
     }
 }

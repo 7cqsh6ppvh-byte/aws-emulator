@@ -24,6 +24,11 @@
 //!   (`FieldLevelEncryptionConfigAlreadyExists`, 409);
 //! * `FieldLevelEncryptionConfig$Comment`: "The comment cannot be longer than 128
 //!   characters", so a longer comment is refused before anything is stored;
+//! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is the one member of a STATED
+//!   section the service decides: a mapping that maps at least one query argument is stored
+//!   forwarding what it cannot resolve whichever way the request set the flag, and only a
+//!   mapping that maps nothing keeps the setting it submitted
+//!   ([`stored_query_arg_forwarding`]);
 //! * a mapping list is bounded, and a configuration past the bound is refused
 //!   (`TooManyFieldLevelEncryptionQueryArgProfiles` /
 //!   `TooManyFieldLevelEncryptionContentTypeProfiles`, 400);
@@ -431,12 +436,22 @@ impl Config {
     }
 
     /// The `QueryArgProfileConfig` the stored configuration carries: the section this request
-    /// submits, verbatim — its required forwarding flag included — or, for a request that
+    /// submits — with the one member the service decides for it — or, for a request that
     /// states no section at all, the mapping that maps nothing and so forwards every request
     /// whose named profile it cannot resolve.
+    ///
+    /// `ForwardWhenQueryArgProfileIsUnknown` is the member the service decides: a section whose
+    /// mapping maps at least one query argument is stored forwarding what it cannot resolve
+    /// whichever way the request set the flag, and only a section that maps NOTHING keeps the
+    /// setting it submitted. Spelled out here rather than taken from the crate, so a changed
+    /// rule fails these suites.
     pub(crate) fn effective_query_arg(&self) -> Section<QueryArgMapping> {
         match &self.query_arg {
-            Some(section) => section.clone(),
+            Some(section) => {
+                let mut stored = section.clone();
+                stored.forward_when_unknown = stored_query_arg_forwarding(section);
+                stored
+            }
             None => Section::new(true, Some(Vec::new())),
         }
     }
@@ -449,6 +464,17 @@ impl Config {
             .clone()
             .unwrap_or_else(supplied_content_type)
     }
+}
+
+/// What `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` reads back as for a request
+/// that submitted `section`: the flag it submitted, or `true` for a section whose mapping maps
+/// at least one query argument ([`Config::effective_query_arg`] states the rule).
+pub(crate) fn stored_query_arg_forwarding(section: &Section<QueryArgMapping>) -> bool {
+    section.forward_when_unknown
+        || section
+            .mappings
+            .as_deref()
+            .is_some_and(|mappings| !mappings.is_empty())
 }
 
 /// The content type-profile mapping a configuration that states none is stored with: the one

@@ -575,6 +575,19 @@ pub fn function_already_exists() -> crate::ops::types::FunctionAlreadyExists {
     crate::ops::types::FunctionAlreadyExists { message: None }
 }
 
+/// The modelled `FunctionSizeLimitExceeded` (HTTP 413) for function code past
+/// [`MAX_FUNCTION_CODE_BYTES`].
+///
+/// Carries NO message, for the reason [`function_already_exists`] gives: the recorded service
+/// answers this class with the code and the status alone, so there is no sentence to put on
+/// the wire and none is invented — neither the size the request carried nor the quota it broke
+/// is text this error serves. The model DOCUMENTS the shape ("The function is too large. For
+/// more information, see Quotas (formerly known as limits) in the Amazon CloudFront Developer
+/// Guide."); that prose is documentation and it is not served.
+pub fn function_size_limit_exceeded() -> crate::ops::types::FunctionSizeLimitExceeded {
+    crate::ops::types::FunctionSizeLimitExceeded { message: None }
+}
+
 /// The modelled `FunctionInUse` (HTTP 409) for a delete of a function a cache behaviour
 /// still attaches, naming the function `name` and the number of distributions that attach
 /// it.
