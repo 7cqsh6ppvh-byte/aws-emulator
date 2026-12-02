@@ -100,8 +100,8 @@ use smithy_server_runtime::{
 };
 
 use crate::management_events::{
-    recorded_failure, recorded_request_parameters, recorded_shape, RecordedSession, ServedApiCall,
-    WithheldFromRecord,
+    recorded_caller, recorded_failure, recorded_request_parameters, recorded_shape,
+    recorded_user_agent, RecordedSession, ServedApiCall, WithheldFromRecord,
 };
 use crate::query_error_envelope::named_request;
 
@@ -211,6 +211,76 @@ fn hold_record(call: ServedApiCall) {
 /// awaited in between.
 pub fn hold_management_event(call: ServedApiCall) {
     hold_record(call);
+}
+
+/// Hold the record of a call a service REFUSED BEFORE it reached an operation at all, until
+/// the response that answers it exists.
+///
+/// The wrapper above builds its record from the TYPED call, so a request answered before any
+/// handler ran — a member outside a modelled constraint, a permission check decided ahead of
+/// dispatch — has no input and no error channel for it to read. Such a call is still one an
+/// account's API answered, and event history holds the calls it answered whatever each one
+/// answered, so the layer that DID word that refusal records it here: it knows the operation
+/// the request named, the kind of call it was and the code and message the caller was
+/// answered with, which is everything the record carries beyond what the serving service
+/// already answers for ([`AuditedService`]).
+///
+/// The record carries NO `requestParameters`: those report what a call that was authorized
+/// and DISPATCHED carried, and this one was neither
+/// ([`crate::management_events::recorded_request_parameters`]). `kind` is the OPERATION's own
+/// read/write property and not the outcome's, exactly as a served call's is: a refused read
+/// is recorded as a read.
+///
+/// Called as the LAST thing before the refusal is answered, with nothing awaited in between,
+/// for the reason `PENDING_RECORD` states.
+pub fn hold_refused_before_dispatch<S: AuditedService + ?Sized>(
+    recorder: &S,
+    ctx: &OperationContext<'_>,
+    operation: &'static str,
+    kind: CallKind,
+    error_code: &str,
+    error_message: &str,
+) {
+    let caller = recorded_caller(ctx.parts());
+    let session = caller
+        .access_key_id
+        .as_deref()
+        .and_then(|access_key_id| recorder.recorded_session(access_key_id));
+    hold_record(ServedApiCall {
+        event_name: recorder.event_name(operation),
+        event_source: recorder.event_source().to_string(),
+        aws_region: recorder.region(ctx),
+        read_only: kind.read_only(),
+        access_key_id: caller.access_key_id,
+        user_name: session
+            .as_ref()
+            .map_or(caller.user_name, |session| session.user_name.clone()),
+        principal_type: session.as_ref().map_or_else(
+            || caller.principal_type.to_string(),
+            |session| session.principal_type.clone(),
+        ),
+        // The unique id of the IAM entity a LONG-TERM credential speaks for is IAM's to mint,
+        // and a serving service resolves none, so such a record leaves it out rather than
+        // naming a principal nothing resolved. A session's own principal id is the session's,
+        // and the directory holds it.
+        principal_id: session.as_ref().map(|session| session.principal_id.clone()),
+        // A call signed with an AWS credential was authenticated by this account, not by an
+        // external provider.
+        identity_provider: None,
+        // The refused caller made the call itself.
+        invoked_by: None,
+        session,
+        account_id: recorder.account_id(),
+        user_agent: recorded_user_agent(ctx.parts()),
+        // A request refused before dispatch addressed whatever it addressed and nothing
+        // resolved any of it: the resources an event names are the ones the call acted on.
+        resources: Vec::new(),
+        request_parameters: recorded_request_parameters(serde_json::Value::Null, true),
+        response_elements: None,
+        additional_event_data: None,
+        error_code: Some(error_code.to_string()),
+        error_message: Some(error_message.to_string()),
+    });
 }
 
 /// The wire error code of the scaffold's "not implemented" signal, which every generated

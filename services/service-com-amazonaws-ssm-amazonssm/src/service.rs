@@ -97,7 +97,22 @@
 //! [`RequestIdEnvelopeDefinition`], which covers a response NO operation produced (a routing
 //! failure, a transport failure, a pre-dispatch refusal); and the two responses the snapshot
 //! plane renders itself.
+//!
+//! ## The AUDIT leg
+//!
+//! Every call this service serves is a management event of `ssm.amazonaws.com`, recorded in
+//! the account's event history where CloudTrail's `LookupEvents` reads it. That is a
+//! property of SERVING a call rather than of any one operation, so it is not written per
+//! handler: [`management_events`] holds what this service contributes to each record and the
+//! table every modelled request is routed from, with the shared recorder INSIDE
+//! [`StatedPerOperation`] so a record reports the operation's own input and outcome.
 
+/// This front door's AUDIT leg, in `service/management_events.rs`: every call this service
+/// serves is a management event of `ssm.amazonaws.com`, recorded in the account's event
+/// history where CloudTrail's `LookupEvents` reads it. It owns the table every modelled
+/// request below is routed from, so no such request can be served by a path that records
+/// nothing.
+pub mod management_events;
 mod recorded_response_members;
 // `pub(crate)` for its `refusal::stated_constraints::quoted_pattern` alone: a clause a
 // HANDLER words about a value no walk ahead of it reported quotes a `@pattern` through the
@@ -109,6 +124,7 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse,
 use aws_smithy_schema_server::constraints::Violation;
 use aws_smithy_schema_server::ProtocolError;
 use aws_smithy_types::body::SdkBody;
+use service_common::audited_operation::{AuditedService, CallKind};
 use service_common::query_error_envelope::{
     with_request_id_header, with_stated_request_id_header, RequestIdEnvelopeDefinition,
 };
@@ -127,11 +143,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its framework-level error renderers wrapped so a response
     /// no operation produced still names the request it answers ([`reporting_the_request`]).
     entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
-    /// The same modelled operations the generated table holds, each wrapped in
+    /// The same modelled operations the generated table holds, each served behind the AUDIT
+    /// recorder ([`management_events::audited_table`]) and, inside it, wrapped in
     /// [`StatedPerOperation`] so a refused request is worded the way this service words it.
     /// Keyed by the routing key the protocol resolves — the key the generated table uses —
     /// and built from the SAME shared engine, so a wrapped operation reads and writes the
-    /// one store.
+    /// one store and its record lands in the one event history.
     stated: OperationRoutingTable,
     /// Serves the snapshot download URLs `GetDeployablePatchSnapshotForInstance` announces,
     /// from the bytes `crate::state` holds for each snapshot. Built from the SAME shared
@@ -139,195 +156,23 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     snapshots: Snapshots<Eng>,
 }
 
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`StatedPerOperation`] and keyed by its operation shape name — the routing key
-/// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(StatedPerOperation::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
-}
-
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        let mut stated = OperationRoutingTable::new();
-        // EVERY modelled operation, because a constraint is a property of the INPUT SHAPE
-        // and this service's boundary refusal is the same `ValidationException` whichever
-        // operation carried the value: an operation whose input declares no constraint
-        // simply never has a violation to state, which the wrapper reads off that
-        // operation's own input schema. A still-scaffolded operation is wrapped too — the
-        // framework refuses a bad request before any handler runs, so its refusals are this
-        // service's words even while its success path is a 501. An operation added later is
-        // added here as well, or it answers a refusal in the framework's wording rather than
-        // this service's; the test at the bottom of this file fails when one is missing.
-        wrap_operations!(
-            stated,
-            engine,
-            add_tags_to_resource::AddTagsToResource,
-            associate_ops_item_related_item::AssociateOpsItemRelatedItem,
-            cancel_command::CancelCommand,
-            cancel_maintenance_window_execution::CancelMaintenanceWindowExecution,
-            create_activation::CreateActivation,
-            create_association::CreateAssociation,
-            create_association_batch::CreateAssociationBatch,
-            create_cloud_connector::CreateCloudConnector,
-            create_document::CreateDocument,
-            create_maintenance_window::CreateMaintenanceWindow,
-            create_ops_item::CreateOpsItem,
-            create_ops_metadata::CreateOpsMetadata,
-            create_patch_baseline::CreatePatchBaseline,
-            create_resource_data_sync::CreateResourceDataSync,
-            delete_activation::DeleteActivation,
-            delete_association::DeleteAssociation,
-            delete_cloud_connector::DeleteCloudConnector,
-            delete_document::DeleteDocument,
-            delete_inventory::DeleteInventory,
-            delete_maintenance_window::DeleteMaintenanceWindow,
-            delete_ops_item::DeleteOpsItem,
-            delete_ops_metadata::DeleteOpsMetadata,
-            delete_parameter::DeleteParameter,
-            delete_parameters::DeleteParameters,
-            delete_patch_baseline::DeletePatchBaseline,
-            delete_resource_data_sync::DeleteResourceDataSync,
-            delete_resource_policy::DeleteResourcePolicy,
-            deregister_default_host_management_configuration::DeregisterDefaultHostManagementConfiguration,
-            deregister_managed_instance::DeregisterManagedInstance,
-            deregister_patch_baseline_for_patch_group::DeregisterPatchBaselineForPatchGroup,
-            deregister_target_from_maintenance_window::DeregisterTargetFromMaintenanceWindow,
-            deregister_task_from_maintenance_window::DeregisterTaskFromMaintenanceWindow,
-            describe_activations::DescribeActivations,
-            describe_association::DescribeAssociation,
-            describe_association_execution_targets::DescribeAssociationExecutionTargets,
-            describe_association_executions::DescribeAssociationExecutions,
-            describe_automation_executions::DescribeAutomationExecutions,
-            describe_automation_step_executions::DescribeAutomationStepExecutions,
-            describe_available_patches::DescribeAvailablePatches,
-            describe_document::DescribeDocument,
-            describe_document_permission::DescribeDocumentPermission,
-            describe_effective_instance_associations::DescribeEffectiveInstanceAssociations,
-            describe_effective_patches_for_patch_baseline::DescribeEffectivePatchesForPatchBaseline,
-            describe_instance_associations_status::DescribeInstanceAssociationsStatus,
-            describe_instance_information::DescribeInstanceInformation,
-            describe_instance_patch_states::DescribeInstancePatchStates,
-            describe_instance_patch_states_for_patch_group::DescribeInstancePatchStatesForPatchGroup,
-            describe_instance_patches::DescribeInstancePatches,
-            describe_instance_properties::DescribeInstanceProperties,
-            describe_inventory_deletions::DescribeInventoryDeletions,
-            describe_maintenance_window_execution_task_invocations::DescribeMaintenanceWindowExecutionTaskInvocations,
-            describe_maintenance_window_execution_tasks::DescribeMaintenanceWindowExecutionTasks,
-            describe_maintenance_window_executions::DescribeMaintenanceWindowExecutions,
-            describe_maintenance_window_schedule::DescribeMaintenanceWindowSchedule,
-            describe_maintenance_window_targets::DescribeMaintenanceWindowTargets,
-            describe_maintenance_window_tasks::DescribeMaintenanceWindowTasks,
-            describe_maintenance_windows::DescribeMaintenanceWindows,
-            describe_maintenance_windows_for_target::DescribeMaintenanceWindowsForTarget,
-            describe_ops_items::DescribeOpsItems,
-            describe_parameters::DescribeParameters,
-            describe_patch_baselines::DescribePatchBaselines,
-            describe_patch_group_state::DescribePatchGroupState,
-            describe_patch_groups::DescribePatchGroups,
-            describe_patch_properties::DescribePatchProperties,
-            describe_sessions::DescribeSessions,
-            disassociate_ops_item_related_item::DisassociateOpsItemRelatedItem,
-            get_access_token::GetAccessToken,
-            get_automation_execution::GetAutomationExecution,
-            get_calendar_state::GetCalendarState,
-            get_cloud_connector::GetCloudConnector,
-            get_command_invocation::GetCommandInvocation,
-            get_connection_status::GetConnectionStatus,
-            get_default_patch_baseline::GetDefaultPatchBaseline,
-            get_deployable_patch_snapshot_for_instance::GetDeployablePatchSnapshotForInstance,
-            get_document::GetDocument,
-            get_execution_preview::GetExecutionPreview,
-            get_inventory::GetInventory,
-            get_inventory_schema::GetInventorySchema,
-            get_maintenance_window::GetMaintenanceWindow,
-            get_maintenance_window_execution::GetMaintenanceWindowExecution,
-            get_maintenance_window_execution_task::GetMaintenanceWindowExecutionTask,
-            get_maintenance_window_execution_task_invocation::GetMaintenanceWindowExecutionTaskInvocation,
-            get_maintenance_window_task::GetMaintenanceWindowTask,
-            get_ops_item::GetOpsItem,
-            get_ops_metadata::GetOpsMetadata,
-            get_ops_summary::GetOpsSummary,
-            get_parameter::GetParameter,
-            get_parameter_history::GetParameterHistory,
-            get_parameters::GetParameters,
-            get_parameters_by_path::GetParametersByPath,
-            get_patch_baseline::GetPatchBaseline,
-            get_patch_baseline_for_patch_group::GetPatchBaselineForPatchGroup,
-            get_resource_policies::GetResourcePolicies,
-            get_service_setting::GetServiceSetting,
-            label_parameter_version::LabelParameterVersion,
-            list_association_versions::ListAssociationVersions,
-            list_associations::ListAssociations,
-            list_cloud_connectors::ListCloudConnectors,
-            list_command_invocations::ListCommandInvocations,
-            list_commands::ListCommands,
-            list_compliance_items::ListComplianceItems,
-            list_compliance_summaries::ListComplianceSummaries,
-            list_document_metadata_history::ListDocumentMetadataHistory,
-            list_document_versions::ListDocumentVersions,
-            list_documents::ListDocuments,
-            list_inventory_entries::ListInventoryEntries,
-            list_nodes::ListNodes,
-            list_nodes_summary::ListNodesSummary,
-            list_ops_item_events::ListOpsItemEvents,
-            list_ops_item_related_items::ListOpsItemRelatedItems,
-            list_ops_metadata::ListOpsMetadata,
-            list_resource_compliance_summaries::ListResourceComplianceSummaries,
-            list_resource_data_sync::ListResourceDataSync,
-            list_tags_for_resource::ListTagsForResource,
-            modify_document_permission::ModifyDocumentPermission,
-            put_compliance_items::PutComplianceItems,
-            put_inventory::PutInventory,
-            put_parameter::PutParameter,
-            put_resource_policy::PutResourcePolicy,
-            register_default_host_management_configuration::RegisterDefaultHostManagementConfiguration,
-            register_default_patch_baseline::RegisterDefaultPatchBaseline,
-            register_patch_baseline_for_patch_group::RegisterPatchBaselineForPatchGroup,
-            register_target_with_maintenance_window::RegisterTargetWithMaintenanceWindow,
-            register_task_with_maintenance_window::RegisterTaskWithMaintenanceWindow,
-            remove_tags_from_resource::RemoveTagsFromResource,
-            reset_service_setting::ResetServiceSetting,
-            resume_session::ResumeSession,
-            send_automation_signal::SendAutomationSignal,
-            send_command::SendCommand,
-            start_access_request::StartAccessRequest,
-            start_associations_once::StartAssociationsOnce,
-            start_automation_execution::StartAutomationExecution,
-            start_change_request_execution::StartChangeRequestExecution,
-            start_execution_preview::StartExecutionPreview,
-            start_session::StartSession,
-            stop_automation_execution::StopAutomationExecution,
-            terminate_session::TerminateSession,
-            unlabel_parameter_version::UnlabelParameterVersion,
-            update_association::UpdateAssociation,
-            update_association_status::UpdateAssociationStatus,
-            update_cloud_connector::UpdateCloudConnector,
-            update_document::UpdateDocument,
-            update_document_default_version::UpdateDocumentDefaultVersion,
-            update_document_metadata::UpdateDocumentMetadata,
-            update_maintenance_window::UpdateMaintenanceWindow,
-            update_maintenance_window_target::UpdateMaintenanceWindowTarget,
-            update_maintenance_window_task::UpdateMaintenanceWindowTask,
-            update_managed_instance_role::UpdateManagedInstanceRole,
-            update_ops_item::UpdateOpsItem,
-            update_ops_metadata::UpdateOpsMetadata,
-            update_patch_baseline::UpdatePatchBaseline,
-            update_resource_data_sync::UpdateResourceDataSync,
-            update_service_setting::UpdateServiceSetting,
-            validate_cloud_connector::ValidateCloudConnector,
-        );
+        // EVERY modelled operation, each served behind the AUDIT recorder and, inside it,
+        // behind [`StatedPerOperation`] — because a constraint is a property of the INPUT
+        // SHAPE and this service's boundary refusal is the same `ValidationException`
+        // whichever operation carried the value: an operation whose input declares no
+        // constraint simply never has a violation to state, which the wrapper reads off
+        // that operation's own input schema. A still-scaffolded operation is served the
+        // same way — the framework refuses a bad request before any handler runs, so its
+        // refusals are this service's words even while its success path is a 501. An
+        // operation added later is added to that table as well, or it answers a refusal in
+        // the framework's wording rather than this service's and its calls are recorded
+        // nowhere; the test at the bottom of this file fails when one is missing.
+        let stated = management_events::audited_table(&engine);
         Self {
             snapshots: Snapshots {
                 engine: Arc::clone(&engine),
@@ -390,14 +235,34 @@ fn stated_request_id(resp: &RtResponse) -> Option<String> {
 /// the collecting half is the frozen crate, which `services/common/src/validation.rs`
 /// records as the core seam this re-read exists only until (its header names the filed gap:
 /// `issues/things-that-do-not-work/20261022T133000Z-gap-smithy-schema-server-constraint-violation-stores-only-the-elided-rejected-value.md`).
-struct StatedPerOperation<O> {
+///
+/// It is also where a refusal it answers itself is RECORDED as the management event it is
+/// ([`management_events::hold_refused_before_dispatch`]): such a request never reaches the
+/// typed call the shared audit wrapper hangs off, and event history holds the calls an
+/// account's API answered whatever each one answered — so the one layer that has the
+/// operation and the words of its refusal in hand is the one that records it. The record is
+/// HELD and written by the layer outside this one, which knows the id the caller was
+/// answered under.
+struct StatedPerOperation<O, S> {
     operation: O,
+    /// What records the call: this service's own contribution to each record
+    /// ([`management_events::SsmAudit`]), held as the shared audit table holds it.
+    recorder: Arc<S>,
+    /// The wrapped operation's own read/write kind, which a refused call is recorded with
+    /// exactly as a served one is: `readOnly` is the OPERATION's property, not the
+    /// outcome's.
+    kind: CallKind,
 }
 
-impl<O> StatedPerOperation<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+impl<O, S> StatedPerOperation<O, S> {
+    /// Wrap one operation, already constructed from the shared engine and already served
+    /// behind the audit recorder.
+    fn new(operation: O, recorder: Arc<S>, kind: CallKind) -> Self {
+        Self {
+            operation,
+            recorder,
+            kind,
+        }
     }
 }
 
@@ -468,9 +333,10 @@ fn record_refusal(
     );
 }
 
-impl<O> ErasedOperation for StatedPerOperation<O>
+impl<O, S> ErasedOperation for StatedPerOperation<O, S>
 where
     O: Operation + ErasedOperation,
+    S: AuditedService,
 {
     fn run<'r>(
         &'r self,
@@ -486,6 +352,7 @@ where
             let refused = stated_refusal::<O>(svc.definition().protocol(), req);
             if let Some((violations, stated)) = refused {
                 let code = stated.code.clone();
+                let message = stated.message.clone();
                 // The SAME renderer the centralized walk would have reached — this
                 // service's own pre-dispatch envelope and the status the protocol gives a
                 // refusal — with this service's code and message in place of the
@@ -494,6 +361,18 @@ where
                     .definition()
                     .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);
                 record_refusal(ctx, O::NAME, &code, &response, started.elapsed());
+                // The call this account's API answered, recorded with the fault it was
+                // answered with, through the shared builder for a call refused before
+                // dispatch. Nothing is awaited after it, which is what the hand-off to the
+                // recording layer outside this one rests on.
+                ::service_common::audited_operation::hold_refused_before_dispatch(
+                    &*self.recorder,
+                    ctx,
+                    O::NAME,
+                    self.kind,
+                    &code,
+                    &message,
+                );
                 return reporting_the_request(response);
             }
             // A read that reports STEP EXECUTIONS also carries the member the live wire
@@ -572,11 +451,20 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for Snapshots<Eng> {
         })
     }
 
-    /// Served UNSIGNED. A snapshot URL is handed to a node to fetch directly, so the fetch
-    /// carries no SigV4 `Authorization` header. The modelled operations are unaffected — the
-    /// router reads their schemes from the model, which this answer cannot weaken.
+    /// The schemes the FRAMEWORK applies, which for this plane is the one it applies to a
+    /// request naming no modelled operation: `None`, so the signature the fetch carries is
+    /// verified like every other request this emulator serves.
+    ///
+    /// The URL this plane answers is PRESIGNED, by the one signer that mints a URL leading
+    /// back to this emulator and for the window the snapshot's download URL is valid for
+    /// (`crate::ops::get_deployable_patch_snapshot_for_instance`), so the fetch carries SigV4
+    /// in its query rather than in an `Authorization` header — which the verifier reads, and
+    /// with it the signature's own expiry. Answering an empty scheme list here would tell the
+    /// router this plane is served unsigned, which would make the announced URL a capability
+    /// that never expires and admit a fetch that carries no credential at all; the real
+    /// service refuses both, so neither is this plane's to allow.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        Some(&[])
+        None
     }
 }
 
@@ -739,7 +627,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     //! The one thing about the wiring above that a wire test cannot see: that the
-    //! hand-maintained `wrap_operations!` list is the WHOLE surface.
+    //! hand-maintained [`management_events::audited_table`] list is the WHOLE surface.
 
     use super::*;
 
@@ -751,14 +639,14 @@ mod tests {
     );
 
     /// RULE applied to the whole surface: every operation the model declares is served
-    /// behind [`StatedPerOperation`], under the same key the generated routing table is
-    /// keyed by.
+    /// behind [`StatedPerOperation`] and the audit recorder, under the same key the
+    /// generated routing table is keyed by.
     ///
     /// The names come from the MODEL rather than from a second hand list, so an operation
-    /// added to the model and not to `wrap_operations!` fails here instead of silently
-    /// answering a refusal in the framework's wording — and a key spelled differently from
-    /// the generated table's fails here instead of silently never being reached by
-    /// `override_operation`.
+    /// added to the model and not to [`management_events::audited_table`] fails here instead
+    /// of silently answering a refusal in the framework's wording and recording none of its
+    /// calls — and a key spelled differently from the generated table's fails here instead
+    /// of silently never being reached by `override_operation`.
     #[test]
     fn every_modelled_operation_is_served_with_this_services_refusal_wording() {
         let model = std::fs::read_to_string(MODEL_PATH)
@@ -788,9 +676,10 @@ mod tests {
             );
             assert!(
                 service.stated.get(operation).is_some(),
-                "case {operation}: every modelled operation is served behind \
-                 StatedPerOperation; this one is missing from wrap_operations!, so it answers \
-                 a refusal in the framework's wording instead of this service's"
+                "case {operation}: every modelled operation is served behind the audit \
+                 recorder and StatedPerOperation; this one is missing from audited_table, so \
+                 it answers a refusal in the framework's wording instead of this service's \
+                 and its calls reach no event history"
             );
         }
     }
