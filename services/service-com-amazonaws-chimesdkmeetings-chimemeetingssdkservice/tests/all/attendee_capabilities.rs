@@ -436,8 +436,10 @@ async fn an_admitted_capability_set_replaces_the_whole_stored_set() {
     }
 }
 
-/// Ids that name no live meeting are refused with the modelled 404, and an `AttendeeId`
-/// that names no attendee of the LIVE meeting it names with the modelled 403; both write
+/// Ids that name no live meeting are refused with the modelled 404 — but only when the
+/// `AttendeeId` beside them names no attendee of any meeting either, since a pairing this
+/// service refuses is settled before the meeting is resolved — and an `AttendeeId` that
+/// names no attendee of the meeting it was paired with with the modelled 403; both write
 /// nothing.
 ///
 /// The rows differ in WHICH of the two path ids is the absent one, and in whether it never
@@ -479,12 +481,13 @@ async fn ids_that_name_nothing_are_refused_and_write_nothing() {
         deleted.status, deleted.body
     );
 
-    // The MEETING is the absent resource: the modelled 404.
+    // The MEETING is the only resource the request named that this service could have
+    // resolved — neither id names anything here: the modelled 404.
     let absent_meetings: Vec<(&str, &str, &str, String)> = vec![
         (
             "a MeetingId that never named a meeting",
             ABSENT_GUID,
-            attendee_id.as_str(),
+            OTHER_ABSENT_GUID,
             format!("Meeting <{ABSENT_GUID}> not found"),
         ),
         (
@@ -519,6 +522,24 @@ async fn ids_that_name_nothing_are_refused_and_write_nothing() {
     for (case, attendee) in absent_attendees {
         let reply = update_capabilities(&router, &meeting_id, attendee, &requested).await;
         assert_forbidden(case, &reply, &not_in_meeting(attendee, &meeting_id));
+    }
+
+    // The same refusal for an attendee this service HOLDS, paired with a `MeetingId` it
+    // holds no meeting under: the pairing is what is refused, so the absent meeting is not
+    // what the caller is told about.
+    let wrong_meetings: Vec<(&str, &str)> = vec![
+        (
+            "a held attendee paired with a MeetingId that never named a meeting",
+            ABSENT_GUID,
+        ),
+        (
+            "a held attendee paired with a meeting that has ended",
+            ended_meeting.as_str(),
+        ),
+    ];
+    for (case, meeting) in wrong_meetings {
+        let reply = update_capabilities(&router, meeting, &attendee_id, &requested).await;
+        assert_forbidden(case, &reply, &not_in_meeting(&attendee_id, meeting));
     }
 
     // Nothing was written: the attendee that exists still holds the set it was created

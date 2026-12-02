@@ -17,14 +17,16 @@
 //!
 //! Three refusals come before the write, and none of them touches the attendee:
 //!
-//! 1. a `MeetingId` that names no live meeting is the modelled `NotFoundException`
-//!    (HTTP 404), worded by
-//!    [`crate::state::ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::meeting_absent`]
-//!    so a meeting that has ENDED is reported as ended rather than as an unknown id;
-//! 2. an `AttendeeId` that names no attendee OF THAT MEETING is the modelled
-//!    `ForbiddenException` (HTTP 403), worded by
-//!    [`crate::state::attendee_not_in_meeting`] — the meeting exists, so access to that
-//!    attendee's record is revoked rather than the id naming an unknown resource;
+//! 1. a pair of ids the store cannot resolve to an attendee of the meeting named is
+//!    refused by the ONE rule every operation that addresses a single attendee inside a
+//!    meeting reads,
+//!    [`crate::state::ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::addressed_attendee`]:
+//!    the modelled `ForbiddenException` (HTTP 403) for a pairing the service refuses, and
+//!    the modelled `NotFoundException` (HTTP 404) only where the request established
+//!    nothing but a `MeetingId` this store does not hold;
+//! 2. a replica meeting's attendees take their media from the primary, so a call that
+//!    would set theirs is the modelled `BadRequestException` (HTTP 400), the verdict the
+//!    STORED meeting answers;
 //! 3. a capability set the meeting's own `MeetingFeatures` do not admit is the modelled
 //!    `BadRequestException` (HTTP 400), judged by [`crate::state::capability_problem`] —
 //!    the same corner cases `CreateAttendee` applies, because they are rules about the
@@ -164,6 +166,27 @@ impl From<UpdateAttendeeCapabilitiesErrorModeled> for UpdateAttendeeCapabilities
     }
 }
 
+/// This operation's modelled refusal for a request whose `AttendeeId` is not reachable
+/// through the `MeetingId` it was paired with.
+///
+/// WHICH refusal that is, and in which order the two facts behind it are read, is the ONE
+/// rule [`crate::state::ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::addressed_attendee`]
+/// states for every operation that addresses a single attendee inside a meeting; this
+/// function only lifts its verdict into the error enum THIS operation declares.
+fn refused(
+    refusal: crate::state::AddressedAttendeeRefusal,
+) -> UpdateAttendeeCapabilitiesError {
+    match refusal {
+        crate::state::AddressedAttendeeRefusal::NotInMeeting(payload) => {
+            UpdateAttendeeCapabilitiesErrorModeled::ForbiddenException(payload)
+        }
+        crate::state::AddressedAttendeeRefusal::MeetingAbsent(payload) => {
+            UpdateAttendeeCapabilitiesErrorModeled::NotFoundException(payload)
+        }
+    }
+    .into()
+}
+
 /// The `UpdateAttendeeCapabilities` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -211,25 +234,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no other writer can change the meeting or leave a half-applied set behind.
         let mut store = state.lock();
 
-        // An attendee exists only inside a meeting, so a `MeetingId` that names none is
-        // refused before anything is written.
+        // An attendee exists only inside a meeting, so the pair of ids the request named
+        // is settled before anything is written — and WHICH refusal a pair that names no
+        // attendee of that meeting earns is the store's one rule for every operation that
+        // addresses a single attendee, not this handler's.
+        if let Some(refusal) =
+            store.addressed_attendee_refusal(&input.meeting_id, &input.attendee_id)
+        {
+            return Err(refused(refusal));
+        }
+        // Settled above: this meeting holds this attendee.
         let Some(meeting) = store.meetings.get(&input.meeting_id) else {
-            return Err(UpdateAttendeeCapabilitiesErrorModeled::NotFoundException(
-                store.meeting_absent(&input.meeting_id),
+            return Err(UpdateAttendeeCapabilitiesErrorModeled::ServiceFailureException(
+                crate::state::store_unavailable(),
             )
             .into());
         };
-        // Looked up INSIDE its meeting, so one meeting's `AttendeeId` never updates
-        // another's attendee. The meeting EXISTS here, so an `AttendeeId` it holds no
-        // attendee under — never created, or deleted — is the modelled
-        // `ForbiddenException`, not a 404.
-        if !meeting.attendees.contains_key(&input.attendee_id) {
-            return Err(UpdateAttendeeCapabilitiesErrorModeled::ForbiddenException(
-                crate::state::attendee_not_in_meeting(&input.attendee_id, &input.meeting_id),
-            )
-            .into());
-        }
-
         // A replica meeting's attendees take their media from the primary the replica was
         // created against, so their capability set is not this meeting's to write: the
         // call is refused with the modelled `BadRequestException` before the attendee is

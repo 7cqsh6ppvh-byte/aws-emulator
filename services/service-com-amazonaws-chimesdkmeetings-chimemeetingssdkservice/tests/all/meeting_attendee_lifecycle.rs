@@ -62,6 +62,10 @@ const MEDIA_PLACEMENT_MEMBERS: &[&str] = &[
 /// A well-formed `GuidString` that names nothing in the store, for the not-found cases.
 const ABSENT_MEETING_ID: &str = "11111111-2222-3333-4444-555555555555";
 
+/// A second well-formed `GuidString` that names no attendee of any meeting in the store,
+/// so a row can pair two ids this service holds nothing under.
+const ABSENT_ATTENDEE_ID: &str = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+
 /// One response, reduced to what a client branches on.
 #[derive(Debug)]
 struct Reply {
@@ -1302,8 +1306,10 @@ async fn a_next_token_resumes_only_the_listing_that_issued_it() {
 
 /// Every READER of the loop answers the modelled `NotFoundException` (HTTP 404) for a
 /// `MeetingId` that is well formed but names nothing, and the modelled
-/// `ForbiddenException` (HTTP 403) for an `AttendeeId` that names no attendee of the LIVE
-/// meeting it was asked for — and an attendee is reachable only through its own meeting.
+/// `ForbiddenException` (HTTP 403) for an `AttendeeId` that names no attendee of the
+/// meeting it was asked for — an attendee is reachable only through its own meeting, and
+/// that pairing is settled BEFORE the meeting is resolved, so a live attendee paired with
+/// an absent meeting is the 403 and not a report of the meeting.
 ///
 /// `DeleteMeeting` is NOT in this table: it states an outcome rather than reporting a
 /// value, so an absent meeting is a no-op for it rather than a refusal — see
@@ -1345,10 +1351,23 @@ async fn unknown_meetings_and_attendees_are_not_found() {
                 .await,
         ),
         (
-            "GetAttendee on an absent meeting",
+            // The attendee EXISTS here, in another meeting: the pairing is the fact the
+            // request got wrong, and it is refused whether or not the `MeetingId` in the
+            // path resolves — so this row is a 403 and not a report of the absent meeting.
+            "GetAttendee pairing a live attendee with an absent meeting",
+            403,
+            "ForbiddenException",
+            emulator.get_attendee(ABSENT_MEETING_ID, &attendee_id).await,
+        ),
+        (
+            // Neither id names anything here, so the only fact the request established is
+            // the absent meeting.
+            "GetAttendee on an absent meeting and an absent attendee",
             404,
             "NotFoundException",
-            emulator.get_attendee(ABSENT_MEETING_ID, &attendee_id).await,
+            emulator
+                .get_attendee(ABSENT_MEETING_ID, ABSENT_ATTENDEE_ID)
+                .await,
         ),
         (
             "GetAttendee on an absent attendee",

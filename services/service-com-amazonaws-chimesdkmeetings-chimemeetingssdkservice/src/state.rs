@@ -72,6 +72,12 @@ pub use attendee_admission::*;
 mod meeting_creation;
 pub use meeting_creation::*;
 
+/// WHICH refusal a request pairing one `AttendeeId` with one `MeetingId` earns, and in
+/// which order the two facts behind it are read, for the three operations that address a
+/// single attendee inside a meeting.
+mod attendee_lookup;
+pub use attendee_lookup::*;
+
 /// The `arnNamespace` this service's ARNs carry (`OPERATIONS.md`, `## Wire protocol`).
 pub const ARN_NAMESPACE: &str = "chime";
 

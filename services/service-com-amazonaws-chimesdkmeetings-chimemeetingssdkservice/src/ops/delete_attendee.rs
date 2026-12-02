@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteAttendee
-//! Removes one attendee from its PERSISTED meeting and answers 204 with an empty body,
-//! so a later `GetAttendee` is a 404 and `ListAttendees` no longer reports it.
+//! Removes one attendee from its PERSISTED meeting and answers 204 with an empty body, so
+//! a later `GetAttendee` is the modelled `ForbiddenException` for an attendee outside the
+//! meeting named and `ListAttendees` no longer reports it.
 //!
 //! ## Shape of an operation
 //!
@@ -134,6 +135,25 @@ impl From<DeleteAttendeeErrorModeled> for DeleteAttendeeError {
     }
 }
 
+/// This operation's modelled refusal for a request whose `AttendeeId` is not reachable
+/// through the `MeetingId` it was paired with.
+///
+/// WHICH refusal that is, and in which order the two facts behind it are read, is the ONE
+/// rule [`crate::state::ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::addressed_attendee`]
+/// states for every operation that addresses a single attendee inside a meeting; this
+/// function only lifts its verdict into the error enum THIS operation declares.
+fn refused(refusal: crate::state::AddressedAttendeeRefusal) -> DeleteAttendeeError {
+    match refusal {
+        crate::state::AddressedAttendeeRefusal::NotInMeeting(payload) => {
+            DeleteAttendeeErrorModeled::ForbiddenException(payload)
+        }
+        crate::state::AddressedAttendeeRefusal::MeetingAbsent(payload) => {
+            DeleteAttendeeErrorModeled::NotFoundException(payload)
+        }
+    }
+    .into()
+}
+
 /// The `DeleteAttendee` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -175,19 +195,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DeleteAttendeeErrorModeled::ServiceFailureException(crate::state::store_unavailable())
         })?;
         let mut store = state.lock();
-        let Some(meeting) = store.meetings.get_mut(&input.meeting_id) else {
-            return Err(DeleteAttendeeErrorModeled::NotFoundException(
-                store.meeting_absent(&input.meeting_id),
+        // Nothing is removed until the pair the request named is settled: the attendee is
+        // reached INSIDE its meeting, so one meeting's `AttendeeId` can never delete
+        // another's attendee, and WHICH refusal a pair that names no attendee of that
+        // meeting earns is the store's one rule for every operation that addresses a
+        // single attendee, not this handler's.
+        if let Some(refusal) =
+            store.addressed_attendee_refusal(&input.meeting_id, &input.attendee_id)
+        {
+            return Err(refused(refusal));
+        }
+        // Settled above: this meeting holds this attendee, so the removal reaches the
+        // record the rule resolved.
+        let Some(removed) = store
+            .meetings
+            .get_mut(&input.meeting_id)
+            .and_then(|meeting| meeting.attendees.remove(&input.attendee_id))
+        else {
+            return Err(DeleteAttendeeErrorModeled::ServiceFailureException(
+                crate::state::store_unavailable(),
             )
             .into());
         };
-        // The attendee is removed from INSIDE its meeting, so one meeting's
-        // `AttendeeId` can never delete another's attendee. The meeting EXISTS here, so
-        // an `AttendeeId` it holds no attendee under — never created, or already deleted
-        // — is the modelled `ForbiddenException`, not a 404.
-        let Some(removed) = meeting.attendees.remove(&input.attendee_id) else {
-            return Err(DeleteAttendeeErrorModeled::ForbiddenException(
-                crate::state::attendee_not_in_meeting(&input.attendee_id, &input.meeting_id),
+        let Some(meeting) = store.meetings.get(&input.meeting_id) else {
+            return Err(DeleteAttendeeErrorModeled::ServiceFailureException(
+                crate::state::store_unavailable(),
             )
             .into());
         };

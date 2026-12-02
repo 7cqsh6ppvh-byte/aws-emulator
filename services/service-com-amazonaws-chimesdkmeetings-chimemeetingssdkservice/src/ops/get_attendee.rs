@@ -113,6 +113,25 @@ impl From<GetAttendeeErrorModeled> for GetAttendeeError {
     }
 }
 
+/// This operation's modelled refusal for a request whose `AttendeeId` is not reachable
+/// through the `MeetingId` it was paired with.
+///
+/// WHICH refusal that is, and in which order the two facts behind it are read, is the ONE
+/// rule [`crate::state::ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::addressed_attendee`]
+/// states for every operation that addresses a single attendee inside a meeting; this
+/// function only lifts its verdict into the error enum THIS operation declares.
+fn refused(refusal: crate::state::AddressedAttendeeRefusal) -> GetAttendeeError {
+    match refusal {
+        crate::state::AddressedAttendeeRefusal::NotInMeeting(payload) => {
+            GetAttendeeErrorModeled::ForbiddenException(payload)
+        }
+        crate::state::AddressedAttendeeRefusal::MeetingAbsent(payload) => {
+            GetAttendeeErrorModeled::NotFoundException(payload)
+        }
+    }
+    .into()
+}
+
 /// The `GetAttendee` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -155,24 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         // A pure read: it returns the stored record and changes nothing.
         let store = state.lock();
-        let Some(meeting) = store.meetings.get(&input.meeting_id) else {
-            return Err(GetAttendeeErrorModeled::NotFoundException(
-                store.meeting_absent(&input.meeting_id),
-            )
-            .into());
-        };
-        // The attendee is looked up INSIDE its meeting, so one meeting's `AttendeeId`
-        // never resolves through another's. The meeting EXISTS here, so an `AttendeeId`
-        // it holds no attendee under — never created, or deleted — is the modelled
-        // `ForbiddenException`, not a 404.
-        let Some(attendee) = meeting.attendees.get(&input.attendee_id) else {
-            return Err(GetAttendeeErrorModeled::ForbiddenException(
-                crate::state::attendee_not_in_meeting(&input.attendee_id, &input.meeting_id),
-            )
-            .into());
+        // The attendee is reached INSIDE its meeting, so one meeting's `AttendeeId` never
+        // resolves through another's — and when the pair names no attendee of that
+        // meeting, WHICH refusal the pair earns is the store's one rule for every
+        // operation that addresses a single attendee, not this handler's.
+        let attendee = match store.addressed_attendee(&input.meeting_id, &input.attendee_id) {
+            Ok(attendee) => attendee.clone(),
+            Err(refusal) => return Err(refused(refusal)),
         };
         Ok(GetAttendeeOutput {
-            attendee: Some(attendee.clone()),
+            attendee: Some(attendee),
         })
     }
 }
