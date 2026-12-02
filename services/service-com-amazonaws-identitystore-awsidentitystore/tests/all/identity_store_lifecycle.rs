@@ -2505,3 +2505,195 @@ async fn an_identity_name_names_one_identity_however_it_is_cased() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// A member the MODEL's own constraints exclude, beside the identity store the same
+// request names.
+//
+// A request can be invalid on its own face at either of two layers: the rules a handler
+// owns — an attribute path a listing does not search, one no lookup resolves by, a name
+// this API reserves, one no update owns, which `caller_named_identity_stores` drives
+// through every operation that owns one — and the model's own constraints, which the
+// boundary validator applies to every member of every operation before any handler runs
+// (`crate::harness` drives both over the wire). Neither layer asks anything of stored
+// state, so the table below pins the second one: a member the model excludes is answered
+// with the SAME sentence whether or not the `IdentityStoreId` beside it names an identity
+// store this account has.
+// ---------------------------------------------------------------------------
+
+/// One row: an operation, the members carrying a value the model's constraints exclude,
+/// and the same members with that value replaced by one the model admits.
+///
+/// Neither form carries an `IdentityStoreId` — the store is the axis the row is driven
+/// along ([`addressed_to`]).
+struct RequestOnlyRefusal {
+    /// What the row is called in an assertion.
+    case: &'static str,
+    /// The operation the row calls.
+    operation: &'static str,
+    /// The request members that are at fault on the request's own face.
+    invalid: Value,
+    /// The same members with that fault removed, so the only thing left for the service
+    /// to refuse is the store the request names.
+    valid: Value,
+}
+
+/// `members` addressed to `store`: the request as a client sends it.
+fn addressed_to(members: &Value, store: &str) -> Value {
+    let mut request = members.clone();
+    request["IdentityStoreId"] = json!(store);
+    request
+}
+
+/// The rows: one per constraint class the model states on a member of these operations,
+/// spread over the operations that declare them.
+///
+/// They differ along WHICH constraint the value breaks — the two published bounds of the
+/// `MaxResults` range, the maximum of a list's length, the minimum and the maximum of a
+/// string's length — and so along the member and the operation carrying it. Each invalid
+/// value is one step outside the bound it breaks, which is the value the boundary is
+/// actually about.
+fn request_only_refusals() -> Vec<RequestOnlyRefusal> {
+    vec![
+        RequestOnlyRefusal {
+            case: "a page size below the modelled minimum",
+            operation: "ListUsers",
+            invalid: json!({ "MaxResults": MAX_RESULTS_MIN - 1 }),
+            valid: json!({ "MaxResults": MAX_RESULTS_MIN }),
+        },
+        RequestOnlyRefusal {
+            case: "a page size past the modelled maximum",
+            operation: "ListGroups",
+            invalid: json!({ "MaxResults": MAX_RESULTS_MAX + 1 }),
+            valid: json!({ "MaxResults": MAX_RESULTS_MAX }),
+        },
+        RequestOnlyRefusal {
+            case: "more filters than the modelled list admits",
+            operation: "ListUsers",
+            // `Filters` is modelled `length 0..1`, so a second entry is a fault of the
+            // LIST however well-formed each entry is: both entries below name the
+            // attribute path this listing searches.
+            invalid: json!({
+                "Filters": [
+                    { "AttributePath": "UserName", "AttributeValue": "x" },
+                    { "AttributePath": "UserName", "AttributeValue": "y" },
+                ],
+            }),
+            valid: json!({ "Filters": [{ "AttributePath": "UserName", "AttributeValue": "x" }] }),
+        },
+        RequestOnlyRefusal {
+            case: "a filter value shorter than the modelled minimum length",
+            operation: "ListGroups",
+            // `Filter$AttributeValue` is modelled `length 1..1024`, so the empty string
+            // is one character below its minimum.
+            invalid: json!({
+                "Filters": [{ "AttributePath": "DisplayName", "AttributeValue": "" }],
+            }),
+            valid: json!({
+                "Filters": [{ "AttributePath": "DisplayName", "AttributeValue": "x" }],
+            }),
+        },
+        RequestOnlyRefusal {
+            case: "an attribute path shorter than the modelled minimum length",
+            operation: "GetUserId",
+            // `AttributePath` is modelled `length 1..255`: a path of no characters names
+            // no attribute, whichever attributes the operation resolves by.
+            invalid: json!({ "AlternateIdentifier": by_unique_attribute("", "x") }),
+            valid: json!({ "AlternateIdentifier": by_unique_attribute("userName", "x") }),
+        },
+        RequestOnlyRefusal {
+            case: "a user name one character past the modelled maximum length",
+            operation: "CreateUser",
+            invalid: json!({ "UserName": "q".repeat(USER_NAME_MAX_LEN + 1) }),
+            valid: json!({ "UserName": "q".repeat(USER_NAME_MAX_LEN) }),
+        },
+    ]
+}
+
+/// A member the model's own constraints exclude earns the SAME refusal, word for word,
+/// whether or not the identity store the request names is one this account has.
+///
+/// For each row: the invalid request is refused with the modelled `ValidationException`
+/// against the served store, the very same request is refused with the same status, error
+/// code and MESSAGE against a store of another account, and the row's VALID request — sent
+/// to that same unserved store — is refused as the missing identity store it is. The last
+/// of the three is what makes the first two mean something: the store refusal is live for
+/// every one of these operations, and would be the answer if the constraint were applied
+/// after the store was resolved.
+#[tokio::test]
+async fn a_member_the_model_excludes_is_refused_in_the_same_words_whatever_store_it_names() {
+    let router = emulator();
+
+    for row in request_only_refusals() {
+        let case = row.case;
+        let against_served = refused(
+            &router,
+            row.operation,
+            addressed_to(&row.invalid, STORE),
+            INVALID_REQUEST,
+            "ValidationException",
+            case,
+        )
+        .await;
+        let served_message = error_message(&against_served);
+        assert!(
+            !served_message.is_empty(),
+            "case {case:?}: expected {} to state why the request is invalid, got \
+             {against_served}",
+            row.operation
+        );
+
+        let against_unserved = refused(
+            &router,
+            row.operation,
+            addressed_to(&row.invalid, MISSING_STORE),
+            INVALID_REQUEST,
+            "ValidationException",
+            case,
+        )
+        .await;
+        let unserved_message = error_message(&against_unserved);
+        assert_eq!(
+            unserved_message, served_message,
+            "case {case:?}: expected {} to answer a store it does not serve with the same \
+             sentence it answers the served store with, got {unserved_message:?}",
+            row.operation
+        );
+
+        // The same request with its own fault removed: now the store is the only thing
+        // left to refuse, and it IS refused — so the two refusals above are an ordering
+        // and not a store this operation happens to accept.
+        let store_refusal = refused(
+            &router,
+            row.operation,
+            addressed_to(&row.valid, MISSING_STORE),
+            NOT_FOUND,
+            "ResourceNotFoundException",
+            case,
+        )
+        .await;
+        assert_eq!(
+            store_refusal.get("ResourceType").and_then(Value::as_str),
+            Some("IDENTITY_STORE"),
+            "case {case:?}: expected the store to be the missing resource of {}, got \
+             {store_refusal}",
+            row.operation
+        );
+    }
+
+    // Every call above was refused, and a refused create stores nothing: the served store
+    // still holds no user and no group.
+    let case = "the served store after every refusal";
+    let users = ok(&router, "ListUsers", json!({ "IdentityStoreId": STORE }), case).await;
+    assert_eq!(
+        users["Users"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: expected the refused requests to have stored no user, got {users}"
+    );
+    let groups = ok(&router, "ListGroups", json!({ "IdentityStoreId": STORE }), case).await;
+    assert_eq!(
+        groups["Groups"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: expected the refused requests to have stored no group, got {groups}"
+    );
+}
