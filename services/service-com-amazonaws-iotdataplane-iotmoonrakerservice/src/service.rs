@@ -67,6 +67,19 @@
 //! handle walk, which is why the gate is picked there; every request it does not refuse
 //! is served by the modelled operation the request's own routing key names.
 //!
+//! ## The caller every request this plane serves carries
+//!
+//! `can_handle` claims the requests the framework's own routing key names for this service
+//! and nothing else. AWS also serves these REST routes to a DEVICE on the account's data
+//! endpoint, where the device's X.509 certificate presented in the mutual-TLS handshake is
+//! the principal and the request carries no SigV4 credential scope at all — and this
+//! emulator cannot serve that half: the core terminates every TLS handshake with a server
+//! configuration built with no client authentication, so no certificate is requested and
+//! none reaches a handler, leaving no device principal to admit such a request as. Claiming
+//! it on its address and its route alone would serve a data plane AWS serves to no
+//! anonymous caller, so it is left to the front door, which refuses it. Serving it needs a
+//! core listener that requests the certificate and an authenticator that admits it.
+//!
 //! ## How a request the front door refuses is worded
 //!
 //! A request the framework refuses before any handler runs — a value outside a modelled

@@ -93,14 +93,29 @@ pub fn package_version_from_arn(arn: &str) -> Option<(&str, &str)> {
     Some((package_name, version_name))
 }
 
+/// How many ABORT criteria one job may carry.
+///
+/// `AbortCriteriaList` is modelled `length 1..` with no maximum, while the retry list beside
+/// it is `length 1..2`, so this is the emulator's own ceiling on a list a caller can grow —
+/// every one of them is weighed on every terminal failure of the job, so without a bound one
+/// create would size the work each later device report costs. It is comfortably above the
+/// four values `JobExecutionFailureType` declares, so a job can still name a criterion per
+/// failure type and then some; a create past it is refused with the creating service's
+/// modelled limit error rather than stored in part.
+pub const MAX_ABORT_CRITERIA: usize = 10;
+
 /// One IoT job, as the services that mint and report one persist it.
 ///
 /// It holds what a job NEEDS to be reconstructed by a reader and to create its
-/// executions. The members that shape a ROLLOUT rather than the executions themselves
-/// (`jobExecutionsRolloutConfig`, `abortConfig`, `jobExecutionsRetryConfig`,
-/// `presignedUrlConfig`, `tags`, …) are NOT kept: nothing stages a rollout here, so
-/// storing them would promise a later reader data this record does not carry.
-/// `targets` IS kept verbatim, so a reader still reports what the job was pointed at.
+/// executions. The members that shape the RATE of a rollout
+/// (`jobExecutionsRolloutConfig`, `presignedUrlConfig`, `tags`, …) are NOT kept:
+/// nothing stages a rollout here, so storing them would promise a later reader data
+/// this record does not carry. `targets` IS kept verbatim, so a reader still reports
+/// what the job was pointed at, and so are the criteria that decide what becomes of the
+/// job and of its executions when one of them FAILS ([`Self::abort_criteria`],
+/// [`Self::retry_criteria`]): those two are acted on
+/// ([`crate::iot_job_rollout::settle_failed_execution`]), so they have to outlive the
+/// create that named them.
 #[derive(Debug, Clone)]
 pub struct IotJob {
     /// The id the job was created under; also its key in the store.
@@ -167,6 +182,22 @@ pub struct IotJob {
     /// Empty for a job that names none, which is what makes a reader report no list
     /// rather than an empty one.
     pub destination_package_versions: Vec<String>,
+    /// `AbortConfig$criteriaList`: "the list of criteria that determine when and how to
+    /// abort the job", as the create or update that named them carried them, in order.
+    ///
+    /// They are ACTED ON when an execution of the job reaches a terminal failure
+    /// ([`crate::iot_job_rollout::settle_failed_execution`]), so they are persisted with
+    /// the job rather than read and dropped. Empty for a job that names no abort
+    /// criteria, which is a job no failure aborts.
+    pub abort_criteria: Vec<crate::iot_job_rollout::AbortCriterion>,
+    /// `JobExecutionsRetryConfig$criteriaList`: "the list of criteria that determines how
+    /// many retries are allowed for each failure type for a job", as the create or update
+    /// that named them carried them, in order.
+    ///
+    /// Acted on by the same settlement: a failure a criterion covers requeues the
+    /// execution for another attempt until the criterion's `numberOfRetries` is spent.
+    /// Empty for a job that names none, which is a job whose failures are never retried.
+    pub retry_criteria: Vec<crate::iot_job_rollout::RetryCriterion>,
 }
 
 impl IotJob {
@@ -193,6 +224,8 @@ impl IotJob {
             reason_code: None,
             comment: None,
             destination_package_versions: Vec::new(),
+            abort_criteria: Vec::new(),
+            retry_criteria: Vec::new(),
         }
     }
 

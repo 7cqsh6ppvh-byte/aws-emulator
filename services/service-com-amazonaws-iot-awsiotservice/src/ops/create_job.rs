@@ -37,11 +37,15 @@
 //! * `schedulingConfig` — a scheduled job queues no execution until its window opens,
 //!   and nothing here schedules, so the member is REFUSED with the modelled
 //!   `InvalidRequestException` rather than reporting a scheduled job as dispatched.
-//! * `jobExecutionsRolloutConfig` / `abortConfig` / `jobExecutionsRetryConfig` — these
-//!   shape the RATE of a rollout, its abort criteria and its retries, not whether an
+//! * `jobExecutionsRolloutConfig` — it shapes the RATE of a rollout, not whether an
 //!   execution exists: every target is given its execution at once, which is the end
-//!   state of a completed rollout. They are accepted and not retained (the stored job
-//!   promises no reader data it does not hold), and staging them is its own change.
+//!   state of a completed rollout. It is accepted and not retained (the stored job
+//!   promises no reader data it does not hold), and staging a rollout is its own change.
+//! * `abortConfig` / `jobExecutionsRetryConfig` — these two are PERSISTED with the job and
+//!   acted on when an execution of it reaches a terminal failure: the retry criteria hand
+//!   the device its work again while their retries last, and the abort criteria cancel the
+//!   job and the executions still queued for it
+//!   (`service_common::iot_job_rollout`, reached from the device-facing update paths).
 //! * `documentSource` — that member names an S3 object this emulator does not fetch,
 //!   so the job's executions report no `jobDocument` rather than an invented one.
 //!
@@ -352,6 +356,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 document_parameters.len()
             )));
         }
+        // `abortConfig`'s criteria are weighed on every terminal failure of the job, and
+        // `AbortCriteriaList` is modelled with no maximum entry count (the retry list
+        // beside it is `length 1..2`), so how much work one stored job imposes on each
+        // later device report is bounded HERE, at the write, and refused past the ceiling
+        // with the modelled limit error.
+        let abort_criteria = crate::state::stored_abort_criteria(input.abort_config.as_ref());
+        if abort_criteria.len() > crate::state::MAX_ABORT_CRITERIA {
+            return Err(over_limit(format!(
+                "a job may carry at most {} abort criteria, got {}",
+                crate::state::MAX_ABORT_CRITERIA,
+                abort_criteria.len()
+            )));
+        }
+
         // The document a device is handed is the RESOLVED one, so a request whose
         // placeholders expand the document past what `JobDocument` may carry is refused
         // before anything is written, rather than stored as a job no reader can report.
@@ -385,6 +403,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|config| config.in_progress_timeout_in_minutes),
             document_parameters,
             destination_package_versions,
+            // The two pieces of configuration about FAILURE are acted on rather than
+            // merely reported — the retry criteria requeue a failed execution and the
+            // abort criteria cancel the job and its queued executions
+            // (`service_common::iot_job_rollout`) — so they are persisted with the job,
+            // in the order the request named them.
+            abort_criteria,
+            retry_criteria: crate::state::stored_retry_criteria(
+                input.job_executions_retry_config.as_ref(),
+            ),
             ..crate::state::RegisteredJob::in_progress(
                 input.job_id.clone(),
                 crate::state::job_arn(&region, &input.job_id),

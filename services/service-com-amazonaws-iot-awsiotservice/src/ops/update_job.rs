@@ -9,16 +9,21 @@
 //! `CancelJob` answers with). A member the request omits names no change, and a `jobId`
 //! the account does not hold is the modelled 404, on which nothing is written.
 //!
-//! The fields it keeps are the ones the stored job carries: `description`, and
+//! The fields it keeps are the ones the stored job carries: `description`,
 //! `timeoutConfig.inProgressTimeoutInMinutes` — "the amount of time each device has to
 //! finish its execution of the job", whose "timer is started when the job execution
 //! status is set to IN_PROGRESS", so the new value is also carried onto the job's
 //! executions that NO device has started yet (they have no running timer), while one
-//! already running keeps the deadline it was started with.
+//! already running keeps the deadline it was started with — and the two pieces of
+//! configuration about FAILURE, `abortConfig` and `jobExecutionsRetryConfig`: each one's
+//! `criteriaList` is `@required` in the structure supplied, so naming the structure states
+//! the whole list and omitting it leaves the stored criteria alone. Both are acted on when
+//! an execution of the job reaches a terminal failure
+//! (`service_common::iot_job_rollout`), so this write changes what the job's next failure
+//! does.
 //!
-//! `presignedUrlConfig`, `jobExecutionsRolloutConfig`, `abortConfig` and
-//! `jobExecutionsRetryConfig` shape the RATE of a rollout, its abort criteria and its
-//! retries rather than whether an execution exists — every target of a job here is
+//! `presignedUrlConfig` and `jobExecutionsRolloutConfig` shape the RATE of a rollout
+//! rather than whether an execution exists — every target of a job here is
 //! given its execution at once, which is the end state of a completed rollout — so they
 //! are accepted and not retained, exactly as `CreateJob` documents: the stored job
 //! promises no reader data it does not hold. `namespaceId` selects the MQTT topics job
@@ -220,6 +225,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
 
+        // `abortConfig`'s criteria are weighed on every terminal failure of the job, and
+        // `AbortCriteriaList` is modelled with no maximum entry count, so an update that
+        // would leave the job carrying more than the emulator's ceiling is refused before
+        // anything is written — the same bound `CreateJob` holds a create to, reported here
+        // as this operation's modelled client error, which is the only class its model
+        // declares for a value outside what the service accepts.
+        let abort_criteria = crate::state::stored_abort_criteria(input.abort_config.as_ref());
+        if abort_criteria.len() > crate::state::MAX_ABORT_CRITERIA {
+            return Err(UpdateJobErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(format!(
+                        "a job may carry at most {} abort criteria, got {}",
+                        crate::state::MAX_ABORT_CRITERIA,
+                        abort_criteria.len()
+                    )),
+                },
+            )
+            .into());
+        }
+
         // LOCK ORDER: the shared jobs store first, the shared execution store second, as
         // `crate::state::job_store` documents.
         let mut registry = jobs.lock();
@@ -248,6 +273,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job.in_progress_timeout_minutes = timeout_config.in_progress_timeout_in_minutes;
         }
         let in_progress_timeout_minutes = job.in_progress_timeout_minutes;
+        // Naming either piece of configuration about FAILURE replaces the criteria the job
+        // carries, because each one's `criteriaList` is `@required` in the structure
+        // supplied: a request that names the structure states the whole list, and one that
+        // omits it leaves the stored criteria alone. Both are acted on when an execution
+        // fails (`service_common::iot_job_rollout`), so this write changes what the job's
+        // next failure does.
+        if input.abort_config.is_some() {
+            job.abort_criteria = abort_criteria;
+        }
+        if input.job_executions_retry_config.is_some() {
+            job.retry_criteria = crate::state::stored_retry_criteria(
+                input.job_executions_retry_config.as_ref(),
+            );
+        }
         // `Job$lastUpdatedAt` is "the time … when the job was last updated": this call is
         // that write, whichever members it moved.
         job.last_updated_at = now;

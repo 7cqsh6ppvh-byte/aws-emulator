@@ -37,13 +37,14 @@
 //! guard, the command index under its own, and the broker's own store last, by
 //! [`super::publish_to_subscribers`] — no guard is held while another is taken.
 //!
-//! WHAT IS NOT PINNED BY A RECORDING: the topics themselves and the status a report drives
-//! an execution to are, but the BODIES of the two answers are not. The member names the
-//! `accepted` and `rejected` messages carry (`executionId`, `status`; `executionId`,
-//! `code`, `message`), the refusal codes ([`ReportRefusal::code`]) and the sentences the
-//! refusals read with are this emulator's own: they state the execution the report
+//! WHAT IS NOT PINNED BY A RECORDING: the topics, the status a report drives an execution
+//! to, and the members of the two answers (`executionId`, `status` on the `accepted` one;
+//! `executionId`, `error`, `errorMessage` on the `rejected` one) are AWS's, as is the
+//! terminal-state refusal a report on a completed execution is answered with
+//! ([`terminal_state_message`]). The OTHER refusal codes ([`ReportRefusal::code`]) and the
+//! sentences they read with are this emulator's own: they state the execution the report
 //! addressed and what became of it, so a device learns the outcome, but a device library
-//! expecting other member names will not find them.
+//! expecting other wording for those cases will not find it.
 
 use ::serde_json::{Map, Value};
 
@@ -293,10 +294,13 @@ pub fn addressed_report(topic: &str) -> Option<(String, String, String)> {
 /// Why a device's report was NOT applied, as the code the `rejected` answer carries.
 ///
 /// The codes are the vocabulary the reserved topics of this family answer a refused
-/// device update with: the addressed execution does not exist, the report is not one the
-/// service can read, or the status it asks for is not one the execution can move to.
+/// device update with: the addressed execution has already completed, it does not exist,
+/// the report is not one the service can read, or the status it asks for is not one the
+/// execution can move to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportRefusal {
+    /// The execution has already reached a terminal status, so no report moves it again.
+    TerminalStateReached,
     /// No command execution of that device under that id.
     ResourceNotFound,
     /// The report itself cannot be read, or carries a value no member admits.
@@ -310,11 +314,27 @@ impl ReportRefusal {
     #[must_use]
     pub fn code(self) -> &'static str {
         match self {
+            Self::TerminalStateReached => "TerminalStateReached",
             Self::ResourceNotFound => "ResourceNotFound",
             Self::InvalidRequest => "InvalidRequest",
             Self::InvalidStateTransition => "InvalidStateTransition",
         }
     }
+}
+
+/// How a report on an execution that has ALREADY COMPLETED is refused: the status the
+/// late report asked for, and the terminal status the execution already holds.
+///
+/// A command execution's terminal state is final — "only command executions that enter a
+/// terminal state can be deleted" is the other side of the same rule — so a device that
+/// reports again is told which status it asked for and which one the execution completed
+/// with, and nothing of the execution changes.
+#[must_use]
+pub fn terminal_state_message(requested: &str, completed_with: &str) -> String {
+    format!(
+        "Command Execution status cannot be updated to {requested} since execution has \
+         already completed with status {completed_with}."
+    )
 }
 
 /// What one device report asks for, read out of its body.
@@ -417,9 +437,43 @@ fn read_status_reason(value: Option<&Value>) -> Result<Option<CommandStatusReaso
     }))
 }
 
+/// The attribute names one result value may carry — the members
+/// `CommandExecutionResult` declares (`smithy_query(query="shape",
+/// shape="CommandExecutionResult")`: `S` a string, `B` a boolean, `BIN` a blob) — as a
+/// reader of the device's own JSON spells them, which is case-insensitively:
+/// the reserved-topic payload and the API shape name the same three attributes, and a
+/// device that writes one spelling means the attribute of that name and no other.
+pub const RESULT_ATTRIBUTE_NAMES: [&str; 3] = ["S", "B", "BIN"];
+
+/// The value a result entry carries under the attribute `wanted`, whatever case the
+/// device spelled the name in, or `None` when the entry carries no such attribute.
+fn result_attribute<'entry>(
+    entry: &'entry Map<String, Value>,
+    wanted: &str,
+) -> Option<&'entry Value> {
+    entry
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_null())
+}
+
 /// Read a report's `result`: a map of names to `CommandExecutionResult` values, each
 /// carrying the attributes the device sent (`S`, `B`, `BIN`, the members the shape
 /// declares) and nothing it did not.
+///
+/// The attribute names are read case-insensitively ([`result_attribute`]), and a value
+/// that carries NONE of them is refused rather than stored empty: the result exists so a
+/// device can hand a value back to the caller, so a value this reader cannot read is
+/// answered on the execution's own `rejected` topic instead of being persisted — and
+/// reported — as a well-formed value carrying nothing.
+///
+/// What one report may make this process HOLD is bounded before this runs: the whole body
+/// is at most [`MAX_DEVICE_REPORT_BYTES`] ([`read_report`] refuses a larger one outright),
+/// so the result read out of it, and therefore the attributes stored on the execution, are
+/// within that ceiling however many names the map carries; and the executions themselves
+/// are bounded per device and per store by
+/// [`crate::iot_job_executions::JobExecutionStore`]'s own quotas.
 fn read_result(
     value: Option<&Value>,
 ) -> Result<std::collections::BTreeMap<String, CommandResultValue>, String> {
@@ -434,8 +488,8 @@ fn read_result(
         let Some(entry) = entry.as_object() else {
             return Err(format!("the result value of {name} is no JSON object"));
         };
-        let string = match entry.get("S") {
-            None | Some(Value::Null) => None,
+        let string = match result_attribute(entry, "S") {
+            None => None,
             Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
             Some(_) => {
                 return Err(format!(
@@ -443,8 +497,8 @@ fn read_result(
                 ))
             }
         };
-        let boolean = match entry.get("B") {
-            None | Some(Value::Null) => None,
+        let boolean = match result_attribute(entry, "B") {
+            None => None,
             Some(Value::Bool(flag)) => Some(*flag),
             Some(_) => {
                 return Err(format!(
@@ -454,8 +508,8 @@ fn read_result(
         };
         // A binary attribute travels as base64 in a JSON body, the one encoding a JSON
         // document can carry bytes in.
-        let binary = match entry.get("BIN") {
-            None | Some(Value::Null) => None,
+        let binary = match result_attribute(entry, "BIN") {
+            None => None,
             Some(Value::String(encoded)) => Some(
                 ::aws_smithy_types::base64::decode(encoded).map_err(|error| {
                     format!(
@@ -470,6 +524,12 @@ fn read_result(
                 ))
             }
         };
+        if string.is_none() && boolean.is_none() && binary.is_none() {
+            return Err(format!(
+                "the result value of {name} carries none of the {} attributes",
+                RESULT_ATTRIBUTE_NAMES.join(", ")
+            ));
+        }
         result.insert(
             name.clone(),
             CommandResultValue {
@@ -694,6 +754,16 @@ impl CommandsPlane {
         let record = executions
             .record_mut(thing_name, index)
             .ok_or_else(not_found)?;
+        // An execution that has already COMPLETED is final: a later report is refused with
+        // the terminal-state code and the sentence naming both statuses
+        // ([`terminal_state_message`]), and nothing of the execution changes — not its
+        // status, not the reason or result it completed with, and not its version.
+        if record.is_terminal() {
+            return Err((
+                ReportRefusal::TerminalStateReached,
+                terminal_state_message(&report.status, &record.status),
+            ));
+        }
         if let Some(reason) = record.transition_refusal(&report.status) {
             return Err((ReportRefusal::InvalidStateTransition, reason));
         }
@@ -762,6 +832,9 @@ fn accepted_message(
 
 /// The `rejected` answer of a report that changed nothing: which execution it addressed,
 /// the code of the refusal and its sentence.
+///
+/// The members are `executionId`, `error` and `errorMessage` — the three a refused device
+/// report on these reserved topics is answered with.
 fn rejected_message(
     thing_name: &str,
     execution_id: &str,
@@ -771,8 +844,8 @@ fn rejected_message(
 ) -> DirectMessage {
     let mut body = Map::new();
     body.insert("executionId".to_string(), Value::from(execution_id));
-    body.insert("code".to_string(), Value::from(refusal.code()));
-    body.insert("message".to_string(), Value::from(message));
+    body.insert("error".to_string(), Value::from(refusal.code()));
+    body.insert("errorMessage".to_string(), Value::from(message));
     json_message(
         rejected_topic(thing_name, execution_id, format),
         &Value::Object(body),

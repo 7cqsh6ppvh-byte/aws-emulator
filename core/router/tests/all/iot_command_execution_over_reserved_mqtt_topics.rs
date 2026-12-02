@@ -48,10 +48,10 @@ use crate::iot_shadow_reserved_topic_push::{discover, on_the_emulator};
 use crate::query_wire::form_encode;
 
 /// The region every request below is signed for.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`).
-const ACCOUNT_ID: &str = "000000000000";
+pub(crate) const ACCOUNT_ID: &str = "000000000000";
 
 /// How long one leg of an exchange may take before the case fails. Generous: it bounds a
 /// wait on a CONDITION (a packet the broker writes), not the speed of the host.
@@ -162,7 +162,7 @@ fn authorization(signing_name: &str) -> String {
 
 /// One in-process API call through the whole router: its status, its error type and its
 /// body.
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     method: &str,
     url: String,
@@ -190,7 +190,7 @@ async fn call(
 }
 
 /// A control-plane call, signed for `iot`.
-async fn control(
+pub(crate) async fn control(
     router: &MultiServiceRouter,
     method: &str,
     path: String,
@@ -208,7 +208,7 @@ async fn control(
 
 /// A call on the Jobs data plane the device's own operations live on, signed for
 /// `iot-jobs-data`.
-async fn jobs_data(
+pub(crate) async fn jobs_data(
     router: &MultiServiceRouter,
     method: &str,
     path: String,
@@ -226,7 +226,7 @@ async fn jobs_data(
 
 /// `GET /command-executions/{executionId}`, with the device the execution belongs to and
 /// whether the device-reported result is asked for.
-async fn read_execution(
+pub(crate) async fn read_execution(
     router: &MultiServiceRouter,
     execution_id: &str,
     target_arn: &str,
@@ -270,13 +270,13 @@ async fn delete_execution(
 /// The reserved topic prefix of one execution, written out here rather than read from the
 /// service: `$aws/commands/things/{thingName}/executions/{executionId}`, the namespace the
 /// IoT Commands topics hang off.
-fn execution_prefix(thing_name: &str, execution_id: &str) -> String {
+pub(crate) fn execution_prefix(thing_name: &str, execution_id: &str) -> String {
     format!("$aws/commands/things/{thing_name}/executions/{execution_id}")
 }
 
 /// A DEVICE: a real socket to the published address, speaking MQTT 3.1.1 on it, reading
 /// every publication as the BYTES it carries.
-struct Device {
+pub(crate) struct Device {
     case: &'static str,
     stream: TcpStream,
     buffer: BytesMut,
@@ -284,7 +284,7 @@ struct Device {
 
 impl Device {
     /// Dial `address`, send the CONNECT and assert the session was opened.
-    async fn connect(case: &'static str, address: &str, client_id: &str) -> Self {
+    pub(crate) async fn connect(case: &'static str, address: &str, client_id: &str) -> Self {
         let (host, port) = address
             .rsplit_once(':')
             .unwrap_or_else(|| panic!("case {case:?}: {address:?} names no port"));
@@ -363,7 +363,7 @@ impl Device {
     }
 
     /// Subscribe to `filters` at QoS 1, answering with the QoS granted for each.
-    async fn subscribe(&mut self, filters: &[String]) -> Vec<v4::SubscribeReasonCode> {
+    pub(crate) async fn subscribe(&mut self, filters: &[String]) -> Vec<v4::SubscribeReasonCode> {
         let mut subscribe = v4::Subscribe::new(filters[0].clone(), QoS::AtLeastOnce);
         subscribe.pkid = 1;
         for path in &filters[1..] {
@@ -381,14 +381,14 @@ impl Device {
 
     /// Publish `payload` on `topic` at QoS 0 — a device's own message to the service,
     /// which needs no acknowledgement of its own.
-    async fn publish(&mut self, topic: &str, payload: Vec<u8>) {
+    pub(crate) async fn publish(&mut self, topic: &str, payload: Vec<u8>) {
         let publish = v4::Publish::new(topic, QoS::AtMostOnce, payload);
         self.write(|buffer| publish.write(buffer)).await;
     }
 
     /// Read the next publication the broker pushed, as its topic and the BYTES it
     /// carries, acknowledging it when it was made at QoS 1.
-    async fn read_publication(&mut self) -> (String, Vec<u8>) {
+    pub(crate) async fn read_publication(&mut self) -> (String, Vec<u8>) {
         let packet = self.read_packet().await;
         let v4::Packet::Publish(publish) = packet else {
             panic!("case {:?}: expected a publication, got {packet:?}", self.case);
@@ -402,7 +402,7 @@ impl Device {
     }
 
     /// Read the next publication and parse its body as the JSON document it must be.
-    async fn read_json_publication(&mut self) -> (String, Value) {
+    pub(crate) async fn read_json_publication(&mut self) -> (String, Value) {
         let (topic, payload) = self.read_publication().await;
         let body: Value = serde_json::from_slice(&payload).unwrap_or_else(|error| {
             panic!(
@@ -415,7 +415,7 @@ impl Device {
 }
 
 /// `PUT /commands/{commandId}` with the literal payload the command hands its devices.
-async fn create_command(
+pub(crate) async fn create_command(
     router: &MultiServiceRouter,
     case: &str,
     command_id: &str,
@@ -441,7 +441,7 @@ async fn create_command(
 
 /// `POST /things/{thingName}`, so the device the executions address is one this account
 /// holds.
-async fn create_thing(router: &MultiServiceRouter, case: &str, thing_name: &str) {
+pub(crate) async fn create_thing(router: &MultiServiceRouter, case: &str, thing_name: &str) {
     let (status, _, rendered, _) =
         control(router, "POST", format!("/things/{thing_name}"), "{}".to_string()).await;
     assert_eq!(
@@ -451,7 +451,7 @@ async fn create_thing(router: &MultiServiceRouter, case: &str, thing_name: &str)
 }
 
 /// `POST /command-executions` on the Jobs data plane, answering the minted `executionId`.
-async fn start_execution(
+pub(crate) async fn start_execution(
     router: &MultiServiceRouter,
     case: &str,
     target_arn: &str,
@@ -850,7 +850,7 @@ fn a_report_the_service_cannot_apply_is_refused_on_the_rejected_topic() {
                     (
                         topic.as_str(),
                         body["executionId"].as_str(),
-                        body["code"].as_str()
+                        body["error"].as_str()
                     ),
                     (
                         format!("{prefix}/response/rejected/json").as_str(),
@@ -861,14 +861,14 @@ fn a_report_the_service_cannot_apply_is_refused_on_the_rejected_topic() {
                      topic, got {topic} with {body}"
                 );
                 assert!(
-                    body["message"]
+                    body["errorMessage"]
                         .as_str()
                         .is_some_and(|message| !message.is_empty()),
                     "case {case:?}: a refusal says why, got {body}"
                 );
                 if !refusal.on_the_started_execution {
                     assert_eq!(
-                        body["message"].as_str(),
+                        body["errorMessage"].as_str(),
                         Some(
                             format!("Command execution {ABSENT_EXECUTION} cannot be found.")
                                 .as_str()
@@ -894,8 +894,8 @@ fn a_report_the_service_cannot_apply_is_refused_on_the_rejected_topic() {
             }
 
             // A report the service DOES apply, so the table's refusals are not the only
-            // thing this device can do: and a status the execution cannot move BACK to is
-            // then refused as the transition it is.
+            // thing this device can do: and a report on the execution once it has COMPLETED
+            // is then refused as the terminal state it reached.
             device
                 .publish(
                     &format!(
@@ -931,14 +931,22 @@ fn a_report_the_service_cannot_apply_is_refused_on_the_rejected_topic() {
                 .await;
             let (topic, body) = device.read_json_publication().await;
             assert_eq!(
-                (topic.as_str(), body["code"].as_str()),
+                (
+                    topic.as_str(),
+                    body["error"].as_str(),
+                    body["errorMessage"].as_str()
+                ),
                 (
                     format!(
                         "{}/response/rejected/json",
                         execution_prefix(THING_NAME, &execution_id)
                     )
                     .as_str(),
-                    Some("InvalidStateTransition")
+                    Some("TerminalStateReached"),
+                    Some(
+                        "Command Execution status cannot be updated to IN_PROGRESS since \
+                         execution has already completed with status SUCCEEDED."
+                    )
                 ),
                 "a finished execution moves no further, got {topic} with {body}"
             );

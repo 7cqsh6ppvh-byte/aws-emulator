@@ -226,8 +226,9 @@ pub fn job_progress_from_tally(job: &RegisteredJob, tally: &JobExecutionTally) -
 /// of them reported, carrying the values the record holds and NO member where it holds
 /// none ([`reported_configuration`]). `abortConfig` and `jobExecutionsRetryConfig` are
 /// the two whose own `criteriaList` the model makes `@required`, so there is no empty
-/// form of either and they are reported only from a record that holds criteria — which
-/// none here does. `jobTemplateArn` and `namespaceId` are
+/// form of either and each is reported only from a record that holds criteria — which is
+/// a job whose create or update named them ([`super::job_failure_criteria`]).
+/// `jobTemplateArn` and `namespaceId` are
 /// single values no creator persists, and `scheduledJobRollouts` is "the next seven
 /// maintenance window occurrences" of a schedule no record carries, so those are left
 /// out rather than reported empty. `destinationPackageVersions` IS persisted by the
@@ -258,7 +259,7 @@ pub fn to_job(job: &RegisteredJob, executions: &JobExecutionStore) -> Job {
         // why), so those three carry no member at all.
         presigned_url_config: reported_configuration(None),
         job_executions_rollout_config: reported_configuration(None),
-        abort_config: None,
+        abort_config: super::reported_abort_config(&job.abort_criteria),
         created_at: Some(::aws_smithy_types::DateTime::from_secs(job.created_at)),
         last_updated_at: Some(::aws_smithy_types::DateTime::from_secs(job.last_updated_at)),
         completed_at: progress
@@ -270,7 +271,7 @@ pub fn to_job(job: &RegisteredJob, executions: &JobExecutionStore) -> Job {
         })),
         namespace_id: None,
         job_template_arn: None,
-        job_executions_retry_config: None,
+        job_executions_retry_config: super::reported_retry_config(&job.retry_criteria),
         document_parameters: (!job.document_parameters.is_empty()).then(|| {
             job.document_parameters
                 .iter()

@@ -692,6 +692,10 @@ pub mod iam_role;
 pub mod iam_trust_policy;
 pub mod iot_commands;
 pub mod iot_job_executions;
+/// What becomes of an IoT job and of its remaining executions when one of them FAILS: the
+/// ONE evaluation of a job's abort and retry criteria, for every plane a device reports an
+/// execution on.
+pub mod iot_job_rollout;
 pub mod iot_jobs;
 pub mod iot_mqtt_broker;
 /// The ONE construction of the in-process Kinesis client a service DELIVERS a data record

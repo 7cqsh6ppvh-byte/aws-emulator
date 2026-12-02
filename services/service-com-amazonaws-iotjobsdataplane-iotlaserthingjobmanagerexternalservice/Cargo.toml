@@ -36,6 +36,12 @@ hex = { workspace = true }
 # written through its own
 # `state::package_version_reporting` rather than through a second copy of the store here.
 service-com-amazonaws-iotdataplane-iotmoonrakerservice = { workspace = true }
+# The IoT CONTROL plane, in the SAME shared engine: an execution a job's retry criteria
+# requeue is work the device is owed again, and the announcement a device listens for
+# (`$aws/things/{thingName}/jobs/notify-next`) is that service's reserved-topic exchange —
+# published through its own `state::notify_next` rather than through a second rendering of
+# that message here.
+service-com-amazonaws-iot-awsiotservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

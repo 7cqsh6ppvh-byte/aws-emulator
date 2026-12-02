@@ -196,7 +196,7 @@ pub use ::service_common::iot_jobs;
 /// shared (see [`iot_jobs`]); this crate names it `RegisteredJob` beside its other
 /// `Registered*` records.
 pub use ::service_common::iot_jobs::{
-    IotJob as RegisteredJob, MAX_DESTINATION_PACKAGE_VERSIONS, MAX_JOBS,
+    IotJob as RegisteredJob, MAX_ABORT_CRITERIA, MAX_DESTINATION_PACKAGE_VERSIONS, MAX_JOBS,
 };
 
 /// The configuration of a thing: the members of a `CreateThing` request that
@@ -3977,6 +3977,11 @@ pub use mitigation_actions::{
 pub mod package_sbom;
 mod job_projection;
 pub use job_projection::*;
+// A job's CRITERIA ABOUT FAILURE — its `abortConfig` and its `jobExecutionsRetryConfig`,
+// between the shapes this model declares and the records the shared job store holds — live
+// in `state/job_failure_criteria.rs`, beside the projection that reports them.
+pub mod job_failure_criteria;
+pub use job_failure_criteria::*;
 pub use package_sbom::{
     sbom_is_unreadable, sbom_names_no_object_version, INACCESSIBLE_SBOM_MESSAGE,
     SBOM_VERSION_REQUIRED_MESSAGE,
@@ -4106,10 +4111,11 @@ pub fn to_job_execution(record: &JobExecutionRecord, region: &str, now: i64) -> 
 /// cannot disagree about any member they share.
 ///
 /// `retryAttempt` is "The number that indicates how many retry attempts have been
-/// completed for this job on this device": nothing in this emulator retries an execution
-/// — no creator persists a `jobExecutionsRetryConfig` — so there is no stored retry count
-/// to report and the member is left out rather than reported as zero, which would claim a
-/// retry policy ran and completed nothing.
+/// completed for this job on this device": it is the count the record carries once a job's
+/// `jobExecutionsRetryConfig` has requeued the execution
+/// ([`::service_common::iot_job_rollout`]), and is left out for an execution nothing has
+/// retried rather than reported as zero, which would claim a retry policy ran and
+/// completed nothing.
 pub fn to_job_execution_summary(record: &JobExecutionRecord) -> JobExecutionSummary {
     JobExecutionSummary {
         status: Some(record.status.clone()),
@@ -4121,7 +4127,8 @@ pub fn to_job_execution_summary(record: &JobExecutionRecord) -> JobExecutionSumm
             record.last_updated_at,
         )),
         execution_number: Some(record.execution_number),
-        retry_attempt: None,
+        retry_attempt: (record.retry_attempt > 0)
+            .then(|| i32::try_from(record.retry_attempt).unwrap_or(i32::MAX)),
     }
 }
 

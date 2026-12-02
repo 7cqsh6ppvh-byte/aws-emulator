@@ -468,8 +468,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with THIS store released: the execution is already recorded, and no store is
         // held while another is taken.
         let reached_success = record.status == STATUS_SUCCEEDED;
+        let reached_failure =
+            ::service_common::iot_job_rollout::is_failure_status(&record.status);
         let thing_name = record.thing_name.clone();
         let job_id = record.job_id.clone();
+        let execution_number = record.execution_number;
         drop(state);
         if reached_success {
             ::service_com_amazonaws_iotdataplane_iotmoonrakerservice::state::
@@ -478,6 +481,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &thing_name,
                     &job_id,
                 );
+        }
+        // A device's report of a FAILURE through this API is the instant the job's own
+        // criteria about failure fall due: `jobExecutionsRetryConfig` hands the device the
+        // work again while its retries last, and `abortConfig` stops the rollout —
+        // cancelling the job and every execution still waiting in another device's queue —
+        // once a criterion's threshold and minimum are both satisfied. Both live in ONE
+        // place (`service_common::iot_job_rollout`), reached from the calls whose CALLER
+        // this emulator verified, and performed with THIS store released: the settlement
+        // takes the shared jobs store and then the execution store, the order every writer
+        // of both takes.
+        if reached_failure {
+            let settled = ::service_common::iot_job_rollout::settle_failed_execution_of(
+                &*self.engine,
+                &job_id,
+                &thing_name,
+                Some(execution_number),
+                now,
+            );
+            // A requeued execution is work the device is owed again, so its NEXT pending
+            // execution has changed — which the IoT control plane's reserved-topic exchange
+            // announces on `$aws/things/{thingName}/jobs/notify-next`, exactly as it does
+            // for an execution a create enqueues. The announcement is that service's own
+            // (`state::notify_next`) and is made with this store released.
+            if settled.requeued {
+                ::service_com_amazonaws_iot_awsiotservice::state::notify_next(
+                    &*self.engine,
+                    &thing_name,
+                );
+            }
         }
 
         Ok(ResponseDocument::new(output, Self::OUTPUT_SCHEMA))

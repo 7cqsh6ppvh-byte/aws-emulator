@@ -37,6 +37,11 @@ pub const STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
 /// (`UpdateJobExecution$stepTimeoutInMinutes`). It is a `JobExecutionStatus` value of
 /// both IoT models, and TERMINAL (it is not one of the [`PENDING_STATUSES`]).
 pub const STATUS_TIMED_OUT: &str = "TIMED_OUT";
+/// The status a device reports when the work it was handed went WRONG. It is a
+/// terminal `JobExecutionStatus` value of both IoT models, and the failure type a
+/// job's abort and retry criteria name first
+/// ([`crate::iot_job_rollout::FAILURE_TYPE_FAILED`]).
+pub const STATUS_FAILED: &str = "FAILED";
 /// The status a device reports when it REFUSES the work it was handed. It is a
 /// terminal `JobExecutionStatus` value of both IoT models, and the one terminal
 /// status an execution can only be moved to while it is still `QUEUED` — a device
@@ -602,6 +607,14 @@ pub struct JobExecutionRecord {
     /// it — it is an ordering key, not a modelled member — and it is 0 on a record the
     /// store has not accepted yet.
     pub enqueue_sequence: u64,
+    /// `JobExecution$retryAttempt`: "the number that indicates how many retry attempts
+    /// have been completed for this job on this device".
+    ///
+    /// 0 for an execution nothing has requeued, and incremented by each requeue a job's
+    /// `jobExecutionsRetryConfig` makes due
+    /// ([`crate::iot_job_rollout::settle_failed_execution`]), which is what bounds the
+    /// retries one execution takes against the `numberOfRetries` its criterion allows.
+    pub retry_attempt: i64,
 }
 
 impl JobExecutionRecord {
@@ -636,7 +649,34 @@ impl JobExecutionRecord {
             force_canceled: None,
             // Stamped by the store when it accepts the record; see the field.
             enqueue_sequence: 0,
+            retry_attempt: 0,
         }
+    }
+
+    /// Requeue the execution for ANOTHER attempt by its device, counting the retry:
+    /// the status returns to [`STATUS_QUEUED`], the execution is queued again at `now`,
+    /// the start and the timers the previous attempt armed are cleared, and `retryAttempt`
+    /// advances.
+    ///
+    /// It is what a job's `jobExecutionsRetryConfig` makes due when the device reports a
+    /// failure the configuration covers ([`crate::iot_job_rollout`]): the device is handed
+    /// the work again, so the execution is pending once more and the next start stamps its
+    /// own `startedAt` and arms the job's in-progress timer afresh. `queuedAt` is "the time
+    /// … when the job execution was queued" (`JobExecutionSummary$queuedAt`), and this
+    /// requeue is when it was queued, so it moves with the attempt — which also puts the
+    /// retried execution behind the work the device was already waiting on.
+    /// `versionNumber` advances with every other write of the record, so a client holding
+    /// the version it read before the requeue is told its copy is stale.
+    pub fn requeue_for_retry(&mut self, now: i64) {
+        self.status = STATUS_QUEUED.to_string();
+        self.queued_at = now;
+        self.started_at = None;
+        self.step_timeout_expires_at = None;
+        self.execution_timeout_expires_at = None;
+        self.force_canceled = None;
+        self.retry_attempt = self.retry_attempt.saturating_add(1);
+        self.last_updated_at = now;
+        self.version_number = self.version_number.saturating_add(1);
     }
 
     /// True when this execution runs a COMMAND, i.e. it was created by a command
