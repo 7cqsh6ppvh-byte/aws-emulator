@@ -52,11 +52,11 @@ use crate::wire_harness::{account_id, encode_label};
 /// How long a wait watches for the condition it expects. Every schedule below states its
 /// one occurrence [`OCCURRENCE_IN`] seconds ahead, so this is room for the clock's tick,
 /// the call and the dead-letter delivery rather than a latency expectation.
-const PATIENCE: Duration = Duration::from_secs(90);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(90);
 
 /// How long a check of an ABSENCE keeps looking, so a delivery this emulator would have
 /// made has had its chance. Nothing is asserted about how long anything took.
-const QUIET_WINDOW: Duration = Duration::from_secs(10);
+pub(crate) const QUIET_WINDOW: Duration = Duration::from_secs(10);
 
 /// How far ahead of the clock every schedule below states its one occurrence.
 const OCCURRENCE_IN: u64 = 6;
@@ -89,7 +89,7 @@ const WAIT_DURATION: &str = "PT1M";
 /// The emulator: EventBridge Scheduler, the service a universal target's call is made to,
 /// the queue service a dead-letter message is delivered through, and IAM, on ONE engine —
 /// the shape `core/router/src/lib.rs` mounts them in.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -149,7 +149,11 @@ async fn fis(
 }
 
 /// An experiment template holding one `aws:fis:wait` action: its id and its ARN.
-async fn given_template(router: &MultiServiceRouter, case: &str, token: &str) -> (String, String) {
+pub(crate) async fn given_template(
+    router: &MultiServiceRouter,
+    case: &str,
+    token: &str,
+) -> (String, String) {
     let (status, created) = fis(
         router,
         "POST",
@@ -186,7 +190,7 @@ async fn given_template(router: &MultiServiceRouter, case: &str, token: &str) ->
 }
 
 /// The tags FIS's own reader reports for the template `id`.
-async fn template_tags(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
+pub(crate) async fn template_tags(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
     let (status, read) = fis(
         router,
         "GET",
@@ -202,7 +206,7 @@ async fn template_tags(router: &MultiServiceRouter, case: &str, id: &str) -> Val
 }
 
 /// How many experiments FIS holds for the template `id`, read through its own listing.
-async fn experiments_of(router: &MultiServiceRouter, case: &str, id: &str) -> usize {
+pub(crate) async fn experiments_of(router: &MultiServiceRouter, case: &str, id: &str) -> usize {
     let (status, listed) = fis(
         router,
         "GET",
@@ -259,7 +263,7 @@ async fn given_schedule(
 
 /// Which FIS operation the row's universal target names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Operation {
+pub(crate) enum Operation {
     /// `fis:tagResource`, whose request names the resource by its ARN and carries the
     /// tags as a map member.
     TagResource,
@@ -328,7 +332,7 @@ const ROWS: &[Row] = &[
 impl Operation {
     /// The operation field of the target's ARN, in the lowerCamelCase the AWS SDK family
     /// names an operation in.
-    fn named(self) -> &'static str {
+    pub(crate) fn named(self) -> &'static str {
         match self {
             Self::TagResource => "tagResource",
             Self::StartExperiment => "startExperiment",
@@ -336,7 +340,7 @@ impl Operation {
     }
 
     /// The IAM action this operation publishes.
-    fn action(self) -> &'static str {
+    pub(crate) fn action(self) -> &'static str {
         match self {
             Self::TagResource => TAG_RESOURCE,
             Self::StartExperiment => START_EXPERIMENT,
@@ -346,12 +350,12 @@ impl Operation {
 
 /// The marker value the tag rows apply, derived from the row's index so one row's tag is
 /// never another's.
-fn marker(index: usize) -> String {
+pub(crate) fn marker(index: usize) -> String {
     format!("fired-{index}")
 }
 
 /// The tag key a tag row writes.
-const TAG_KEY: &str = "fired";
+pub(crate) const TAG_KEY: &str = "fired";
 
 /// What one prepared row carries into the assertions.
 struct Prepared {
