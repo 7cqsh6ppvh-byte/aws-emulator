@@ -12,6 +12,12 @@
 //! modelled `ValidationError` (400), the same classification every operation of this data
 //! plane gives an unresolvable name.
 //!
+//! A `NextToken` is a cursor of ONE listing: it is read back under the feature group the
+//! request resolved to, so a token this service never issued and a token issued for
+//! another feature group are alike refused with the modelled `ValidationError` (400) and
+//! the one text a bad cursor is refused with
+//! ([`crate::state::page_cursor::INVALID_TOKEN_MESSAGE`]).
+//!
 //! Authorization is not emulated, so the modelled `AccessForbidden` is unreachable.
 //!
 //! ## Shape of an operation
@@ -90,7 +96,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::page_cursor::PageCursor;
+use crate::state::page_cursor::{self, PageCursor};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -170,16 +176,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // The page cursor: an opaque token naming the record the page resumes at, so a
-        // page boundary survives records being added or removed between calls (a
-        // positional index would not).
-        let cursor = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(PageCursor::decode(token).ok_or_else(|| {
-                validation("NextToken is not a ListRecords pagination token")
-            })?),
-        };
-
         // The data plane's one feature-group resolution: a `FeatureGroupName` naming no
         // feature group is a request defect (400 `ValidationError`), never a missing
         // resource (404 `ResourceNotFound`). A group that resolves but has no
@@ -204,6 +200,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !definition.online_store_enabled {
             return Err(validation(crate::state::no_online_store(&definition.name)));
         }
+
+        // The page cursor: an opaque token naming the record the page resumes at, so a
+        // page boundary survives records being added or removed between calls (a
+        // positional index would not). It is read back under the SCOPE of the feature
+        // group this request resolved to, the listing a cursor is a position in, so a
+        // token issued for another group names no page here and is refused exactly as a
+        // token this service never issued is. The scope is the group's own name, so the
+        // two spellings the modelled `FeatureGroupNameOrArn` admits resume one listing.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                PageCursor::decode(token, &definition.name)
+                    .ok_or_else(|| validation(page_cursor::INVALID_TOKEN_MESSAGE))?,
+            ),
+        };
 
         let include_soft_deleted = input.include_soft_deleted_records.unwrap_or(false);
         // `MaxResults` caps the page; with none named the page holds at most
@@ -230,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|group| group.page_identifiers(cursor.as_ref(), include_soft_deleted, page_size))
             .unwrap_or_default();
         drop(store);
-        let next_token = next_cursor.map(|cursor| cursor.encode());
+        let next_token = next_cursor.map(|cursor| cursor.encode(&definition.name));
 
         Ok(ListRecordsOutput {
             record_identifiers,

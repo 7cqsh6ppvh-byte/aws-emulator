@@ -25,6 +25,13 @@
 //! already served — never step over one it has not — which is the guarantee the whole form
 //! gives as well: a cursor naming a record the group no longer holds resumes at the
 //! records above it.
+//!
+//! A cursor is also SCOPED to the listing that issued it. A page token names a position in
+//! ONE feature group's ordered store, so the group the page was listed from is bound into
+//! the token and checked when it comes back: a token replayed against another feature
+//! group names nothing in that group's listing and does not decode, exactly as a token
+//! this service never issued does not. Both are refused the one way a cursor can be
+//! refused ([`INVALID_TOKEN_MESSAGE`]), so a token is never a cross-group read primitive.
 
 use ::sha2::{Digest, Sha256};
 
@@ -47,29 +54,38 @@ const KEY_LENGTH: usize = 16;
 /// The characters a digest takes in a payload (SHA-256 as hex).
 const DIGEST_LENGTH: usize = 64;
 
+/// How a page token this service did not issue for THIS listing is refused.
+///
+/// One text for every way a `NextToken` can fail to name a page of the listing it arrived
+/// on — hex that is not a payload, a payload this process never minted, a cursor issued
+/// for another feature group — because they are one condition to a caller: the token it
+/// sent is not a cursor of this listing, and the remedy is to start the listing again.
+pub const INVALID_TOKEN_MESSAGE: &str = "Invalid pagination token";
+
 /// The field marking a payload that carries the resume identifier WHOLE.
 const WHOLE_FORM: &str = "w";
 
 /// The field marking a payload that carries only the identifier's leading characters.
 const TRUNCATED_FORM: &str = "t";
 
-/// The longest identifier a token carries whole: the payload is `<key>:w:<identifier>`,
-/// whose three other fields take `KEY_LENGTH + 3` characters.
-const MAX_WHOLE_IDENTIFIER_BYTES: usize = MAX_PAYLOAD_BYTES - KEY_LENGTH - 3;
+/// The longest identifier a token carries whole: the payload is
+/// `<key>:<scope>:w:<identifier>`, whose four other fields take
+/// `KEY_LENGTH + DIGEST_LENGTH + 4` characters.
+const MAX_WHOLE_IDENTIFIER_BYTES: usize = MAX_PAYLOAD_BYTES - KEY_LENGTH - DIGEST_LENGTH - 4;
 
 /// The longest prefix a truncated cursor carries: the payload is
-/// `<key>:t:<returned>:<digest>:<prefix>`, whose other fields are each bounded above — at
-/// most two digests, one naming the record the page resumes at and one naming the last
-/// record it returned.
-const MAX_PREFIX_BYTES: usize = MAX_PAYLOAD_BYTES - KEY_LENGTH - 5 - 2 * DIGEST_LENGTH;
+/// `<key>:<scope>:t:<returned>:<digest>:<prefix>`, whose other fields are each bounded
+/// above — the scope digest, plus at most two digests, one naming the record the page
+/// resumes at and one naming the last record it returned.
+const MAX_PREFIX_BYTES: usize = MAX_PAYLOAD_BYTES - KEY_LENGTH - 6 - 3 * DIGEST_LENGTH;
 
 /// The arithmetic above, checked where it cannot go stale: whichever form a cursor takes,
 /// every field of its payload fits one payload's worth of bytes, so the hex of that
 /// payload is inside the modelled maximum. A bound that holds by construction needs no
 /// check on the request path.
 const _: () = assert!(
-    KEY_LENGTH + 3 + MAX_WHOLE_IDENTIFIER_BYTES <= MAX_PAYLOAD_BYTES
-        && KEY_LENGTH + 5 + 2 * DIGEST_LENGTH + MAX_PREFIX_BYTES <= MAX_PAYLOAD_BYTES
+    KEY_LENGTH + DIGEST_LENGTH + 4 + MAX_WHOLE_IDENTIFIER_BYTES <= MAX_PAYLOAD_BYTES
+        && KEY_LENGTH + 6 + 3 * DIGEST_LENGTH + MAX_PREFIX_BYTES <= MAX_PAYLOAD_BYTES
 );
 
 /// Where a page of record identifiers resumes.
@@ -108,18 +124,21 @@ impl PageCursor {
         &self.resume_at
     }
 
-    /// The opaque token a client resumes this cursor with.
+    /// The opaque token a client resumes this cursor with, scoped to the listing `scope`
+    /// names (the feature group whose ordered store the cursor is a position in).
     ///
-    /// Hex of the per-process key and the cursor's own fields: opaque to a caller (the
-    /// modelled `NextToken` promises nothing about its content), carrying no server state,
-    /// and — because the only unbounded field is cut to [`MAX_PREFIX_BYTES`] — never longer
-    /// than [`MAX_NEXT_TOKEN_LENGTH`], whatever the identifier it resumes at.
-    pub fn encode(&self) -> String {
+    /// Hex of the per-process key, the scope, and the cursor's own fields: opaque to a
+    /// caller (the modelled `NextToken` promises nothing about its content), carrying no
+    /// server state, and — because the only unbounded field is cut to [`MAX_PREFIX_BYTES`] —
+    /// never longer than [`MAX_NEXT_TOKEN_LENGTH`], whatever the identifier it resumes at
+    /// and whatever the listing it belongs to is called.
+    pub fn encode(&self, scope: &str) -> String {
         let key = page_token_key();
+        let scope = scope_digest(scope);
         let payload = match &self.truncated {
-            None => format!("{key:016x}:{WHOLE_FORM}:{}", self.resume_at),
+            None => format!("{key:016x}:{scope}:{WHOLE_FORM}:{}", self.resume_at),
             Some(truncated) => format!(
-                "{key:016x}:{TRUNCATED_FORM}:{}:{}:{}",
+                "{key:016x}:{scope}:{TRUNCATED_FORM}:{}:{}:{}",
                 truncated.returned.as_deref().unwrap_or_default(),
                 truncated.digest,
                 self.resume_at
@@ -128,13 +147,22 @@ impl PageCursor {
         ::hex::encode(payload.as_bytes())
     }
 
-    /// The cursor `token` names, or `None` when it is not a token this service minted.
-    pub fn decode(token: &str) -> Option<Self> {
+    /// The cursor `token` names in the listing `scope` names, or `None` when it is not a
+    /// token this service minted FOR that listing.
+    ///
+    /// The scope is part of what a token has to match, so a cursor issued for one feature
+    /// group yields nothing when it arrives on another: a page token is a position in the
+    /// store of the group that issued it and names no position in any other.
+    pub fn decode(token: &str, scope: &str) -> Option<Self> {
         if token.len() > MAX_NEXT_TOKEN_LENGTH {
             return None;
         }
         let payload = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-        let fields = payload.strip_prefix(&format!("{:016x}:", page_token_key()))?;
+        let fields = payload.strip_prefix(&format!(
+            "{:016x}:{}:",
+            page_token_key(),
+            scope_digest(scope)
+        ))?;
         match fields.split_once(':')? {
             (WHOLE_FORM, identifier) => Some(Self {
                 resume_at: identifier.to_owned(),
@@ -289,6 +317,15 @@ fn listable(record: &StoredRecord, include_soft_deleted: bool) -> bool {
 /// maintained SHA-256 implementation.
 fn identifier_digest(identifier: &str) -> String {
     ::hex::encode(Sha256::digest(identifier.as_bytes()))
+}
+
+/// The digest that binds a token to the listing it was issued for.
+///
+/// A digest rather than the scope itself, so one bounded field carries a scope of any
+/// length and the payload's arithmetic stays the arithmetic asserted above — and so no
+/// character a scope may hold can be read as a field separator.
+fn scope_digest(scope: &str) -> String {
+    ::hex::encode(Sha256::digest(scope.as_bytes()))
 }
 
 /// Whether one field of a decoded payload is a digest this module could have written.
