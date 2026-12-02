@@ -174,6 +174,7 @@ use ::serde_json::{json, Value};
 use super::{ComAmazonawsPipesPipesState, PipeRecord};
 use crate::ops::types::{PipeSourceParameters, PipeTargetParameters};
 
+mod bisect;
 mod called_service;
 mod dead_letter;
 mod enrichment;
@@ -1084,6 +1085,7 @@ impl BatchAttempts {
 
 /// One FAILED attempt at a polled batch: the stage it failed at, why, and what that stage's
 /// own resource said about it.
+#[derive(Clone)]
 struct FailedAttempt {
     /// Which of the pipe's stages failed the batch.
     stage: Stage,
@@ -1131,6 +1133,17 @@ impl FailedAttempt {
             function_error: None,
             withheld: false,
         }
+    }
+
+    /// Whether this failure is one the TARGET reported about the records it was handed — its
+    /// own resource named an error, or it reported it processed no record of the batch — which
+    /// is the kind of failure splitting a batch can tell one record's from another's.
+    ///
+    /// A stage the pipe could not get through at all — a call the role may not make, a
+    /// resource that is not there, a payload that could not be built — says nothing about any
+    /// one record of the batch, so no split isolates anything.
+    fn names_item_failure(&self) -> bool {
+        matches!(self.stage, Stage::Target) && (self.function_error.is_some() || !self.withheld)
     }
 
     /// This attempt as the pass's outcome, for a batch whose attempts are not spent yet: the
@@ -1286,7 +1299,30 @@ async fn discarded_or_failed(
     if failed <= allowed {
         return failure.into_batch(taken, checked_out);
     }
-    let dead_lettered = match (&decided.dead_letter, polled.discarded_batch()) {
+    // The attempts this batch was allowed are spent. A pipe whose stream source asks for
+    // AUTOMATIC_BISECT does not give up on the WHOLE of it: the batch is halved and each half
+    // delivered on its own until the records the target cannot process stand alone, and only
+    // those are discarded ([`bisect`]).
+    if decided.bisects_on_failure && taken > 1 && failure.names_item_failure() {
+        let halved = bisect::isolate(
+            callback,
+            clients,
+            positions,
+            record,
+            bisect::Failed {
+                decided,
+                polled,
+                allowed,
+                failure,
+            },
+        )
+        .await;
+        if matches!(halved, Batch::Moved { .. } | Batch::Discarded { .. }) {
+            attempts.settled();
+        }
+        return halved;
+    }
+    let dead_lettered = match (&decided.dead_letter, polled.discarded_records(&polled.places())) {
         (Some(destination), Some(batch)) => {
             let body = dead_letter::payload(decided, &batch, &failure);
             match dead_letter::send(callback, clients, record, destination, &body).await {
@@ -1368,9 +1404,66 @@ async fn run_stages(
     // records it did not process names them by, and what the finish below leaves on the
     // source or moves past.
     let identifiers = polled.identifiers();
+    // Every record this poll took, which is the batch the stages are run over.
+    let delivered =
+        deliver_records(callback, clients, record, decided, polled, &polled.places(), log).await?;
 
-    // The WHOLE polled batch, as one JSON array of record envelopes.
-    let batch = match polled.envelopes(decided) {
+    // Delivered: the records the target processed may be finished with their source, and the
+    // ones it reported it did not stay there to be handed over again.
+    let finished = if delivered.processed.len() == identifiers.len() {
+        Finished::WholeBatch
+    } else {
+        // A SET, so finishing a batch costs its own length and never the product of the
+        // batch's length and the report's.
+        Finished::Records(delivered.processed.iter().map(String::as_str).collect())
+    };
+    let advance =
+        finish_batch(callback, clients, positions, record, decided, polled, &finished).await;
+    let moved = moved_or_standing_still(advance, decided, taken, checked_out)?;
+    match delivered.withholding {
+        // The pass delivered what the enrichment handled and the records it could not handle
+        // are retained at their source: it is still the failed attempt that stage made, which
+        // is what the execution reports, what the pass is counted as and what the retries this
+        // batch spends are counted against.
+        Some(failure) => Err(failure),
+        None => Ok(moved),
+    }
+}
+
+/// What running the pipe's stages over a batch of polled records came to, BEFORE that batch is
+/// finished with its source.
+struct Delivered {
+    /// The identifiers of the records handed over that the pipe is FINISHED with: the ones the
+    /// target reported it processed, and the ones the pipe's filters never admitted.
+    processed: BTreeSet<String>,
+    /// The failure the records the ENRICHMENT withheld are reported by, when it withheld any
+    /// ([`enrichment::Enriched::failure`]).
+    withholding: Option<FailedAttempt>,
+}
+
+/// Run the pipe's stages over the polled records `selected` names, by their place in the poll:
+/// the filter, the enrichment and the target, answering which of those records the pipe is
+/// finished with.
+///
+/// Nothing here finishes the batch with its SOURCE — that is the caller's, because which
+/// records a pass may move its source past is decided once for the whole poll even when the
+/// records were delivered in several batches ([`bisect`]).
+///
+/// `Err` is the attempt no record of `selected` got through: the whole of it stays where it is.
+async fn deliver_records(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    clients: &mut Clients,
+    record: &LiveRecord<'_>,
+    decided: &RunningPipe,
+    polled: &Polled,
+    selected: &[usize],
+    log: &mut execution_log::Execution<'_>,
+) -> Result<Delivered, FailedAttempt> {
+    // The identifier its source names each of these records by: what a target's report of the
+    // records it did not process names them by.
+    let identifiers = polled.identifiers_of(selected);
+    // The records handed over, as one JSON array of record envelopes.
+    let batch = match polled.envelopes(decided, selected) {
         Ok(batch) => batch,
         Err(detail) => return Err(FailedAttempt::withheld(Stage::Source, detail)),
     };
@@ -1382,17 +1475,10 @@ async fn run_stages(
     // consumed, so the source moves on from it rather than offering it again.
     let batch = admitted(decided, batch, &identifiers);
     if batch.is_empty() {
-        let advance = finish_batch(
-            callback,
-            clients,
-            positions,
-            record,
-            decided,
-            polled,
-            &Finished::WholeBatch,
-        )
-        .await;
-        return moved_or_standing_still(advance, decided, taken, checked_out);
+        return Ok(Delivered {
+            processed: identifiers.into_iter().collect(),
+            withholding: None,
+        });
     }
 
     // What the TARGET stage delivers: the enrichment's answer when the pipe has one,
@@ -1474,7 +1560,7 @@ async fn run_stages(
             ),
         ));
     }
-    let processed: Vec<String> =
+    let processed: BTreeSet<String> =
         ::service_common::batch_item_failures::processed_records(&report, &identifiers)
             .unwrap_or_default()
             .into_iter()
@@ -1485,30 +1571,13 @@ async fn run_stages(
             .collect();
     if !events.is_empty() {
         // The target took what it was handed. WHICH of the batch's records it reported as
-        // processed is the finish below; the stage itself answered the caller.
+        // processed is the finish the caller makes; the stage itself answered the caller.
         log.stage_succeeded(Stage::Target, None);
     }
-
-    // Delivered: the records the target processed may be finished with their source, and the
-    // ones it reported it did not stay there to be handed over again.
-    let finished = if processed.len() == identifiers.len() {
-        Finished::WholeBatch
-    } else {
-        // A SET, so finishing a batch costs its own length and never the product of the
-        // batch's length and the report's.
-        Finished::Records(processed.iter().map(String::as_str).collect())
-    };
-    let advance =
-        finish_batch(callback, clients, positions, record, decided, polled, &finished).await;
-    let moved = moved_or_standing_still(advance, decided, taken, checked_out)?;
-    match withholding {
-        // The pass delivered what the enrichment handled and the records it could not handle
-        // are retained at their source: it is still the failed attempt that stage made, which
-        // is what the execution reports, what the pass is counted as and what the retries this
-        // batch spends are counted against.
-        Some(failure) => Err(failure),
-        None => Ok(moved),
-    }
+    Ok(Delivered {
+        processed,
+        withholding,
+    })
 }
 
 /// The pass's outcome for a batch whose events were all delivered, from what finishing it
@@ -2037,19 +2106,43 @@ impl Polled {
         }
     }
 
-    /// This poll as a DEAD LETTER points at the batch it took: the shard and the run of
-    /// sequence numbers it covered.
+    /// The place of every record this poll took, in the order they were polled: the whole of
+    /// the poll, as the batch the stages are run over names its records
+    /// ([`deliver_records`]).
+    fn places(&self) -> Vec<usize> {
+        (0..self.len()).collect()
+    }
+
+    /// The identifier its source names each of the polled records `selected` by, in the order
+    /// they were polled ([`Self::identifiers`]).
+    fn identifiers_of(&self, selected: &[usize]) -> Vec<String> {
+        let identifiers = self.identifiers();
+        selected
+            .iter()
+            .filter_map(|place| identifiers.get(*place).cloned())
+            .collect()
+    }
+
+    /// The polled records `selected` names as a DEAD LETTER points at the batch they are: the
+    /// shard they were read from and the run of sequence numbers they cover.
     ///
-    /// `None` for a poll a dead letter cannot point at — an Amazon SQS receive, whose source
+    /// `None` for records a dead letter cannot point at — an Amazon SQS receive, whose source
     /// parameters carry no `DeadLetterConfig` to begin with, because a queue's records are
-    /// addressed by a receipt that is gone by then rather than by a position in a shard.
-    fn discarded_batch(&self) -> Option<dead_letter::DiscardedBatch> {
+    /// addressed by a receipt that is gone by then rather than by a position in a shard — and
+    /// for a selection holding no record at all.
+    fn discarded_records(&self, selected: &[usize]) -> Option<dead_letter::DiscardedBatch> {
+        // The run the pointer bounds: the first and the last of the selected records, which
+        // for a selection of one record is that record twice.
+        let first = *selected.first()?;
+        let last = *selected.last()?;
         match self {
             Self::Messages { .. } => None,
             Self::Records(batch) => {
                 let identifiers = stream_identifiers(&batch.records);
-                let arrival = |record: Option<&::aws_sdk_dynamodbstreams::types::Record>| {
-                    record
+                let arrival = |place: usize| {
+                    batch
+                        .records
+                        .get(place)
                         .and_then(|record| record.dynamodb.as_ref())
                         .and_then(|change| change.approximate_creation_date_time.as_ref())
                         .and_then(dead_letter::instant_text)
@@ -2057,44 +2150,47 @@ impl Polled {
                 Some(dead_letter::DiscardedBatch {
                     member: dead_letter::DYNAMODB_BATCH_INFO,
                     shard: batch.shard.clone(),
-                    start_sequence_number: identifiers.first().cloned().unwrap_or_default(),
-                    end_sequence_number: identifiers.last().cloned().unwrap_or_default(),
-                    first_arrival: arrival(batch.records.first()),
-                    last_arrival: arrival(batch.records.last()),
-                    size: batch.records.len(),
+                    start_sequence_number: identifiers.get(first).cloned().unwrap_or_default(),
+                    end_sequence_number: identifiers.get(last).cloned().unwrap_or_default(),
+                    first_arrival: arrival(first),
+                    last_arrival: arrival(last),
+                    size: selected.len(),
                 })
             }
             Self::KinesisRecords(batch) => {
                 let identifiers = kinesis_source::identifiers(&batch.records);
-                let arrival = |record: Option<&::aws_sdk_kinesis::types::Record>| {
-                    record
+                let arrival = |place: usize| {
+                    batch
+                        .records
+                        .get(place)
                         .and_then(::aws_sdk_kinesis::types::Record::approximate_arrival_timestamp)
                         .and_then(dead_letter::instant_text)
                 };
                 Some(dead_letter::DiscardedBatch {
                     member: dead_letter::KINESIS_BATCH_INFO,
                     shard: batch.shard.clone(),
-                    start_sequence_number: identifiers.first().cloned().unwrap_or_default(),
-                    end_sequence_number: identifiers.last().cloned().unwrap_or_default(),
-                    first_arrival: arrival(batch.records.first()),
-                    last_arrival: arrival(batch.records.last()),
-                    size: batch.records.len(),
+                    start_sequence_number: identifiers.get(first).cloned().unwrap_or_default(),
+                    end_sequence_number: identifiers.get(last).cloned().unwrap_or_default(),
+                    first_arrival: arrival(first),
+                    last_arrival: arrival(last),
+                    size: selected.len(),
                 })
             }
         }
     }
 
-    /// The WHOLE poll as the record envelopes a pipe hands to its stages, in the order
-    /// the records were polled in.
-    fn envelopes(&self, run: &RunningPipe) -> Result<Vec<Value>, String> {
+    /// The polled records `selected` names as the record envelopes a pipe hands to its stages,
+    /// in the order they were polled in.
+    fn envelopes(&self, run: &RunningPipe, selected: &[usize]) -> Result<Vec<Value>, String> {
         match self {
-            Self::Messages { messages, .. } => Ok(messages
+            Self::Messages { messages, .. } => Ok(selected
                 .iter()
+                .filter_map(|place| messages.get(*place))
                 .map(|message| queue_record_envelope(message, &run.source_arn, &run.source_region))
                 .collect()),
-            Self::Records(batch) => batch
-                .records
+            Self::Records(batch) => selected
                 .iter()
+                .filter_map(|place| batch.records.get(*place))
                 .map(|record| {
                     ::service_common::dynamodb_stream_event::record_envelope(
                         record,
@@ -2103,9 +2199,9 @@ impl Polled {
                     )
                 })
                 .collect(),
-            Self::KinesisRecords(batch) => Ok(batch
-                .records
+            Self::KinesisRecords(batch) => Ok(selected
                 .iter()
+                .filter_map(|place| batch.records.get(*place))
                 .map(|record| kinesis_source::record_envelope(record, &batch.shard, run))
                 .collect()),
         }
@@ -3617,6 +3713,9 @@ struct RunningPipe {
     /// `DeadLetterConfig`: where the record of a batch this pipe discarded goes, when the
     /// pipe configures a destination for it.
     dead_letter: Option<dead_letter::Destination>,
+    /// `OnPartialBatchItemFailure`: whether a batch the target could not process is HALVED
+    /// and its halves delivered on their own, rather than given up on whole ([`bisect`]).
+    bisects_on_failure: bool,
     /// `LogConfiguration`: what this pipe asks to be logged about each execution, and where
     /// ([`execution_log`]).
     logging: execution_log::Logging,
@@ -3794,6 +3893,8 @@ struct SourceConfiguration {
     window_seconds: Option<i32>,
     /// `MaximumRetryAttempts`, for a source whose parameters carry one.
     retry_attempts: Option<i32>,
+    /// `OnPartialBatchItemFailure`, for a source whose parameters carry one.
+    on_partial_batch_item_failure: Option<String>,
 }
 
 /// What this record asks the stages to do, or why this data plane does not serve it.
@@ -3815,6 +3916,7 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
         window_seconds,
         default_batch_size,
         retry_attempts,
+        on_partial_batch_item_failure,
     } = match parsed.vendor {
         SQS_NAMESPACE => {
             let queue_name = parsed.resource;
@@ -3829,10 +3931,12 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
                 batch_size: queue.and_then(|p| p.batch_size),
                 window_seconds: queue.and_then(|p| p.maximum_batching_window_in_seconds),
                 default_batch_size: DEFAULT_BATCH_SIZE,
-                // `PipeSourceSqsQueueParameters` carries neither member: a queue's records
-                // are retried for as long as the queue holds them, and there is no
-                // dead-letter destination of the PIPE's — the queue has one of its own.
+                // `PipeSourceSqsQueueParameters` carries none of those members: a queue's
+                // records are retried for as long as the queue holds them, there is no
+                // dead-letter destination of the PIPE's — the queue has one of its own — and
+                // nothing says how a failure of part of a batch is handled.
                 retry_attempts: None,
+                on_partial_batch_item_failure: None,
             }
         }
         DYNAMODB_NAMESPACE => {
@@ -3861,6 +3965,7 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
                 window_seconds: stream.maximum_batching_window_in_seconds,
                 default_batch_size: DEFAULT_BATCH_SIZE,
                 retry_attempts: stream.maximum_retry_attempts,
+                on_partial_batch_item_failure: stream.on_partial_batch_item_failure.clone(),
             }
         }
         KINESIS_NAMESPACE => {
@@ -3893,6 +3998,7 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
                 window_seconds: stream.maximum_batching_window_in_seconds,
                 default_batch_size: DEFAULT_BATCH_SIZE,
                 retry_attempts: stream.maximum_retry_attempts,
+                on_partial_batch_item_failure: stream.on_partial_batch_item_failure.clone(),
             }
         }
         other => {
@@ -3988,6 +4094,9 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
         target_arn: pipe.target.clone(),
         maximum_retry_attempts,
         dead_letter,
+        // How a failure of PART of a batch is handled, read through the one reading of the
+        // member in this tree ([`bisect::halves_a_failed_batch`]).
+        bisects_on_failure: bisect::halves_a_failed_batch(on_partial_batch_item_failure.as_deref()),
         // What the pipe asks to be logged about its executions, read from the record with
         // the rest of the configuration: a `LogConfiguration` an `UpdatePipe` replaced
         // governs the executions decided after it, exactly as a filter or a target does.
@@ -4416,6 +4525,7 @@ mod test_support {
             target_arn: "arn:aws:sqs:us-east-1:000000000000:results".to_string(),
             maximum_retry_attempts: None,
             dead_letter: None,
+            bisects_on_failure: false,
             // A pipe configuring no logging: what such a pipe writes is this module's own
             // question (`execution_log`), not the source stage's.
             logging: super::execution_log::Logging::default(),
