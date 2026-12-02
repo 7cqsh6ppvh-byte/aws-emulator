@@ -312,14 +312,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The reported instant must lie inside the window the model states for this
         // operation: no later than now, and no earlier than six hours ago.
         let now = crate::state::now_epoch_secs();
-        if timestamp_secs > now || timestamp_secs < now - crate::state::METER_USAGE_BACKDATING_SECS
-        {
+        if let Some(message) = crate::state::usage_instant_problem(
+            timestamp_secs,
+            now,
+            crate::state::METER_USAGE_WINDOW,
+        ) {
             return Err(MeterUsageErrorModeled::TimestampOutOfBoundsException(
                 TimestampOutOfBoundsException {
-                    message: Some(format!(
-                        "Timestamp is out of the allowed range: usage may be metered for up to {} hours in the past and not in the future",
-                        crate::state::METER_USAGE_BACKDATING_SECS / 3600
-                    )),
+                    message: Some(message),
                 },
             )
             .into());
@@ -380,6 +380,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let already_metered = state
             .dedup_entry(
                 &input.product_code,
+                // This operation's request names no agreement at all: it meters against
+                // the product code it carries.
+                "",
                 &customer,
                 &input.usage_dimension,
                 timestamp_secs,
@@ -403,6 +406,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state.record_usage(crate::state::MeteringRecord {
                     metering_record_id: metering_record_id.clone(),
                     product_code: input.product_code.clone(),
+                    license_arn: None,
                     customer_identifier: customer,
                     customer_aws_account_id: Some(::engine::emulator_account_id().to_string()),
                     dimension: input.usage_dimension.clone(),

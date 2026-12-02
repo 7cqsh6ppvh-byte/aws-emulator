@@ -9,6 +9,9 @@ build = "build.rs"
 [dependencies]
 # The shared request-claim rule for a SigV4 signing name several services share.
 service-common = { path = "../common" }
+# The UTC calendar behind the billing-cycle boundary and the instant a
+# TimestampOutOfBoundsException names.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 engine = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }

@@ -21,7 +21,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::ops::types::Metadata;
 use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::state::{
     ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState as MeteringState, IdempotencyEntry,
-    MeteringRecord, Product, PublicKeyEntry, Quantity, Registration, TokenEntry,
+    License, MeteringRecord, Product, PublicKeyEntry, Quantity, Registration, TokenEntry,
     BATCH_METER_USAGE_BACKDATING_SECS, MAX_IDEMPOTENCY_TOKENS, MAX_METERING_RECORDS,
     MAX_REGISTRATIONS, METER_USAGE_BACKDATING_SECS,
 };
@@ -192,6 +192,9 @@ fn seeded() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
             state
                 .registration_tokens
                 .insert(row.token.to_string(), row.entry);
+        }
+        for (license_arn, license) in license_rows() {
+            state.licenses.insert(license_arn.to_string(), license);
         }
         state.registration_tokens.insert(
             EXPIRED_TOKEN.to_string(),
@@ -417,6 +420,7 @@ async fn caller_driven_stores_are_bounded() {
         state.record_usage(MeteringRecord {
             metering_record_id,
             product_code: PRODUCT.to_string(),
+            license_arn: None,
             customer_identifier: caller_account(),
             customer_aws_account_id: None,
             dimension: "Users".to_string(),
@@ -442,7 +446,7 @@ async fn caller_driven_stores_are_bounded() {
     );
     assert!(
         state
-            .dedup_entry(PRODUCT, &caller_account(), "Users", 0)
+            .dedup_entry(PRODUCT, "", &caller_account(), "Users", 0)
             .is_none(),
         "case evicted hour: the index entry of an evicted record is dropped with it"
     );
@@ -1871,5 +1875,538 @@ async fn batch_meter_usage_reads_record_quantities_from_either_member() {
         decimal("9.75"),
         "a DuplicateRecord must not overwrite the stored quantity, got {:?}",
         state.metering_records[0]
+    );
+}
+
+/// A day, in seconds — the unit every license activation period below is spelled in.
+const DAY: i64 = 24 * 3600;
+
+/// A granted license for `PRODUCT`, held by the buyer the records name by
+/// `CustomerAWSAccountId`.
+const LICENSE_BY_ACCOUNT: &str =
+    "arn:aws:license-manager::315241236658:license:l-3f2a9c1b4d5e6f708192a3b4c5d6e7f8";
+/// A SECOND granted license, for the SAME buyer and the same product: Concurrent
+/// Agreements let one account hold several purchases of one product.
+const SECOND_LICENSE_BY_ACCOUNT: &str =
+    "arn:aws:license-manager::315241236658:license:l-8f7e6d5c4b3a29180f1e2d3c4b5a6978";
+/// A granted license for `PRODUCT`, held by the buyer the records name by the legacy
+/// `CustomerIdentifier`. In another partition, which `LicenseArn`'s own
+/// `^arn:aws[a-zA-Z-]*:` pattern admits.
+const LICENSE_BY_IDENTIFIER: &str =
+    "arn:aws-us-gov:license-manager::315241236658:license:l-11223344556677889900aabbccddeeff";
+/// A granted license for `UNSUBSCRIBED_PRODUCT`, the product whose seller entitled
+/// nobody: the license is the buyer's agreement for it.
+const LICENSE_FOR_UNSUBSCRIBED_PRODUCT: &str =
+    "arn:aws:license-manager::315241236658:license:l-5a6b7c8d9e0f1a2b3c4d5e6f70819203";
+/// A granted license for `PRODUCT` held by a DIFFERENT buyer.
+const LICENSE_OF_ANOTHER_BUYER: &str =
+    "arn:aws:license-manager::408211309955:license:l-0192a3b4c5d6e7f8091a2b3c4d5e6f70";
+/// A license for `PRODUCT` whose activation period has already ended.
+const EXPIRED_LICENSE: &str =
+    "arn:aws:license-manager::315241236658:license:l-aaaabbbbccccddddeeeeffff00001111";
+/// A license for `PRODUCT` whose activation period has not begun yet.
+const NOT_YET_ACTIVE_LICENSE: &str =
+    "arn:aws:license-manager::315241236658:license:l-22223333444455556666777788889999";
+/// A well-formed `LicenseArn` this store holds no license for.
+const UNKNOWN_LICENSE: &str =
+    "arn:aws:license-manager::315241236658:license:l-deadbeefdeadbeefdeadbeefdeadbeef";
+
+/// The granted licenses the store is seeded with: a purchase is made out of band, so a
+/// metering call only ever reads them.
+///
+/// The rows differ along what a license decides: which product it grants, which form
+/// it names its buyer in, and where its activation period lies relative to now.
+fn license_rows() -> Vec<(&'static str, License)> {
+    let now = now_secs();
+    let granted = |product: &str, account: &str, identifier: &str, from: i64, until| License {
+        product_code: product.to_string(),
+        customer_aws_account_id: account.to_string(),
+        customer_identifier: identifier.to_string(),
+        active_from_secs: from,
+        active_until_secs: until,
+    };
+    vec![
+        (
+            LICENSE_BY_ACCOUNT,
+            granted(PRODUCT, CUSTOMER_BY_ACCOUNT, "", now - 30 * DAY, None),
+        ),
+        (
+            SECOND_LICENSE_BY_ACCOUNT,
+            granted(PRODUCT, CUSTOMER_BY_ACCOUNT, "", now - 7 * DAY, None),
+        ),
+        (
+            LICENSE_BY_IDENTIFIER,
+            granted(
+                PRODUCT,
+                CUSTOMER_BY_ACCOUNT,
+                CUSTOMER_BY_IDENTIFIER,
+                now - 90 * DAY,
+                // An agreement with an end that has not been reached yet.
+                Some(now + 30 * DAY),
+            ),
+        ),
+        (
+            LICENSE_FOR_UNSUBSCRIBED_PRODUCT,
+            granted(
+                UNSUBSCRIBED_PRODUCT,
+                CUSTOMER_BY_ACCOUNT,
+                "",
+                now - 10 * DAY,
+                None,
+            ),
+        ),
+        (
+            LICENSE_OF_ANOTHER_BUYER,
+            granted(PRODUCT, "408211309955", "", now - 10 * DAY, None),
+        ),
+        (
+            EXPIRED_LICENSE,
+            granted(
+                PRODUCT,
+                CUSTOMER_BY_ACCOUNT,
+                "",
+                now - 60 * DAY,
+                Some(now - 2 * DAY),
+            ),
+        ),
+        (
+            NOT_YET_ACTIVE_LICENSE,
+            granted(PRODUCT, CUSTOMER_BY_ACCOUNT, "", now + 7 * DAY, None),
+        ),
+    ]
+}
+
+/// The `Message` of an error body, whichever case the wire spelled the member in.
+fn error_message(body: &Value) -> String {
+    ["message", "Message", "errorMessage"]
+        .iter()
+        .find_map(|member| body.get(*member).and_then(Value::as_str))
+        .unwrap_or("<no message>")
+        .to_string()
+}
+
+/// One epoch second as a message names an instant: whole seconds, UTC.
+///
+/// Spelled here rather than read from the service, so the expected text is the test's
+/// own.
+fn utc_instant_text(timestamp_secs: i64) -> String {
+    chrono::DateTime::from_timestamp(timestamp_secs, 0)
+        .expect("the epoch second is a UTC instant")
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+}
+
+/// A license-named usage record: no `ProductCode` is sent anywhere, so the
+/// `LicenseArn` is what says which product and agreement the usage belongs to.
+fn licensed_record(license_arn: &str, customer: &str, timestamp: i64) -> Value {
+    json!({
+        "Timestamp": timestamp,
+        "CustomerAWSAccountId": customer,
+        "Dimension": "Users",
+        "Quantity": 1,
+        "LicenseArn": license_arn,
+    })
+}
+
+/// A request that identifies its product by the licenses its records carry meters
+/// against the product those licenses grant, agreement by agreement.
+#[tokio::test]
+async fn batch_meter_usage_meters_license_named_records_against_the_licensed_product() {
+    let (router, engine) = seeded();
+    let now = now_secs();
+
+    // Each row is one license-named record: the request carries no `ProductCode` at
+    // all. The rows differ along the license, the form the record names its customer
+    // in, the dimension, the quantity member, the allocations and how far back the
+    // reported instant is — and the second row repeats the first row's customer,
+    // dimension and hour under a DIFFERENT agreement, which is usage of its own.
+    let rows: &[(&str, &str, Value)] = &[
+        (
+            "license held by the account, an hour ago",
+            LICENSE_BY_ACCOUNT,
+            json!({"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+                   "Dimension": "Users", "Quantity": 3, "LicenseArn": LICENSE_BY_ACCOUNT}),
+        ),
+        (
+            "a second agreement of the same buyer, same dimension and hour",
+            SECOND_LICENSE_BY_ACCOUNT,
+            json!({"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+                   "Dimension": "Users", "Quantity": 3, "LicenseArn": SECOND_LICENSE_BY_ACCOUNT}),
+        ),
+        (
+            "license naming the legacy CustomerIdentifier, 23 hours ago",
+            LICENSE_BY_IDENTIFIER,
+            json!({"Timestamp": now - 23 * 3600, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                   "Dimension": "Bandwidth", "QuantityAsDecimal": "2.5",
+                   "LicenseArn": LICENSE_BY_IDENTIFIER}),
+        ),
+        (
+            "a decimal quantity split into allocations, half a minute ago",
+            LICENSE_BY_ACCOUNT,
+            json!({"Timestamp": now - 30, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+                   "Dimension": "Hours", "QuantityAsDecimal": "4.25",
+                   "LicenseArn": LICENSE_BY_ACCOUNT,
+                   "UsageAllocations": [
+                       {"AllocatedUsageQuantityAsDecimal": "1.25",
+                        "Tags": [{"Key": "team", "Value": "blue"}]},
+                       {"AllocatedUsageQuantityAsDecimal": "3",
+                        "Tags": [{"Key": "team", "Value": "green"}]}]}),
+        ),
+    ];
+
+    let records: Vec<Value> = rows.iter().map(|(_, _, record)| record.clone()).collect();
+    let answered = ok_call(&router, "BatchMeterUsage", &json!({"UsageRecords": records})).await;
+
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for (index, (label, license_arn, _)) in rows.iter().enumerate() {
+        let result = &answered["Results"][index];
+        assert_eq!(
+            result.get("Status").and_then(Value::as_str),
+            Some("Success"),
+            "case {label:?}: a licensed record is honored, got {result}"
+        );
+        let id = metering_record_id_of(label, result);
+        assert!(
+            ids.insert(id.clone()),
+            "case {label:?}: each stored record has its own MeteringRecordId, got {id} twice"
+        );
+        assert_eq!(
+            result["UsageRecord"].get("LicenseArn").and_then(Value::as_str),
+            Some(*license_arn),
+            "case {label:?}: the echoed record keeps its LicenseArn, got {result}"
+        );
+    }
+
+    {
+        let state = engine.state::<MeteringState>();
+        let state = state.lock();
+        assert_eq!(
+            state.metering_records.len(),
+            rows.len(),
+            "every licensed record is written to the ledger, got {} for {} records",
+            state.metering_records.len(),
+            rows.len()
+        );
+        for (index, (label, license_arn, _)) in rows.iter().enumerate() {
+            let stored = &state.metering_records[index];
+            assert_eq!(
+                stored.product_code, PRODUCT,
+                "case {label:?}: usage is metered against the product the license grants, got {stored:?}"
+            );
+            assert_eq!(
+                stored.license_arn.as_deref(),
+                Some(*license_arn),
+                "case {label:?}: the ledger records the agreement the usage was metered under, got {stored:?}"
+            );
+        }
+    }
+
+    // "Identical requests are idempotent": the same records replay the stored ids and
+    // write nothing more.
+    let retried = ok_call(
+        &router,
+        "BatchMeterUsage",
+        &json!({"UsageRecords": rows.iter().map(|(_, _, record)| record.clone()).collect::<Vec<Value>>()}),
+    )
+    .await;
+    for (index, (label, _, _)) in rows.iter().enumerate() {
+        assert_eq!(
+            retried["Results"][index].get("MeteringRecordId"),
+            answered["Results"][index].get("MeteringRecordId"),
+            "case {label:?}: a retry replays the stored MeteringRecordId, got {}",
+            retried["Results"][index]
+        );
+    }
+    assert_eq!(
+        engine
+            .state::<MeteringState>()
+            .lock()
+            .metering_records
+            .len(),
+        rows.len(),
+        "a retry of the same licensed records stores no second record"
+    );
+}
+
+/// The `MeteringRecordId` of one `UsageRecordResult`, or an explanation of what came
+/// back instead.
+fn metering_record_id_of(case: &str, result: &Value) -> String {
+    result
+        .get("MeteringRecordId")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a MeteringRecordId, got {result}"))
+        .to_string()
+}
+
+/// Entitlement comes from whichever identifier named the product: a license IS its
+/// buyer's agreement, while a product-named record is billable only for a customer the
+/// product's seller entitled.
+#[tokio::test]
+async fn a_license_entitles_its_buyer_where_the_product_lists_no_entitled_customers() {
+    let (router, engine) = seeded();
+    let now = now_secs();
+
+    let licensed = ok_call(
+        &router,
+        "BatchMeterUsage",
+        &json!({"UsageRecords": [
+            licensed_record(LICENSE_FOR_UNSUBSCRIBED_PRODUCT, CUSTOMER_BY_ACCOUNT, now - 120),
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        licensed["Results"][0].get("Status").and_then(Value::as_str),
+        Some("Success"),
+        "case licensed record for a product nobody is entitled to: the license entitles its buyer, got {licensed}"
+    );
+
+    // The SAME customer, dimension and hour, metered the product-named way against the
+    // same product: there the seller's entitlement list decides, and it names nobody.
+    let product_named = ok_call(
+        &router,
+        "BatchMeterUsage",
+        &json!({"ProductCode": UNSUBSCRIBED_PRODUCT, "UsageRecords": [
+            {"Timestamp": now - 120, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+             "Dimension": "Users", "Quantity": 1},
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        product_named["Results"][0]
+            .get("Status")
+            .and_then(Value::as_str),
+        Some("CustomerNotSubscribed"),
+        "case product-named record for a product nobody is entitled to: got {product_named}"
+    );
+
+    let state = engine.state::<MeteringState>();
+    let state = state.lock();
+    assert_eq!(
+        state.metering_records.len(),
+        1,
+        "only the licensed record is written, got {:?}",
+        state.metering_records
+    );
+    assert_eq!(
+        state.metering_records[0].product_code, UNSUBSCRIBED_PRODUCT,
+        "the licensed record is metered against the product its license grants, got {:?}",
+        state.metering_records[0]
+    );
+}
+
+/// A set of `LicenseArn`s that does not resolve to one published product, for the
+/// customers the records name, inside the licenses' activation periods, is refused as a
+/// license problem — never as a product-code problem the caller is told not to send.
+#[tokio::test]
+async fn batch_meter_usage_refuses_license_arns_that_do_not_resolve() {
+    let (router, engine) = seeded();
+    let now = now_secs();
+    // Recorded behavior: the whole message, with no variable part.
+    let expected = "Provide valid, active LicenseArns for a single product and retry.";
+
+    // The rows differ along the way the set of ARNs fails to resolve.
+    let rows: &[(&str, Value)] = &[
+        (
+            "an ARN this store holds no license for",
+            json!({"UsageRecords": [licensed_record(UNKNOWN_LICENSE, CUSTOMER_BY_ACCOUNT, now - 3600)]}),
+        ),
+        (
+            "a license granted to another buyer",
+            json!({"UsageRecords": [licensed_record(LICENSE_OF_ANOTHER_BUYER, CUSTOMER_BY_ACCOUNT, now - 3600)]}),
+        ),
+        (
+            "a license whose activation period has ended",
+            json!({"UsageRecords": [licensed_record(EXPIRED_LICENSE, CUSTOMER_BY_ACCOUNT, now - 3600)]}),
+        ),
+        (
+            "a license whose activation period has not begun",
+            json!({"UsageRecords": [licensed_record(NOT_YET_ACTIVE_LICENSE, CUSTOMER_BY_ACCOUNT, now - 3600)]}),
+        ),
+        (
+            "two licenses naming two products in one request",
+            json!({"UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
+                licensed_record(LICENSE_FOR_UNSUBSCRIBED_PRODUCT, CUSTOMER_BY_ACCOUNT, now - 3600),
+            ]}),
+        ),
+        (
+            "one record carrying a license beside one carrying none",
+            json!({"UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
+                {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
+        ),
+    ];
+
+    for (case, body) in rows {
+        let (status, answered) = call(&router, "BatchMeterUsage", body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert!(
+            error_code(&answered).contains("InvalidLicenseException"),
+            "case {case:?}: expected InvalidLicenseException, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            error_message(&answered),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+
+    assert!(
+        engine
+            .state::<MeteringState>()
+            .lock()
+            .metering_records
+            .is_empty(),
+        "a refused request meters nothing"
+    );
+}
+
+/// `InvalidProductCodeException` stays the refusal of a request whose own `ProductCode`
+/// names no published product — including the request that names neither identifier,
+/// whose message names no code because none was passed.
+#[tokio::test]
+async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+
+    let rows: &[(&str, Value, String)] = &[
+        (
+            "a product code nobody published, even where the records carry licenses",
+            json!({"ProductCode": UNKNOWN_PRODUCT, "UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
+            ]}),
+            format!(
+                "The product code {UNKNOWN_PRODUCT} does not match the product code used for publishing the product"
+            ),
+        ),
+        (
+            "neither a product code nor a license anywhere in the request",
+            json!({"UsageRecords": [
+                {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
+            "The product code passed does not match the product code used for publishing the product"
+                .to_string(),
+        ),
+    ];
+
+    for (case, body, expected) in rows {
+        let (status, answered) = call(&router, "BatchMeterUsage", body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert!(
+            error_code(&answered).contains("InvalidProductCodeException"),
+            "case {case:?}: expected InvalidProductCodeException, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            &error_message(&answered),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+}
+
+/// An instant outside the window its operation accepts is refused naming THAT instant:
+/// the batch is refused whole, so the instant is what points the caller at the record
+/// to drop.
+#[tokio::test]
+async fn an_out_of_window_instant_is_refused_naming_that_instant() {
+    let (router, engine) = seeded();
+    let now = now_secs();
+
+    // The rows differ along the operation, which side of the window the instant falls
+    // on, how far outside it is, and how the request identifies its product.
+    let rows: &[(&str, &str, Value, i64)] = &[
+        (
+            "BatchMeterUsage, a product-named record a day and an hour old",
+            "BatchMeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                {"Timestamp": now - 25 * 3600, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
+            now - 25 * 3600,
+        ),
+        (
+            "BatchMeterUsage, a license-named record a day and an hour old",
+            "BatchMeterUsage",
+            json!({"UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 25 * 3600),
+            ]}),
+            now - 25 * 3600,
+        ),
+        (
+            "BatchMeterUsage, a good record before one a week old",
+            "BatchMeterUsage",
+            json!({"UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 600),
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 7 * DAY),
+            ]}),
+            now - 7 * DAY,
+        ),
+        (
+            "BatchMeterUsage, a record an hour in the future",
+            "BatchMeterUsage",
+            json!({"UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now + 3600),
+            ]}),
+            now + 3600,
+        ),
+        (
+            "MeterUsage, seven hours old",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 7 * 3600}),
+            now - 7 * 3600,
+        ),
+        (
+            "MeterUsage, a minute in the future",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now + 60}),
+            now + 60,
+        ),
+    ];
+
+    for (case, operation, body, instant) in rows {
+        let (status, answered) = call(&router, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert!(
+            error_code(&answered).contains("TimestampOutOfBoundsException"),
+            "case {case:?}: expected TimestampOutOfBoundsException, got {}",
+            error_code(&answered)
+        );
+        let expected = format!(
+            "Timestamp {} is out of allowed range",
+            utc_instant_text(*instant)
+        );
+        assert_eq!(
+            error_message(&answered),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+
+    assert!(
+        engine
+            .state::<MeteringState>()
+            .lock()
+            .metering_records
+            .is_empty(),
+        "a request refused for its instants meters nothing"
     );
 }

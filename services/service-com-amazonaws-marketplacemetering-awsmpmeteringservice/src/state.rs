@@ -13,6 +13,10 @@
 //!   `InvalidProductCodeException`, `InvalidUsageDimensionException`,
 //!   `CustomerNotEntitledException` / `CustomerNotSubscribed` and
 //!   `InvalidPublicKeyVersionException` are decided from.
+//! * `licenses` is the granted-license table a license-named metering record resolves
+//!   its product and agreement through — granted out of band like a token, so it is
+//!   seeded and never created by a lookup, and it is what `InvalidLicenseException` is
+//!   decided from.
 //! * `registrations` makes `RegisterUsage` stable: the signature is minted once per
 //!   (product, public-key version, nonce) and read back on every later call.
 //! * `metering_records` is the ledger `MeterUsage` and `BatchMeterUsage` both append
@@ -34,19 +38,15 @@ use crate::ops::types::{Metadata, UsageAllocation};
 /// split it — the one place a quantity pair becomes a value.
 mod quantity;
 
+/// The granted licenses a license-named metering record resolves its product through.
+mod licenses;
+
+/// The window a reported usage instant must fall in, for either metering operation.
+mod usage_window;
+
+pub use licenses::*;
 pub use quantity::*;
-
-/// How far in the past a `MeterUsage` timestamp may be.
-///
-/// Cited: `MeterUsageRequest$Timestamp` — "Your application can meter usage for up
-/// to six hours in the past."
-pub const METER_USAGE_BACKDATING_SECS: i64 = 6 * 3600;
-
-/// How far in the past a `BatchMeterUsage` record's timestamp may be.
-///
-/// Cited: `UsageRecord$Timestamp` — "Your application can meter usage for up to 24
-/// hours in the past."
-pub const BATCH_METER_USAGE_BACKDATING_SECS: i64 = 24 * 3600;
+pub use usage_window::*;
 
 /// The number of seconds in the bucket `MeterUsage` de-duplicates within.
 ///
@@ -123,6 +123,9 @@ pub struct Registration {
 pub struct MeteringRecord {
     pub metering_record_id: String,
     pub product_code: String,
+    /// The `LicenseArn` the usage was metered under, `None` for a record that named
+    /// its product rather than an agreement.
+    pub license_arn: Option<String>,
     /// The customer the usage is billed to, as the record identified it.
     pub customer_identifier: String,
     pub customer_aws_account_id: Option<String>,
@@ -137,9 +140,15 @@ pub struct MeteringRecord {
     pub created_at: SystemTime,
 }
 
-/// The de-duplication key: product, customer, dimension and the hour the reported
-/// timestamp falls in.
-pub type DedupKey = (String, String, String, i64);
+/// The de-duplication key: product, the license the usage was metered under (empty for
+/// a record that named none), customer, dimension and the hour the reported timestamp
+/// falls in.
+///
+/// The license is part of the key because Concurrent Agreements let one buyer hold
+/// several licenses for one product (`BatchMeterUsage` — "enabling buyers to make
+/// multiple purchases per Amazon Web Services account"), so usage reported under two
+/// agreements is two records rather than one repeated record.
+pub type DedupKey = (String, String, String, String, i64);
 
 /// What a de-duplication hit replays: the record already stored for the key, and the
 /// quantity it was stored with (a different quantity is a duplicate request).
@@ -262,6 +271,9 @@ pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     pub registration_tokens: BTreeMap<String, TokenEntry>,
     /// The published products, keyed by `ProductCode`. Seeded; no request grows it.
     pub products: BTreeMap<String, Product>,
+    /// The granted licenses, keyed by `LicenseArn`. Seeded; a metering call only ever
+    /// reads them, so no request grows this map.
+    pub licenses: BTreeMap<String, License>,
     /// `RegisterUsage` registrations. At most [`MAX_REGISTRATIONS`] entries.
     pub registrations: Registrations,
     /// The metering ledger, oldest first. At most [`MAX_METERING_RECORDS`] entries:
@@ -308,6 +320,7 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
         self.dedup_index.insert(
             dedup_key(
                 &record.product_code,
+                record.license_arn.as_deref().unwrap_or_default(),
                 &record.customer_identifier,
                 &record.dimension,
                 record.timestamp_secs,
@@ -324,6 +337,7 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
             };
             let key = dedup_key(
                 &evicted.product_code,
+                evicted.license_arn.as_deref().unwrap_or_default(),
                 &evicted.customer_identifier,
                 &evicted.dimension,
                 evicted.timestamp_secs,
@@ -338,16 +352,23 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
         }
     }
 
-    /// The record already stored for this product/customer/dimension/hour, if any.
+    /// The record already stored for this product/license/customer/dimension/hour, if
+    /// any. Pass an empty `license_arn` for usage that named no agreement.
     pub fn dedup_entry(
         &self,
         product_code: &str,
+        license_arn: &str,
         customer: &str,
         dimension: &str,
         timestamp_secs: i64,
     ) -> Option<&DedupEntry> {
-        self.dedup_index
-            .get(&dedup_key(product_code, customer, dimension, timestamp_secs))
+        self.dedup_index.get(&dedup_key(
+            product_code,
+            license_arn,
+            customer,
+            dimension,
+            timestamp_secs,
+        ))
     }
 }
 
@@ -355,12 +376,14 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
 /// the hour, as `MeterUsage`'s once-per-hour rule requires.
 pub fn dedup_key(
     product_code: &str,
+    license_arn: &str,
     customer: &str,
     dimension: &str,
     timestamp_secs: i64,
 ) -> DedupKey {
     (
         product_code.to_string(),
+        license_arn.to_string(),
         customer.to_string(),
         dimension.to_string(),
         hour_bucket(timestamp_secs),

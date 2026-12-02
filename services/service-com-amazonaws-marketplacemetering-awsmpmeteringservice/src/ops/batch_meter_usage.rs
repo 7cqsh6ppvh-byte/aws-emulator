@@ -22,23 +22,32 @@
 //!
 //! Anything that makes the REQUEST invalid rather than one record unbillable is a
 //! modelled operation error and no record is written: an unknown `ProductCode`, an
-//! unpublished dimension, allocations that do not add up, a record naming no customer
-//! at all, or a timestamp outside the window — "For BatchMeterUsage, if any of the
-//! records are outside of the allowed range, the entire batch is not processed."
+//! unresolvable `LicenseArn`, an unpublished dimension, allocations that do not add up,
+//! a record naming no customer at all, or a timestamp outside the window — "For
+//! BatchMeterUsage, if any of the records are outside of the allowed range, the entire
+//! batch is not processed."
 //!
-//! ## Not implemented yet: the license-named integration
+//! ## Which identifier names the product
 //!
-//! `BatchMeterUsageRequest$ProductCode` documents a second integration style — "For
-//! new integrations using LicenseArn (Concurrent Agreements), do NOT include
-//! ProductCode at the request level. The LicenseArn in each UsageRecord identifies
-//! both the product and the specific agreement." Resolving a product and an agreement
-//! from `UsageRecord$LicenseArn` needs license state this emulator does not hold yet
-//! (the bootstrap issue defers richer `LicenseArn` resolution to its own issue), so
-//! this slice serves only the product-named style: a request that names no
-//! `ProductCode` resolves no product and is refused with `InvalidProductCodeException`
-//! rather than quietly metering against a product nobody named. A stored `LicenseArn`
-//! is carried on the record untouched; it is never validated, so no
-//! `InvalidLicenseException` is produced.
+//! `BatchMeterUsageRequest$ProductCode` documents two integration styles, and the
+//! request's own members say which one it is on: "ProductCode is required only for
+//! legacy integrations that use CustomerIdentifier. For new integrations using
+//! LicenseArn (Concurrent Agreements), do NOT include ProductCode at the request level.
+//! The LicenseArn in each UsageRecord identifies both the product and the specific
+//! agreement."
+//!
+//! * A request that NAMES a `ProductCode` meters against that published product, and an
+//!   unpublished code is `InvalidProductCodeException`.
+//! * A request that names none, whose records carry `LicenseArn`s, meters against the
+//!   single product those licenses grant — so a set of ARNs that does not resolve to
+//!   one published product, for the customers the records name, inside the licenses'
+//!   activation periods, is `InvalidLicenseException`.
+//! * A request that names neither identifies no product at all, which is the legacy
+//!   style missing the code it requires: `InvalidProductCodeException`.
+//!
+//! A license is the agreement the usage is billed under, so it is part of the ledger's
+//! de-duplication key: one buyer holding two licenses for one product meters under each
+//! separately.
 //!
 //! ## Shape of an operation
 //!
@@ -255,10 +264,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
+        // Whole-batch validation first: a request that is invalid is not partly
+        // applied, so nothing is written until every record has been checked.
+        //
+        // What each record must carry to be read at all is answered before the product
+        // is identified: its quantity, the instant its usage falls at and the customer
+        // it meters for are the record's own, so they hold whichever identifier names
+        // the product — and a batch carrying an instant outside the window "is not
+        // processed" at all.
+        let now = crate::state::now_epoch_secs();
+        for record in &input.usage_records {
+            // One quantity per record, in whichever of its two quantity members spelled
+            // it. A record that names both reports no single quantity, and the model
+            // declares no error of this operation for a member combination that cannot
+            // hold together, so the batch is refused as invalid input.
+            record_quantity(record).map_err(BatchMeterUsageError::validation)?;
+            if let Some(message) = crate::state::usage_instant_problem(
+                record.timestamp.secs(),
+                now,
+                crate::state::BATCH_METER_USAGE_WINDOW,
+            ) {
+                return Err(BatchMeterUsageErrorModeled::TimestampOutOfBoundsException(
+                    TimestampOutOfBoundsException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            if record_customer(record).is_none() {
+                return Err(
+                    BatchMeterUsageErrorModeled::InvalidCustomerIdentifierException(
+                        InvalidCustomerIdentifierException {
+                            message: Some(
+                                "Each UsageRecord must identify its customer by CustomerIdentifier or CustomerAWSAccountId"
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // Which identifier names the product, and so which refusal an unresolvable one
+        // is: the request's own `ProductCode` when it carries one (the member's `""`
+        // default names no product), otherwise the licenses the records carry.
+        let named_product_code = input.product_code.clone().unwrap_or_default();
+        let licensed = named_product_code.is_empty()
+            && input
+                .usage_records
+                .iter()
+                .any(|record| record_license_arn(record).is_some());
         // "Each BatchMeterUsage request is for only one product": every record is
-        // metered against this one published product, so an unknown code fails the
-        // whole call. The member carries a `""` default, which names no product either.
-        let product_code = input.product_code.clone().unwrap_or_default();
+        // metered against this one published product, so an identifier that resolves to
+        // no single published product fails the whole call.
+        let product_code = if licensed {
+            let licensed_usages: Vec<crate::state::LicensedUsage<'_>> = input
+                .usage_records
+                .iter()
+                .map(|record| crate::state::LicensedUsage {
+                    license_arn: record_license_arn(record),
+                    customer: record_customer(record).unwrap_or_default(),
+                    timestamp_secs: record.timestamp.secs(),
+                })
+                .collect();
+            state.licensed_product(&licensed_usages).ok_or_else(|| {
+                BatchMeterUsageErrorModeled::InvalidLicenseException(InvalidLicenseException {
+                    message: Some(crate::state::INVALID_LICENSE_MESSAGE.to_string()),
+                })
+            })?
+        } else {
+            named_product_code
+        };
         // Only the two sets the decisions below read are taken out of the store, so the
         // immutable borrow ends before the ledger writes without copying the whole
         // product record.
@@ -266,9 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let product = state.products.get(&product_code).ok_or_else(|| {
                 BatchMeterUsageErrorModeled::InvalidProductCodeException(
                     InvalidProductCodeException {
-                        message: Some(format!(
-                            "The product code {product_code} does not match the product code used for publishing the product"
-                        )),
+                        message: Some(invalid_product_code_message(&product_code)),
                     },
                 )
             })?;
@@ -278,29 +353,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // Whole-batch validation first: a request that is invalid is not partly
-        // applied, so nothing is written until every record has been checked.
-        let now = crate::state::now_epoch_secs();
+        // What the identified product decides, record by record.
         for record in &input.usage_records {
-            // One quantity per record, in whichever of its two quantity members spelled
-            // it. A record that names both reports no single quantity, and the model
-            // declares no error of this operation for a member combination that cannot
-            // hold together, so the batch is refused as invalid input.
             let reported = record_quantity(record).map_err(BatchMeterUsageError::validation)?;
-            let timestamp_secs = record.timestamp.secs();
-            if timestamp_secs > now
-                || timestamp_secs < now - crate::state::BATCH_METER_USAGE_BACKDATING_SECS
-            {
-                return Err(BatchMeterUsageErrorModeled::TimestampOutOfBoundsException(
-                    TimestampOutOfBoundsException {
-                        message: Some(format!(
-                            "The timestamp value passed in the UsageRecord is out of allowed range: usage may be metered for up to {} hours in the past and not in the future",
-                            crate::state::BATCH_METER_USAGE_BACKDATING_SECS / 3600
-                        )),
-                    },
-                )
-                .into());
-            }
             if !dimensions.contains(&record.dimension) {
                 return Err(BatchMeterUsageErrorModeled::InvalidUsageDimensionException(
                     InvalidUsageDimensionException {
@@ -326,19 +381,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-            if record_customer(record).is_none() {
-                return Err(
-                    BatchMeterUsageErrorModeled::InvalidCustomerIdentifierException(
-                        InvalidCustomerIdentifierException {
-                            message: Some(
-                                "Each UsageRecord must identify its customer by CustomerIdentifier or CustomerAWSAccountId"
-                                    .to_string(),
-                            ),
-                        },
-                    )
-                    .into(),
-                );
-            }
         }
 
         let mut results = Vec::with_capacity(input.usage_records.len());
@@ -353,9 +395,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|reported| reported.value)
                 .unwrap_or_default();
 
+            // The agreement this record's usage is billed under, for a request that
+            // identified its product by license. A record metered against a named
+            // `ProductCode` is billed under that product, so it carries no agreement of
+            // its own here even when it spells a `LicenseArn`.
+            let license_arn = if licensed {
+                record_license_arn(&record).map(ToString::to_string)
+            } else {
+                None
+            };
+
             // Not entitled: the record is reported back unhonored, and nothing is
-            // written for it.
-            if !entitled_customers.contains(&customer) {
+            // written for it. A license IS the buyer's agreement for the product it
+            // grants, so a license-identified record is entitled by the license the
+            // batch already resolved; a product-identified one is billable only for a
+            // customer the product's seller entitled.
+            if !licensed && !entitled_customers.contains(&customer) {
                 results.push(UsageRecordResult {
                     usage_record: Some(record),
                     metering_record_id: None,
@@ -365,7 +420,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let already_metered = state
-                .dedup_entry(&product_code, &customer, &record.dimension, timestamp_secs)
+                .dedup_entry(
+                    &product_code,
+                    license_arn.as_deref().unwrap_or_default(),
+                    &customer,
+                    &record.dimension,
+                    timestamp_secs,
+                )
                 .cloned();
             let (status, metering_record_id) = match already_metered {
                 Some(entry) if entry.quantity != quantity => {
@@ -380,6 +441,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     state.record_usage(crate::state::MeteringRecord {
                         metering_record_id: metering_record_id.clone(),
                         product_code: product_code.clone(),
+                        license_arn,
                         customer_identifier: customer,
                         customer_aws_account_id: record.customer_aws_account_id.clone(),
                         dimension: record.dimension.clone(),
@@ -416,6 +478,30 @@ fn record_customer(record: &UsageRecord) -> Option<&str> {
         .as_deref()
         .filter(|identifier| !identifier.is_empty())
         .or(record.customer_aws_account_id.as_deref())
+}
+
+/// The license one record names, `None` when it names none. An empty member names no
+/// license either.
+fn record_license_arn(record: &UsageRecord) -> Option<&str> {
+    record
+        .license_arn
+        .as_deref()
+        .filter(|license_arn| !license_arn.is_empty())
+}
+
+/// What a caller whose request names no published product is told.
+///
+/// `InvalidProductCodeException` is documented as "The product code passed does not
+/// match the product code used for publishing the product" — which is the whole of it
+/// for a request that passed no code at all, while one that did passed names it.
+fn invalid_product_code_message(product_code: &str) -> String {
+    if product_code.is_empty() {
+        return "The product code passed does not match the product code used for publishing the product"
+            .to_string();
+    }
+    format!(
+        "The product code {product_code} does not match the product code used for publishing the product"
+    )
 }
 
 /// The quantity one record reports, in whichever of its two quantity members spelled
