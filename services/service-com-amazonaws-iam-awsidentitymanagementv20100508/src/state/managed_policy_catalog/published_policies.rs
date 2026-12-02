@@ -501,9 +501,12 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:*"],"Resource":"arn:aws:logs:*:*:*"},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::*"}]}"#),
     },
     // The operator grant AWS publishes for a Lambda network connector at the account ROOT:
-    // the attachment a client puts on the role it operates one through. Its document is a
-    // grant this project has not read, so the entry carries none — what the catalog answers
-    // for is which ARNs AWS publishes.
+    // the attachment a client puts on the role it operates one through. Its document is
+    // carried because the serving service proves the role against it, and it states exactly
+    // the calls the role is documented to need and nothing beyond them: "this role must have
+    // permissions for ec2:CreateNetworkInterface, ec2:DeleteNetworkInterface, and related
+    // describe operations" (`CreateNetworkConnector`'s `OperatorRole`) — the two interface
+    // calls, and the reads of the VPC resources an interface is placed in.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSLambdaNetworkConnectorOperatorPolicy",
@@ -512,7 +515,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         published: "2025-07-15T17:22:08Z",
         revised: "2025-07-15T17:22:08Z",
         is_attachable: true,
-        document: None,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateNetworkInterface","ec2:DeleteNetworkInterface","ec2:DescribeNetworkInterfaces","ec2:DescribeSubnets","ec2:DescribeSecurityGroups","ec2:DescribeVpcs"],"Resource":"*"}]}"#),
     },
     AwsManagedPolicy {
         path: "/",
