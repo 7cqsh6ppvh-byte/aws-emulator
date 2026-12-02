@@ -1,0 +1,52 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: batch__logs.batch-sequential-array-child-failure-leaves-remaining-children-blocked
+Issue-Key: batch__logs.batch-sequential-array-child-failure-leaves-remaining-children-blocked|_poll_until#6|Timeout|return last
+Issue-Commit: 30794001fab2b0340b979156293078335dd0008c
+
+# batch__logs: a SEQUENTIAL array job's failing child never runs — the array reaches no terminal state, so the child's own exit code and the never-attempted state of its successors are unobservable
+
+> _Note: this issue was identified against the code base at commit `30794001fab2b0340b979156293078335dd0008c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+SubmitJob
+
+## Description
+One net-new root cause. It is the only failing check the suite lists under `### batch__logs` that is marked neither ALREADY FILED nor OWNED (the other three batch__logs failures — batch-container-memory-limit-kills-job-before-completion-marker, batch-maxvcpus-cap-holds-second-job-runnable-then-runs-it, batch-sequential-array-children-run-one-at-a-time-in-index-order — are marked OWNED and were skipped).
+
+Open issues that look similar but do NOT carry this check's replay key (the suite does not mark this check OWNED by any of them, so none covers it): 20261130T192916Z-batch-logs-a-sequential-array-job-s-failure.md (same negative face, but its recorded Issue-Key binds a different stall point, `_describe_ce#6`, and the suite no longer attributes this failure to it), 20261124T031653Z-batch-logs-in-a-sequential-array-job-no.md (same negative face, key no longer binds), 20261130T122116Z-batch-logs-a-sequential-array-job-s-index.md (the POSITIVE index-ordering face). Resolved issues do not cover it either.
+
+=== Cause 1 of 1: array children carrying a SEQUENTIAL dependency (and the non-array control job on the same definition) are never dispatched, so neither a failing child's unchanged container exit code nor the never-attempted state of the children after it is ever produced ===
+AWS: Smithy (com.amazonaws.batch): `SubmitJob` accepts `arrayProperties` (ArrayProperties$size) and `dependsOn` (JobDependency$type, enum `ArrayJobDependency` = [N_TO_N, SEQUENTIAL]); `ArrayPropertiesDetail$index` is "The job index within the array that's associated with this job" (returned for array job children) and `ArrayPropertiesDetail$statusSummary` is "A summary of the number of array job children in each available job status" (returned for parent array jobs); `ContainerDetail$exitCode` is "The exit code returned upon completion" and `AttemptContainerDetail$exitCode` documents "A non-zero exit code is considered failed"; `ContainerDetail$logStreamName` / `AttemptContainerDetail$logStreamName` state that "Each container attempt receives a log stream name when they reach the RUNNING status" — i.e. a job that never ran has no stream. Recorded behavior for the lifecycle: a size-N array submitted with dependsOn=[{"type":"SEQUENTIAL"}] onto a compute environment whose capacity could run every child at once runs the children strictly one at a time in ascending index order, each addressable by DescribeJobs as `<arrayJobId>:<index>`. The child whose container exits non-zero ends `FAILED` carrying the container's OWN exit code back unchanged in `container.exitCode` (not a Batch-authored substitute) and reports the awslogs stream its container wrote, holding the line printed before the exit. Because that child failed, every later index is never attempted: each ends `FAILED` with `attempts` == [], no `container.logStreamName`, and `container.exitCode` absent, and the log group holds no line from those indices. A non-array control job on the same definition/queue/role takes the success branch, reaches `SUCCEEDED` with `container.exitCode` 0 and its own stream. ListJobs still enumerates all N children and the parent array ends `FAILED`.
+Emulator: nothing in the submission ever runs or settles. The scenario spends the whole per-check budget polling and is killed — `Error: Check timed out after 60.0s` — before any graded assertion is reached. None of the observables above is produced: the control job never reaches SUCCEEDED/exitCode 0, child index 0 never reaches FAILED and never reports its container's own non-zero code, no per-child awslogs stream ever appears, ListJobs never enumerates terminal children, and the parent never reaches a terminal JobStatus. Consequently the must-be-ABSENT facts for the later indices (empty `attempts`, no `logStreamName`, absent `exitCode`) cannot be distinguished from "not started yet", which is precisely what makes the fail-fast guarantee unverifiable. The replay output does not show which step stalls. Hypothesis: array children and placed container jobs generally are never dispatched by the scheduler, so no job in the submission terminates.
+Why: a client modelling an ordered, fail-fast pipeline as a SEQUENTIAL array job depends on two guarantees — that the exit code of the step that failed is carried back verbatim so the failure can be classified, and that no later step runs after a failure. It gets neither: any wait on the array or on a child hangs indefinitely, retry/alerting keyed on `container.exitCode` can never fire, and a blocked successor is indistinguishable from a pending one, so the ordering and fail-fast contract is entirely absent.
+Fix: Batch's job scheduler — the array-job expansion and dispatch path, its SEQUENTIAL dependency gate, and attempt-result propagation into job state. Children must be spawned as independently placeable jobs with their own `arrayProperties.index` and awslogs stream; index i released only once index i-1 is terminal (independently of free capacity); a non-zero container exit code carried into `container.exitCode` with the job `FAILED`; on a predecessor failure the remaining children terminated `FAILED` with no attempt (empty `attempts`, no `logStreamName`, absent `exitCode`); and the parent settled to `FAILED` with its `arrayProperties.statusSummary` following the children, all inside a client-sized budget.
+Traces: batch__logs.batch-sequential-array-child-failure-leaves-remaining-children-blocked (the 60 s harness budget, the array size 3, the exit code 7 and the 4-vCPU ceiling are this check's inputs, not the requirement).
+
+## Evidence
+[mismatch] batch__logs.batch-sequential-array-child-failure-leaves-remaining-children-blocked
+  Error: Check timed out after 60.0s
+
+Setup performed by the check: a run-scoped CloudWatch log group; a Fargate ECS task-execution IAM role; a MANAGED/FARGATE compute environment with maxvCpus 4 (deliberately NOT the serialising constraint, against 0.25-vCPU children) and an ENABLED queue, both polled to VALID; one job definition whose command is `sh -c 'echo BEGIN=$AWS_BATCH_JOB_ARRAY_INDEX; if [ "$AWS_BATCH_JOB_ARRAY_INDEX" = "0" ]; then exit 7; fi; echo END=$AWS_BATCH_JOB_ARRAY_INDEX'` logging via awslogs into that group; then SubmitJob twice — once plain (control) and once with arrayProperties={"size":3}, dependsOn=[{"type":"SEQUENTIAL"}]. The check's own per-job deadline is 1500 s; the harness per-check budget is 60 s.
+
+Expected (AWS):
+  - control job SUCCEEDED, container.exitCode == 0, container.logStreamName present and holding its `END=` line;
+  - child `<arrayJobId>:0` FAILED with container.exitCode == 7 (the container's own code, unchanged) and a stream holding `BEGIN=0`;
+  - children `<arrayJobId>:1` and `:2` FAILED with attempts == [], no container.logStreamName and container.exitCode absent;
+  - ListJobs enumerates all 3 children; the parent array ends FAILED;
+  - the log group holds exactly the two streams of the containers that ran, and nowhere any `BEGIN=1`, `BEGIN=2` or `END=0` line.
+
+Actual (emulator): no graded assertion is reached at all — the check is killed at the per-check budget (`Check timed out after 60.0s`). No job in the submission (control job, parent array, or any child) reaches a terminal JobStatus, no exit code is carried back, and no per-child log stream appears.
+
+Suite context: total 282/299 (94.3%); service `batch__logs` 6/10 (60%), 4 failed, three of them OWNED by existing issues and skipped; this one is marked neither ALREADY FILED nor OWNED.
+
+## Steps to Reproduce
+1. Clone the repo and boot the emulator built from that checkout.
+2. Create a CloudWatch Logs log group and an IAM ECS task-execution role (trust ecs-tasks.amazonaws.com, AmazonECSTaskExecutionRolePolicy attached).
+3. Create a MANAGED/FARGATE compute environment with computeResources.maxvCpus=4 and poll it to VALID; create an ENABLED job queue over it and poll it to VALID.
+4. aws batch register-job-definition --type container --platform-capabilities FARGATE --container-properties '{"image":"<busybox>","command":["sh","-c","echo BEGIN=$AWS_BATCH_JOB_ARRAY_INDEX; if [ \"$AWS_BATCH_JOB_ARRAY_INDEX\" = \"0\" ]; then exit 7; fi; echo END=$AWS_BATCH_JOB_ARRAY_INDEX"],"resourceRequirements":[{"type":"VCPU","value":"0.25"},{"type":"MEMORY","value":"512"}],"networkConfiguration":{"assignPublicIp":"ENABLED"},"logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":"<group>","awslogs-region":"<region>","awslogs-stream-prefix":"batch"}},"executionRoleArn":"<role-arn>"}'
+5. aws batch submit-job --job-name control --job-queue <jq> --job-definition <jd>
+6. aws batch submit-job --job-name seq --job-queue <jq> --job-definition <jd> --array-properties size=3 --depends-on type=SEQUENTIAL
+7. Poll `aws batch describe-jobs --jobs <controlId> <arrayJobId> <arrayJobId>:0 <arrayJobId>:1 <arrayJobId>:2`: nothing settles. The control job never reaches SUCCEEDED/exitCode 0; `<arrayJobId>:0` never reaches FAILED and never reports container.exitCode 7; `:1`/`:2` never reach FAILED, so their never-attempted guarantees (attempts == [], no logStreamName, absent exitCode) cannot be asserted; the parent never reaches FAILED.
+8. `aws logs describe-log-streams --log-group-name <group>` / `get-log-events`: no stream is ever written, so the "only the containers that ran wrote streams" absence check is ungradeable. In AWS all five job views settle, `:0` returns exitCode 7 with a `BEGIN=0` line, `:1`/`:2` are FAILED with no attempt and no stream, and the group holds exactly the control job's two lines plus `BEGIN=0`.
