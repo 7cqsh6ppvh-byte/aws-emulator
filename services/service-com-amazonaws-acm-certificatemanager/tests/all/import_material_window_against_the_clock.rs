@@ -4,16 +4,17 @@
 //! is placed AGAINST THE CLOCK — relative to the instant the suite runs at rather than in
 //! whole calendar years — and over RSA key material beside the elliptic curves.
 //!
-//! RULE under test: whether `ImportCertificate` admits material is decided by the material
-//! the request carries — each body PEM-encoded, the `Certificate` body exactly one X.509
-//! certificate with a non-empty issuer, the `PrivateKey` its unencrypted matching key —
-//! and by nothing outside the request, so where the serving host's clock falls relative to
-//! the certificate's own validity window decides nothing: the same bodies are admitted
-//! whenever they are sent, and the window is a fact READ out of the certificate's DER and
-//! reported as `NotBefore`/`NotAfter`. What the `CertificateChain` body is still held to is
+//! RULE under test: "the current time must be between the Not Before and Not After
+//! certificate fields" (`ImportCertificate` doc), so where the serving instant falls
+//! relative to the certificate's own window is what decides the import: a window that
+//! closed a day ago and one that opens tomorrow are refused with `ValidationException`
+//! (HTTP 400) under the sentence for that side of the window, storing nothing, while a
+//! certificate the instant falls inside the window of is admitted and the window is
+//! reported as `NotBefore`/`NotAfter`. What the `CertificateChain` body is held to is
 //! being a PEM encoding of certificates ("the certificate, private key, and certificate
-//! chain must be PEM-encoded"), each defect refused with `ValidationException` (HTTP 400)
-//! under the fixed sentence naming what the body is, storing nothing.
+//! chain must be PEM-encoded") and being the imported certificate's own path, each defect
+//! refused with `ValidationException` (HTTP 400) under the fixed sentence naming it,
+//! storing nothing — while a chain member's own window is no bound on the import.
 //!
 //! What this suite adds to [`crate::imported_certificate_validity_window`], which places
 //! its windows in whole calendar years and mints only elliptic-curve material: a window is
@@ -34,7 +35,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 use x509_cert::der::DecodePem;
 
-use crate::certificate_import::{blob, import};
+use crate::certificate_import::{blob, chain_not_the_path_message, import};
 use crate::certificate_lifecycle::{
     call, describe, error_code, error_message, list_all_arns, router, KEY_ALGORITHMS,
 };
@@ -46,6 +47,12 @@ const CHAIN_NOT_PEM: &str = "The certificate chain is not PEM-encoded or is not 
 
 /// The sentence for a well-formed PEM of another type handed in as the chain.
 const CHAIN_WRONG_PEM: &str = "Passed PEM is not a certificate chain.";
+
+/// The two sentences for a certificate the serving instant does not fall inside the
+/// validity window of, one per side of that window.
+const EXPIRED: &str = "The certificate has expired. Please provide a valid certificate.";
+const NOT_YET_VALID: &str =
+    "The certificate is not yet valid. Please provide a valid certificate.";
 
 /// Whole seconds in one day, for placing a row's window relative to the clock.
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -112,10 +119,20 @@ struct Minted {
     private_key: String,
     not_before: f64,
     not_after: f64,
+    /// The `rcgen` objects a certificate ISSUED by this one is signed with, for a row that
+    /// needs a real chain of trust rather than a self-signed certificate.
+    issuer: Option<Box<Issuer>>,
+}
+
+/// What signs a certificate an authority ISSUES: the authority's own certificate and key,
+/// as `rcgen` hands them back.
+struct Issuer {
+    certificate: rcgen::Certificate,
+    key: rcgen::KeyPair,
 }
 
 /// Whole seconds from the UNIX epoch to the instant `days` days from now: how a row
-/// places its window relative to the clock the admission rule must NOT read.
+/// places its window relative to the clock the admission rule reads it against.
 fn from_epoch(days: i64) -> std::time::Duration {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -133,11 +150,10 @@ fn epoch_seconds(at: std::time::SystemTime) -> f64 {
         .as_secs() as f64
 }
 
-/// Mint a real self-signed certificate for `common_name`, carrying a key of `kind`, whose
-/// window opens `window.0` days from now and closes `window.1` days from now, asserting
-/// `BasicConstraints` ca=true when `authority`.
-fn mint(common_name: &str, kind: Key, window: (i64, i64), authority: bool) -> Minted {
-    let pair = kind.pair();
+/// The `CertificateParams` for `common_name`, whose window opens `window.0` days from now
+/// and closes `window.1` days from now, asserting `BasicConstraints` ca=true when
+/// `authority`.
+fn params(common_name: &str, window: (i64, i64), authority: bool) -> rcgen::CertificateParams {
     let mut params =
         rcgen::CertificateParams::new(vec![common_name.to_string()]).expect("the parameters");
     let mut subject = rcgen::DistinguishedName::new();
@@ -154,19 +170,55 @@ fn mint(common_name: &str, kind: Key, window: (i64, i64), authority: bool) -> Mi
     } else {
         rcgen::IsCa::ExplicitNoCa
     };
-    let certificate = params
-        .self_signed(&pair)
-        .expect("a self-signed certificate")
-        .pem();
-    let parsed =
-        x509_cert::Certificate::from_pem(&certificate).expect("the minted certificate parses");
+    params
+}
+
+/// One minted certificate from `certificate` and the key it belongs to. An authority keeps
+/// both, so a certificate it ISSUES can be signed with them.
+fn minted(certificate: rcgen::Certificate, key: rcgen::KeyPair, authority: bool) -> Minted {
+    let pem = certificate.pem();
+    let private_key = key.serialize_pem();
+    let parsed = x509_cert::Certificate::from_pem(&pem).expect("the minted certificate parses");
     let validity = &parsed.tbs_certificate.validity;
     Minted {
         not_before: epoch_seconds(validity.not_before.to_system_time()),
         not_after: epoch_seconds(validity.not_after.to_system_time()),
-        certificate,
-        private_key: pair.serialize_pem(),
+        certificate: pem,
+        private_key,
+        issuer: authority.then(move || Box::new(Issuer { certificate, key })),
     }
+}
+
+/// Mint a real self-signed certificate for `common_name`, carrying a key of `kind`, whose
+/// window opens `window.0` days from now and closes `window.1` days from now, asserting
+/// `BasicConstraints` ca=true when `authority`.
+fn mint(common_name: &str, kind: Key, window: (i64, i64), authority: bool) -> Minted {
+    let pair = kind.pair();
+    let certificate = params(common_name, window, authority)
+        .self_signed(&pair)
+        .expect("a self-signed certificate");
+    minted(certificate, pair, authority)
+}
+
+/// Mint a real certificate for `common_name` ISSUED by `issuer`, so the certificate's own
+/// DER names that authority and a chain for it has to lead with the authority's
+/// certificate.
+fn mint_issued_by(
+    issuer: &Minted,
+    common_name: &str,
+    kind: Key,
+    window: (i64, i64),
+    authority: bool,
+) -> Minted {
+    let signer = issuer
+        .issuer
+        .as_ref()
+        .expect("an issuing certificate was minted as an authority");
+    let pair = kind.pair();
+    let certificate = params(common_name, window, authority)
+        .signed_by(&pair, &signer.certificate, &signer.key)
+        .expect("a certificate the authority signed");
+    minted(certificate, pair, authority)
 }
 
 /// The `ImportCertificate` request body for one minted certificate.
@@ -221,9 +273,10 @@ async fn stored_arns(router: &MultiServiceRouter) -> Vec<String> {
     arns
 }
 
-/// One row of the window table: what it exercises, the key the material carries, and the
-/// window as `(opens, closes)` whole days from the instant the suite runs at.
-type WindowRow = (&'static str, Key, (i64, i64));
+/// One row of the window table: what it exercises, the key the material carries, the
+/// window as `(opens, closes)` whole days from the instant the suite runs at, and the
+/// sentence the row is refused under — `None` for a window the instant falls inside.
+type WindowRow = (&'static str, Key, (i64, i64), Option<&'static str>);
 
 /// The rows the window table runs over.
 ///
@@ -231,65 +284,79 @@ type WindowRow = (&'static str, Key, (i64, i64));
 /// whenever the suite runs. They differ along which side of the window the instant falls on
 /// (before it, inside it, after it), how far outside it that instant is (a day, a month, a
 /// decade), how long the window is (two days, a month, two years) and which key family
-/// carries it — so an admission rule that read the clock could not pass the table whichever
-/// side it read.
+/// carries it — so a rule that read one side of the window, or none, could not pass the
+/// table.
 fn window_rows() -> Vec<WindowRow> {
     vec![
         (
             "an RSA-2048 certificate whose window closed a month ago",
             Key::Rsa2048,
             (-400, -30),
+            Some(EXPIRED),
         ),
         (
             "a certificate whose window closed yesterday",
             Key::Rsa2048,
             (-3, -1),
+            Some(EXPIRED),
         ),
         (
             "a P-256 certificate whose window closed a decade ago",
             Key::EcP256,
             (-4_000, -3_650),
+            Some(EXPIRED),
         ),
         (
             "an RSA-2048 certificate whose window opens in a month",
             Key::Rsa2048,
             (30, 400),
+            Some(NOT_YET_VALID),
         ),
         (
             "a P-384 certificate whose window opens tomorrow",
             Key::EcP384,
             (1, 3),
+            Some(NOT_YET_VALID),
         ),
         (
             "an RSA-2048 certificate inside a year-long window",
             Key::Rsa2048,
             (-30, 365),
+            None,
         ),
         (
             "a P-256 certificate inside a two-day window",
             Key::EcP256,
             (-1, 1),
+            None,
         ),
         (
             "a P-384 certificate inside a window open either side of now",
             Key::EcP384,
             (-400, 400),
+            None,
         ),
     ]
 }
 
-/// RULE: the leaf is admitted on its own material, whatever key family carries it and
-/// WHEREVER the serving host's clock falls relative to its window — before it, inside it or
-/// after it — and the record reports the window the certificate's own DER carries.
+/// RULE: the leaf is admitted on its own material only where the serving instant falls
+/// INSIDE its window — whatever key family carries it — and the record then reports the
+/// window the certificate's own DER carries; a row the instant falls outside is refused
+/// under the sentence for that side of the window and stores nothing.
 #[tokio::test]
-async fn the_import_window_is_reported_and_never_read_against_the_clock() {
+async fn the_import_window_is_read_against_the_clock_and_reported() {
     let router = router();
     let mut admitted: Vec<String> = Vec::new();
 
-    for (index, (case, key, window)) in window_rows().into_iter().enumerate() {
+    for (index, (case, key, window, refusal)) in window_rows().into_iter().enumerate() {
         let common_name = format!("row-{index}.clock.import.example.com");
         let minted = mint(&common_name, key, window, false);
         let body = import_body(&minted);
+
+        if let Some(message) = refusal {
+            refused(&router, case, &body, message).await;
+            continue;
+        }
 
         let arn = import(&router, case, &body).await;
         let detail = describe(&router, &arn).await;
@@ -332,101 +399,152 @@ async fn the_import_window_is_reported_and_never_read_against_the_clock() {
         admitted.push(arn);
     }
 
-    // Every row is its own record: the store holds one certificate per row, under every
-    // key type the model declares.
+    // Exactly the admitted rows are stored, each its own record, under every key type the
+    // model declares.
     admitted.sort();
     let listed = stored_arns(&router).await;
     assert_eq!(
         listed, admitted,
-        "case {:?}: every admitted import must be stored exactly once, got {listed:?}",
+        "case {:?}: exactly the admitted imports must be stored, got {listed:?}",
         "every window row above"
     );
 }
 
-/// RULE: the CHAIN is held to being a PEM encoding of certificates and to nothing else —
-/// each defect refused under its own sentence with nothing stored, while the window a chain
-/// member carries is read against no clock either, so a chain of authorities outside their
-/// own windows is admitted, served back verbatim, and decides no fact the record reports.
+/// RULE: the CHAIN is held to being a PEM encoding of certificates and to being the
+/// imported certificate's own path — each defect refused under its own sentence with
+/// nothing stored — while the window a chain member carries is read against no clock, so an
+/// authority outside its own window still carries the leaf it issued into the store, served
+/// back verbatim, and decides no fact the record reports.
 #[tokio::test]
-async fn a_chain_is_held_only_to_being_a_pem_encoding_of_certificates() {
+async fn a_chain_is_held_to_its_encoding_and_to_the_certificates_path() {
     let router = router();
 
-    let leaf_name = "chained.clock.import.example.com";
-    let leaf = mint(leaf_name, Key::Rsa2048, (-30, 365), false);
-    let closed_authority = mint(
-        "closed-authority.clock.import.example.com",
-        Key::Rsa2048,
-        (-400, -10),
-        true,
-    );
-    let future_authority = mint(
-        "future-authority.clock.import.example.com",
+    // The subject common names of the authorities below, which are therefore the `Issuer`
+    // the record must report for every leaf each of them issues.
+    const CLOSED_AUTHORITY: &str = "closed-authority.clock.import.example.com";
+    const FUTURE_AUTHORITY: &str = "future-authority.clock.import.example.com";
+    const OPEN_AUTHORITY: &str = "open-authority.clock.import.example.com";
+    const INTERMEDIATE_AUTHORITY: &str = "intermediate.clock.import.example.com";
+
+    // Authorities whose own windows closed, one that has not opened, and one that is
+    // open — each with a leaf of its own, so a row carrying that authority as the chain
+    // really is that leaf's path.
+    let closed_authority = mint(CLOSED_AUTHORITY, Key::Rsa2048, (-400, -10), true);
+    let future_authority = mint(FUTURE_AUTHORITY, Key::EcP256, (10, 400), true);
+    let open_authority = mint(OPEN_AUTHORITY, Key::EcP384, (-200, 200), true);
+    let intermediate = mint_issued_by(
+        &open_authority,
+        INTERMEDIATE_AUTHORITY,
         Key::EcP256,
-        (10, 400),
+        (-100, 100),
         true,
     );
-    let open_authority = mint(
-        "open-authority.clock.import.example.com",
-        Key::EcP384,
+    let stranger = mint(
+        "stranger.clock.import.example.com",
+        Key::EcP256,
         (-200, 200),
         true,
     );
 
-    // Rows differ along which side of its window a member fell on, which position it
-    // holds in the body, how many members the body frames, and — for the material
-    // defects — what the body is instead of a chain.
-    let rows: &[(&str, String, Option<&str>)] = &[
+    // The leaf each row imports, and the chain it offers with it. A row's leaf is issued
+    // by the authority its chain leads with, except where the row is about a chain that
+    // is NOT the leaf's path.
+    let leaf_of_closed = mint_issued_by(
+        &closed_authority,
+        "closed-issued.clock.import.example.com",
+        Key::Rsa2048,
+        (-30, 365),
+        false,
+    );
+    let leaf_of_future = mint_issued_by(
+        &future_authority,
+        "future-issued.clock.import.example.com",
+        Key::EcP256,
+        (-30, 365),
+        false,
+    );
+    let leaf_of_intermediate = mint_issued_by(
+        &intermediate,
+        "deep-issued.clock.import.example.com",
+        Key::EcP384,
+        (-30, 365),
+        false,
+    );
+
+    // Rows differ along what the body is: a defective PEM, a chain that is not this
+    // certificate's path (and where it stops being it), and a real path whose members'
+    // own windows have closed, not opened, or run two links deep. The last element is the
+    // name the record's `Issuer` must carry for an admitted row — the authority that
+    // issued the LEAF, whatever the chain offered with it.
+    let rows: Vec<(&str, &Minted, String, Option<String>, &str)> = vec![
         (
             "a CERTIFICATE block whose content is not base64",
+            &leaf_of_closed,
             "-----BEGIN CERTIFICATE-----\nnot-base64!!!\n-----END CERTIFICATE-----\n".to_string(),
-            Some(CHAIN_NOT_PEM),
+            Some(CHAIN_NOT_PEM.to_string()),
+            CLOSED_AUTHORITY,
         ),
         (
             "text framing no PEM message at all",
+            &leaf_of_closed,
             "not a certificate chain\n".to_string(),
-            Some(CHAIN_NOT_PEM),
+            Some(CHAIN_NOT_PEM.to_string()),
+            CLOSED_AUTHORITY,
         ),
         (
             "the leaf's own private key as the chain",
-            leaf.private_key.clone(),
-            Some(CHAIN_WRONG_PEM),
+            &leaf_of_closed,
+            leaf_of_closed.private_key.clone(),
+            Some(CHAIN_WRONG_PEM.to_string()),
+            CLOSED_AUTHORITY,
         ),
         (
-            "one authority whose window closed",
+            "an authority that issued the leaf nothing",
+            &leaf_of_closed,
+            stranger.certificate.clone(),
+            Some(chain_not_the_path_message(0)),
+            CLOSED_AUTHORITY,
+        ),
+        (
+            "the path two links deep, in the wrong order",
+            &leaf_of_intermediate,
+            format!("{}{}", open_authority.certificate, intermediate.certificate),
+            Some(chain_not_the_path_message(0)),
+            INTERMEDIATE_AUTHORITY,
+        ),
+        (
+            "the path two links deep with the root left out",
+            &leaf_of_intermediate,
+            format!("{}{}", intermediate.certificate, stranger.certificate),
+            Some(chain_not_the_path_message(1)),
+            INTERMEDIATE_AUTHORITY,
+        ),
+        (
+            "an issuing authority whose own window closed",
+            &leaf_of_closed,
             closed_authority.certificate.clone(),
             None,
+            CLOSED_AUTHORITY,
         ),
         (
-            "an authority whose window has not opened",
+            "an issuing authority whose window has not opened",
+            &leaf_of_future,
             future_authority.certificate.clone(),
             None,
+            FUTURE_AUTHORITY,
         ),
         (
-            "a closed authority below an open one",
-            format!(
-                "{}{}",
-                open_authority.certificate, closed_authority.certificate
-            ),
+            "a path two links deep, immediate issuer first",
+            &leaf_of_intermediate,
+            format!("{}{}", intermediate.certificate, open_authority.certificate),
             None,
-        ),
-        (
-            "a closed authority above an open one",
-            format!(
-                "{}{}",
-                closed_authority.certificate, open_authority.certificate
-            ),
-            None,
-        ),
-        (
-            "an authority unrelated to the leaf, inside its window",
-            open_authority.certificate.clone(),
-            None,
+            INTERMEDIATE_AUTHORITY,
         ),
     ];
 
     let mut admitted: Vec<String> = Vec::new();
-    for (case, chain, refusal) in rows {
-        let mut body = import_body(&leaf);
+    for (case, leaf, chain, refusal, issuer) in &rows {
+        let mut body = import_body(leaf);
         body["CertificateChain"] = blob(chain);
 
         if let Some(expected) = refusal {
@@ -441,16 +559,12 @@ async fn a_chain_is_held_only_to_being_a_pem_encoding_of_certificates() {
             Some("ISSUED"),
             "case {case:?}: an accepted chain leaves the certificate issued, got {detail}"
         );
-        assert_eq!(
-            detail["DomainName"].as_str(),
-            Some(leaf_name),
-            "case {case:?}: the stored certificate must be the leaf, got {detail}"
-        );
-        // The chain decides no fact the record reports: `Issuer` is the name the LEAF's
-        // own DER carries, which for a self-signed leaf is the leaf's own subject.
+        // The chain decides no fact the record reports: `Issuer` is the authority the
+        // LEAF's own DER names, and `NotAfter` the leaf's own bound, whatever the chain
+        // offered with it carries.
         assert_eq!(
             detail["Issuer"].as_str(),
-            Some(leaf_name),
+            Some(*issuer),
             "case {case:?}: expected the Issuer read from the leaf's DER, got {detail}"
         );
         assert_eq!(

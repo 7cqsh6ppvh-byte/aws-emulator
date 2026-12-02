@@ -18,6 +18,12 @@
 //! listing of either resource — is reported through it. Reducing rather than rounding keeps a
 //! reported instant from running AHEAD of the clock, and the projection is a function of the
 //! stored instant alone, so every read of one record answers the same number.
+//!
+//! Because that granularity is coarser than the clock a call is served from, two calls can
+//! fall in one second. For a stamp that reports WHEN A RECORD LAST CHANGED that would make a
+//! change invisible — two reads either side of it answer the same number — so the instant a
+//! change is recorded at is taken through [`changed_at`], which advances it past the second
+//! the record's previous change was recorded in.
 
 use std::time::SystemTime;
 
@@ -31,6 +37,40 @@ pub fn reported_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
     // The remainder is DROPPED, not rounded: the second an instant falls in is the second
     // that has already begun.
     ::aws_smithy_types::DateTime::from_secs(stored.secs())
+}
+
+/// The instant a change made at `now` is recorded at, for a record whose last change was
+/// recorded at `previous`.
+///
+/// `lastModified` is what tells a caller that the resource it is holding is not the
+/// resource the service holds, so a call that CHANGES a record has to leave that member
+/// reporting later than it did before — otherwise two reads of a changed record answer the
+/// same stamp and the change is invisible. The stamps above are published at whole-second
+/// granularity, so `now` is what is recorded whenever it already falls in a later second
+/// than `previous`, and the first instant that does otherwise: the opening of the second
+/// after the one `previous` falls in. A record changed twice inside one second therefore
+/// reports two stamps one second apart rather than one stamp twice.
+pub fn changed_at(previous: SystemTime, now: SystemTime) -> SystemTime {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    // The opening of the second after the one `previous` falls in: the earliest instant
+    // the projection above reports later than it reports `previous`. An instant before the
+    // epoch has no count of seconds since it, and nothing this service stores is one, so
+    // such a stamp is treated as the epoch itself.
+    let seconds = previous
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or_default();
+    // Addition that cannot panic: an instant the platform cannot represent leaves the
+    // call's own instant as the one the change is recorded at.
+    let advanced = UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds.saturating_add(1)))
+        .unwrap_or(now);
+    if now >= advanced {
+        now
+    } else {
+        advanced
+    }
 }
 
 #[cfg(test)]
@@ -139,6 +179,59 @@ mod tests {
                     );
                 }
                 previous = Some(reported);
+            }
+        }
+    }
+
+    /// RULE: the instant a change is recorded at always REPORTS later than the record's
+    /// previous change, however close to it the call falls — and is the call's own instant
+    /// whenever that already reports later.
+    #[test]
+    fn a_change_is_recorded_at_an_instant_that_reports_later() {
+        // Rows differ along how far `now` is from the previous change: before it (a clock
+        // that went backwards), the same instant, inside the same second, the opening of
+        // the next second, and well past it. Each is run at every sub-second offset the
+        // previous change can carry.
+        let gaps: [(&str, i64); 6] = [
+            ("a clock reading before the previous change", -5_000_000_000),
+            ("the same instant", 0),
+            ("one nanosecond later", 1),
+            ("one millisecond later", i64::from(NANOS_PER_MILLISECOND)),
+            ("the next whole second", i64::from(NANOS_PER_SECOND)),
+            ("an hour later", 3_600 * i64::from(NANOS_PER_SECOND)),
+        ];
+
+        for (offset_case, nanos) in OFFSETS {
+            let changed = UNIX_EPOCH + Duration::new(1_795_771_775, nanos);
+            for (gap_case, gap) in gaps {
+                let case = format!("{offset_case}, then {gap_case}");
+                let now = if gap < 0 {
+                    changed - Duration::from_nanos(gap.unsigned_abs())
+                } else {
+                    changed + Duration::from_nanos(gap.unsigned_abs())
+                };
+
+                let recorded = changed_at(changed, now);
+                let (before, after) =
+                    (reported_instant(changed).secs(), reported_instant(recorded).secs());
+                assert!(
+                    after > before,
+                    "case {case:?}: expected a stamp after {before}, got {after}"
+                );
+                assert!(
+                    recorded >= now || now < changed,
+                    "case {case:?}: a change must not be recorded before the call, got \
+                     {recorded:?} for {now:?}"
+                );
+
+                // A call that already falls in a later second is recorded at its own
+                // instant: nothing is invented where the clock has moved on by itself.
+                if reported_instant(now).secs() > before {
+                    assert_eq!(
+                        recorded, now,
+                        "case {case:?}: expected the call's own instant {now:?}, got {recorded:?}"
+                    );
+                }
             }
         }
     }

@@ -105,17 +105,15 @@ fn blob(pem: &str) -> Value {
     json!(::aws_smithy_types::base64::encode(pem.as_bytes()))
 }
 
-/// One self-signed certificate and the key it belongs to, both as PEM — built by `rcgen`,
-/// something other than the code under test.
-fn self_signed(common_name: &str, ca: bool) -> (String, String) {
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key pair");
+/// The parameters of a certificate for `common_name`, inside a validity window open
+/// across any instant this suite runs at — so the import is inside the certificate's
+/// validity period — asserting `BasicConstraints` ca=true when `ca`.
+fn certificate_params(common_name: &str, ca: bool) -> rcgen::CertificateParams {
     let mut params =
         rcgen::CertificateParams::new(vec![common_name.to_string()]).expect("certificate params");
     let mut subject = rcgen::DistinguishedName::new();
     subject.push(rcgen::DnType::CommonName, common_name);
     params.distinguished_name = subject;
-    // A window open across any instant this suite runs at, so the import is inside the
-    // certificate's validity period.
     params.not_before = rcgen::date_time_ymd(2020, 1, 1);
     params.not_after = rcgen::date_time_ymd(2100, 1, 1);
     params.is_ca = if ca {
@@ -123,20 +121,31 @@ fn self_signed(common_name: &str, ca: bool) -> (String, String) {
     } else {
         rcgen::IsCa::ExplicitNoCa
     };
-    let certificate = params
-        .self_signed(&key)
-        .expect("a self-signed certificate")
-        .pem();
-    (certificate, key.serialize_pem())
+    params
 }
 
 /// Import a real certificate into Certificate Manager through its OWN `ImportCertificate`,
 /// answering the ARN that service minted and the chain of trust it was given — so what the
 /// export embeds is material the owning service holds rather than material this suite made
 /// up.
+///
+/// The leaf is ISSUED by the authority offered as its chain, which is what makes that
+/// chain the leaf's own path: a chain of trust leads from the certificate up through the
+/// authority that signed it.
 async fn imported_certificate(router: &MultiServiceRouter, common_name: &str) -> (String, String) {
-    let (certificate, private_key) = self_signed(common_name, false);
-    let (chain, _) = self_signed(&format!("ca.{common_name}"), true);
+    let authority_name = format!("ca.{common_name}");
+    let authority_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key pair");
+    let authority = certificate_params(&authority_name, true)
+        .self_signed(&authority_key)
+        .expect("a certificate authority");
+    let chain = authority.pem();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key pair");
+    let certificate = certificate_params(common_name, false)
+        .signed_by(&key, &authority, &authority_key)
+        .expect("a certificate the authority signed")
+        .pem();
+    let private_key = key.serialize_pem();
     let (status, body) = acm_call(
         router,
         "ImportCertificate",

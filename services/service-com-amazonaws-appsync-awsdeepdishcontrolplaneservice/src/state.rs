@@ -1349,6 +1349,12 @@ impl ChannelNamespaceRecord {
     /// the update REPLACES the stored configuration rather than merging into it: a
     /// member the request omits is gone from the namespace. The identity (the name,
     /// the ARN, the owning API and the creation instant) is not settable and is kept.
+    ///
+    /// The change is recorded at the instant [`changed_at`] hands back for `now`, so
+    /// `lastModified` reports LATER than it did before the call however little of a second
+    /// has passed since the namespace was created or last updated: a caller holding a copy
+    /// of the namespace can tell from that member alone that the service's copy has moved
+    /// on.
     pub fn apply_update(
         &mut self,
         publish_auth_modes: Vec<AuthMode>,
@@ -1361,7 +1367,7 @@ impl ChannelNamespaceRecord {
         self.subscribe_auth_modes = subscribe_auth_modes;
         self.code_handlers = code_handlers;
         self.handler_configs = handler_configs;
-        self.last_modified = now;
+        self.last_modified = changed_at(self.last_modified, now);
     }
 }
 

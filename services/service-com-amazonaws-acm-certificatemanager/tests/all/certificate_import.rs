@@ -14,7 +14,7 @@
 //! The tables below span the classes the rule generalises over: the key families and
 //! curves ACM declares, certificates carrying one name and several, a name in the
 //! subject and a name only in the extension, wildcard and plain names, validity
-//! windows open and closed, key-usage extensions present and absent, and — for the
+//! windows of several lengths, key-usage extensions present and absent, and — for the
 //! refusals — each guideline this operation documents for a third-party certificate.
 
 use serde_json::{json, Value};
@@ -81,12 +81,78 @@ impl Default for Blueprint<'_> {
 /// Generate a real self-signed certificate and its private key from `blueprint`.
 pub(crate) fn generate(blueprint: &Blueprint<'_>) -> Generated {
     let key = rcgen::KeyPair::generate_for(blueprint.algorithm).expect("a key pair");
-    generate_signed_by(blueprint, &key)
+    generate_signed_by(blueprint, &key, None)
 }
 
-/// Generate a real self-signed certificate from `blueprint`, signed by `key`, and
-/// return it beside THAT key's PEM.
-fn generate_signed_by(blueprint: &Blueprint<'_>, key: &rcgen::KeyPair) -> Generated {
+/// A certificate authority a suite can have ISSUE a leaf, so a test can present the real
+/// CHAIN OF TRUST that leaf's path up to a root is: the authority's own certificate, the
+/// key it signs with, and its certificate's PEM as a chain body carries it.
+pub(crate) struct Authority {
+    certificate: rcgen::Certificate,
+    key: rcgen::KeyPair,
+    /// The authority's own certificate, as a chain carries it.
+    pub(crate) pem: String,
+    /// The authority's subject common name, which is therefore the `Issuer` ACM reports
+    /// for every leaf it signs.
+    pub(crate) common_name: String,
+}
+
+impl Authority {
+    /// A real ROOT authority named `common_name`, self-signed, whose own validity window is
+    /// `validity` as `(not_before, not_after)` whole years.
+    pub(crate) fn root(common_name: &str, validity: (i32, i32)) -> Self {
+        Self::minted(common_name, validity, None)
+    }
+
+    /// A real SUBORDINATE authority of this one — an intermediate whose issuer is this
+    /// authority, which is what puts two links in the chain of a leaf it signs.
+    pub(crate) fn subordinate(&self, common_name: &str, validity: (i32, i32)) -> Self {
+        Self::minted(common_name, validity, Some(self))
+    }
+
+    /// A real leaf certificate from `blueprint`, ISSUED by this authority: the leaf's own
+    /// DER names this authority as its issuer, so a chain presented for it has to lead
+    /// with [`Authority::pem`].
+    pub(crate) fn issues(&self, blueprint: &Blueprint<'_>) -> Generated {
+        let key = rcgen::KeyPair::generate_for(blueprint.algorithm).expect("a key pair");
+        generate_signed_by(blueprint, &key, Some(self))
+    }
+
+    /// One authority of `validity`, signed by `issuer` when there is one and self-signed
+    /// when there is none.
+    fn minted(common_name: &str, validity: (i32, i32), issuer: Option<&Self>) -> Self {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key pair");
+        let mut params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("certificate parameters");
+        let mut subject = rcgen::DistinguishedName::new();
+        subject.push(rcgen::DnType::CommonName, common_name);
+        params.distinguished_name = subject;
+        params.not_before = rcgen::date_time_ymd(validity.0, 1, 1);
+        params.not_after = rcgen::date_time_ymd(validity.1, 1, 1);
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let certificate = match issuer {
+            Some(issuer) => params
+                .signed_by(&key, &issuer.certificate, &issuer.key)
+                .expect("a subordinate authority"),
+            None => params.self_signed(&key).expect("a root authority"),
+        };
+        let pem = certificate.pem();
+        Self {
+            certificate,
+            key,
+            pem,
+            common_name: common_name.to_string(),
+        }
+    }
+}
+
+/// Generate a real certificate from `blueprint` carrying `key`, issued by `issuer` when
+/// there is one and self-signed when there is none, and return it beside THAT key's PEM.
+fn generate_signed_by(
+    blueprint: &Blueprint<'_>,
+    key: &rcgen::KeyPair,
+    issuer: Option<&Authority>,
+) -> Generated {
     let names: Vec<String> = blueprint
         .dns_names
         .iter()
@@ -119,7 +185,13 @@ fn generate_signed_by(blueprint: &Blueprint<'_>, key: &rcgen::KeyPair) -> Genera
     if let Some(serial) = blueprint.serial {
         params.serial_number = Some(rcgen::SerialNumber::from(serial.to_vec()));
     }
-    let certificate = params.self_signed(key).expect("a self-signed certificate").pem();
+    let certificate = match issuer {
+        Some(issuer) => params
+            .signed_by(key, &issuer.certificate, &issuer.key)
+            .expect("a certificate the authority signed")
+            .pem(),
+        None => params.self_signed(key).expect("a self-signed certificate").pem(),
+    };
     let parsed = x509_cert::Certificate::from_pem(&certificate).expect("the certificate parses");
     let serial_bytes = parsed.tbs_certificate.serial_number.as_bytes().to_vec();
     Generated {
@@ -886,54 +958,120 @@ async fn a_reimport_is_refused_where_it_does_not_apply() {
     );
 }
 
-/// RULE: a PEM-encoded chain of certificates is accepted beside the
-/// certificate whatever it carries — the chain is material stored to be served back,
-/// not a claim about the certificate — and the certificate stored is still the leaf the
-/// request named.
+/// RULE: a PEM-encoded chain that continues the imported certificate's own path — it
+/// begins with the certificate of the authority that issued it, and each certificate
+/// above that one is the issuer of the one below — is accepted beside the certificate,
+/// and the certificate stored is still the leaf the request named. A body that is not
+/// that path is refused: a chain of trust a client could not build a path from is not a
+/// chain of this certificate at all.
 #[tokio::test]
 async fn a_chain_is_accepted_beside_the_certificate() {
     let router = router();
-    let leaf = generate(&Blueprint {
+    // A window open across any instant this runs at, for every authority below.
+    let open = (2020, 2100);
+    let root = Authority::root("root.example.com", open);
+    let intermediate = root.subordinate("intermediate.example.com", open);
+    let stranger = Authority::root("stranger.example.com", open);
+    // The leaf the rows import, issued by the intermediate: its path is the
+    // intermediate, then the root.
+    let leaf = intermediate.issues(&Blueprint {
         common_name: Some("leaf.example.com"),
         ..Blueprint::default()
     });
-    let root = generate(&Blueprint {
-        common_name: Some("root.example.com"),
+    // A self-signed leaf is its own issuer, so the only chain for one is itself.
+    let self_signed = generate(&Blueprint {
+        common_name: Some("self-signed.example.com"),
         ..Blueprint::default()
     });
 
-    // One block and several, and either order: a chain is "the PEM encoded certificate
-    // chain" (`ImportCertificateRequest$CertificateChain` doc), however many
-    // certificates it carries and whichever authority they belong to.
-    let chains: &[(&str, String)] = &[
-        ("the leaf's own certificate alone", leaf.certificate.clone()),
+    // One row per shape the path can take: the immediate issuer alone, the whole path to
+    // the root, and a self-signed certificate's own one-link path.
+    let chains: &[(&str, &Generated, String, &str)] = &[
         (
-            "another authority's certificate alone",
-            root.certificate.clone(),
+            "the authority that issued the leaf, alone",
+            &leaf,
+            intermediate.pem.clone(),
+            "leaf.example.com",
         ),
         (
-            "the leaf's certificate and a root above it",
-            format!("{}{}", leaf.certificate, root.certificate),
+            "the whole path, immediate issuer first",
+            &leaf,
+            format!("{}{}", intermediate.pem, root.pem),
+            "leaf.example.com",
         ),
         (
-            "a foreign certificate above the leaf's own",
-            format!("{}{}", root.certificate, leaf.certificate),
+            "a self-signed certificate's own one-link path",
+            &self_signed,
+            self_signed.certificate.clone(),
+            "self-signed.example.com",
         ),
     ];
-    for (case, chain) in chains {
-        let mut body = import_body(&leaf);
+    for (case, certificate, chain, domain_name) in chains {
+        let mut body = import_body(certificate);
         body["CertificateChain"] = blob(chain);
         let arn = import(&router, case, &body).await;
         let detail = describe(&router, case, &arn).await;
         assert_eq!(
             detail["Serial"].as_str(),
-            Some(leaf.serial.as_str()),
+            Some(certificate.serial.as_str()),
             "case {case:?}: the stored certificate must be the leaf, got {detail}"
         );
         assert_eq!(
             detail["DomainName"].as_str(),
-            Some("leaf.example.com"),
+            Some(*domain_name),
             "case {case:?}: the stored certificate must be the leaf, got {detail}"
         );
     }
+
+    // One row per way a body can fail to be that path, with the position the chain stops
+    // being it at: a stranger where the issuer belongs, the path in the wrong order, the
+    // immediate issuer skipped, and the leaf's own certificate below its issuer.
+    let broken: &[(&str, String, usize)] = &[
+        ("an authority that issued nothing here", stranger.pem.clone(), 0),
+        ("the leaf's own certificate", leaf.certificate.clone(), 0),
+        (
+            "the path in the wrong order",
+            format!("{}{}", root.pem, intermediate.pem),
+            0,
+        ),
+        ("the immediate issuer skipped", root.pem.clone(), 0),
+        (
+            "a stranger above the issuer",
+            format!("{}{}", intermediate.pem, stranger.pem),
+            1,
+        ),
+    ];
+    for (case, chain, index) in broken {
+        let mut body = import_body(&leaf);
+        body["CertificateChain"] = blob(chain);
+        let (status, response) = call(&router, "ImportCertificate", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the import refused with 400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {response}"
+        );
+        let expected = chain_not_the_path_message(*index);
+        assert_eq!(
+            error_message(&response),
+            expected,
+            "case {case:?}: expected the message {expected:?}, got {}",
+            error_message(&response)
+        );
+    }
+}
+
+/// The sentence ACM answers for a `CertificateChain` that is not the imported
+/// certificate's own path, naming the position in the body the chain stopped being it at.
+/// Written out here rather than imported from the service, so no assertion is made
+/// against the template it is asserting.
+pub(crate) fn chain_not_the_path_message(index: usize) -> String {
+    format!(
+        "Unable to validate certificate chain. The certificate chain must start with the \
+         immediate signing certificate, followed by any intermediaries in order. The index \
+         within the chain of the invalid certificate is: {index}"
+    )
 }

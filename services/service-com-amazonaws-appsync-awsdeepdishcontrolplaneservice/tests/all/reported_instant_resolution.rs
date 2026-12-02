@@ -14,6 +14,13 @@
 //! plain count of epoch seconds with no fractional part, it is the second the stamped instant
 //! really fell in, and it is the same number on every read of that record.
 //!
+//! `ChannelNamespace$lastModified` reports WHEN THE RECORD LAST CHANGED, and a change is
+//! recorded at an instant that reports later than the record's previous change, so that a
+//! caller can tell a changed namespace from an unchanged one. At this granularity a record
+//! created and then updated inside one second therefore reports, for that member alone, the
+//! second AFTER the call that changed it ([`CHANGE_STAMP_ADVANCE_SECS`]); everything else
+//! here holds of it too — a whole count of epoch seconds, the same number on every read.
+//!
 //! The fractional digits are the subject, so every assertion reads the number out of the
 //! response BYTES as the server wrote them rather than out of a parsed float, whose own
 //! rendering would hide them.
@@ -50,6 +57,14 @@ const ROUNDS: u32 = 4;
 /// (a thousand times larger), and never a check on how fast the host runs.
 const EARLIEST_PLAUSIBLE_SECS: i64 = 1_600_000_000;
 const LATEST_PLAUSIBLE_SECS: i64 = 4_102_444_800;
+
+/// The member that reports when a record last CHANGED, rather than the instant of one call.
+const CHANGE_STAMP: &str = "lastModified";
+
+/// How far past the call that changed a record its change stamp may fall: one second, the
+/// step this granularity takes to report later than the record's previous change when both
+/// fall in the same second. No other member may run ahead of the call at all.
+const CHANGE_STAMP_ADVANCE_SECS: i64 = 1;
 
 /// One request on the real wire path, answered with the status and the response body exactly
 /// as the server wrote it.
@@ -145,10 +160,18 @@ fn assert_whole_seconds(
                 (EARLIEST_PLAUSIBLE_SECS..=LATEST_PLAUSIBLE_SECS).contains(&seconds),
                 "case {case:?}: {member} must be a count of epoch SECONDS, got {seconds}"
             );
+            // The change stamp may be the first second that reports later than the record's
+            // previous change, which is the second after the call when the two fall in one
+            // second; every other member is the second its own call fell in.
+            let ceiling = if *member == CHANGE_STAMP {
+                closed + CHANGE_STAMP_ADVANCE_SECS
+            } else {
+                closed
+            };
             assert!(
-                (opened..=closed).contains(&seconds),
+                (opened..=ceiling).contains(&seconds),
                 "case {case:?}: {member} must be the second its record was stamped in, so \
-                 inside [{opened}, {closed}], got {seconds}"
+                 inside [{opened}, {ceiling}], got {seconds}"
             );
             reported.push(((*member).to_string(), text));
         }

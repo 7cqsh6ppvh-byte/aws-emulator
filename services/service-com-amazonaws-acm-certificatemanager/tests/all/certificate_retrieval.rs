@@ -24,7 +24,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::certificate_import::{blob, generate, import, import_body, Blueprint};
+use crate::certificate_import::{blob, generate, import, import_body, Authority, Blueprint};
 use crate::certificate_lifecycle::{
     call, describe, error_code, error_message, hold_pending_validations, request_certificate,
     router, router_with_engine, ACCOUNT, REGION,
@@ -49,24 +49,16 @@ struct Case<'a> {
     crlf: bool,
 }
 
-/// The chain body an import carries for a case, for a self-signed `leaf`.
-///
-/// A self-signed leaf is its own issuer, so the certificate a chain has to begin with is
-/// the leaf's own; anything above that is some other authority's certificate, which a
-/// chain may carry.
-fn chain_body(leaf_pem: &str, chain_len: usize) -> Option<String> {
-    if chain_len == 0 {
-        return None;
-    }
-    let mut chain = leaf_pem.to_string();
-    for _ in 1..chain_len {
-        let above = generate(&Blueprint {
-            common_name: Some("chain-root.example.com"),
-            ..Blueprint::default()
-        });
-        chain.push_str(&above.certificate);
-    }
-    Some(chain)
+/// The chain of trust an import carries for a case: the certificates of the leaf's own
+/// path, the immediate issuer first, as many links as `chain_len` names. `0` is an import
+/// that carries no chain at all.
+fn chain_body(path: &[&Authority], chain_len: usize) -> Option<String> {
+    (chain_len > 0).then(|| {
+        path.iter()
+            .take(chain_len)
+            .map(|authority| authority.pem.as_str())
+            .collect()
+    })
 }
 
 /// `GetCertificate` for `arn`, as `(status, body)`.
@@ -86,6 +78,12 @@ fn as_crlf(pem: &str) -> String {
 #[tokio::test]
 async fn get_certificate_reports_the_stored_material() {
     let router = router();
+
+    // The authorities the chain rows' leaves are ISSUED by: a root, and a subordinate of
+    // it for the rows whose path is two links deep. Both windows are open across any
+    // instant this runs at.
+    let root = Authority::root("chain-root.example.com", (2020, 2100));
+    let intermediate = root.subordinate("chain-intermediate.example.com", (2020, 2100));
 
     // One row per class the rule generalises over: the key family and curve, the number
     // of names the certificate covers, where those names come from, the shape of the
@@ -167,8 +165,18 @@ async fn get_certificate_reports_the_stored_material() {
         crlf,
     } in &cases
     {
-        let leaf = generate(blueprint);
-        let chain = chain_body(&leaf.certificate, *chain_len);
+        // A row with no chain brings a self-signed certificate, one with a one-link path
+        // a certificate the root issued, and one with a two-link path a certificate the
+        // subordinate issued — so the chain each row sends is its leaf's own.
+        let (leaf, path): (_, Vec<&Authority>) = match *chain_len {
+            0 => (generate(blueprint), Vec::new()),
+            1 => (root.issues(blueprint), vec![&root]),
+            _ => (
+                intermediate.issues(blueprint),
+                vec![&intermediate, &root],
+            ),
+        };
+        let chain = chain_body(&path, *chain_len);
         // `rcgen` writes PEM with newline endings, so a CRLF row is that same material
         // with the carriage returns put back in — the other form the PEM `@pattern`
         // admits, and the one the read must report without them.
@@ -263,13 +271,12 @@ async fn a_reimport_replaces_the_material_under_its_arn() {
     body["CertificateChain"] = blob(&first.certificate);
     let arn = import(&router, "the first import", &body).await;
 
-    // One more authority's certificate, to sit above the issuing one in the chains the
-    // rows that carry a chain send — so a chain the read reports is never just the
-    // certificate it was sent with.
-    let above = generate(&Blueprint {
-        common_name: Some("above.example.com"),
-        ..Blueprint::default()
-    });
+    // A real path for the replacements below: a root and a subordinate of it, so a chain
+    // the read reports is never just the certificate it was sent with. The window is one
+    // open across any instant this runs at.
+    let root = Authority::root("above-root.example.com", (2020, 2100));
+    let intermediate = root.subordinate("above.example.com", (2020, 2100));
+    let path = format!("{}{}", intermediate.pem, root.pem);
 
     // A second resource, untouched by the reimport, so the replacement is proven to be
     // scoped to the ARN it named.
@@ -281,11 +288,12 @@ async fn a_reimport_replaces_the_material_under_its_arn() {
 
     // Each row replaces the material under the same ARN and says what the read must
     // answer afterwards: a different key family, a different name, a chain added and a
-    // chain dropped.
+    // chain dropped. Every replacement is ISSUED by the intermediate above, so the path
+    // the chain rows send is its own.
     let replacements = [
         (
             "a P-384 replacement carrying a chain",
-            generate(&Blueprint {
+            intermediate.issues(&Blueprint {
                 common_name: Some("rotating.example.com"),
                 algorithm: &rcgen::PKCS_ECDSA_P384_SHA384,
                 ..Blueprint::default()
@@ -294,7 +302,7 @@ async fn a_reimport_replaces_the_material_under_its_arn() {
         ),
         (
             "a replacement for a different name, with no chain",
-            generate(&Blueprint {
+            intermediate.issues(&Blueprint {
                 common_name: Some("renamed.example.com"),
                 ..Blueprint::default()
             }),
@@ -302,7 +310,7 @@ async fn a_reimport_replaces_the_material_under_its_arn() {
         ),
         (
             "a replacement carrying a chain again",
-            generate(&Blueprint {
+            intermediate.issues(&Blueprint {
                 common_name: Some("renamed.example.com"),
                 dns_names: &["alt.renamed.example.com"],
                 ..Blueprint::default()
@@ -312,10 +320,9 @@ async fn a_reimport_replaces_the_material_under_its_arn() {
     ];
 
     for (case, replacement, with_chain) in &replacements {
-        // A self-signed replacement is its own issuer, so a chain it carries begins
-        // with its own certificate and holds one more above it.
-        let sent_chain = with_chain
-            .then(|| format!("{}{}", replacement.certificate, above.certificate));
+        // The replacement's own path: the authority that issued it, and the root above
+        // that one.
+        let sent_chain = with_chain.then(|| path.clone());
         let mut body = import_body(replacement);
         body["CertificateArn"] = json!(arn);
         if let Some(chain) = sent_chain.as_deref() {

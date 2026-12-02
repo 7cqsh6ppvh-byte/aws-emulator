@@ -6,14 +6,19 @@
 //!
 //! RULES under test:
 //!
-//! * a `CertificateChain` is material the service stores to serve back beside the
-//!   certificate, not a claim the import is checked against — so a chain is accepted
-//!   whatever authority its certificates belong to and whatever they assert, is handed
-//!   back by `GetCertificate` as it was sent, and never contributes a fact the record
-//!   reports (`Issuer` stays the name the imported certificate's own DER carries);
-//! * the only thing a chain is held to is being a PEM encoding of certificates, refused
-//!   with the modelled constraint failure for supplied input under its own fixed
-//!   sentence;
+//! * a `CertificateChain` is the chain of TRUST the certificate is served with: a chain
+//!   that continues the imported certificate's own path — it begins with the certificate of
+//!   the authority that issued it, and each certificate above that one is the issuer of the
+//!   one below — is stored, handed back by `GetCertificate` as it was sent, and never
+//!   contributes a fact the record reports (`Issuer` stays the name the imported
+//!   certificate's own DER carries);
+//! * a SELF-SIGNED certificate is its own issuer, so it is verified as self-signed and the
+//!   chain offered with it is material served back rather than the path it is verified
+//!   through: whatever that chain carries, the import is served;
+//! * a chain offered with a certificate that is NOT self-signed and is not that
+//!   certificate's path, and one that is not a PEM encoding of certificates at all, are
+//!   refused with the modelled constraint failure for supplied input under their own fixed
+//!   sentences;
 //! * a `PrivateKey` that is well formed but belongs to another key pair is the same
 //!   class of refusal, under its own fixed sentence, and leaves the certificate stored
 //!   at the ARN the request named exactly as it was;
@@ -25,18 +30,19 @@
 //!
 //! Every certificate here is built by `rcgen` — something other than the code under
 //! test — and every assertion goes through the same router the emulator serves
-//! production traffic on. The tables span the classes the rules generalise over: a
-//! chain of an unrelated authority, of the leaf itself, of a certificate that is
-//! explicitly not a CA, and of several certificates in either order; the chain defects
-//! in each form (no PEM framing at all, PEM framing whose content is not a
-//! certificate, a PEM of another type, a type mixed in below a certificate); and key
-//! mismatches within one curve and across curves, on a
-//! fresh import and on a reimport.
+//! production traffic on. The tables span the classes the rules generalise over: a chain
+//! of the issuing authority alone and of a path two links deep, and a self-signed
+//! certificate's own one-link path; the paths that are not this certificate's (a stranger,
+//! the leaf itself, a link skipped, the links reversed) and the position each stops being
+//! one at; the chain defects in each form (no PEM framing at all, PEM framing whose
+//! content is not a certificate, a PEM of another type, a type mixed in below a
+//! certificate); and key mismatches within one curve and across curves, on a fresh import
+//! and on a reimport.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::certificate_import::{blob, import};
+use crate::certificate_import::{blob, chain_not_the_path_message, import};
 use crate::certificate_lifecycle::{
     call, describe, error_code, error_message, list_all_arns, router,
 };
@@ -132,15 +138,32 @@ struct Authority {
 impl Authority {
     /// Generate a real certificate authority named `common_name`.
     fn new(common_name: &str) -> Self {
+        Self::minted(common_name, None)
+    }
+
+    /// Generate a real SUBORDINATE authority of this one, so a leaf it signs has a path
+    /// two links deep.
+    fn subordinate(&self, common_name: &str) -> Self {
+        Self::minted(common_name, Some(self))
+    }
+
+    /// One authority, signed by `issuer` when there is one and self-signed when there is
+    /// none.
+    fn minted(common_name: &str, issuer: Option<&Self>) -> Self {
         let spec = Spec {
             common_name,
             ca: true,
             ..Spec::default()
         };
         let key = rcgen::KeyPair::generate_for(spec.algorithm).expect("a key pair");
-        let certificate = params(&spec)
-            .self_signed(&key)
-            .expect("a certificate authority");
+        let certificate = match issuer {
+            Some(issuer) => params(&spec)
+                .signed_by(&key, &issuer.certificate, &issuer.key)
+                .expect("a subordinate authority"),
+            None => params(&spec)
+                .self_signed(&key)
+                .expect("a certificate authority"),
+        };
         let pem = certificate.pem();
         Self {
             certificate,
@@ -214,51 +237,64 @@ async fn refused(router: &MultiServiceRouter, case: &str, body: &Value, message:
     );
 }
 
-/// RULE: the chain is stored and served back as sent, whatever its certificates are,
-/// and contributes nothing to what the record reports — `Issuer` is the authority that
-/// signed the IMPORTED certificate, read out of its own DER.
+/// RULE: a chain that continues the certificate's own path is stored and served back as
+/// sent, and contributes nothing to what the record reports — `Issuer` is the authority
+/// that signed the IMPORTED certificate, read out of its own DER — while a body that is
+/// not that path is refused under the sentence naming the position it stops being one at,
+/// storing nothing. A self-signed certificate is its own issuer, so it is verified as
+/// self-signed and the chain offered with it is read as material rather than as its path.
 #[tokio::test]
-async fn a_chain_is_stored_as_sent_and_decides_nothing() {
+async fn a_chain_that_is_the_certificates_path_is_stored_as_sent_and_decides_nothing() {
     let router = router();
 
-    // Two unrelated authorities. The leaf is signed by the first, so `Issuer` must name
-    // it however the chain is composed.
-    let signer = Authority::new("signer.example.com");
+    // A root, a subordinate of it, and an unrelated authority. The leaf is signed by the
+    // subordinate, so its path is that subordinate and then the root, and `Issuer` must
+    // name the subordinate however the chain is composed.
+    let root = Authority::new("root.example.com");
+    let signer = root.subordinate("signer.example.com");
     let stranger = Authority::new("stranger.example.com");
     let leaf = signer.sign(&Spec {
         common_name: "chained.example.com",
         ..Spec::default()
     });
-    // A certificate that explicitly asserts it is NOT a certificate authority, so a
-    // chain carrying it could not be a chain of trust at all.
-    let not_a_ca = self_signed(&Spec {
+    // A self-signed certificate is its own issuer, so the only chain of trust for one is
+    // itself.
+    let self_signed = self_signed(&Spec {
         common_name: "end-entity.example.com",
         ..Spec::default()
     });
 
-    // One row per chain shape the rule generalises over: the authority that really
-    // signed the leaf, an authority that did not, the leaf itself, a non-CA
-    // certificate, and several certificates in both orders.
-    let chains: &[(&str, String)] = &[
-        ("the authority that signed the leaf", signer.pem.clone()),
-        ("an unrelated authority's certificate", stranger.pem.clone()),
-        ("the leaf's own certificate", leaf.certificate.clone()),
+    // One row per shape the path can take: the immediate issuer alone, the whole path to
+    // the root, and a self-signed certificate's own one-link path.
+    let chains: &[(&str, &Minted, String, &str)] = &[
         (
-            "a certificate asserting it is not a CA",
-            not_a_ca.certificate.clone(),
+            "the authority that signed the leaf",
+            &leaf,
+            signer.pem.clone(),
+            signer.common_name.as_str(),
         ),
         (
-            "an unrelated authority below a non-CA certificate",
-            format!("{}{}", not_a_ca.certificate, stranger.pem),
+            "the whole path, immediate issuer first",
+            &leaf,
+            format!("{}{}", signer.pem, root.pem),
+            signer.common_name.as_str(),
         ),
         (
-            "an unrelated authority above the signing one",
-            format!("{}{}", signer.pem, stranger.pem),
+            "a self-signed certificate's own certificate",
+            &self_signed,
+            self_signed.certificate.clone(),
+            "end-entity.example.com",
+        ),
+        (
+            "an unrelated authority under a self-signed certificate",
+            &self_signed,
+            stranger.pem.clone(),
+            "end-entity.example.com",
         ),
     ];
 
-    for (case, chain) in chains {
-        let mut body = import_body(&leaf);
+    for (case, certificate, chain, expected_issuer) in chains {
+        let mut body = import_body(certificate);
         body["CertificateChain"] = blob(chain);
         let arn = import(&router, case, &body).await;
 
@@ -269,24 +305,17 @@ async fn a_chain_is_stored_as_sent_and_decides_nothing() {
             Some("ISSUED"),
             "case {case:?}: an imported certificate is already issued, got {status:?} in {detail}"
         );
-        let expected_issuer = signer.common_name.clone();
         let issuer = detail["Issuer"].as_str().unwrap_or_default();
         assert_eq!(
-            issuer, expected_issuer,
+            issuer, *expected_issuer,
             "case {case:?}: expected the Issuer read from the leaf's DER \
              ({expected_issuer:?}), got {issuer:?}"
-        );
-        let domain = detail["DomainName"].as_str();
-        assert_eq!(
-            domain,
-            Some("chained.example.com"),
-            "case {case:?}: the stored certificate must be the leaf, got {domain:?} in {detail}"
         );
 
         let served = get_certificate(&router, case, &arn).await;
         assert_eq!(
             served["Certificate"].as_str(),
-            Some(leaf.certificate.as_str()),
+            Some(certificate.certificate.as_str()),
             "case {case:?}: expected the leaf back as imported, got {served}"
         );
         assert_eq!(
@@ -294,6 +323,31 @@ async fn a_chain_is_stored_as_sent_and_decides_nothing() {
             Some(chain.as_str()),
             "case {case:?}: expected the chain back as sent, got {served}"
         );
+    }
+
+    // One row per way a body can fail to be that path, with the position it stops being
+    // one at: an authority that issued nothing here, the leaf itself, the path reversed,
+    // the immediate issuer skipped, and a stranger above the real issuer.
+    let broken: &[(&str, String, usize)] = &[
+        ("an unrelated authority's certificate", stranger.pem.clone(), 0),
+        ("the leaf's own certificate", leaf.certificate.clone(), 0),
+        (
+            "the path with the root first",
+            format!("{}{}", root.pem, signer.pem),
+            0,
+        ),
+        ("the immediate issuer skipped", root.pem.clone(), 0),
+        (
+            "an unrelated authority above the signing one",
+            format!("{}{}", signer.pem, stranger.pem),
+            1,
+        ),
+    ];
+
+    for (case, chain, index) in broken {
+        let mut body = import_body(&leaf);
+        body["CertificateChain"] = blob(chain);
+        refused(&router, case, &body, &chain_not_the_path_message(*index)).await;
     }
 }
 
