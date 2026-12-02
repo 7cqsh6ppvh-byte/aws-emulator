@@ -8,12 +8,13 @@
 //! The rules under test:
 //!
 //! * An acceptance ANSWERS THE STORED REQUEST: the connection leaves the state it was
-//!   waiting in for `active`, the state a peering that carries traffic is in, and it keeps no
-//!   expiry — "The time that an unaccepted VPC peering connection will expire"
+//!   waiting in for `provisioning` — the state EC2 sets an accepted request up in, which the
+//!   clock then owes `active`, the state a peering that carries traffic is in — and it keeps
+//!   no expiry — "The time that an unaccepted VPC peering connection will expire"
 //!   (`VpcPeeringConnection$ExpirationTime`). `DescribeVpcPeeringConnections` reads every one
 //!   of those facts back, including the accepter VPC's address space, which is reported once
-//!   the connection is active. The rows differ in the tags the request carried, the address
-//!   families the two VPCs hold and whether the two sides are in one Region.
+//!   its owner accepted the request. The rows differ in the tags the request carried, the
+//!   address families the two VPCs hold and whether the two sides are in one Region.
 //! * "To accept a request, the VPC peering connection must be in the pending-acceptance
 //!   state" (`AcceptVpcPeeringConnection`): over the WHOLE modelled
 //!   `VpcPeeringConnectionStateReasonCode` catalog, a request that is still waiting — one on
@@ -40,9 +41,10 @@ use ec2::ops::types::{
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, INVALID_STATE_TRANSITION, TRANSITION_DELAY,
     VPC_PEERING_CONNECTION_ACTIVE_MESSAGE, VPC_PEERING_CONNECTION_ID_PREFIX,
-    VPC_PEERING_CONNECTION_STATE_ACTIVE, VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE,
-    vpc_peering_connection_awaits_acceptance, vpc_peering_connection_holds_its_pair,
-    vpc_peering_pending_acceptance_message,
+    VPC_PEERING_CONNECTION_PROVISIONING_MESSAGE, VPC_PEERING_CONNECTION_STATE_ACTIVE,
+    VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE,
+    VPC_PEERING_CONNECTION_STATE_PROVISIONING, vpc_peering_connection_awaits_acceptance,
+    vpc_peering_connection_holds_its_pair, vpc_peering_pending_acceptance_message,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -319,15 +321,16 @@ struct AcceptCase {
     tags: Vec<(&'static str, &'static str)>,
 }
 
-/// Each acceptance answers the request the store holds: the connection is reported `active`
-/// with the message that state carries and no expiry left, both sides' address space is
-/// reported — "CIDR block information is only returned when describing an active VPC peering
-/// connection" (`VpcPeeringConnection$AccepterVpcInfo`) — and
-/// `DescribeVpcPeeringConnections` reads back exactly what the acceptance answered. The rows
-/// differ in the tags the request carried, the address families the accepter holds and
-/// whether the two sides are in one Region.
+/// Each acceptance answers the request the store holds: the connection is reported
+/// `provisioning` with the message that state carries and no expiry left, both sides' address
+/// space is reported — "CIDR block information is only returned when describing an active VPC
+/// peering connection" (`VpcPeeringConnection$AccepterVpcInfo`), which an accepted connection
+/// being set up reports in full too — the clock then owes it `active`, and
+/// `DescribeVpcPeeringConnections` reads back exactly what the acceptance answered with that
+/// one state moved on. The rows differ in the tags the request carried, the address families
+/// the accepter holds and whether the two sides are in one Region.
 #[tokio::test]
-async fn an_accepted_request_is_active_and_round_trips_through_the_describe() {
+async fn an_accepted_request_is_provisioned_and_round_trips_through_the_describe() {
     let (router, engine) = super::ec2_query::emulator();
     let cases = vec![
         AcceptCase {
@@ -411,8 +414,8 @@ async fn an_accepted_request_is_active_and_round_trips_through_the_describe() {
         );
         assert!(
             waiting.accepter_ipv4.is_empty(),
-            "case {name:?}: the accepter's ranges are reported only once the connection is \
-             active, got {waiting:?}"
+            "case {name:?}: the accepter's ranges are reported only once its owner accepted \
+             the request, got {waiting:?}"
         );
 
         // The acceptance itself, made in the Region the accepter VPC is in.
@@ -435,10 +438,10 @@ async fn an_accepted_request_is_active_and_round_trips_through_the_describe() {
                 answered.status_message.as_deref()
             ),
             (
-                VPC_PEERING_CONNECTION_STATE_ACTIVE,
-                Some(VPC_PEERING_CONNECTION_ACTIVE_MESSAGE)
+                VPC_PEERING_CONNECTION_STATE_PROVISIONING,
+                Some(VPC_PEERING_CONNECTION_PROVISIONING_MESSAGE)
             ),
-            "case {name:?}: expected the answered request to carry traffic, got {answered:?}"
+            "case {name:?}: expected the answered request to be set up, got {answered:?}"
         );
         assert_eq!(
             answered.expiration_time, None,
@@ -470,7 +473,7 @@ async fn an_accepted_request_is_active_and_round_trips_through_the_describe() {
         assert_eq!(
             answered.accepter_ipv4,
             vec![case.accepter_cidr.to_string()],
-            "case {name:?}: an active connection reports the accepter's ranges too, got \
+            "case {name:?}: an accepted connection reports the accepter's ranges too, got \
              {answered:?}"
         );
         assert_eq!(
@@ -488,13 +491,26 @@ async fn an_accepted_request_is_active_and_round_trips_through_the_describe() {
             "case {name:?}: expected the tags the request carried, got {answered:?}"
         );
 
-        // The round trip: the describe reports exactly what the acceptance answered, so the
-        // two cannot disagree about any of it.
-        let read_back = described(&router, name, &requested.id).await;
+        // The round trip: the connection reaches the state in which it carries traffic
+        // whether or not anybody calls again, and the describe then reports exactly what the
+        // acceptance answered with that one state moved on — so the two cannot disagree about
+        // any of the rest of it.
+        let read_back = polled(
+            &router,
+            name,
+            &requested.id,
+            VPC_PEERING_CONNECTION_STATE_ACTIVE,
+        )
+        .await;
         assert_eq!(
-            read_back, answered,
+            read_back,
+            Reported {
+                status_code: VPC_PEERING_CONNECTION_STATE_ACTIVE.to_string(),
+                status_message: Some(VPC_PEERING_CONNECTION_ACTIVE_MESSAGE.to_string()),
+                ..answered.clone()
+            },
             "case {name:?}: expected the describe to report the accepted connection \
-             unchanged, got {read_back:?}"
+             unchanged but for the state it was owed, got {read_back:?}"
         );
         let (code, message) = stored_status(&engine, &requested.id);
         assert_eq!(
@@ -540,16 +556,28 @@ async fn an_acceptance_issued_straight_after_the_create_is_served() {
             answered.status_message.as_deref()
         ),
         (
-            VPC_PEERING_CONNECTION_STATE_ACTIVE,
-            Some(VPC_PEERING_CONNECTION_ACTIVE_MESSAGE)
+            VPC_PEERING_CONNECTION_STATE_PROVISIONING,
+            Some(VPC_PEERING_CONNECTION_PROVISIONING_MESSAGE)
         ),
         "the acceptance: expected the request to be answered, got {answered:?}"
     );
     assert_eq!(
         answered.accepter_ipv4,
         vec!["10.51.0.0/16".to_string()],
-        "the acceptance: expected the active connection to report the accepter's ranges, \
+        "the acceptance: expected the accepted connection to report the accepter's ranges, \
          got {answered:?}"
+    );
+    let settled = polled(
+        &router,
+        "the acceptance",
+        &requested.id,
+        VPC_PEERING_CONNECTION_STATE_ACTIVE,
+    )
+    .await;
+    assert_eq!(
+        settled.status_message.as_deref(),
+        Some(VPC_PEERING_CONNECTION_ACTIVE_MESSAGE),
+        "the acceptance: expected the settled connection to carry traffic, got {settled:?}"
     );
 }
 
@@ -611,12 +639,6 @@ async fn an_acceptance_is_served_for_a_live_peering_and_refused_for_a_dead_one()
             "case {code:?}: expected HTTP 200, got {status} with body {body}"
         );
         let answered = reported(code, &body);
-        let after = described(&router, code, &id).await;
-        assert_eq!(
-            after, answered,
-            "case {code:?}: expected the describe to report what the acceptance answered, \
-             got {after:?}"
-        );
 
         if vpc_peering_connection_awaits_acceptance(Some(code)) {
             assert_eq!(
@@ -625,8 +647,8 @@ async fn an_acceptance_is_served_for_a_live_peering_and_refused_for_a_dead_one()
                     answered.status_message.as_deref()
                 ),
                 (
-                    VPC_PEERING_CONNECTION_STATE_ACTIVE,
-                    Some(VPC_PEERING_CONNECTION_ACTIVE_MESSAGE)
+                    VPC_PEERING_CONNECTION_STATE_PROVISIONING,
+                    Some(VPC_PEERING_CONNECTION_PROVISIONING_MESSAGE)
                 ),
                 "case {code:?}: a waiting request is recorded as accepted, got {answered:?}"
             );
@@ -635,11 +657,30 @@ async fn an_acceptance_is_served_for_a_live_peering_and_refused_for_a_dead_one()
                 "case {code:?}: an answered request has nothing left to expire, got \
                  {answered:?}"
             );
+            // The accepted request is owed the state in which it carries traffic, and the
+            // describe then reports what the acceptance answered with that one state moved on.
+            let settled = polled(&router, code, &id, VPC_PEERING_CONNECTION_STATE_ACTIVE).await;
+            assert_eq!(
+                settled,
+                Reported {
+                    status_code: VPC_PEERING_CONNECTION_STATE_ACTIVE.to_string(),
+                    status_message: Some(VPC_PEERING_CONNECTION_ACTIVE_MESSAGE.to_string()),
+                    ..answered.clone()
+                },
+                "case {code:?}: expected the describe to report what the acceptance answered \
+                 once the state it was owed had moved on, got {settled:?}"
+            );
         } else {
             assert_eq!(
                 answered, before,
                 "case {code:?}: a connection already accepted is answered as it stands and \
                  nothing is written, got {answered:?}"
+            );
+            let after = described(&router, code, &id).await;
+            assert_eq!(
+                after, answered,
+                "case {code:?}: expected the describe to report what the acceptance answered, \
+                 got {after:?}"
             );
             let (stored, _message) = stored_status(&engine, &id);
             assert_eq!(
@@ -779,7 +820,7 @@ async fn an_acceptance_from_the_wrong_account_or_region_is_refused() {
             );
             assert_eq!(
                 reported(name, &body).status_code,
-                VPC_PEERING_CONNECTION_STATE_ACTIVE,
+                VPC_PEERING_CONNECTION_STATE_PROVISIONING,
                 "case {name:?}: expected the request to be answered, got {body}"
             );
             continue;

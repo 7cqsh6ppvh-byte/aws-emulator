@@ -517,9 +517,15 @@ static RETURN_MEMBER: Schema = Schema::new_member(
 /// `CreatePlacementGroup` too: it documents `requestId`, `return` and
 /// `placementGroup`, and a recorded 200 from it carries the flag beside the
 /// group, while `CreatePlacementGroupResult` declares only `PlacementGroup`.
+/// `AssignPrivateIpAddresses` likewise: it documents `requestId`, `return`,
+/// `assignedPrivateIpAddressesSet`, `assignedIpv4PrefixSet` and
+/// `networkInterfaceId`, and a recorded 200 from it carries the flag beside the
+/// addresses it assigned, while `AssignPrivateIpAddressesResult` declares only
+/// the last three.
 /// An operation that reports a created resource instead of a flag (`CreateVpc`
 /// answers `<vpc>` and no `<return>`) is deliberately absent.
 const RETURN_BESIDE_MODELLED_OUTPUT: &[&str] = &[
+    "AssignPrivateIpAddresses",
     "AssociateAddress",
     "CreatePlacementGroup",
     "CreateSecurityGroup",

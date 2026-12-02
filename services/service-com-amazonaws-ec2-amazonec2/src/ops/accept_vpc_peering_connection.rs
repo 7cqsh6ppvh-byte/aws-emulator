@@ -2,8 +2,9 @@
 
 //! @op AcceptVpcPeeringConnection
 //! IMPLEMENTED: answers the peering request the store holds for the id the request names,
-//! moving it out of the state it was waiting to be answered in into `active`, and reports it
-//! as it now stands. This is the ONLY file to touch for this operation.
+//! moving it out of the state it was waiting to be answered in into `provisioning` — the
+//! state EC2 sets an accepted request up in, which the clock then owes `active` — and reports
+//! it as it now stands. This is the ONLY file to touch for this operation.
 //!
 //! ## Which connections it answers
 //!
@@ -249,7 +250,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A request still WAITING is what an acceptance records, through the store's one
-        // writer of one, which settles the state the connection is answered in. A request
+        // writer of one, which leaves the connection being set up and owes it the move to
+        // carrying traffic. A request
         // still on its way in is waiting too: the real service leaves `initiating-request`
         // inside the call that mints it, so an acceptance issued straight after a create is
         // served there, and the span this store reports that state over must not turn that

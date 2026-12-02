@@ -196,8 +196,11 @@ async fn described_status(router: &MultiServiceRouter, case: &str, id: &str) -> 
 /// starting point of the rows below, and the state a client enabling cross-VPC DNS resolution
 /// is in when it calls.
 ///
-/// The acceptance is served on a request still on its way in, so nothing here waits for a
-/// clock: the connection is `active` in the answer the acceptance gives.
+/// The acceptance is served on a request still on its way in, and the accepted connection is
+/// then owed the state in which it carries traffic: that move is due at its instant whether or
+/// not anybody calls, so this waits for the CONDITION through the suite tree's shared
+/// poll-until helper ([`super::rbin_retention_rules::poll_until`]) rather than for a span —
+/// nothing here depends on how fast the host runs.
 async fn active_connection(
     router: &MultiServiceRouter,
     case: &str,
@@ -213,11 +216,14 @@ async fn active_connection(
         status, 200,
         "case {case:?}: expected HTTP 200 from the acceptance, got {status} with body {body}"
     );
-    let seen = described_status(router, case, &id).await;
-    assert_eq!(
-        seen, VPC_PEERING_CONNECTION_STATE_ACTIVE,
-        "case {case:?}: expected the accepted connection to be active, got {seen:?}"
-    );
+    super::rbin_retention_rules::poll_until(
+        case,
+        "the accepted connection to carry traffic",
+        || async {
+            described_status(router, case, &id).await == VPC_PEERING_CONNECTION_STATE_ACTIVE
+        },
+    )
+    .await;
     id
 }
 

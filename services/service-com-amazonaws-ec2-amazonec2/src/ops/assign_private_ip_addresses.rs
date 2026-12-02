@@ -456,9 +456,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(AssignPrivateIpAddressesOutput {
             network_interface_id: Some(network_interface_id.to_string()),
             assigned_private_ip_addresses: (!assigned.is_empty()).then_some(assigned),
-            // Reported only by a request that asked for prefixes, which this operation
-            // refuses above as unwritten.
-            assigned_ipv4_prefixes: None,
+            // "The IPv4 prefixes that are assigned to the network interface"
+            // (`AssignedIpv4Prefixes`) is a fact this call always knows in full: it either
+            // assigned delegated prefixes or assigned none, and one that asked for them is
+            // refused above as unwritten. So the list is reported EMPTY rather than left out
+            // — an absent member says the prefixes were not reported, which is a different
+            // answer from "none were assigned", and a client iterating the collection to see
+            // what it got is handed a null one instead.
+            assigned_ipv4_prefixes: Some(Vec::new()),
         })
     }
 }

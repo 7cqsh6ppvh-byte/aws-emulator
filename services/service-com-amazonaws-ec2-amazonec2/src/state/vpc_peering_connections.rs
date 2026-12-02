@@ -16,7 +16,10 @@
 //!
 //! What the peering operations share lives here — the id mint, the status words, the
 //! `initiating-request` -> `pending-acceptance` move the clock owes a fresh request, the
-//! expiry of a request nobody answered, the `rejected` state a refusal records
+//! expiry of a request nobody answered, the `provisioning` state an acceptance records and
+//! the `provisioning` -> `active` move the clock then owes it
+//! ([`ComAmazonawsEc2Amazonec2State::accept_vpc_peering_connection`]), the
+//! `rejected` state a refusal records
 //! ([`ComAmazonawsEc2Amazonec2State::reject_vpc_peering_connection`]), the
 //! `deleting` -> `deleted` move a deletion is owed
 //! ([`ComAmazonawsEc2Amazonec2State::delete_vpc_peering_connection`]), the ceilings and the
@@ -259,6 +262,22 @@ pub fn vpc_peering_deleted_message(deleted_by_owner_id: &str) -> String {
     format!("Deleted by {deleted_by_owner_id}")
 }
 
+/// Whether the acceptance of a connection in this state has been RECORDED — the two states a
+/// peering reaches once its accepter's owner answered the request yes: one being set up, and
+/// one carrying traffic.
+///
+/// What this decides is whether the ACCEPTER's side is reported in full: each side's address
+/// space is reported from the moment that side is joined to the other, which the acceptance is
+/// what does ([`ComAmazonawsEc2Amazonec2State::vpc_peering_connection_view`]). A request still
+/// waiting to be answered, or one that failed, expired, was rejected or is on its way out, has
+/// no accepted peering to read that side off.
+pub fn vpc_peering_connection_was_accepted(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(VPC_PEERING_CONNECTION_STATE_PROVISIONING) | Some(VPC_PEERING_CONNECTION_STATE_ACTIVE)
+    )
+}
+
 /// Whether a connection in this state still PEERS its two VPCs, so a second request to
 /// peer the same pair is a duplicate ([`vpc_peering_connection_already_exists`]) rather
 /// than a new request, and an acceptance of it is one the service can still answer.
@@ -267,12 +286,7 @@ pub fn vpc_peering_deleted_message(deleted_by_owner_id: &str) -> String {
 /// connection all hold the pair; a `failed`, `expired`, `rejected`, `deleting` or `deleted`
 /// one does not, so the same two VPCs may be peered again after one of those.
 pub fn vpc_peering_connection_holds_its_pair(code: Option<&str>) -> bool {
-    vpc_peering_connection_awaits_acceptance(code)
-        || matches!(
-            code,
-            Some(VPC_PEERING_CONNECTION_STATE_PROVISIONING)
-                | Some(VPC_PEERING_CONNECTION_STATE_ACTIVE)
-        )
+    vpc_peering_connection_awaits_acceptance(code) || vpc_peering_connection_was_accepted(code)
 }
 
 /// Whether a delete may act on a connection in this state.
@@ -799,18 +813,19 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// The ONE writer of an acceptance, as [`Self::insert_vpc_peering_connection`] is of a
     /// request. The request leaves the state it was waiting in for
-    /// [`VPC_PEERING_CONNECTION_STATE_ACTIVE`], the state a peering that carries traffic is
-    /// in, and keeps no expiry: "The time that an UNACCEPTED VPC peering connection will
-    /// expire" (`VpcPeeringConnection$ExpirationTime`) is a fact of a request nobody has
-    /// answered, and this one now has been.
+    /// [`VPC_PEERING_CONNECTION_STATE_PROVISIONING`], the state a peering whose two sides are
+    /// being joined is in, and keeps no expiry: "The time that an UNACCEPTED VPC peering
+    /// connection will expire" (`VpcPeeringConnection$ExpirationTime`) is a fact of a request
+    /// nobody has answered, and this one now has been.
     ///
-    /// The peering is set up WITHIN the call that accepts it, so nothing is owed to the clock
-    /// afterwards — the same reading [`super::VPC_PROVISIONING_DELAY`] gives a VPC that is
-    /// provisioned within its own create: the acceptance's answer is where the real service
-    /// reports what the connection became, and the read that follows it with nothing in
-    /// between already reports the connection carrying traffic. (The `provisioning` member of
-    /// the status catalog belongs to a peering whose two sides a Region or an account apart
-    /// still have to be joined, which is work this store cannot do for another account's VPC.)
+    /// Setting the peering up is work the acceptance STARTS rather than finishes: the
+    /// `VpcPeeringConnectionStateReasonCode` catalog carries `provisioning` beside `active`
+    /// precisely for the window between the two, and that is the state the acceptance's own
+    /// answer reports. So the connection reaches
+    /// [`VPC_PEERING_CONNECTION_STATE_ACTIVE`] — the state in which it carries traffic — as a
+    /// move the clock owes it, on the same [`super::TRANSITION_DELAY`] span and through the
+    /// same [`PendingStateMove`] as every other non-terminal state of this store
+    /// ([`Self::materialize_due_vpc_peering_connections`]); nothing sleeps for it.
     ///
     /// Whether the connection is in a state that admits an acceptance is the CALLER's
     /// question ([`vpc_peering_connection_invalid_state_transition`] is how it refuses one
@@ -830,9 +845,9 @@ impl ComAmazonawsEc2Amazonec2State {
             .and_then(|info| info.owner_id.clone())
             .unwrap_or_default();
         record.view.status = Some(VpcPeeringConnectionStateReason {
-            code: Some(VPC_PEERING_CONNECTION_STATE_ACTIVE.to_string()),
+            code: Some(VPC_PEERING_CONNECTION_STATE_PROVISIONING.to_string()),
             message: vpc_peering_connection_state_message(
-                VPC_PEERING_CONNECTION_STATE_ACTIVE,
+                VPC_PEERING_CONNECTION_STATE_PROVISIONING,
                 &accepter_owner_id,
             ),
         });
@@ -864,9 +879,12 @@ impl ComAmazonawsEc2Amazonec2State {
                     Some(MULTIPATH_RESILIENCE_MODE_ALWAYS_ON.to_string());
             }
         }
-        // The move the request was owed while it waited goes with the answer: a connection
-        // that has been accepted is not on its way to being waited on.
-        record.pending = None;
+        // The move the request was owed while it waited is replaced by the one the ACCEPTANCE
+        // owes: a connection that has been accepted is not on its way to being waited on, it
+        // is on its way to carrying traffic.
+        record.pending = Some(PendingStateMove::starting_now(
+            VPC_PEERING_CONNECTION_STATE_ACTIVE,
+        ));
         // Reported through the ONE projection of a stored connection, so the acceptance and
         // the describe that follows it cannot answer differently.
         let accepted = record.clone();
@@ -1046,8 +1064,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// describing an active VPC peering connection"
     /// (`VpcPeeringConnection$AccepterVpcInfo`): the requester VPC is the one this account
     /// owns, so its ranges are reported from the moment the request is made, while the
-    /// accepter's are reported once the connection is
-    /// [`VPC_PEERING_CONNECTION_STATE_ACTIVE`]. A side whose VPC this store does not hold —
+    /// accepter's are reported once its owner ACCEPTED the request
+    /// ([`vpc_peering_connection_was_accepted`]) — the window in which the peering is being
+    /// set up ([`VPC_PEERING_CONNECTION_STATE_PROVISIONING`]) reports that side in full too,
+    /// which is what the acceptance's own recorded answer carries, and what a client reading
+    /// the accepter's space off it acts on. A side whose VPC this store does not hold —
     /// one in another account — is reported with the ids and the Region the peering itself
     /// records and no ranges, rather than ranges this emulator would have to invent.
     ///
@@ -1058,11 +1079,11 @@ impl ComAmazonawsEc2Amazonec2State {
         record: &VpcPeeringConnectionRecord,
     ) -> VpcPeeringConnection {
         let mut view = record.view.clone();
-        let active = view
-            .status
-            .as_ref()
-            .and_then(|status| status.code.as_deref())
-            == Some(VPC_PEERING_CONNECTION_STATE_ACTIVE);
+        let accepted = vpc_peering_connection_was_accepted(
+            view.status
+                .as_ref()
+                .and_then(|status| status.code.as_deref()),
+        );
         // "The multipath resilience status of the VPC peering connection"
         // (`VpcPeeringConnection$MultipathResilienceStatus`) is defined by what the two SIDES
         // allow — `enabled` for both, `pending` for one, `disabled` for neither — so it is
@@ -1086,7 +1107,7 @@ impl ComAmazonawsEc2Amazonec2State {
         );
         for (info, report_ranges) in [
             (view.requester_vpc_info.as_mut(), true),
-            (view.accepter_vpc_info.as_mut(), active),
+            (view.accepter_vpc_info.as_mut(), accepted),
         ] {
             let Some(info) = info.filter(|_| report_ranges) else {
                 continue;
@@ -1133,6 +1154,10 @@ impl ComAmazonawsEc2Amazonec2State {
     ///   [`VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST`] is
     ///   [`VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE`] once its due instant has
     ///   passed, the same contract as a `pending` VPC's move to `available`;
+    /// * a connection an acceptance left [`VPC_PEERING_CONNECTION_STATE_PROVISIONING`]
+    ///   ([`Self::accept_vpc_peering_connection`]) is
+    ///   [`VPC_PEERING_CONNECTION_STATE_ACTIVE`] once its own due instant has passed, the
+    ///   peering having been set up by then;
     /// * a request nobody answered by its own `ExpirationTime` expired at that instant:
     ///   "The VPC peering connection request expires after 7 days, after which it cannot be
     ///   accepted or rejected" (`CreateVpcPeeringConnection`).

@@ -437,6 +437,15 @@ impl ComAmazonawsEc2Amazonec2State {
         let allocation_id = self.mint_ipam_pool_allocation_id();
         let mut view = view;
         view.ipam_pool_allocation_id = Some(allocation_id.clone());
+        // "The tags for the IPAM pool allocation" (`IpamPoolAllocation$Tags`, the `tagSet` of
+        // `IpamPoolAllocationTagList`) is a fact this service always knows in full: an
+        // allocation either carries tags or carries none. So a LIST is stored either way —
+        // empty for one nothing tagged, which is every assignment no request tagged
+        // ([`Self::provision_ipam_pool_cidr`]'s assignment to a pool within the pool, and a
+        // resource's allocation) — and every reader reports `<tagSet/>` rather than leaving
+        // the member out: an absent member says the tags were not reported, which is a
+        // different answer from "it has none".
+        view.tags.get_or_insert_default();
         self.add_stored_bytes(charge);
         self.ipam_pool_allocations.insert(
             allocation_id.clone(),
