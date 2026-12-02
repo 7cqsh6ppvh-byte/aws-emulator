@@ -776,6 +776,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Events::ApiDestination",
     "AWS::Events::Archive",
     "AWS::Events::Connection",
+    // The GLOBAL ENDPOINT a pair of event buses is published behind, created in EventBridge
+    // itself (`super::provisioner`): `CreateEndpoint` makes it, and `Fn::GetAtt` reads the
+    // address and the state that service reports for it.
+    "AWS::Events::Endpoint",
     "AWS::Events::EventBus",
     "AWS::Events::EventBusPolicy",
     "AWS::Events::Rule",

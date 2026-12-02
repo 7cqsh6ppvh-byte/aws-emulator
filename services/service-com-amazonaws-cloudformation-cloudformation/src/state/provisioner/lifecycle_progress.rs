@@ -296,6 +296,13 @@ impl Provisioner {
             // the configuration the declaration asked for, so the resource is held open
             // until EventBridge Pipes reports it resting ([`event_pipes::readiness`]).
             Self::PipesPipe => event_pipes::readiness(ctx, region, physical_resource_id).await,
+            // `CreateEndpoint` answers a global endpoint `CREATING` and `UpdateEndpoint`
+            // answers it `UPDATING` — in neither has EventBridge published the address events
+            // reach the endpoint at — so the resource is held open until that service reports
+            // it `ACTIVE` ([`event_endpoints::readiness`]).
+            Self::EventsEndpoint => {
+                event_endpoints::readiness(ctx, region, physical_resource_id).await
+            }
             // A created environment is `CREATING` — "the request to create the environment is
             // in progress" — and one whose VPC endpoints the caller owns is `PENDING` until
             // they exist, while an accepted update walks `CREATING_SNAPSHOT` and `UPDATING`;
@@ -603,6 +610,13 @@ impl Provisioner {
             // reports it resting.
             Self::PipesPipe => {
                 event_pipes::ready_attributes(ctx, region, physical_resource_id).await
+            }
+            // A global endpoint's `EndpointId`, its `EndpointUrl` and its `State` are not
+            // values its create could answer — EventBridge publishes the endpoint's address
+            // only once it is serving — so the type's attributes are read off the endpoint
+            // again when that service reports it `ACTIVE`.
+            Self::EventsEndpoint => {
+                event_endpoints::ready_attributes(ctx, region, physical_resource_id).await
             }
             // An environment's web server host, the queue of its Celery Executor, its two VPC
             // endpoint services and the log group of each enabled Apache Airflow log type are
@@ -1046,5 +1060,32 @@ impl Provisioner {
             Self::EksCluster => eks_cluster_removal(ctx, region, physical_resource_id).await,
             _ => Ok(Removal::Gone),
         }
+    }
+}
+
+/// What a provider of this catalogue reports for a resource that DID NOT STABILIZE: the
+/// resource type it was asked for, the identifier it was asked about, and — where the owning
+/// service said WHY the resource is in the state it settled in — that sentence after it.
+///
+/// A provider holds a resource open until the service that owns it reports the resource in a
+/// state it serves from ([`Provisioner::readiness`]), and gives up on one that service settled
+/// ELSEWHERE with this report. Written ONCE, here, beside the wait it ends: the arms that give
+/// up this way — the `AWS::Pipes::Pipe`'s ([`super::event_pipes`]) and the
+/// `AWS::Events::Endpoint`'s ([`super::event_endpoints`]) — differ only in the type and the
+/// identifier they name, so the wording cannot drift between them.
+///
+/// A resource whose owning service states no reason leaves the join nothing to state, and is
+/// given no invented one.
+pub(super) fn unstabilised_reason(
+    resource_type: &str,
+    identifier: &str,
+    state_reason: Option<&str>,
+) -> String {
+    let did_not_stabilise = format!(
+        "Resource of type '{resource_type}' with identifier '{identifier}' did not stabilize."
+    );
+    match state_reason.filter(|reason| !reason.is_empty()) {
+        Some(reason) => format!("{did_not_stabilise} Status Reason is {reason}"),
+        None => did_not_stabilise,
     }
 }

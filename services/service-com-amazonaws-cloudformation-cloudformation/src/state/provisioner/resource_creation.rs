@@ -715,6 +715,20 @@ impl Provisioner {
             Self::EventsEventBusPolicy => {
                 event_buses::put_event_bus_policy(ctx, region, resource).await
             }
+            // `AWS::Events::Archive`, `AWS::Events::Connection`, `AWS::Events::ApiDestination`
+            // and `AWS::Events::Endpoint` publish no `Tags` property either — EventBridge tags
+            // buses and rules rather than these — so none of the four is taggable and no tag
+            // is propagated to one.
+            Self::EventsArchive => event_buses::create_archive(ctx, region, resource).await,
+            Self::EventsConnection => {
+                event_connections::create_connection(ctx, region, resource).await
+            }
+            Self::EventsApiDestination => {
+                event_connections::create_api_destination(ctx, region, resource).await
+            }
+            Self::EventsEndpoint => {
+                event_endpoints::create_endpoint(ctx, region, resource).await
+            }
             // `AWS::Pipes::Pipe` publishes `Tags` as a MAP, which is the shape
             // `CreatePipe`'s own `Tags` member takes, so a pipe a stack creates carries the
             // tags CloudFormation gives it beside the ones the declaration asks for.

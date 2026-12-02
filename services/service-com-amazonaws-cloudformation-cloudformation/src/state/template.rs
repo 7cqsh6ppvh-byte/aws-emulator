@@ -3365,6 +3365,15 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     ELB_TRUST_STORE,
     EVENTS_EVENT_BUS,
     EVENTS_RULE,
+    // The four other Amazon EventBridge types a stack creates in that service: the
+    // authorization an api destination invokes with, the destination itself, the archive of a
+    // bus's events, and the global endpoint a pair of buses is published behind — each
+    // publishing the ARN EventBridge minted for it, and the endpoint the subdomain, address
+    // and state that service reports for one.
+    EVENTS_CONNECTION,
+    EVENTS_API_DESTINATION,
+    EVENTS_ARCHIVE,
+    EVENTS_ENDPOINT,
     FIS_EXPERIMENT_TEMPLATE,
     GUARDDUTY_DETECTOR,
     GUARDDUTY_IP_SET,

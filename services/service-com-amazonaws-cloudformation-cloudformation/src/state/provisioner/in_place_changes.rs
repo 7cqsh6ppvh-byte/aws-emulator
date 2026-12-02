@@ -82,6 +82,21 @@ impl Provisioner {
             Self::EventsEventBusPolicy => {
                 event_buses::update_event_bus_policy(ctx, region, declared).await
             }
+            // Each of the other four EventBridge types has an `Update…` of its own that
+            // applies a changed declaration to the resource the stack already has, under the
+            // name it was created under.
+            Self::EventsArchive => {
+                event_buses::update_archive(ctx, region, resource, declared).await
+            }
+            Self::EventsConnection => {
+                event_connections::update_connection(ctx, region, resource, declared).await
+            }
+            Self::EventsApiDestination => {
+                event_connections::update_api_destination(ctx, region, resource, declared).await
+            }
+            Self::EventsEndpoint => {
+                event_endpoints::update_endpoint(ctx, region, resource, declared).await
+            }
             // `PutParameter` is documented "Create or update a parameter in Parameter
             // Store", and `Overwrite` is what makes the second of the two: the changed
             // declaration reaches Systems Manager as a new version of the same parameter.

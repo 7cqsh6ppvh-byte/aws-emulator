@@ -500,6 +500,21 @@ impl Provisioner {
             Self::EventsEventBusPolicy => {
                 event_buses::describe_event_bus_policy(ctx, region, resource).await
             }
+            // EventBridge's own read of the archive, the connection, the api destination and
+            // the global endpoint the stack created, each by the name it was created under.
+            Self::EventsArchive => {
+                event_buses::describe_archive(ctx, region, physical_resource_id).await
+            }
+            Self::EventsConnection => {
+                event_connections::describe_connection(ctx, region, physical_resource_id).await
+            }
+            Self::EventsApiDestination => {
+                event_connections::describe_api_destination(ctx, region, physical_resource_id)
+                    .await
+            }
+            Self::EventsEndpoint => {
+                event_endpoints::describe_endpoint(ctx, region, physical_resource_id).await
+            }
             Self::SsmParameter => describe_parameter(ctx, region, physical_resource_id).await,
             // Systems Manager's own read of the association the stack created, by the id it
             // minted for it.

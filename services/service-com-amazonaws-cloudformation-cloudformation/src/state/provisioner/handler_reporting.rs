@@ -114,10 +114,13 @@ impl Provisioner {
     /// `AWS::Pipes::Pipe` is the first kind: its provider holds the pipe open until EventBridge
     /// Pipes reports it resting and reports a pipe that service settled in one of its FAILED
     /// states as one that did not stabilize ([`event_pipes::readiness`]), which is the class the
-    /// recorded reason of such a resource carries. A type not named below reports the class for
-    /// a service that failed.
+    /// recorded reason of such a resource carries. An `AWS::Events::Endpoint` is the same kind,
+    /// for the same reason: its provider holds the endpoint open until EventBridge reports it
+    /// serving and gives up on one that service settled in a FAILED state with its own account
+    /// of an endpoint that did not stabilize ([`event_endpoints::readiness`]). A type not named
+    /// below reports the class for a service that failed.
     pub(in crate::state) fn reported_failure_class(self) -> &'static str {
-        if matches!(self, Self::PipesPipe) {
+        if matches!(self, Self::PipesPipe | Self::EventsEndpoint) {
             return super::provisioning::HANDLER_ERROR_NOT_STABILIZED;
         }
         super::provisioning::HANDLER_ERROR_SERVICE_FAILED
@@ -261,6 +264,30 @@ impl Provisioner {
         if matches!(self, Self::AppFlowConnectorProfile)
             && code == APPFLOW_CONNECTOR_SERVER_EXCEPTION
         {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
+        // The `AWS::Events::Rule` provider maps NONE of Amazon EventBridge's own exceptions: a
+        // `ScheduleExpression` that service does not accept is a refusal of the request, and the
+        // plugin still reports it under its class for a service that failed, because an
+        // exception it has no mapping for is what it has been handed. Recorded behaviour, read
+        // from the reason of the failed rule of a stack declaring such a schedule (in the
+        // behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__events.deploy-cfn-events-rule-invalid-schedule-expression-rejected`,
+        // whose reason closes `HandlerErrorCode: GeneralServiceException`), and decided — as
+        // everywhere here — by what that service ANSWERED rather than by its message, so every
+        // refusal of a request it answers is reported this way whichever call made it. The other
+        // `AWS::Events::*` providers are NOT here, and nor are they among the types below whose
+        // provider re-files a refusal about a REFERENCED resource as an invalid request: each
+        // maps that service's own missing-resource exception — a provider has to, since that is
+        // what its own read and its own delete of a resource that is gone answer — so a refusal
+        // of one keeps the class its code falls in, whether it is about the resource the handler
+        // manages or about one its declaration merely names. That is what the recorded reason of
+        // an `AWS::Events::ApiDestination` whose `ConnectionArn` names a connection EventBridge
+        // does not hold carries (the same corpus, check `cloudformation__events.deploy-cfn-\
+        // events-api-destination-nonexistent-connection-rejected`, whose reason closes
+        // `HandlerErrorCode: NotFound`), and the `AWS::Events::Archive` naming a bus that is not
+        // there is the same provider family over the same exception.
+        if matches!(self, Self::EventsRule) {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
         let references_another_resource = match self {

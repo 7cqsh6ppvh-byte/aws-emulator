@@ -68,6 +68,121 @@ pub fn event_bus_arn(region: &str, name: &str) -> String {
 /// `awsService.arnNamespace`, which is `events`.
 pub(super) const EVENTS_ARN_NAMESPACE: &str = "events";
 
+/// An Amazon EventBridge CONNECTION's resource type: the authorization an api destination
+/// invokes its endpoint with, which `CreateConnection` makes under the name the template
+/// states. This is a type `super::provisioning` creates in EventBridge itself, and "Ref
+/// returns the connection name" — the `Name` property, which is the identifier every
+/// EventBridge call on a connection takes — so the connection a stack's output names is the
+/// one `events DescribeConnection` answers with.
+pub const EVENTS_CONNECTION: &str = "AWS::Events::Connection";
+
+/// An Amazon EventBridge API DESTINATION's resource type: the HTTP invocation endpoint a rule
+/// target can address, which `CreateApiDestination` makes under the name the template states
+/// and binds to the connection its `ConnectionArn` names. `Ref` returns that name, which is
+/// what `events DescribeApiDestination` resolves.
+pub const EVENTS_API_DESTINATION: &str = "AWS::Events::ApiDestination";
+
+/// An Amazon EventBridge ARCHIVE's resource type: the record of the events one bus routes,
+/// which `CreateArchive` makes under the name the template states. `Ref` returns the archive
+/// name — the `ArchiveName` property, which is the identifier every EventBridge call on an
+/// archive takes.
+pub const EVENTS_ARCHIVE: &str = "AWS::Events::Archive";
+
+/// An Amazon EventBridge GLOBAL ENDPOINT's resource type: the pair of event buses a client
+/// publishes to through ONE address, which `CreateEndpoint` makes under the name the template
+/// states. `Ref` returns that name, which is what `events DescribeEndpoint` resolves.
+pub const EVENTS_ENDPOINT: &str = "AWS::Events::Endpoint";
+
+/// What `Fn::GetAtt` reads off an `AWS::Events::Connection`, in the order
+/// [`connection_attributes`] inserts them.
+///
+/// Both are values only EventBridge can produce: a connection's ARN carries the identifier
+/// that service mints beneath the connection's name
+/// (`^arn:…:connection\/[\.\-_A-Za-z0-9]+\/[\-A-Za-z0-9]+$`), and `SecretArn` is "the ARN of
+/// the secret created from the authorization parameters" — a secret of AWS Secrets Manager
+/// that exists only once the connection has been created. So each resolves to the stand-in
+/// these naming rules compute ([`service_assigned_document`]) until the provider has reported
+/// what that service really answered.
+pub(super) const EVENTS_CONNECTION_ATTRIBUTES: &[&str] = &["Arn", "SecretArn"];
+
+/// The attributes an `AWS::Events::Connection` named `name` publishes
+/// ([`EVENTS_CONNECTION_ATTRIBUTES`]), each a stand-in for the reason that list records.
+pub(super) fn connection_attributes(name: &str) -> BTreeMap<String, String> {
+    stood_in_for(name, EVENTS_CONNECTION_ATTRIBUTES)
+}
+
+/// What `Fn::GetAtt` reads off an `AWS::Events::ApiDestination`: its `Arn`, which carries the
+/// identifier EventBridge mints beneath the destination's name
+/// (`^arn:…:api-destination\/[\.\-_A-Za-z0-9]+\/[\-A-Za-z0-9]+$`) and so is that service's to
+/// produce — the position a connection's own ARN above is in.
+pub(super) const EVENTS_API_DESTINATION_ATTRIBUTES: &[&str] = &["Arn"];
+
+/// The attributes an `AWS::Events::ApiDestination` named `name` publishes
+/// ([`EVENTS_API_DESTINATION_ATTRIBUTES`]), each a stand-in until the provider has reported
+/// what EventBridge answered — read off the published list, so the two cannot drift apart.
+pub(super) fn api_destination_attributes(name: &str) -> BTreeMap<String, String> {
+    stood_in_for(name, EVENTS_API_DESTINATION_ATTRIBUTES)
+}
+
+/// The attributes `attributes` names, each resolving to the stand-in these naming rules compute
+/// for a value only the owning service can produce ([`service_assigned_document`]).
+fn stood_in_for(name: &str, attributes: &[&str]) -> BTreeMap<String, String> {
+    attributes
+        .iter()
+        .map(|attribute| {
+            (
+                (*attribute).to_string(),
+                service_assigned_document(name, attribute),
+            )
+        })
+        .collect()
+}
+
+/// What `Fn::GetAtt` reads off an `AWS::Events::Archive`: its `Arn`, which EventBridge builds
+/// from the Region and the archive's own name — the same ARN that service's own `archive_arn`
+/// builds, so it is computed here rather than stood in for.
+pub(super) const EVENTS_ARCHIVE_ATTRIBUTES: &[&str] = &["Arn"];
+
+/// The attributes an `AWS::Events::Archive` named `name` publishes
+/// ([`EVENTS_ARCHIVE_ATTRIBUTES`]): the one ARN that list names, which is computed rather than
+/// stood in for.
+pub(super) fn archive_attributes(region: &str, name: &str) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::new();
+    attributes.insert("Arn".to_string(), archive_arn(region, name));
+    attributes
+}
+
+/// The ARN of the archive `name` in `region`: `arn:aws:events:<region>:<account>:archive/<name>`.
+pub fn archive_arn(region: &str, name: &str) -> String {
+    ::emulator_server::emulator_arn(EVENTS_ARN_NAMESPACE, region, &format!("archive/{name}"))
+}
+
+/// What `Fn::GetAtt` reads off an `AWS::Events::Endpoint`, in the order
+/// [`endpoint_attributes`] inserts them.
+///
+/// The `Arn` is built from the Region and the endpoint's own name, so it is computed; the
+/// other three are EventBridge's own to produce — `EndpointId` is the subdomain that service
+/// mints for the endpoint, `EndpointUrl` is the address it publishes it at, and `State` is the
+/// state it reports the endpoint in — so each stands in until the provider has reported what
+/// that service answered.
+pub(super) const EVENTS_ENDPOINT_ATTRIBUTES: &[&str] =
+    &["Arn", "EndpointId", "EndpointUrl", "State"];
+
+/// The attributes an `AWS::Events::Endpoint` named `name` publishes
+/// ([`EVENTS_ENDPOINT_ATTRIBUTES`]), read off that published list so the two cannot drift
+/// apart: each stands in, less the ARN, which these naming rules compute.
+pub(super) fn endpoint_attributes(region: &str, name: &str) -> BTreeMap<String, String> {
+    let mut attributes = stood_in_for(name, EVENTS_ENDPOINT_ATTRIBUTES);
+    attributes.insert("Arn".to_string(), endpoint_arn(region, name));
+    attributes
+}
+
+/// The ARN of the global endpoint `name` in `region`:
+/// `arn:aws:events:<region>:<account>:endpoint/<name>`.
+pub fn endpoint_arn(region: &str, name: &str) -> String {
+    ::emulator_server::emulator_arn(EVENTS_ARN_NAMESPACE, region, &format!("endpoint/{name}"))
+}
+
 /// The event bus a rule declaring none is bound to — "if you omit this, the default event
 /// bus is used" (`PutRule$EventBusName`, `PutPermission$EventBusName`) — and the one bus
 /// whose name a rule ARN does not carry a segment for.

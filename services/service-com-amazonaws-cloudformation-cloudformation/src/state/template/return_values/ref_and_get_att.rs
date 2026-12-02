@@ -1192,6 +1192,19 @@ pub(crate) fn return_values(
         // "Ref returns the event bus name"; Fn::GetAtt: Arn, Name
         // ([`EVENTS_EVENT_BUS_ATTRIBUTES`]).
         EVENTS_EVENT_BUS => (name.to_string(), event_bus_attributes(region, name)),
+        // "Ref returns the connection name"; Fn::GetAtt: Arn, SecretArn — both EventBridge's
+        // own to produce ([`EVENTS_CONNECTION_ATTRIBUTES`]), so both stand in until
+        // `super::provisioning` has reported what that service answered.
+        EVENTS_CONNECTION => (name.to_string(), connection_attributes(name)),
+        // "Ref returns the API destination name"; Fn::GetAtt: Arn, which carries the
+        // identifier that service mints beneath the name, so it stands in the same way.
+        EVENTS_API_DESTINATION => (name.to_string(), api_destination_attributes(name)),
+        // "Ref returns the archive name"; Fn::GetAtt: Arn — built from the Region and the
+        // archive's own name, which is the ARN EventBridge mints for it.
+        EVENTS_ARCHIVE => (name.to_string(), archive_attributes(region, name)),
+        // "Ref returns the endpoint name"; Fn::GetAtt: Arn, EndpointId, EndpointUrl, State
+        // ([`EVENTS_ENDPOINT_ATTRIBUTES`]).
+        EVENTS_ENDPOINT => (name.to_string(), endpoint_attributes(region, name)),
         // "Ref returns the name of the parameter"; Fn::GetAtt: Type, Value — the two properties
         // of a parameter a read of it answers. The others the declaration may carry are
         // members the type's schema marks WRITE-ONLY

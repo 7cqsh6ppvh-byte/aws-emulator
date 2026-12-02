@@ -508,6 +508,17 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // pattern `^[\.\-_A-Za-z0-9]+$` (EventBridge's own Smithy model), which a
         // generated name is already inside but may be longer than.
         EVENTS_RULE => rules(64, Characters::AsGenerated),
+        // The same service's `CreateConnection.Name` (`ConnectionName`),
+        // `CreateApiDestination.Name` (`ApiDestinationName`) and `CreateEndpoint.Name`
+        // (`EndpointName`): each `@length(min: 1, max: 64)` with that same
+        // `^[\.\-_A-Za-z0-9]+$` pattern (that model), so only the LENGTH is a bound a
+        // generated name could break.
+        EVENTS_CONNECTION | EVENTS_API_DESTINATION | EVENTS_ENDPOINT => {
+            rules(64, Characters::AsGenerated)
+        }
+        // ...and its `CreateArchive.ArchiveName` (`ArchiveName`), which is the shorter
+        // `@length(min: 1, max: 48)` under the same pattern.
+        EVENTS_ARCHIVE => rules(48, Characters::AsGenerated),
         // Systems Manager `PutParameter.Name`: `PSParameterName`,
         // `@length(min: 1, max: 2048)` (the SSM model's own bound).
         SSM_PARAMETER => rules(2048, Characters::AsGenerated),

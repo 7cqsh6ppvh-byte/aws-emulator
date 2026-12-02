@@ -225,24 +225,15 @@ pub(super) async fn readiness(
 }
 
 /// Why this provider could not stabilise the pipe, from what EventBridge Pipes reported about
-/// it.
-///
-/// A provider holds a resource open until the service that owns it reports the resource in a
-/// state it serves from, and reports a resource that service settled ELSEWHERE as one that did
-/// not stabilize — naming the type it was asked for and the identifier it was asked about,
-/// which for this type is the pipe's name.
+/// it: the one report every provider of this catalogue makes for a resource that did not
+/// stabilize ([`super::lifecycle_progress::unstabilised_reason`]), for this type and the pipe's
+/// own name.
 ///
 /// `StateReason` is "the reason the pipe is in its current state" (`Pipe$StateReason`) — the
 /// sentence that says WHY the pipe is not coming up — so a pipe carrying one has it stated
-/// after the join this report makes. A pipe carrying NONE leaves that join nothing to state,
-/// and is given no invented reason.
+/// after the join that report makes.
 fn unstabilised_reason(name: &str, state_reason: Option<&str>) -> String {
-    let did_not_stabilise =
-        format!("Resource of type '{PIPES_PIPE}' with identifier '{name}' did not stabilize.");
-    match state_reason.filter(|reason| !reason.is_empty()) {
-        Some(reason) => format!("{did_not_stabilise} Status Reason is {reason}"),
-        None => did_not_stabilise,
-    }
+    super::lifecycle_progress::unstabilised_reason(PIPES_PIPE, name, state_reason)
 }
 
 /// The attributes EventBridge Pipes publishes for the pipe now that it reports it settled:

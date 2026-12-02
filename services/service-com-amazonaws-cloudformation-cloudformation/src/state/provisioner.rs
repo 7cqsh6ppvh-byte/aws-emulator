@@ -524,7 +524,8 @@ use super::template::{
     EKS_CLUSTER,
     EKS_NODEGROUP,
     EKS_POD_IDENTITY_ASSOCIATION,
-    EMR_CLUSTER, EVENTS_EVENT_BUS, EVENTS_EVENT_BUS_POLICY, EVENTS_RULE,
+    EMR_CLUSTER, EVENTS_API_DESTINATION, EVENTS_ARCHIVE, EVENTS_CONNECTION, EVENTS_ENDPOINT,
+    EVENTS_EVENT_BUS, EVENTS_EVENT_BUS_POLICY, EVENTS_RULE,
     FIREHOSE_DELIVERY_STREAM, FIS_EXPERIMENT_TEMPLATE,
     ELASTIC_BEANSTALK_APPLICATION, ELASTIC_BEANSTALK_APPLICATION_VERSION,
     ELASTIC_BEANSTALK_CONFIGURATION_TEMPLATE,
@@ -1846,6 +1847,30 @@ pub(super) enum Provisioner {
     /// `PutPermission` installs under the declaration's `StatementId` and `RemovePermission`
     /// revokes by that same id.
     EventsEventBusPolicy,
+    /// `AWS::Events::Archive`: the record of the events ONE event bus routes, which
+    /// `CreateArchive` makes under the name the template states, `UpdateArchive` reconfigures
+    /// and `DeleteArchive` removes. That name is the identifier every EventBridge call on an
+    /// archive takes, so it is the physical id the naming rules compute for the type
+    /// ([`event_buses`]).
+    EventsArchive,
+    /// `AWS::Events::Connection`: the authorization an api destination invokes its endpoint
+    /// with, which `CreateConnection` makes under the name the template states,
+    /// `UpdateConnection` reconfigures and `DeleteConnection` removes. The name is the
+    /// identifier every call on a connection takes; the ARN that service mints and the secret
+    /// it stores the credentials in are read off its own answers ([`event_connections`]).
+    EventsConnection,
+    /// `AWS::Events::ApiDestination`: the HTTP invocation endpoint a rule target can address,
+    /// which `CreateApiDestination` makes under the name the template states,
+    /// `UpdateApiDestination` reconfigures and `DeleteApiDestination` removes. The destination
+    /// is bound to the connection its `ConnectionArn` names, so a declaration naming one that
+    /// does not exist is refused by that service and FAILS the resource ([`event_connections`]).
+    EventsApiDestination,
+    /// `AWS::Events::Endpoint`: the global endpoint a pair of event buses is published behind,
+    /// which `CreateEndpoint` makes under the name the template states, `UpdateEndpoint`
+    /// reconfigures and `DeleteEndpoint` removes. That create leaves the endpoint `CREATING`,
+    /// in which EventBridge has published no address for it, so the resource's creation is held
+    /// open until that service reports it `ACTIVE` ([`event_endpoints`]).
+    EventsEndpoint,
     /// `AWS::Rbin::Rule`: the Recycle Bin retention rule `CreateRule` makes for the resource
     /// type the declaration names, `UpdateRule` reconfigures and `DeleteRule` removes. That
     /// service MINTS the rule's identifier and the ARN built around it — the create takes no
@@ -2241,6 +2266,10 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         EVENTS_RULE => Some(Provisioner::EventsRule),
         EVENTS_EVENT_BUS => Some(Provisioner::EventsEventBus),
         EVENTS_EVENT_BUS_POLICY => Some(Provisioner::EventsEventBusPolicy),
+        EVENTS_ARCHIVE => Some(Provisioner::EventsArchive),
+        EVENTS_CONNECTION => Some(Provisioner::EventsConnection),
+        EVENTS_API_DESTINATION => Some(Provisioner::EventsApiDestination),
+        EVENTS_ENDPOINT => Some(Provisioner::EventsEndpoint),
         PIPES_PIPE => Some(Provisioner::PipesPipe),
         POLLY_LEXICON => Some(Provisioner::PollyLexicon),
         RESOURCE_GROUPS_GROUP => Some(Provisioner::ResourceGroupsGroup),
@@ -3061,6 +3090,21 @@ impl Provisioner {
             Self::EventsEventBusPolicy => {
                 event_buses::remove_event_bus_policy(ctx, region, resource).await
             }
+            // An archive, a connection, an api destination and a global endpoint are each
+            // addressed by the name they were created under, which is that resource's physical
+            // id.
+            Self::EventsArchive => {
+                event_buses::delete_archive(ctx, region, physical_resource_id).await
+            }
+            Self::EventsConnection => {
+                event_connections::delete_connection(ctx, region, physical_resource_id).await
+            }
+            Self::EventsApiDestination => {
+                event_connections::delete_api_destination(ctx, region, physical_resource_id).await
+            }
+            Self::EventsEndpoint => {
+                event_endpoints::delete_endpoint(ctx, region, physical_resource_id).await
+            }
             Self::SsmParameter => delete_parameter(ctx, region, physical_resource_id).await,
             Self::SsmAssociation => {
                 delete_ssm_association(ctx, region, physical_resource_id).await
@@ -3824,6 +3868,13 @@ mod event_pipes;
 /// the rules, policies and rule targets of the same stack resolve by name, and the grant an
 /// `AWS::Events::EventBusPolicy` installs on one.
 mod event_buses;
+/// The Amazon EventBridge CONNECTION and API DESTINATION arms: the authorization an
+/// `AWS::Events::Connection` declares and the HTTP endpoint an `AWS::Events::ApiDestination`
+/// invokes through one.
+mod event_connections;
+/// The Amazon EventBridge GLOBAL ENDPOINT arms: the pair of event buses an
+/// `AWS::Events::Endpoint` publishes behind one address.
+mod event_endpoints;
 mod bedrock_guardrails;
 mod bedrock_knowledge_bases;
 /// The Amazon Bedrock DATA SOURCE arms: the data source an `AWS::Bedrock::DataSource` attaches

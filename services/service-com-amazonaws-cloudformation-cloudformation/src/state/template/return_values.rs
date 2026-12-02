@@ -910,6 +910,14 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         MQ_CONFIGURATION => &["Arn", "Id", MQ_CONFIGURATION_REVISION_ATTRIBUTE],
         EVENTS_RULE => &["Arn"],
         EVENTS_EVENT_BUS => EVENTS_EVENT_BUS_ATTRIBUTES,
+        // The four other Amazon EventBridge types a stack really creates, each publishing what
+        // its own "Return values" section names: a connection's ARN and the secret its
+        // credentials live in, an api destination's ARN, an archive's ARN, and a global
+        // endpoint's ARN beside the subdomain, address and state EventBridge reports for it.
+        EVENTS_CONNECTION => EVENTS_CONNECTION_ATTRIBUTES,
+        EVENTS_API_DESTINATION => EVENTS_API_DESTINATION_ATTRIBUTES,
+        EVENTS_ARCHIVE => EVENTS_ARCHIVE_ATTRIBUTES,
+        EVENTS_ENDPOINT => EVENTS_ENDPOINT_ATTRIBUTES,
         // A parameter publishes the two properties of it a read answers: its `Type` and its
         // `Value`. The others are ones its schema marks write-only
         // ([`write_only_properties`]) — the description, the pattern a value must match and the

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The per-type provisioning arms of the Amazon EventBridge EVENT BUS: the bus an
-//! `AWS::Events::EventBus` declares, and the resource-policy statement an
-//! `AWS::Events::EventBusPolicy` installs on one. One file of [`super`]'s per-type arms,
-//! dispatched to by its `Provisioner`.
+//! `AWS::Events::EventBus` declares, the resource-policy statement an
+//! `AWS::Events::EventBusPolicy` installs on one, and the record of the events one bus routes
+//! that an `AWS::Events::Archive` keeps. One file of [`super`]'s per-type arms, dispatched to
+//! by its `Provisioner`.
 //!
 //! ## Why a bus needs an arm at all
 //!
@@ -470,7 +471,12 @@ fn statement_id_of(statement: &Value) -> Option<&str> {
 }
 
 /// The members of `properties` a call takes under their own names, as that call's request.
-fn declared_members(properties: &Value, members: &[&str]) -> Map<String, Value> {
+///
+/// Shared by every Amazon EventBridge arm of this catalogue — the bus and the archive here, the
+/// connection and the api destination ([`super::event_connections`]) and the global endpoint
+/// ([`super::event_endpoints`]) — so one declaration cannot become two differently built
+/// requests, and the family carries ONE copy of this reading rather than one per file.
+pub(super) fn declared_members(properties: &Value, members: &[&str]) -> Map<String, Value> {
     let mut request = Map::new();
     if let Some(declared) = properties.as_object() {
         for member in members {
@@ -525,4 +531,165 @@ fn declared_statement(properties: &Value) -> Option<Value> {
         statement @ Value::Object(_) => Some(statement.clone()),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// The ARCHIVE of a bus's events: AWS::Events::Archive
+// ---------------------------------------------------------------------------
+
+/// The `AWS::Events::Archive` properties `CreateArchive` takes under the SAME member name.
+///
+/// Source: AWS's CloudFormation resource reference for the type against
+/// `smithy_query(operation="CreateArchive")` — `Description`, `EventSourceArn`,
+/// `KmsKeyIdentifier` and `RetentionDays` are spelled identically on both sides. The two
+/// properties NOT here are the two that are not passed straight through: `ArchiveName`, which
+/// CloudFormation decides and which is this resource's physical id, and `EventPattern`, which
+/// the type declares as a template DOCUMENT while the request takes the JSON TEXT of one.
+pub(super) const EVENTS_ARCHIVE_MEMBERS: &[&str] = &[
+    "Description",
+    "EventSourceArn",
+    "KmsKeyIdentifier",
+    "RetentionDays",
+];
+
+/// Those of them `UpdateArchive` takes (`smithy_query(operation="UpdateArchive")`): every one
+/// but `EventSourceArn`, the bus the archive records, which that call takes no member for — so
+/// a declaration restating it asks for a different archive
+/// ([`super::template::replacement_properties`]).
+pub(super) const EVENTS_ARCHIVE_UPDATED_MEMBERS: &[&str] =
+    &["Description", "KmsKeyIdentifier", "RetentionDays"];
+
+/// Create the archive an `AWS::Events::Archive` declares, so the bus it names really keeps the
+/// events it routes and a client calling `events DescribeArchive` with the name the stack
+/// publishes reads the archive back rather than a `ResourceNotFoundException`.
+///
+/// `Ref` of this type returns the archive NAME, which is this resource's physical id, so the
+/// archive is created under exactly the name the stack reports for it; the `ArchiveArn` the
+/// create answers is the archive's real identity.
+///
+/// A declaration whose `EventSourceArn` names a bus EventBridge does not hold is refused by
+/// that service itself, and that refusal is what fails the resource — never an archive
+/// reported as created for a bus that does not exist.
+pub(super) async fn create_archive(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Created, Refusal> {
+    let reported = put_archive(
+        ctx,
+        region,
+        "CreateArchive",
+        &resource.physical_resource_id,
+        &resource.properties,
+        EVENTS_ARCHIVE_MEMBERS,
+    )
+    .await?;
+    Ok(Created::attributes(reported_attributes(
+        &reported,
+        &[("Arn", "ArchiveArn")],
+    )))
+}
+
+/// Apply a CHANGED `AWS::Events::Archive` declaration to the archive the stack already has,
+/// through that service's own `UpdateArchive` ([`EVENTS_ARCHIVE_UPDATED_MEMBERS`]), under the
+/// name the archive was created under.
+pub(super) async fn update_archive(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    let reported = put_archive(
+        ctx,
+        region,
+        "UpdateArchive",
+        &resource.physical_resource_id,
+        declared,
+        EVENTS_ARCHIVE_UPDATED_MEMBERS,
+    )
+    .await?;
+    Ok(Some(Created::attributes(reported_attributes(
+        &reported,
+        &[("Arn", "ArchiveArn")],
+    ))))
+}
+
+/// Delete the archive a stack created, addressed by the name it was created under — this
+/// resource's physical id. An archive EventBridge no longer holds (`ResourceNotFoundException`,
+/// judged on the CODE and never on a message) is already in the state the delete asks for.
+pub(super) async fn delete_archive(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<(), Refusal> {
+    let mut request = Map::new();
+    request.insert(
+        "ArchiveName".to_string(),
+        Value::String(physical_resource_id.to_string()),
+    );
+    match call_events(ctx, region, "DeleteArchive", &Value::Object(request)).await {
+        Ok(_) => Ok(()),
+        Err(refusal) if refusal.code == RESOURCE_NOT_FOUND => Ok(()),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The archive's configuration as EventBridge reports it, for drift detection. One it no
+/// longer holds (`ResourceNotFoundException`) was deleted.
+///
+/// Every member reported here is spelled exactly as this type's property is — the archive's
+/// own name included, which is what it was created under — so the comparison is the
+/// declaration against what that service really holds.
+pub(super) async fn describe_archive(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Option<Value>, Refusal> {
+    let mut request = Map::new();
+    request.insert(
+        "ArchiveName".to_string(),
+        Value::String(physical_resource_id.to_string()),
+    );
+    let read = match call_events(ctx, region, "DescribeArchive", &Value::Object(request)).await {
+        Ok(archive) => Some(archive),
+        Err(refusal) if refusal.code == RESOURCE_NOT_FOUND => None,
+        Err(refusal) => return Err(refusal),
+    };
+    Ok(read.map(|archive| {
+        reported_as_properties(
+            &archive,
+            &[
+                ("ArchiveName", "ArchiveName"),
+                ("Description", "Description"),
+                ("EventPattern", "EventPattern"),
+                ("EventSourceArn", "EventSourceArn"),
+                ("KmsKeyIdentifier", "KmsKeyIdentifier"),
+                ("RetentionDays", "RetentionDays"),
+            ],
+        )
+    }))
+}
+
+/// One archive write for one declaration: the members `operation` takes under their own names
+/// (`members`), with the `ArchiveName` CloudFormation decided set on the way out.
+///
+/// The ONE place a declaration of this type becomes a request, so the create and the in-place
+/// update cannot configure two different archives out of one declaration.
+async fn put_archive(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    operation: &str,
+    name: &str,
+    properties: &Value,
+    members: &[&str],
+) -> Result<Value, Refusal> {
+    let mut request = declared_members(properties, members);
+    // The type declares `EventPattern` as a document ("Json"), while the request takes the
+    // JSON text of one — the same spelling rule a rule's own pattern reaches EventBridge
+    // under ([`super::network_and_delivery`]).
+    if let Some(pattern) = properties.get("EventPattern").and_then(document_text) {
+        request.insert("EventPattern".to_string(), Value::String(pattern));
+    }
+    request.insert("ArchiveName".to_string(), Value::String(name.to_string()));
+    call_events(ctx, region, operation, &Value::Object(request)).await
 }

@@ -406,6 +406,24 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // Studio's session mapping).
     ("elasticmapreduce", "Emr", SdkDiagnostic::Attempts),
     ("es", "OpenSearch", SdkDiagnostic::Attempts),
+    // Amazon EventBridge's SDK names it `EventBridge` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is neither its
+    // signing name (`events`) nor the `Events` its resource types are spelled with. The shape
+    // is the ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::Events::ApiDestination` whose declared `ConnectionArn` names a connection that
+    // service does not hold carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__events.deploy-cfn-events-api-\
+    // destination-nonexistent-connection-rejected`, whose reason reads `Resource handler
+    // returned message: "<the service's sentence> (Service: EventBridge, Status Code: 400,
+    // Request ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: NotFound)` —
+    // that provider MAPS this service's missing-resource exception, which is why the class is
+    // the one that code falls in; the RULE's provider maps nothing and is recorded closing
+    // under the class for a service that failed instead
+    // ([`crate::state::provisioner::Provisioner::handler_error_class`])). Every type this
+    // emulator provisions over this signing name is that service's (the rule, the event bus
+    // and the grant on one, the connection, the api destination, the archive and the global
+    // endpoint).
+    ("events", "EventBridge", SdkDiagnostic::Attempts),
     // Amazon GameLift Servers' SDK names it `GameLift` — that model's own `sdkId`, which is
     // also the `cloudFormationName` its resource types are spelled with
     // (`smithy_query(query="service_info")` on that service's model). The shape is the

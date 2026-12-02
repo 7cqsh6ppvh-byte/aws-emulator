@@ -1007,6 +1007,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // moves a statement to another bus or renames one, so a declaration restating either
         // asks for a different grant — which CloudFormation replaces rather than updates.
         EVENTS_EVENT_BUS_POLICY => &["EventBusName", "StatementId"],
+        // An archive records the events of ONE event bus: `EventSourceArn` is a member of
+        // `CreateArchive` and of no member of `UpdateArchive` — EventBridge publishes no call
+        // that re-points an archive at another bus — so a declaration restating it asks for a
+        // different archive, which CloudFormation replaces rather than updates. Every other
+        // property of the type is a member of that update, so restating one is a change to the
+        // archive the stack already has ([`crate::state::provisioner::event_buses`]). (A
+        // CONNECTION, an API DESTINATION and a global ENDPOINT have no entry: every property
+        // of each is a member of its own `Update…`, and each type's name is create-only
+        // through [`name_is_create_only`].)
+        EVENTS_ARCHIVE => &["EventSourceArn"],
         // A document's TYPE is fixed when Systems Manager makes it: `DocumentType` is a member
         // of `CreateDocument` and of no member of `UpdateDocument` — no call of that service
         // turns a command document into a runbook — and so is `Requires`, so a declaration
