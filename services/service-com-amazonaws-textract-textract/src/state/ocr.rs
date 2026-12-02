@@ -100,7 +100,7 @@
 
 use std::io::Cursor;
 
-use image::{ImageFormat, Limits};
+use image::{GrayImage, ImageFormat, Limits};
 
 use super::Unreadable;
 
@@ -668,7 +668,17 @@ pub fn read_raster(bytes: &[u8], format: ImageFormat) -> Result<Recognised, Unre
     let decoded = reader(bytes, format, true)
         .decode()
         .map_err(|error| undecodable(name, &error))?;
-    let gray = decoded.into_luma8();
+    read_pixels(&decoded.into_luma8())
+}
+
+/// Recognise the text drawn on `gray` — the PIXELS of one page, however they were obtained.
+///
+/// The recognition stage of [`read_raster`], which decodes a raster document into them. A
+/// reader that already HOLDS a page's pixels reaches it directly: the picture a PDF page
+/// draws is a page of samples the document's own stream carries rather than a raster document
+/// of its own (`super::pdf`), and it is recognised here exactly as a submitted raster is, so
+/// one page of pixels answers one way whichever document carried it.
+pub fn read_pixels(gray: &GrayImage) -> Result<Recognised, Unreadable> {
     // The ceilings again, on the frame that was actually decoded: the scan, the
     // segmentation and the ink mask are all sized from THIS image, so the budget must not
     // depend on the header having agreed with it.
@@ -683,13 +693,13 @@ pub fn read_raster(bytes: &[u8], format: ImageFormat) -> Result<Recognised, Unre
             gray.height()
         )));
     }
-    let ink = Ink::of(&gray);
+    let ink = Ink::of(gray);
     // WHERE the PAGE itself was detected on what was submitted, measured once off the
     // raster as it arrived: the sheet the page's marks stand on ([`sheet`]), which is the
     // whole raster for a page rendered or scanned as a page and the part of it the sheet
     // covers for a page inside a larger frame. It does not depend on the reading below,
     // because the page is the same page whichever turn its characters are read at.
-    let page = detected_page(&gray);
+    let page = detected_page(gray);
     // What this request may spend on NAMING marks, over every reading of the page below:
     // one budget for the whole of it, so the readings cannot multiply the work (see
     // [`MAX_NAMINGS_PER_PAGE`]).

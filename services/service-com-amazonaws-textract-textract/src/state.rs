@@ -45,6 +45,11 @@
 //!   nothing can be read out of is answered there too — bytes that only open like one, a
 //!   document whose cross-reference table or page tree no parser can walk, or one whose
 //!   content is locked away;
+//! * inline bytes longer than the `@length` the model declares for the member they arrived
+//!   in ([`MAX_INLINE_DOCUMENT_BYTES`]) — refused as [`Unreadable::InvalidInput`], which
+//!   the handlers answer with the modelled `InvalidParameterException` and the one sentence
+//!   a violated input constraint is stated with ([`INVALID_PARAMETERS_MESSAGE`]): the
+//!   member never carried a document, so nothing is said about one;
 //! * an S3 object whose bytes Amazon S3 does not serve — refused as
 //!   [`Unreadable::S3Unreadable`], which the handlers answer with the modelled
 //!   `InvalidS3ObjectException`. Where Amazon S3 ESTABLISHED that it holds no such
@@ -152,9 +157,18 @@ pub const DEFAULT_MAX_RESULTS: usize = 1000;
 
 /// The largest inline document this service accepts.
 ///
-/// AWS, on `Document$Bytes`: "The maximum size of a document that's provided in a blob
-/// of bytes is 5 MB." A larger one is refused with `DocumentTooLargeException`.
-pub const MAX_INLINE_DOCUMENT_BYTES: usize = 5 * 1024 * 1024;
+/// The CONSTRAINT the model states for `Document$Bytes`, whose `ImageBlob` is declared
+/// `@length min 1, max 10485760` (smithy_query shape="Document"): that is the blob this
+/// member admits, and it is what both the request boundary and this read path hold an
+/// inline document to. The member's prose — "The maximum size of a document that's
+/// provided in a blob of bytes is 5 MB" — is documentation beside that constraint, and
+/// the constraint is the rule, so a document between the two is read rather than refused.
+///
+/// Bytes PAST it violate that modelled length, which is the input-constraint refusal
+/// (`InvalidParameterException` carrying [`INVALID_PARAMETERS_MESSAGE`],
+/// [`Unreadable::InvalidInput`]) and not the document-size refusal: the document is not
+/// too large for the service to process, the member it arrived in does not carry it.
+pub const MAX_INLINE_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
 
 /// The largest document this service reads out of an S3 object.
 ///
@@ -286,6 +300,20 @@ pub const TAGGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Adapter Id not found";
 /// the error surface. It is also the `StatusMessage` of an asynchronous job that failed
 /// for that reason, so one document answers the same sentence on both paths.
 pub const UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE: &str = "Request has unsupported document format";
+
+/// The `DocumentTooLargeException` message Amazon Textract states for an Amazon S3 object
+/// larger than the ceiling it reads a document inside.
+///
+/// A TEMPLATE whose fixed text is "S3 object size " and " is more than the maximum limit ",
+/// with two variable parts that are both FACTS rather than echoes of the request: `size` is
+/// what Amazon S3 declares the object version the request resolved to holds, and the limit
+/// is the ceiling that object was held to ([`MAX_S3_DOCUMENT_BYTES`]). The object's bucket,
+/// key and version reach it nowhere.
+pub fn s3_object_too_large(size: usize) -> Unreadable {
+    Unreadable::TooLarge(format!(
+        "S3 object size {size} is more than the maximum limit {MAX_S3_DOCUMENT_BYTES}"
+    ))
+}
 
 /// The message Amazon Textract states `InvalidParameterException` with for an input that
 /// violates a modelled constraint — an absent required member, or a value outside a
@@ -1693,6 +1721,17 @@ pub enum Unreadable {
     /// The document, or the block list it would expand into, is over a documented or
     /// emulator-side limit. Answered with `DocumentTooLargeException`.
     TooLarge(String),
+    /// The document's own bytes violate a modelled constraint of the member they were
+    /// supplied in — inline `Document$Bytes` longer than the `@length` its `ImageBlob`
+    /// declares ([`MAX_INLINE_DOCUMENT_BYTES`]). Answered with
+    /// `InvalidParameterException`, which is the refusal of an input parameter rather than
+    /// of a document: the service does not take the document on to find out how large it
+    /// is, the member never carried it.
+    ///
+    /// It holds no message for the same reason [`Self::UnsupportedFormat`] holds none: the
+    /// one sentence the class is stated with ([`INVALID_PARAMETERS_MESSAGE`]) names neither
+    /// the member nor the value, so nothing of the request reaches the error surface.
+    InvalidInput,
 }
 
 impl Unreadable {
@@ -1700,6 +1739,7 @@ impl Unreadable {
     pub fn message(&self) -> &str {
         match self {
             Self::UnsupportedFormat => UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE,
+            Self::InvalidInput => INVALID_PARAMETERS_MESSAGE,
             Self::S3Unreadable(message) | Self::TooLarge(message) => message,
         }
     }
@@ -1805,11 +1845,12 @@ pub async fn read_submitted_document(
             DocumentRead::Read(state.lock().register_document(reference.clone(), content))
         }
         // The SIZE of a document is a fact about it that holds before its text is read,
-        // which is why AWS refuses an oversized document at submit time; every other
-        // reason is what reading the document established.
-        Err(ReadFailure::Unreadable(reason @ Unreadable::TooLarge(_))) => {
-            DocumentRead::NotTakenOn(reason)
-        }
+        // which is why AWS refuses an oversized document at submit time, and so is a
+        // violation of the constraint on the member it arrived in; every other reason is
+        // what reading the document established.
+        Err(ReadFailure::Unreadable(
+            reason @ (Unreadable::TooLarge(_) | Unreadable::InvalidInput),
+        )) => DocumentRead::NotTakenOn(reason),
         Err(ReadFailure::Unreadable(reason)) => DocumentRead::Unreadable(reason),
         Err(ReadFailure::DidNotComplete) => DocumentRead::DidNotComplete,
     }
@@ -1835,18 +1876,11 @@ pub fn read_content(
         ));
     };
     // A document provided as inline bytes and one read out of an S3 object carry
-    // different published ceilings, so each is held to its own.
+    // different published ceilings, so each is held to its own — and a document over the
+    // one its channel carries is refused the way that channel's ceiling is stated.
     let channel = DocumentChannel::of(reference);
-    let (ceiling, ceiling_source) = match channel {
-        DocumentChannel::S3Object => (MAX_S3_DOCUMENT_BYTES, "read from an Amazon S3 object"),
-        DocumentChannel::Inline => (MAX_INLINE_DOCUMENT_BYTES, "provided as inline bytes"),
-    };
-    if bytes.len() > ceiling {
-        return Err(Unreadable::TooLarge(format!(
-            "the document is {} bytes; the maximum size of a document {ceiling_source} is \
-             {ceiling} bytes",
-            bytes.len()
-        )));
+    if bytes.len() > channel.ceiling() {
+        return Err(channel.over_ceiling(bytes.len()));
     }
     // A document is read when its bytes are in a format Amazon Textract processes, and the
     // format comes from the bytes' own magic numbers rather than from anything the request
@@ -1865,13 +1899,16 @@ pub fn read_content(
         });
     }
     // A PDF is a document whose characters are STATED rather than drawn, so its pages are
-    // parsed and each page's text is read out of the text objects the document carries, with
-    // no recogniser in the path and nothing measured off a page, because no page was drawn.
+    // parsed and each page's text is read out of the text objects the document carries. A
+    // page that states no text at all is a page DRAWN as a picture — a scan — whose
+    // characters are in those pixels, and they are recognised off them by [`ocr`] exactly as
+    // a submitted raster's are ([`pdf::pictures`]).
     if pdf::is_pdf(bytes) {
+        let read = pdf::read_pages(bytes)?;
         return Ok(DocumentContent {
-            pages: bounded(pdf::read_pages(bytes)?)?,
-            confidence: pdf::STATED_TEXT_CONFIDENCE,
-            measured: Vec::new(),
+            pages: bounded(pdf::texts_of(&read))?,
+            confidence: pdf::confidence_of(&read),
+            measured: pdf::measurements_of(&read),
         });
     }
     // Every other byte string is a document this service reads no page out of, and it gets
@@ -1928,6 +1965,39 @@ impl DocumentChannel {
             Self::S3Object
         } else {
             Self::Inline
+        }
+    }
+
+    /// The largest document this channel carries.
+    #[must_use]
+    pub fn ceiling(self) -> usize {
+        match self {
+            Self::S3Object => MAX_S3_DOCUMENT_BYTES,
+            Self::Inline => MAX_INLINE_DOCUMENT_BYTES,
+        }
+    }
+
+    /// How a document of `size` bytes, over [`Self::ceiling`], is refused.
+    ///
+    /// The two channels state that refusal differently, because what each ceiling IS
+    /// differs. An object's ceiling is the size a synchronous operation processes a document
+    /// inside, so an object over it is the document-size refusal, worded as Amazon Textract
+    /// words it ([`s3_object_too_large`]). The inline ceiling is the `@length` the model
+    /// declares for the member the bytes arrived in, so bytes over it violate that
+    /// constraint — the input-parameter refusal ([`Unreadable::InvalidInput`]) — which the
+    /// request boundary answers for a request that reaches this service at all
+    /// (`crate::service`), and which is stated the same way here.
+    fn over_ceiling(self, size: usize) -> Unreadable {
+        match self {
+            Self::S3Object => s3_object_too_large(size),
+            Self::Inline => {
+                ::tracing::debug!(
+                    bytes = size,
+                    ceiling = MAX_INLINE_DOCUMENT_BYTES,
+                    "the inline document is longer than the member that carried it admits"
+                );
+                Unreadable::InvalidInput
+            }
         }
     }
 }
@@ -3356,9 +3426,66 @@ fn cell_texts(line: &LineLayout) -> Vec<String> {
         .collect()
 }
 
+/// A table's HEADER row, derived once for the whole table: the text of each of its cells,
+/// and the `LabelDetection` a field of each column reports.
+///
+/// Derived once per TABLE and not once per row, because that is what keeps the derivation
+/// linear in the document. A header's cells and the words they are measured over are the
+/// same for every row under it, so re-deriving them per row would cost the PRODUCT of two
+/// dimensions one submitted document chooses independently — how many rows its table has and
+/// how long its header line is — where the rest of this derivation costs the sum.
+#[derive(Debug, Default)]
+struct TableHeader {
+    /// The text of each header cell, one entry per column of the header row.
+    texts: Vec<String>,
+    /// What a field of that column reports as its `LabelDetection`: the header cell's own
+    /// text, measured over the words of that cell. `None` for a column the header leaves
+    /// empty, which labels nothing.
+    labels: Vec<Option<ExpenseDetection>>,
+}
+
+impl TableHeader {
+    /// The header `line` states, measured once.
+    fn of(line: &LineLayout) -> Self {
+        let texts = cell_texts(line);
+        let labels = texts
+            .iter()
+            .enumerate()
+            .map(|(column, text)| {
+                (!text.is_empty()).then(|| {
+                    let words = cell_words(line, column);
+                    detection(
+                        text,
+                        &words_region(line, &words),
+                        words_confidence(line, &words),
+                    )
+                })
+            })
+            .collect();
+        Self { texts, labels }
+    }
+
+    /// The text of column `column`'s header cell, where the header names one.
+    fn text(&self, column: usize) -> Option<&str> {
+        self.texts
+            .get(column)
+            .map(String::as_str)
+            .filter(|text| !text.is_empty())
+    }
+
+    /// The `LabelDetection` a field of column `column` reports.
+    fn label(&self, column: usize) -> Option<ExpenseDetection> {
+        self.labels.get(column).cloned().flatten()
+    }
+}
+
 /// The `LineItemFields` of one table row: the row in full, then one field per populated
 /// cell, typed by the table's header row when it has one.
-fn line_item(line: &LineLayout, header: Option<&LineLayout>, page_number: i32) -> LineItemFields {
+fn line_item(
+    line: &LineLayout,
+    header: Option<&TableHeader>,
+    page_number: i32,
+) -> LineItemFields {
     let texts = cell_texts(line);
     let row_words: Vec<&WordLayout> = line.words.iter().collect();
     let row_text = texts
@@ -3378,25 +3505,17 @@ fn line_item(line: &LineLayout, header: Option<&LineLayout>, page_number: i32) -
         page_number,
         words_confidence(line, &row_words),
     )];
-    let header_texts = header.map(cell_texts).unwrap_or_default();
     for (column, text) in texts.iter().enumerate() {
         if text.is_empty() {
             continue;
         }
-        let header_text = header_texts.get(column).filter(|t| !t.is_empty());
+        let header_text = header.and_then(|header| header.text(column));
         let kind = header_text
-            .and_then(|t| line_item_field_type(t))
+            .and_then(line_item_field_type)
             .unwrap_or(UNRECOGNISED_FIELD_TYPE);
         // A header row states the column's label explicitly, so it is reported as the
         // field's `LabelDetection`; a headerless table has none to report.
-        let label = match (header, header_text) {
-            (Some(header), Some(header_text)) => Some(detection(
-                header_text,
-                &words_region(header, &cell_words(header, column)),
-                words_confidence(header, &cell_words(header, column)),
-            )),
-            _ => None,
-        };
+        let label = header.and_then(|header| header.label(column));
         let cell_confidence = words_confidence(line, &cell_words(line, column));
         fields.push(expense_field(
             kind,
@@ -3443,9 +3562,11 @@ fn line_item_groups(lines: &[LineLayout], page_number: i32) -> Vec<LineItemGroup
                         .all(|cell| line_item_field_type(cell).is_some())
             });
             let rows = if header_row.is_some() { &run[1..] } else { run };
+            // Once per table, not once per row: see [`TableHeader`].
+            let header = header_row.map(TableHeader::of);
             let line_items: Vec<LineItemFields> = rows
                 .iter()
-                .map(|row| line_item(row, header_row, page_number))
+                .map(|row| line_item(row, header.as_ref(), page_number))
                 .collect();
             LineItemGroup {
                 line_item_group_index: Some(i32::try_from(table_index + 1).unwrap_or(i32::MAX)),

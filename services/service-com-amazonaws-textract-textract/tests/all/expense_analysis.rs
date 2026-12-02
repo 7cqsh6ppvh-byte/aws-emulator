@@ -725,9 +725,11 @@ async fn analyze_expense_refuses_a_document_it_cannot_read() {
             "InvalidS3ObjectException",
         ),
         (
-            "more bytes than a synchronous call accepts",
+            // Past the length `Document$Bytes` admits (`ImageBlob`, @length 1..10485760):
+            // a violated input constraint rather than a document too large to process.
+            "more bytes than the inline member admits",
             json!({ "Bytes": aws_smithy_types::base64::encode(&too_many_bytes) }),
-            "DocumentTooLargeException",
+            "InvalidParameterException",
         ),
         ("neither Bytes nor S3Object", json!({}), "InvalidParameterException"),
         (

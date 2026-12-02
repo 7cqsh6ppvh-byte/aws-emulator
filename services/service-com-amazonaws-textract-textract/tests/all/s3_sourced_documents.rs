@@ -749,12 +749,17 @@ async fn a_replaced_object_is_read_again_rather_than_reported_from_before() {
     }
 }
 
-/// RULE: a document is held to the ceiling documented for the SOURCE it arrived from — the
-/// 5 MB AWS states for `Document$Bytes` and the 10 MB it states for a document a
-/// synchronous operation reads, which this emulator applies to an S3-sourced document on
-/// both paths because it reads the whole document into this process and recognises it there
-/// (see `state::MAX_S3_DOCUMENT_BYTES`). A document over its ceiling is refused as too
-/// large rather than read in part.
+/// RULE: a document is held to the ceiling the SOURCE it arrived from carries, and a
+/// document over that ceiling is refused the way that ceiling is stated rather than read in
+/// part. An inline document's ceiling is the `@length` the model declares for the member it
+/// arrived in — `Document$Bytes` targets `ImageBlob`, `@length min 1, max 10485760`
+/// (smithy_query shape="Document"), `state::MAX_INLINE_DOCUMENT_BYTES` — so bytes past it
+/// violate an input constraint, which is the `InvalidParameterException` class
+/// (`state::Unreadable::InvalidInput`). An object's ceiling is the 10 MB AWS states for a
+/// document a synchronous operation reads (`state::MAX_S3_DOCUMENT_BYTES`), which this
+/// emulator applies on both paths because it reads the whole document into this process and
+/// recognises it there, and an object past it is refused as too large in Amazon Textract's
+/// own sentence: "S3 object size <size> is more than the maximum limit <limit>".
 ///
 /// Asserted through `state::read_content`, the one decode every read path reaches: the
 /// object store is not asked to hold megabytes for it, and what is pinned is the bound
@@ -764,6 +769,17 @@ async fn a_replaced_object_is_read_again_rather_than_reported_from_before() {
 #[test]
 fn each_document_source_is_held_to_the_ceiling_documented_for_it() {
     use service_com_amazonaws_textract_textract::ops::types::{Document, S3Object};
+
+    /// What reading a document of the row's size must answer.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Expect {
+        /// Inside its channel's ceiling: the document is read.
+        Read,
+        /// Past the ceiling an object is held to: too large, in Textract's own sentence.
+        TooLargeForAnObject,
+        /// Past the length the inline member admits: a violated input constraint.
+        OverTheInlineConstraint,
+    }
 
     let inline_reference = |bytes: &[u8]| {
         state::reference_for_document(&Document {
@@ -782,44 +798,59 @@ fn each_document_source_is_held_to_the_ceiling_documented_for_it() {
     })
     .expect("an S3 object is a document source");
 
-    // (case, the size, whether the source is an S3 object, whether it must be read)
-    let rows: &[(&str, usize, bool, bool)] = &[
-        ("inline bytes well inside their ceiling", 1024, false, true),
+    // (case, the size, whether the source is an S3 object, what must come back)
+    let rows: &[(&str, usize, bool, Expect)] = &[
         (
-            "inline bytes at their documented ceiling",
+            "inline bytes well inside their ceiling",
+            1024,
+            false,
+            Expect::Read,
+        ),
+        (
+            "inline bytes a megabyte over the 5 MB the member's prose names",
+            6 * 1024 * 1024,
+            false,
+            Expect::Read,
+        ),
+        (
+            "inline bytes at the length their member admits",
             state::MAX_INLINE_DOCUMENT_BYTES,
             false,
-            true,
+            Expect::Read,
         ),
         (
-            "inline bytes one byte over their ceiling",
+            "inline bytes one byte past the length their member admits",
             state::MAX_INLINE_DOCUMENT_BYTES + 1,
             false,
-            false,
+            Expect::OverTheInlineConstraint,
         ),
         (
-            // The SAME size an inline document is refused at: an object is held to the
-            // larger ceiling, so the two sources do not share one bound.
-            "an object over the inline ceiling but inside its own",
-            state::MAX_INLINE_DOCUMENT_BYTES + 1,
+            "an object well inside its ceiling",
+            1024,
             true,
-            true,
+            Expect::Read,
         ),
         (
             "an object at its documented ceiling",
             state::MAX_S3_DOCUMENT_BYTES,
             true,
-            true,
+            Expect::Read,
         ),
         (
             "an object one byte over its ceiling",
             state::MAX_S3_DOCUMENT_BYTES + 1,
             true,
-            false,
+            Expect::TooLargeForAnObject,
+        ),
+        (
+            "an object a kilobyte over its ceiling",
+            state::MAX_S3_DOCUMENT_BYTES + 1024,
+            true,
+            Expect::TooLargeForAnObject,
         ),
     ];
 
-    for (case, size, from_an_object, must_be_read) in rows {
+    for (case, size, from_an_object, expect) in rows {
         // A page of real pixels, padded out to the size under test: what decides the
         // outcome is the SIZE, so the bytes are a document the service would otherwise
         // read (a PNG; the padding sits past the stream's end marker).
@@ -836,25 +867,35 @@ fn each_document_source_is_held_to_the_ceiling_documented_for_it() {
             inline_reference(&bytes)
         };
         let read = state::read_content(&reference, Some(&bytes));
-        match (must_be_read, &read) {
-            (true, Ok(content)) => assert_eq!(
+        match (expect, &read) {
+            (Expect::Read, Ok(content)) => assert_eq!(
                 content.page_count(),
                 1,
                 "case {case:?}: a document inside its ceiling is read as one page, got {:?}",
                 content.page_count()
             ),
-            (false, Err(state::Unreadable::TooLarge(message))) => assert!(
-                message.contains(&size.to_string()),
-                "case {case:?}: the refusal must name the size that was submitted, got \
-                 {message:?}"
-            ),
+            (Expect::TooLargeForAnObject, Err(state::Unreadable::TooLarge(message))) => {
+                assert_eq!(
+                    message.as_str(),
+                    format!(
+                        "S3 object size {size} is more than the maximum limit {}",
+                        state::MAX_S3_DOCUMENT_BYTES
+                    ),
+                    "case {case:?}: the refusal must be Textract's own sentence over the size \
+                     submitted and the limit applied, got {message:?}"
+                );
+            }
+            (Expect::OverTheInlineConstraint, Err(state::Unreadable::InvalidInput)) => {
+                assert_eq!(
+                    state::Unreadable::InvalidInput.message(),
+                    state::INVALID_PARAMETERS_MESSAGE,
+                    "case {case:?}: a violated input constraint carries the one sentence the \
+                     class is stated with"
+                );
+            }
             (_, answered) => panic!(
-                "case {case:?}: expected the document to be {}, got {answered:?}",
-                if *must_be_read {
-                    "read"
-                } else {
-                    "refused as too large"
-                }
+                "case {case:?}: expected {expect:?} for a document of {size} bytes, got \
+                 {answered:?}"
             ),
         }
     }

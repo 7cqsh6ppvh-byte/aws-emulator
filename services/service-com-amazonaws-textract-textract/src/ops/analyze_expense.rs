@@ -284,6 +284,14 @@ fn unreadable_error(reason: &crate::state::Unreadable) -> AnalyzeExpenseError {
                 code: None,
             })
         }
+        // The bytes violate the constraint on the member that carried them, which is an
+        // input-parameter refusal rather than a statement about the document.
+        crate::state::Unreadable::InvalidInput => {
+            AnalyzeExpenseErrorModeled::InvalidParameterException(InvalidParameterException {
+                message,
+                code: None,
+            })
+        }
     }
     .into()
 }

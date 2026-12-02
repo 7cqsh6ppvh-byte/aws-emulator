@@ -441,6 +441,7 @@ pub fn error_type_of(reason: &Unreadable) -> &'static str {
         Unreadable::UnsupportedFormat => "UnsupportedDocumentException",
         Unreadable::S3Unreadable(_) => "InvalidS3ObjectException",
         Unreadable::TooLarge(_) => "DocumentTooLargeException",
+        Unreadable::InvalidInput => "InvalidParameterException",
     }
 }
 

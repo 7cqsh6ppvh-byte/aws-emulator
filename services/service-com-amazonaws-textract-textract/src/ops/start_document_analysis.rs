@@ -489,7 +489,7 @@ fn not_taken_on(reason: &crate::state::Unreadable) -> StartDocumentAnalysisError
                 },
             )
         }
-        crate::state::Unreadable::UnsupportedFormat => {
+        crate::state::Unreadable::UnsupportedFormat | crate::state::Unreadable::InvalidInput => {
             StartDocumentAnalysisErrorModeled::InternalServerError(InternalServerError {
                 message,
                 code: None,

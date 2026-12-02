@@ -296,6 +296,14 @@ fn unreadable_error(reason: &crate::state::Unreadable) -> DetectDocumentTextErro
                 code: None,
             })
         }
+        // The bytes violate the constraint on the member that carried them, which is an
+        // input-parameter refusal rather than a statement about the document.
+        crate::state::Unreadable::InvalidInput => {
+            DetectDocumentTextErrorModeled::InvalidParameterException(InvalidParameterException {
+                message,
+                code: None,
+            })
+        }
     }
     .into()
 }

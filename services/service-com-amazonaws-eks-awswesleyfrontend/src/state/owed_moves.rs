@@ -46,6 +46,28 @@ use super::*;
 /// days — is ever inside it.
 pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = CLUSTER_DELETION_DELAY;
 
+/// WHICH of the moves this service's clock owes a reporting call waits out.
+///
+/// Every one of them is MATERIALISED by whichever call finds its instant passed, whatever
+/// this says: what it decides is only whether a call that arrives BEFORE that instant waits
+/// for it rather than answering the record as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitsFor {
+    /// Every move inside the window.
+    EveryOwedMove,
+    /// Every move but the completion of an update running on a cluster.
+    ///
+    /// What the read is ABOUT decides this. Amazon EKS states the status a cluster carries
+    /// while an update runs as a status its clients read — `UpdateClusterConfig`: "Cluster
+    /// updates are asynchronous... During an update, the cluster status moves to UPDATING...
+    /// When the update is complete... the cluster status moves to Active" — so for a read of
+    /// the CLUSTER that transient status IS the answer, and waiting the span out would hide a
+    /// documented status from every client that polls for it. A read of the UPDATE itself, or
+    /// of the resource its completion writes, is a read about the completion and waits for it
+    /// as before.
+    EveryMoveButAClusterUpdate,
+}
+
 impl ComAmazonawsEksAwswesleyfrontendState {
     /// The latest instant within `window` of `now` at which a move this store
     /// already owes one of its records falls due, or `None` when it owes no move
@@ -61,6 +83,7 @@ impl ComAmazonawsEksAwswesleyfrontendState {
         &self,
         now: SystemTime,
         window: Duration,
+        waits_for: WaitsFor,
     ) -> Option<SystemTime> {
         let horizon = now.checked_add(window)?;
         let mut latest: Option<SystemTime> = None;
@@ -76,8 +99,10 @@ impl ComAmazonawsEksAwswesleyfrontendState {
         for cluster in self.clusters.values() {
             owed(cluster.active_at);
             owed(cluster.activation_expires_at);
-            for update in cluster.updates.values() {
-                owed(update.succeeds_at);
+            if waits_for == WaitsFor::EveryOwedMove {
+                for update in cluster.updates.values() {
+                    owed(update.succeeds_at);
+                }
             }
             for config in cluster.identity_provider_configs.values() {
                 owed(config.active_at);
@@ -162,13 +187,13 @@ fn settlement_waits() -> &'static ::std::sync::Arc<::tokio::sync::Semaphore> {
 /// every runtime that can run this service at all. The async worker is released for
 /// the whole wait either way, so nothing of the runtime is blocked: a shutdown, a
 /// health check and this request's own cancellation all still land.
-pub async fn settle_owed_moves<Eng: Send + Sync + 'static>(engine: &Eng) {
+pub async fn settle_owed_moves<Eng: Send + Sync + 'static>(engine: &Eng, waits_for: WaitsFor) {
     let Some(store) = service_state(engine) else {
         return;
     };
     let settles_by = {
         let guard = store.lock();
-        guard.owed_moves_settle_by(SystemTime::now(), OWED_MOVE_SETTLEMENT_WINDOW)
+        guard.owed_moves_settle_by(SystemTime::now(), OWED_MOVE_SETTLEMENT_WINDOW, waits_for)
     };
     let Some(settles_by) = settles_by else {
         return;

@@ -39,7 +39,7 @@
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
-use super::{DocumentRef, S3Ref, Unreadable, MAX_S3_DOCUMENT_BYTES};
+use super::{s3_object_too_large, DocumentRef, S3Ref, Unreadable, MAX_S3_DOCUMENT_BYTES};
 
 /// What this service established about the bytes of a submitted document.
 #[derive(Debug)]
@@ -132,10 +132,12 @@ async fn object_bytes(client: &::aws_sdk_s3::Client, object: &S3Ref) -> Document
         .and_then(|length| usize::try_from(length).ok())
     {
         if declared > MAX_S3_DOCUMENT_BYTES {
-            return DocumentBytes::Established(Unreadable::TooLarge(format!(
-                "the document is {declared} bytes; the maximum size of a document read from an \
-                 Amazon S3 object is {MAX_S3_DOCUMENT_BYTES} bytes"
-            )));
+            // The size the refusal names is the one the store DECLARED for the object
+            // version this request resolved to, which is the size the ceiling was applied
+            // to, and the sentence is the one Amazon Textract states that refusal with
+            // ([`s3_object_too_large`]) — the same one `super::read_content` states when it
+            // is the fetched bytes that are over it.
+            return DocumentBytes::Established(s3_object_too_large(declared));
         }
     }
     match read.body.collect().await {

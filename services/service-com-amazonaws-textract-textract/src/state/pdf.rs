@@ -84,6 +84,9 @@ use super::Unreadable;
 /// bounds what a parse of one can allocate.
 pub mod expansion;
 
+/// The pictures a page DRAWS, read off their own pixels, for a page that states no text.
+pub mod pictures;
+
 /// The bytes every PDF document starts with (`%PDF-`, the PDF file header).
 ///
 /// A document's format comes from its own leading bytes, never from anything the request
@@ -172,6 +175,18 @@ pub fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(PDF_MAGIC)
 }
 
+/// ONE page of a PDF document as it was read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    /// The page's text: the characters the page STATES, or the ones RECOGNISED off the
+    /// picture it draws when it states none.
+    pub text: String,
+    /// `Some` when those characters were recognised off pixels rather than stated by the
+    /// document, carrying the score they were recognised with and where they were measured
+    /// ([`pictures`]).
+    pub drawn: Option<pictures::Drawn>,
+}
+
 /// The text of each page of the PDF document `bytes` hold, in page order.
 ///
 /// `Err(Unreadable::UnsupportedFormat)` says no page could be read out of the document,
@@ -183,11 +198,11 @@ pub fn is_pdf(bytes: &[u8]) -> bool {
 ///
 /// CPU-bound: the caller reaches this from `super::read_content`, which runs on the blocking
 /// pool, and the parse itself runs on a thread of its own under a hard deadline.
-pub fn read_pages(bytes: &[u8]) -> Result<Vec<String>, Unreadable> {
+pub fn read_pages(bytes: &[u8]) -> Result<Vec<Page>, Unreadable> {
     let deadline = Instant::now() + PARSE_TIME_BUDGET;
     let slot = wait_for_slot(deadline)?;
     let document = bytes.to_vec();
-    let (answers, answered) = ::std::sync::mpsc::sync_channel::<Result<Vec<String>, Unreadable>>(1);
+    let (answers, answered) = ::std::sync::mpsc::sync_channel::<Result<Vec<Page>, Unreadable>>(1);
     let spawned = ::std::thread::Builder::new()
         .name(PARSE_THREAD_NAME.to_string())
         .stack_size(PARSE_STACK_BYTES)
@@ -247,7 +262,7 @@ fn over_budget() -> Unreadable {
 /// A parser that walks a caller-supplied cross-reference table, page tree, font programs and
 /// content streams can panic on a malformed document. That is a fact about the document, so
 /// the unwind is caught here rather than taking the thread's caller with it.
-fn parse(bytes: &[u8], deadline: Instant) -> Result<Vec<String>, Unreadable> {
+fn parse(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, Unreadable> {
     match ::std::panic::catch_unwind(|| extract(bytes, deadline)) {
         Ok(extracted) => extracted,
         Err(_unwound) => {
@@ -309,7 +324,7 @@ fn wait_for_slot(deadline: Instant) -> Result<ParseSlot, Unreadable> {
 }
 
 /// The text of each page, extracted one page at a time under the module's ceilings.
-fn extract(bytes: &[u8], deadline: Instant) -> Result<Vec<String>, Unreadable> {
+fn extract(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, Unreadable> {
     let document = ::pdf_extract::Document::load_mem(bytes).map_err(|error| {
         ::tracing::debug!(
             error = %error,
@@ -337,9 +352,9 @@ fn extract(bytes: &[u8], deadline: Instant) -> Result<Vec<String>, Unreadable> {
     // expansion is applied here rather than to the text it finally yields.
     expansion::within_expansion_budget(&document, deadline)?;
 
-    let mut pages: Vec<String> = Vec::with_capacity(numbered.len());
+    let mut pages: Vec<Page> = Vec::with_capacity(numbered.len());
     let mut sink = Extracted::new(deadline);
-    for (number, _) in numbered {
+    for (number, page_id) in numbered {
         // At every page boundary, whatever the pages before it yielded: a document whose
         // pages show no text reaches the sink's own reading of the clock never, and is
         // abandoned here instead.
@@ -371,9 +386,88 @@ fn extract(bytes: &[u8], deadline: Instant) -> Result<Vec<String>, Unreadable> {
             );
             return Err(Unreadable::UnsupportedFormat);
         }
-        pages.push(page_text(&sink.take_page()));
+        pages.push(page_of(&document, page_id, page_text(&sink.take_page()), deadline)?);
     }
     Ok(pages)
+}
+
+/// One page: the text it STATES, or — for a page that states none — the characters
+/// recognised off the picture it DRAWS ([`pictures`]).
+///
+/// A page that states text carries its characters itself, so that text is the page's and no
+/// picture on it is recognised: the document says what the page says. A page that states
+/// NOTHING is the scanned page, whose characters are in the pixels of what it draws — and a
+/// page that neither states text nor draws a picture this reads is a page with no words,
+/// counted as a page of the document all the same.
+fn page_of(
+    document: &::lopdf::Document,
+    page_id: (u32, u16),
+    stated: String,
+    deadline: Instant,
+) -> Result<Page, Unreadable> {
+    if !stated.is_empty() {
+        return Ok(Page {
+            text: stated,
+            drawn: None,
+        });
+    }
+    let drawn = pictures::read_drawn(document, page_id, deadline)?;
+    Ok(Page {
+        text: drawn
+            .as_ref()
+            .map(|drawn| drawn.text.clone())
+            .unwrap_or_default(),
+        drawn,
+    })
+}
+
+/// The text of `pages`, one entry per page and in page order.
+#[must_use]
+pub fn texts_of(pages: &[Page]) -> Vec<String> {
+    pages.iter().map(|page| page.text.clone()).collect()
+}
+
+/// The `Confidence` a block of this document reports when nothing finer was measured for it.
+///
+/// A page whose characters the document STATES had nothing measured off it at all, so its
+/// blocks report [`STATED_TEXT_CONFIDENCE`] — those characters are the document's own, read
+/// exactly as written. A page that DREW its characters was recognised off pixels like any
+/// raster, so the score reported is the one the recogniser really measured, and a document of
+/// several such pages reports the mean of theirs; every line of such a page carries its own
+/// measured score beside it, so this is only what a block with no line of its own reports.
+#[must_use]
+pub fn confidence_of(pages: &[Page]) -> f32 {
+    let recognised: Vec<f32> = pages
+        .iter()
+        .filter_map(|page| page.drawn.as_ref())
+        .map(|drawn| drawn.confidence)
+        .collect();
+    if recognised.is_empty() {
+        return STATED_TEXT_CONFIDENCE;
+    }
+    recognised.iter().sum::<f32>() / recognised.len() as f32
+}
+
+/// Where the text of each page was MEASURED, index-aligned with [`texts_of`].
+///
+/// Empty for a document no page of which was recognised off pixels: nothing was measured on
+/// any of its pages, so its blocks are laid out on the character grid. Where some page WAS
+/// recognised, every page has an entry — the measurements of the ones that were recognised,
+/// and the page that nothing was measured on for the ones whose characters the document
+/// stated — so a page's measurements are the measurements of that page and no other.
+#[must_use]
+pub fn measurements_of(pages: &[Page]) -> Vec<super::MeasuredPage> {
+    if pages.iter().all(|page| page.drawn.is_none()) {
+        return Vec::new();
+    }
+    pages
+        .iter()
+        .map(|page| {
+            page.drawn
+                .as_ref()
+                .map_or_else(super::MeasuredPage::default, |drawn| drawn.measured.clone())
+        })
+        .collect()
 }
 
 /// Where the extracted characters of a page are accumulated, and the ceilings the whole

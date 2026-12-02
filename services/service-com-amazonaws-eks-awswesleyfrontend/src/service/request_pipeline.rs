@@ -158,13 +158,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
             //
             // The service's model-derived half is read inside this block and not held
             // past it, for the reason the dispatch block below states.
-            let reports_only = {
+            let settles = {
                 let definition = svc.definition();
                 definition
                     .protocol()
                     .routing_key(req)
                     .ok()
-                    .is_some_and(|key| reports_only(key, req))
+                    .and_then(|key| reports_only(key, req).then(|| waits_for(key)))
             };
 
             // The service's model-derived half is read inside this block and not held past
@@ -212,8 +212,8 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
                     // operation, or answered by a pre-dispatch contract — reads
                     // nothing, so there is nothing for it to settle and nothing for
                     // it to wait on.
-                    if reports_only {
-                        crate::state::settle_owed_moves(&*self.engine).await;
+                    if let Some(waits_for) = settles {
+                        crate::state::settle_owed_moves(&*self.engine, waits_for).await;
                     }
                     operation.run(svc, req, ctx).await
                 }
@@ -249,6 +249,27 @@ const REPORTING_OPERATIONS_OUTSIDE_GET: &[&str] =
 fn reports_only(key: &str, req: &RtRequest) -> bool {
     req.method().eq_ignore_ascii_case("GET")
         || REPORTING_OPERATIONS_OUTSIDE_GET.contains(&key)
+}
+
+/// The operations that report a CLUSTER's own record, and whose answer therefore CARRIES the
+/// status a cluster takes while an update runs on it.
+///
+/// Amazon EKS states that status as one its clients read — `UpdateClusterConfig`: "Cluster
+/// updates are asynchronous... During an update, the cluster status moves to UPDATING... When
+/// the update is complete... the cluster status moves to Active" — so these reads answer the
+/// record as it stands rather than waiting an update's completion out
+/// ([`crate::state::WaitsFor`]). Every other reporting call still waits, including
+/// `DescribeUpdate` and `ListUpdates`, which report the update's own progress, and the reads
+/// of the resources an update's completion writes.
+const CLUSTER_STATUS_REPORTS: &[&str] = &["DescribeCluster", "ListClusters"];
+
+/// Which of the moves this service's clock owes the request named by `key` waits out.
+fn waits_for(key: &str) -> crate::state::WaitsFor {
+    if CLUSTER_STATUS_REPORTS.contains(&key) {
+        crate::state::WaitsFor::EveryMoveButAClusterUpdate
+    } else {
+        crate::state::WaitsFor::EveryOwedMove
+    }
 }
 
 /// The authorization refusal as a response in this service's own protocol envelope,
