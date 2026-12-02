@@ -23,11 +23,13 @@
 //! connector already carries changes nothing — the operation is `@idempotent`
 //! (`smithy_query(query="operation",operation="UpdateEnvironmentConnector")`), so
 //! repeating it neither restarts the connector nor moves its `modifiedAt`. What the
-//! request NAMES decides that, not how it spelled it: a secret is compared and stored as
-//! the ARN its identifier RESOLVES to
-//! ([`crate::state::secret_resources::resolve_secret_arn`]), because `secretIdentifier`
-//! is "The new ARN or name of" the secret while `Connector$secretArn` is "The Amazon
-//! Resource Name (ARN) of" it, and an appliance FQDN is matched as the domain name it is
+//! request NAMES decides that, not how it spelled it: a secret is STORED as the ARN its
+//! identifier resolves to
+//! ([`crate::state::secret_resources::resolve_secret_arn`]) — `secretIdentifier` is "The
+//! new ARN or name of" the secret while `Connector$secretArn` is "The Amazon Resource
+//! Name (ARN) of" it — and COMPARED as the secret that identifier names
+//! ([`crate::state::secret_resources::same_secret`]), one secret answering to its name
+//! and to either form of its ARN; an appliance FQDN is matched as the domain name it is
 //! ([`crate::state::same_dns_name`]) — so naming the stored secret or the stored
 //! appliance in its other form is no change at all.
 //!
@@ -279,8 +281,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (Some(appliance_fqdn), None) => Requested::ApplianceFqdn(appliance_fqdn),
             (None, Some(secret_arn)) => Requested::Secret {
                 // Both halves of what the request named the secret by: the identifier as
-                // it was spelled, which a refusal names it by, and the ARN it resolved
-                // to, which is what is stored and compared.
+                // it was spelled, which a refusal names it by and which the identity of
+                // the secret is decided from, and the ARN it resolved to, which is what
+                // is stored.
                 identifier: input.secret_identifier.as_deref().unwrap_or_default(),
                 arn: secret_arn,
             },
@@ -326,11 +329,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             } => {
                 // "The ARN or name of" the secret on input, "The Amazon Resource Name
                 // (ARN) of" it on output: the new identifier is resolved to that
-                // secret's ARN, so a connector reconfigured by NAME still reports an
-                // ARN, and naming the secret it already carries in the other form is
-                // not a change. Decided FIRST, because what follows applies to the
-                // secret this call really points the connector at.
-                let changed = connector.secret_arn != secret_arn;
+                // secret's ARN before it is stored, so a connector reconfigured by NAME
+                // still reports an ARN. Whether this is a change at all is decided by
+                // the SECRET the identifier names rather than by that ARN's spelling
+                // ([`crate::state::secret_resources::same_secret`]), because one secret
+                // answers to its name and to either form of its ARN — so naming the
+                // secret the connector already carries in its other form is not a
+                // change. Decided FIRST, because what follows applies to the secret this
+                // call really points the connector at.
+                let changed = !crate::state::secret_resources::same_secret(
+                    &*self.engine,
+                    &region,
+                    &connector.secret_arn,
+                    secret_identifier,
+                );
                 if changed {
                     // A connector is only ever pointed at credentials it can really
                     // connect with, exactly as at a create: the new secret is one the

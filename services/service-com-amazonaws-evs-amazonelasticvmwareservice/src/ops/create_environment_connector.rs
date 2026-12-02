@@ -29,8 +29,9 @@
 //! first is `UpdateEnvironmentConnector`'s work, not a create's. "The same appliance and
 //! secret" is what the request NAMES, not how it spelled it: the appliance is matched as
 //! the domain name an `applianceFqdn` is ([`crate::state::same_dns_name`]) and the
-//! secret as the ARN its `secretIdentifier` resolves to
-//! ([`crate::state::secret_resources::resolve_secret_arn`]).
+//! secret as the one its `secretIdentifier` names
+//! ([`crate::state::secret_resources::same_secret`]), one secret answering to its name
+//! and to either form of its ARN.
 //!
 //! The record a repeat reports is the one the caller is handed as the created
 //! connector, so it is reported only while it is still a connector a later call
@@ -41,7 +42,7 @@
 //!
 //! The credential secret is named on input by ARN OR by name (`secretIdentifier`) and
 //! reported through `Connector$secretArn`, so the identifier is resolved to that
-//! secret's ARN before it is stored or compared
+//! secret's ARN before it is stored
 //! ([`crate::state::secret_resources::resolve_secret_arn`]): the record this operation
 //! reports, and every later read of it, carries an ARN.
 //!
@@ -311,11 +312,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The stored record is the one this request asks for when it names the same
             // appliance and the same secret — what each value NAMES, not how the request
             // spelled it: an appliance FQDN is a domain name
-            // ([`crate::state::same_dns_name`]) and the secret is compared as the
-            // ARN its identifier resolved to.
+            // ([`crate::state::same_dns_name`]) and a `secretIdentifier` names one
+            // secret, which answers to its name and to either form of its ARN alike
+            // ([`crate::state::secret_resources::same_secret`]).
             if existing.is_live()
                 && crate::state::same_dns_name(&existing.appliance_fqdn, &input.appliance_fqdn)
-                && existing.secret_arn == secret_arn
+                && crate::state::secret_resources::same_secret(
+                    &*self.engine,
+                    &region,
+                    &existing.secret_arn,
+                    &input.secret_identifier,
+                )
             {
                 return Ok(CreateEnvironmentConnectorOutput {
                     connector: Some(existing.to_wire(&environment_id)),

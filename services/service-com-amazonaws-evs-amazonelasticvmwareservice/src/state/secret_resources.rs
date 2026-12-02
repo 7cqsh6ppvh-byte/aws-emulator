@@ -26,6 +26,13 @@
 //! identifier that names no secret belongs to the validation of these operations' inputs,
 //! not to the value this member reports.
 //!
+//! Resolution reports ONE ARN per spelling, which is what a connector stores; it is not
+//! how two spellings are told apart. Whether an identifier names the secret a connector
+//! already carries is a question about the SECRET ([`same_secret`]), because one secret
+//! answers to its name, to the full ARN Secrets Manager minted for it and to that ARN's
+//! partial form alike — so it is asked of Secrets Manager's own resolution, exactly as the
+//! credential validation below is.
+//!
 //! That validation is the other half of this module
 //! ([`credential_secret_failures`]). A connector "establishes a connection to the given
 //! appliance type using the credentials stored in Amazon Web Services Secrets Manager"
@@ -77,6 +84,48 @@ pub fn resolve_secret_arn(region: &str, secret_identifier: &str) -> String {
         region,
         &format!("secret:{secret_identifier}"),
     )
+}
+
+/// Whether the stored `secret_arn` of a connector and the `secret_identifier` a request
+/// spelled name the SAME Secrets Manager secret.
+///
+/// `secretIdentifier` is "The ARN or name of" ONE secret, so a secret has several
+/// identifiers that all name it — its name, the full ARN Secrets Manager minted for it,
+/// and that ARN's partial form — and whether a value is one a connector ALREADY carries
+/// is decided by the secret it names, never by the spelling it arrived in. Which is the
+/// same question the credential check asks of the same request
+/// ([`credential_secret_failures`]), so it is asked of the same authority: Secrets
+/// Manager's own resolution of a `SecretId`, which maps every one of those forms to the
+/// one secret it holds.
+///
+/// Resolution is attempted only where the two spellings differ once resolved
+/// ([`resolve_secret_arn`]) — identical ARNs name one secret whatever any store holds, and
+/// that keeps a repeat of the same spelling a pure comparison. And it decides nothing on
+/// evidence that is not there: a Secrets Manager store this emulator cannot read, and an
+/// identifier that store holds no secret for, resolve to no secret, so two spellings are
+/// one value only where they already are the same ARN.
+pub fn same_secret<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    secret_arn: &str,
+    secret_identifier: &str,
+) -> bool {
+    if secret_arn == resolve_secret_arn(region, secret_identifier) {
+        return true;
+    }
+    let Some(state) = secrets_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    // A secret is identified within one Region, so each identifier is resolved in the
+    // Region it names ([`secret_region`]) — the stored ARN's own Region for the value the
+    // connector carries, and the request's for a bare name.
+    let Some(carried) = store.resolve(secret_region(region, secret_arn), secret_arn) else {
+        return false;
+    };
+    store
+        .resolve(secret_region(region, secret_identifier), secret_identifier)
+        .is_some_and(|requested| requested == carried)
 }
 
 /// The `apiKey` field an `SDDC_MANAGER` connector's secret stores.
