@@ -807,16 +807,21 @@ mod derived_from_the_accounts_resources {
     /// The tagged resources of the account every case below runs over, spanning the
     /// ARN forms the modelled `ResourceArn` admits (`type/id`, `type:id`) and four
     /// CloudFormation-style types from four services.
-    const INSTANCE: &str = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
-    const VOLUME: &str = "arn:aws:ec2:us-east-1:000000000000:volume/vol-0123456789abcdef0";
+    ///
+    /// The tagging API writes these tags into its OWN store, which is where a resource
+    /// of a service that API resolves ARNs against (an Amazon EC2 resource, say) could
+    /// not be tagged from here at all: it would have to stand in its owner first.
+    const STACK: &str =
+        "arn:aws:cloudformation:us-east-1:000000000000:stack/derived-probe/0a1b2c3d";
+    const CLUSTER: &str = "arn:aws:rds:us-east-1:000000000000:cluster:derived-probe";
     const ALARM: &str = "arn:aws:cloudwatch:us-east-1:000000000000:alarm/derived-probe";
     const DB_INSTANCE: &str = "arn:aws:rds:us-east-1:000000000000:db:derived-probe";
 
     /// The types those ARNs name, from the AWS CloudFormation resource and property
     /// types reference — the vocabulary `ResourceIdentifier$ResourceType` is
     /// documented in (`smithy_query(query="shape",shape="ResourceIdentifier")`).
-    const INSTANCE_TYPE: &str = "AWS::EC2::Instance";
-    const VOLUME_TYPE: &str = "AWS::EC2::Volume";
+    const STACK_TYPE: &str = "AWS::CloudFormation::Stack";
+    const CLUSTER_TYPE: &str = "AWS::RDS::DBCluster";
     const ALARM_TYPE: &str = "AWS::CloudWatch::Alarm";
     const DB_INSTANCE_TYPE: &str = "AWS::RDS::DBInstance";
 
@@ -841,10 +846,10 @@ mod derived_from_the_accounts_resources {
             };
             for (arns, tags) in [
                 (
-                    vec![INSTANCE, DB_INSTANCE],
+                    vec![STACK, DB_INSTANCE],
                     json!({ "marker": "probe", "Stage": "Test" }),
                 ),
-                (vec![VOLUME, ALARM], json!({ "marker": "other" })),
+                (vec![CLUSTER, ALARM], json!({ "marker": "other" })),
             ] {
                 let answered = account
                     .tag("TagResources", &json!({ "ResourceARNList": arns, "Tags": tags }))
@@ -928,18 +933,18 @@ mod derived_from_the_accounts_resources {
         let rows: Vec<(Value, Vec<String>)> = vec![
             (
                 json!({
-                    "ResourceTypeFilters": [INSTANCE_TYPE],
+                    "ResourceTypeFilters": [STACK_TYPE],
                     "TagFilters": [{ "Key": "marker", "Values": ["probe"] }]
                 }),
-                vec![INSTANCE.to_string()],
+                vec![STACK.to_string()],
             ),
             (
                 json!({ "TagFilters": [{ "Key": "marker", "Values": ["probe"] }] }),
-                sorted([INSTANCE, DB_INSTANCE]),
+                sorted([STACK, DB_INSTANCE]),
             ),
             (
                 json!({ "TagFilters": [{ "Key": "marker", "Values": ["probe", "other"] }] }),
-                sorted([INSTANCE, DB_INSTANCE, VOLUME, ALARM]),
+                sorted([STACK, DB_INSTANCE, CLUSTER, ALARM]),
             ),
             (
                 json!({
@@ -948,18 +953,18 @@ mod derived_from_the_accounts_resources {
                         { "Key": "Stage", "Values": ["Test"] }
                     ]
                 }),
-                sorted([INSTANCE, DB_INSTANCE]),
+                sorted([STACK, DB_INSTANCE]),
             ),
             (
                 json!({ "TagFilters": [{ "Key": "Stage" }] }),
-                sorted([INSTANCE, DB_INSTANCE]),
+                sorted([STACK, DB_INSTANCE]),
             ),
             (
                 json!({
-                    "ResourceTypeFilters": [VOLUME_TYPE, ALARM_TYPE],
+                    "ResourceTypeFilters": [CLUSTER_TYPE, ALARM_TYPE],
                     "TagFilters": [{ "Key": "marker" }]
                 }),
-                sorted([VOLUME, ALARM]),
+                sorted([CLUSTER, ALARM]),
             ),
             (
                 json!({
@@ -1011,7 +1016,7 @@ mod derived_from_the_accounts_resources {
         let account = Account::new().await;
         account
             .probe(&json!({
-                "ResourceTypeFilters": [INSTANCE_TYPE, VOLUME_TYPE, ALARM_TYPE],
+                "ResourceTypeFilters": [STACK_TYPE, CLUSTER_TYPE, ALARM_TYPE],
                 "TagFilters": [{ "Key": "marker" }]
             }))
             .await;
@@ -1021,9 +1026,9 @@ mod derived_from_the_accounts_resources {
             .await;
         let reported = identifiers_of("the derived types", &page);
         let expected: Vec<(String, Option<String>)> = vec![
+            (STACK.to_string(), Some(STACK_TYPE.to_string())),
             (ALARM.to_string(), Some(ALARM_TYPE.to_string())),
-            (INSTANCE.to_string(), Some(INSTANCE_TYPE.to_string())),
-            (VOLUME.to_string(), Some(VOLUME_TYPE.to_string())),
+            (CLUSTER.to_string(), Some(CLUSTER_TYPE.to_string())),
         ];
         assert_eq!(
             reported, expected,
@@ -1032,12 +1037,12 @@ mod derived_from_the_accounts_resources {
 
         // (the filter values, the ARNs they leave)
         let rows: Vec<(Vec<&str>, Vec<String>)> = vec![
-            (vec![INSTANCE_TYPE], vec![INSTANCE.to_string()]),
+            (vec![STACK_TYPE], vec![STACK.to_string()]),
             (vec![ALARM_TYPE], vec![ALARM.to_string()]),
-            (vec![INSTANCE_TYPE, VOLUME_TYPE], sorted([INSTANCE, VOLUME])),
+            (vec![STACK_TYPE, CLUSTER_TYPE], sorted([STACK, CLUSTER])),
             (
-                vec![INSTANCE_TYPE, VOLUME_TYPE, ALARM_TYPE],
-                sorted([INSTANCE, VOLUME, ALARM]),
+                vec![STACK_TYPE, CLUSTER_TYPE, ALARM_TYPE],
+                sorted([STACK, CLUSTER, ALARM]),
             ),
         ];
         for (filters, expected) in rows {
@@ -1082,21 +1087,21 @@ mod derived_from_the_accounts_resources {
         let account = Account::new().await;
         account
             .probe(&json!({
-                "ResourceTypeFilters": [INSTANCE_TYPE],
+                "ResourceTypeFilters": [STACK_TYPE],
                 "TagFilters": [{ "Key": "marker", "Values": ["probe"] }]
             }))
             .await;
         let answered = account.listed("tagged", &[]).await;
         assert_eq!(
             answered,
-            vec![INSTANCE.to_string()],
+            vec![STACK.to_string()],
             "case tagged: expected the tagged resource, got {answered:?}",
         );
 
         account
             .tag(
                 "UntagResources",
-                &json!({ "ResourceARNList": [INSTANCE], "TagKeys": ["marker"] }),
+                &json!({ "ResourceARNList": [STACK], "TagKeys": ["marker"] }),
             )
             .await;
         let answered = account.listed("untagged", &[]).await;
@@ -1110,13 +1115,13 @@ mod derived_from_the_accounts_resources {
         account
             .tag(
                 "TagResources",
-                &json!({ "ResourceARNList": [INSTANCE], "Tags": { "marker": "probe" } }),
+                &json!({ "ResourceARNList": [STACK], "Tags": { "marker": "probe" } }),
             )
             .await;
         let answered = account.listed("re-tagged", &[]).await;
         assert_eq!(
             answered,
-            vec![INSTANCE.to_string()],
+            vec![STACK.to_string()],
             "case re-tagged: expected the resource to be a member again, got {answered:?}",
         );
     }
@@ -1128,7 +1133,7 @@ mod derived_from_the_accounts_resources {
         for document in [
             json!({ "TagFilters": [{ "Key": "marker", "Values": ["probe"] }] }),
             json!({
-                "ResourceTypeFilters": [VOLUME_TYPE],
+                "ResourceTypeFilters": [CLUSTER_TYPE],
                 "TagFilters": [{ "Key": "marker" }]
             }),
             json!({ "TagFilters": [{ "Key": "marker", "Values": ["none"] }] }),

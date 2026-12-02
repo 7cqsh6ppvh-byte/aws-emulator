@@ -53,14 +53,10 @@
 //! ARNs this API is asked to tag directly. AWS Systems Manager is linked that
 //! way.
 //!
-//! [`visit`] can also serve a namespace for the resources the owner HOLDS alone,
-//! which is the narrowest way a namespace joins the write half: an ARN that
-//! resolves to a resource of that service is written on that service's own tag
-//! set — the one set per resource — and an ARN it holds no resource for stays
-//! [`Resolution::Unowned`], so this crate's store remains the tag home of an ARN
-//! naming nothing, as it is for a namespace no owner serves. Amazon EC2 is linked
-//! that way, in both halves: a tag its `CreateTags` wrote is reported here and a
-//! tag written here is reported by its own `DescribeTags`.
+//! Amazon EC2 is linked in BOTH halves: a tag its `CreateTags` wrote is reported
+//! here, a tag written here is reported by its own `DescribeTags`, and an ARN of
+//! that namespace naming a resource it holds nothing for is that service's own
+//! not-found per-resource failure rather than a row in this crate's store.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -1034,11 +1030,12 @@ fn dynamodb<Eng: Send + Sync + 'static>(
 /// second copy of the resolution here to drift from them — and a kind that service gains
 /// becomes taggable through this API with it.
 ///
-/// An id that service holds no resource for is left [`Resolution::Unowned`] — the answer
-/// every value no linked owner addresses gets — so this crate's own store stays the tag home
-/// of an EC2 ARN naming nothing, exactly as it was before that namespace was resolved at all.
-/// What is linked here is the resource that EXISTS: the one tag set, reached through its
-/// owner. The cap a write is held to, and the store budget it is charged against, are that
+/// An id that service holds no resource for is [`Resolution::Absent`] carrying that
+/// service's OWN refusal for the id — the one its `CreateTags` and `DeleteTags` answer
+/// ([`owner_ec2::state::untaggable_resource_id`]), so a client reading
+/// `FailedResourcesMap` gets the kind's own `Invalid<Kind>.NotFound`, its status and its
+/// sentence, and the ARN is never written into this crate's store as if it had been
+/// tagged. The cap a write is held to, and the store budget it is charged against, are that
 /// service's own.
 fn ec2<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -1062,7 +1059,10 @@ fn ec2<Eng: Send + Sync + 'static>(
     // The tags the resource holds now, read and then released, so the budget below is
     // asked of the store rather than of one record's borrow of it.
     let Some(held) = store.resource_tags_mut(resource_id).map(|tags| tags.pairs()) else {
-        return Resolution::Unowned;
+        // That service serves this namespace and holds no resource under the id: the
+        // per-resource failure is ITS refusal for that id, the same one its own tagging
+        // calls answer, so one fault is worded once.
+        return ec2_unresolved(resource_id);
     };
     let Some(change) = change else {
         return Resolution::Present { tags: Some(held) };
@@ -1128,6 +1128,33 @@ fn ec2<Eng: Send + Sync + 'static>(
 /// could not report.
 fn ec2_failure(refusal: owner_ec2::scaffolded::ServiceError) -> Resolution {
     absent_with_status(i32::from(refusal.status), refusal.code, refusal.message)
+}
+
+/// The per-resource failure for an EC2 ARN whose resource id that service holds nothing
+/// under: the refusal its OWN tagging calls answer that id with
+/// ([`owner_ec2::state::untaggable_resource_id`] — the kind's `Invalid<Kind>.NotFound` for
+/// a well-formed id of a kind it publishes, and its `InvalidID` for a value that is no id
+/// of any taggable kind), carried through [`ec2_failure`] so the code, the status and the
+/// sentence are that service's own and this crate words none of them.
+fn ec2_unresolved(resource_id: &str) -> Resolution {
+    use owner_ec2::scaffolded::Scaffolded;
+
+    // The error channel that refusal arrives through is generic over an operation's
+    // MODELED errors, and EC2 models none for any operation, so the uninhabited type is
+    // what names "this refusal is one of the service's own codes" — and what makes that
+    // arm of the channel unconstructible rather than something to answer here.
+    //
+    // Every arm is named rather than caught by a wildcard: a channel that service grows is
+    // then a compile error here, instead of silently making an EC2 ARN naming nothing an
+    // ARN this crate's own store takes the tags of.
+    match owner_ec2::state::untaggable_resource_id::<std::convert::Infallible>(resource_id) {
+        Scaffolded::ServiceError(refusal) => ec2_failure(refusal),
+        Scaffolded::Modeled(uninhabited) => match uninhabited {},
+        // Neither is reachable: that function words every id as one of that service's own
+        // codes. If one ever arrived, the ARN is left unresolved rather than failed with a
+        // code or a sentence this crate made up.
+        Scaffolded::NotImplemented(_) | Scaffolded::ValidationException(_) => Resolution::Unowned,
+    }
 }
 
 /// Amazon ECS: clusters, capacity providers, task definitions, services, tasks

@@ -310,6 +310,39 @@ fn wait_until_active(
     panic!("case {case:?}: the cluster never reached ACTIVE");
 }
 
+/// Look again until the cluster reports `expected` as its `securityGroupIds`, and answer the
+/// read that found them.
+///
+/// The configuration an accepted update puts in force is reported once the move the clock
+/// owes that update has been materialised, which any reporting call of this service does — it
+/// even waits the remaining span out — but that wait is BEST EFFORT (it is bounded by a pool
+/// of permits this service shares across every call in the process), so one look taken while
+/// the host is busy can still find the cluster mid-update. The CONDITION is therefore what is
+/// waited for, on the same cadence and the same generous deadline as the activation above,
+/// rather than one look.
+fn wait_for_security_groups(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    cluster: &str,
+    expected: &serde_json::Value,
+) -> serde_json::Value {
+    let mut last = serde_json::Value::Null;
+    for _ in 0..POLL_ATTEMPTS {
+        let read = eks(router, runtime, "GET", &format!("/clusters/{cluster}"), None);
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: the cluster must be readable, got {read:?}"
+        );
+        if read.body["cluster"]["resourcesVpcConfig"]["securityGroupIds"] == *expected {
+            return read.body;
+        }
+        last = read.body;
+        std::thread::sleep(POLL_WAIT);
+    }
+    panic!("case {case:?}: the cluster never reported the security groups {expected}; it last reported {last}");
+}
+
 #[test]
 fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
     std::thread::Builder::new()
@@ -562,7 +595,6 @@ fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
                 accepted.status, 200,
                 "case {case:?}: must be served, got {accepted:?}"
             );
-            let updating = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
             // What says the update was TAKEN is the update the call reported, read back as
             // the cluster's own, and the configuration the cluster then carries — not the
             // transient `UPDATING` status: a reporting call of this service answers from
@@ -592,11 +624,14 @@ fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
                 "case {case:?}: the update the call reported must be the cluster's own, got \
                  {described:?}"
             );
-            assert_eq!(
-                updating.body["cluster"]["resourcesVpcConfig"]["securityGroupIds"],
-                serde_json::json!([own_groups[0]]),
-                "case {case:?}: the cluster must carry the group the update named, got {}",
-                updating.text
+            // The group the update named is what the cluster carries once that update has
+            // been materialised, which is the condition this waits for.
+            wait_for_security_groups(
+                &router,
+                &runtime,
+                case,
+                cluster,
+                &serde_json::json!([own_groups[0]]),
             );
         })
         .expect("spawn the eks security-group-existence thread")

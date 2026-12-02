@@ -2096,13 +2096,15 @@ async fn create_tags_also_tags_a_stored_vpc() {
         "the VPC must report the tag CreateTags wrote, got {tags:?}"
     );
 
-    // A `vpc-` id nothing holds names a VPC that does not exist, which is the refusal every
-    // operation of that resource answers for the id.
+    // A `vpc-` id in the form EC2 ISSUES ids in that nothing holds names a VPC that does not
+    // exist, which is the refusal every operation of that resource answers for the id. A
+    // 17-digit value above that form is read as no id at all instead; `tagging_id_resolution`
+    // pins both halves.
     let unknown = ec2
         .call(
             "CreateTags",
             vec![
-                p("ResourceId.1", "vpc-99999999999999999"),
+                p("ResourceId.1", "vpc-00000000000000999"),
                 p("Tag.1.Key", "k"),
                 p("Tag.1.Value", "v"),
             ],

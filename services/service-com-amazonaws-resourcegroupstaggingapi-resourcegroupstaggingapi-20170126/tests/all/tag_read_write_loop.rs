@@ -162,7 +162,11 @@ fn page_tags(body: &serde_json::Value, arn: &str) -> BTreeMap<String, String> {
 /// resource has to be standing in its owner before it can be tagged at all: the
 /// cross-service suite
 /// `core/router/tests/all/s3_bucket_tags_reach_resource_group_discovery.rs` pins
-/// that form over a real bucket.
+/// that form over a real bucket. An ARN of a namespace an owner DOES resolve for
+/// every id — Amazon EC2 — cannot stand in here either: the resource has to exist
+/// before it can be tagged, which
+/// `core/router/tests/all/ec2_absent_arns_fail_per_resource_in_the_tagging_api.rs`
+/// pins.
 ///
 /// Columns: the ARN, the filter that selects it by service, and the filter that
 /// selects it by `service:resourceType`.
@@ -177,9 +181,9 @@ const ARN_FORMS: &[(&str, &str, Option<&str>)] = &[
     ),
     // `resource-type/resource-id`.
     (
-        "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc",
-        "ec2",
-        Some("ec2:instance"),
+        "arn:aws:athena:us-east-1:123456789012:workgroup/primary",
+        "athena",
+        Some("athena:workgroup"),
     ),
     // `resource-type/resource-id` with a multi-segment id.
     (
@@ -322,20 +326,20 @@ async fn resource_type_filters_match_the_service_and_resource_type_of_the_arn() 
     let (status, body) = call(
         &router,
         "GetResources",
-        serde_json::json!({ "ResourceTypeFilters": ["s3:accesspoint", "ec2:instance"] }),
+        serde_json::json!({ "ResourceTypeFilters": ["s3:accesspoint", "athena:workgroup"] }),
     )
     .await;
     assert_eq!(
         status, 200,
-        "case ResourceTypeFilters=[s3:accesspoint, ec2:instance]: body {body}"
+        "case ResourceTypeFilters=[s3:accesspoint, athena:workgroup]: body {body}"
     );
     assert_eq!(
         page_arns(&body),
         vec![
-            "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc".to_string(),
+            "arn:aws:athena:us-east-1:123456789012:workgroup/primary".to_string(),
             "arn:aws:s3:us-east-1:123456789012:accesspoint/ap-a".to_string(),
         ],
-        "case ResourceTypeFilters=[s3:accesspoint, ec2:instance]: got {}",
+        "case ResourceTypeFilters=[s3:accesspoint, athena:workgroup]: got {}",
         body["ResourceTagMappingList"]
     );
 }
@@ -346,7 +350,7 @@ async fn tag_filters_and_across_keys_and_or_within_one_filters_values() {
     // Three resources whose tag sets differ in value, in key set, and in count.
     let alpha = "arn:aws:lex:us-east-1:123456789012:bot:alpha";
     let beta = "arn:aws:codecommit:us-east-1:123456789012:beta";
-    let gamma = "arn:aws:ec2:us-east-1:123456789012:instance/gamma";
+    let gamma = "arn:aws:athena:us-east-1:123456789012:workgroup/gamma";
     tag(&router, &[alpha], &[("Env", "prod"), ("Team", "core")]).await;
     tag(&router, &[beta], &[("Env", "dev"), ("Team", "core")]).await;
     tag(&router, &[gamma], &[("Env", "prod"), ("Owner", "")]).await;
@@ -1686,7 +1690,7 @@ async fn both_framings_of_this_endpoint_answer_one_query_the_same_way() {
 async fn one_store_is_read_and_written_through_either_framing() {
     let router = emulator();
     let alpha = "arn:aws:lex:us-east-1:123456789012:bot:alpha";
-    let gamma = "arn:aws:ec2:us-east-1:123456789012:instance/gamma";
+    let gamma = "arn:aws:athena:us-east-1:123456789012:workgroup/gamma";
     tag(&router, &[alpha], &[("Env", "prod")]).await;
 
     let query = serde_json::json!({ "TagFilters": [{ "Key": "Env", "Values": ["prod"] }] });

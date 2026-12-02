@@ -5,13 +5,13 @@
 //! [`super::ec2_query`] harness).
 //!
 //! The rule under test: reading an id's SYNTAX and LOOKING that id UP are separate steps. A
-//! value in the printed form of a resource kind EC2 publishes — the kind's prefix, a `-`, and
-//! either 8 or 17 lowercase hexadecimal digits — that this account holds no resource for is
-//! refused with THAT KIND's own `Invalid<Kind>.NotFound` code and that kind's not-found
-//! sentence, naming the id the request carried; whether the resource never existed or existed
-//! and was deleted makes no difference, because both are "no such resource". Only a value
-//! OUTSIDE that form is an id the call cannot read at all, which is the malformed-id refusal
-//! `InvalidID` / "The ID '<value>' is not valid".
+//! value in a form EC2 ISSUES ids of a kind it publishes in — the kind's prefix, a `-`, and
+//! either 8 hexadecimal digits or 17 of them behind a leading `0` — that this account holds no
+//! resource for is refused with THAT KIND's own `Invalid<Kind>.NotFound` code and that kind's
+//! not-found sentence, naming the id the request carried; whether the resource never existed or
+//! existed and was deleted makes no difference, because both are "no such resource". Only a
+//! value OUTSIDE that form is an id the call cannot read at all, which is the malformed-id
+//! refusal `InvalidID` / "The ID '<value>' is not valid".
 //!
 //! A client keys its teardown verification, its idempotent deletes and its drift detection on
 //! that distinction: collapsing a resource that is gone into "you sent me garbage" makes a
@@ -89,10 +89,10 @@ async fn assert_refused(router: &MultiServiceRouter, expected: &Refusal) {
 /// The kinds and their sentences are the ones `crate::state::untaggable_resource_id` catalogues
 /// — each kind's `Invalid<Kind>.NotFound` refusal in `crate::state`, the same one that kind's
 /// own describes and deletes answer for an id nothing holds. The two id forms are the ones
-/// `crate::state::prefixed_id_is_well_formed` reads: a prefix, a `-`, and 8 or 17 lowercase
-/// hexadecimal digits (the long form is AWS's documented `i-xxxxxxxxxxxxxxxxx`; the model puts
-/// no `@pattern` on a resource id — `smithy_query(query="shape",shape="SubnetId")` is a plain
-/// string).
+/// `crate::state::issued_form_id_is_well_formed` reads: a prefix, a `-`, and 8 hexadecimal
+/// digits or 17 behind a leading `0` (the long form is AWS's documented
+/// `i-xxxxxxxxxxxxxxxxx`; the model puts no `@pattern` on a resource id —
+/// `smithy_query(query="shape",shape="SubnetId")` is a plain string).
 #[tokio::test]
 async fn an_unknown_but_well_formed_id_is_refused_as_its_kinds_not_found() {
     // `(case, the id nothing holds, the error code, the message template's fixed text around
@@ -205,14 +205,14 @@ async fn an_unknown_but_well_formed_id_is_refused_as_its_kinds_not_found() {
     }
 }
 
-/// The other half of the rule: a value OUTSIDE the published id form is refused as an id the
-/// call cannot read, whatever kind's prefix it starts with — one refusal for every way a value
-/// leaves that form.
+/// The other half of the rule: a value OUTSIDE the form EC2 ISSUES ids in is refused as an id
+/// the call cannot read, whatever kind's prefix it starts with — one refusal for every way a
+/// value leaves that form.
 #[tokio::test]
 async fn a_value_outside_the_published_id_form_is_refused_as_an_unreadable_id() {
     // `(case, the value the request carries)` — the code and the message are the same for
     // every row, so they are asserted once below rather than repeated per row.
-    let rows: [(&str, &str); 8] = [
+    let rows: [(&str, &str); 12] = [
         ("a value that is no resource id at all", "not-an-id"),
         (
             "a subnet id whose digits are not hexadecimal",
@@ -236,6 +236,26 @@ async fn a_value_outside_the_published_id_form_is_refused_as_an_unreadable_id() 
             "vpc-0a1b2c3",
         ),
         ("a prefix with no separator before its digits", "vpc0a1b2c3d"),
+        // The long form carries one spare digit for a 64-bit identifier, so every long id EC2
+        // has issued reads `<prefix>-0…` and a 17-digit value above that form is one no mint
+        // produced: a hand-written or documentation-shaped id, which the tag plane reads as no
+        // id rather than as a resource that is gone.
+        (
+            "a VPC id whose long form has a leading digit above zero",
+            "vpc-b1c2d3e4f5a697889",
+        ),
+        (
+            "an internet gateway id whose long form has a leading digit above zero",
+            "igw-7a6b5c4d3e2f10987",
+        ),
+        (
+            "a subnet id of all nines, the documentation-shaped long form",
+            "subnet-99999999999999999",
+        ),
+        (
+            "an instance id whose long form has a leading digit above zero",
+            "i-1234567890abcdef0",
+        ),
     ];
 
     let router = emulator();

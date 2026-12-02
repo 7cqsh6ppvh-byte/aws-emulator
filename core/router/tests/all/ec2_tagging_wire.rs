@@ -84,6 +84,22 @@ pub(crate) async fn ec2_ok(
     action: &str,
     params: &[(String, String)],
 ) -> String {
+    let (status, answer) = ec2_call(router, action, params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from {action}, got {status} with body {answer}"
+    );
+    answer
+}
+
+/// The same call as `(HTTP status, the XML answer's text)`, asserting nothing about either —
+/// what [`ec2_ok`] is built on, and what a suite that asserts the REFUSAL that service
+/// answers for a request reads it through.
+pub(crate) async fn ec2_call(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(String, String)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
     for (name, value) in params {
         body.push('&');
@@ -102,11 +118,7 @@ pub(crate) async fn ec2_ok(
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let answer = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 from {action}, got {status} with body {answer}"
-    );
-    answer
+    (status, answer)
 }
 
 /// One tagging-API call, which must answer 200, as its parsed body.

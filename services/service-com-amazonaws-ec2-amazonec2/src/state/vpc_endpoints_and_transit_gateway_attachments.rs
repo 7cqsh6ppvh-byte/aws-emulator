@@ -1024,8 +1024,26 @@ pub fn issued_long_id_is_well_formed(prefix: &str, id: &str) -> bool {
 /// form reads [`issued_long_id_is_well_formed`], and one that puts no clause on the digits
 /// at all reads [`prefixed_id_is_well_formed`].
 pub fn issued_id_is_well_formed(prefix: &str, id: &str) -> bool {
+    issued_form_id_is_well_formed(prefix, id) && id_is_not_the_null_id(prefix, id)
+}
+
+/// Whether `id` reads in one of the two FORMS EC2 issues ids of the kind `prefix` names in,
+/// with no clause on the all-zero suffix.
+///
+/// [`prefixed_id_is_well_formed`]'s two published forms plus the only clause that holds of
+/// EVERY kind's long form: its leading digit is `0`, because that form carries 68 bits for a
+/// 64-bit internal identifier, so an id EC2 has issued always reads `<prefix>-0…` — which is
+/// also what [`ComAmazonawsEc2Amazonec2State::next_id`] mints. A 17-digit value above it is a
+/// hand-written one no issue of any kind produced, so an operation that tells "no id of this
+/// kind" from "no such resource" reads it as the former.
+///
+/// The all-zero placeholder is deliberately NOT read here: whether it is unreadable or merely
+/// absent is a fact of each kind — an instance id refuses it
+/// ([`instance_id_is_well_formed`]) while a network interface id is recorded answering
+/// `NotFound` for it — so a caller that needs that clause reads
+/// [`issued_id_is_well_formed`], which adds it.
+pub fn issued_form_id_is_well_formed(prefix: &str, id: &str) -> bool {
     prefixed_id_is_well_formed(prefix, id)
-        && id_is_not_the_null_id(prefix, id)
         && id
             .strip_prefix(prefix)
             .and_then(|rest| rest.strip_prefix('-'))

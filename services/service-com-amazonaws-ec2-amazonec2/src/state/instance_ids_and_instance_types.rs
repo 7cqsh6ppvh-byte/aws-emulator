@@ -48,13 +48,20 @@ impl ComAmazonawsEc2Amazonec2State {
 /// holds.
 ///
 /// `CreateTags` and `DeleteTags` act on an id without being told its kind, and the kind is
-/// what decides the refusal: a WELL-FORMED id of a kind EC2 publishes names a resource that
-/// does not exist, which is that kind's own `Invalid<Kind>.NotFound` — the same refusal every
-/// operation of that resource answers for the id, so a client that deleted a subnet and then
-/// tagged it reads `InvalidSubnetID.NotFound` whichever call it made. A value that is not an
-/// id of any such kind is no id at all, which is `InvalidID` ("The specified ID for the
-/// resource you are trying to tag is not valid"): the refusal these calls answer for a
-/// malformed value, and the one this falls back to.
+/// what decides the refusal: an id of a kind EC2 publishes that EC2 could have ISSUED names a
+/// resource that does not exist, which is that kind's own `Invalid<Kind>.NotFound` — the same
+/// refusal every operation of that resource answers for the id, so a client that deleted a
+/// subnet and then tagged it reads `InvalidSubnetID.NotFound` whichever call it made. A value
+/// that is not an issued id of any such kind is no id at all, which is `InvalidID` ("The
+/// specified ID for the resource you are trying to tag is not valid"): the refusal these calls
+/// answer for a malformed value, and the one this falls back to.
+///
+/// "Could have issued" is the id FORM EC2 hands ids out in
+/// ([`issued_form_id_is_well_formed`]): either published digit count, and for the long form a
+/// leading `0`, so a hand-written 17-digit value — which no mint of any kind produces — is
+/// read as no id rather than as a resource that is gone. That is the distinction a client
+/// verifying a teardown needs: a resource it created and deleted answers its kind's
+/// `NotFound`, while an id it typed answers `InvalidID`.
 ///
 /// The kinds are the ones this store holds a taggable resource of
 /// ([`ComAmazonawsEc2Amazonec2State::resource_tags_mut`]) whose own not-found refusal this
@@ -114,7 +121,7 @@ pub fn untaggable_resource_id<E>(resource_id: &str) -> crate::scaffolded::Scaffo
         ),
         (VPN_CONCENTRATOR_ID_PREFIX, invalid_vpn_concentrator_id_not_found),
         // The id prefixes the crate spells WITH the separator, so that what is matched here
-        // is the prefix alone ([`prefixed_id_is_well_formed`] reads the separator itself).
+        // is the prefix alone ([`issued_form_id_is_well_formed`] reads the separator itself).
         (
             INSTANCE_CONNECT_ENDPOINT_ID_PREFIX.trim_end_matches('-'),
             invalid_instance_connect_endpoint_id_not_found,
@@ -134,7 +141,7 @@ pub fn untaggable_resource_id<E>(resource_id: &str) -> crate::scaffolded::Scaffo
         }),
     ];
     for (prefix, not_found) in kinds {
-        if prefixed_id_is_well_formed(prefix, resource_id) {
+        if issued_form_id_is_well_formed(prefix, resource_id) {
             return not_found(resource_id);
         }
     }
