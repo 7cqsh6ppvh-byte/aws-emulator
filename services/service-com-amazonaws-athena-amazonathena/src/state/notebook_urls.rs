@@ -182,10 +182,15 @@ fn notebook_path(session_id: &str, notebook_name: Option<&str>) -> String {
     }
 }
 
-/// The cursor a notebook address's authenticator is computed over: the session the address
-/// names and the nonce of this one issue.
-fn notebook_auth_cursor(session_id: &str, nonce: &str) -> String {
-    format!("notebookauth{CURSOR_SEPARATOR}{session_id}{CURSOR_SEPARATOR}{nonce}")
+/// The kind of grant over a session a notebook address's authenticator is minted under: the
+/// sibling of the connection grant's own kind (`crate::state::session_connection_auth_token`),
+/// so neither grant's token resolves as the other's.
+const NOTEBOOK_GRANT_KIND: &str = "notebookauth";
+
+/// The cursor the authenticator of one grant over a session is computed over: WHICH grant it
+/// was issued for, the session it names and the nonce of this one issue.
+fn session_grant_cursor(kind: &str, session_id: &str, nonce: &str) -> String {
+    format!("{kind}{CURSOR_SEPARATOR}{session_id}{CURSOR_SEPARATOR}{nonce}")
 }
 
 impl ComAmazonawsAthenaAmazonathenaState {
@@ -199,25 +204,46 @@ impl ComAmazonawsAthenaAmazonathenaState {
     /// ([`Self::notebook_auth_token_session`]), so handing one out leaves the store exactly as
     /// the previous caller saw it.
     pub fn notebook_auth_token(&self, session_id: &str) -> String {
-        let nonce = ::uuid::Uuid::new_v4().as_hyphenated().to_string();
-        ::hex::encode(
-            self.notebook_address_key
-                .mint(&notebook_auth_cursor(session_id, &nonce)),
-        )
+        self.minted_session_grant(NOTEBOOK_GRANT_KIND, session_id)
     }
 
     /// The `SessionId` the authentication token `token` was issued for, or `None` for any
     /// value this store did not mint as one: a token of another kind, one tampered with, and
     /// one another store minted all name no session.
     pub fn notebook_auth_token_session(&self, token: &str) -> Option<String> {
+        self.session_of_grant(NOTEBOOK_GRANT_KIND, token)
+    }
+
+    /// A FRESH authenticator of the grant `kind` over the session `session_id`: this store's
+    /// own tag over which grant it is and which session it names, rendered as the hexadecimal
+    /// a grant spells it in.
+    ///
+    /// The ONE minting of a grant over a session in this service, so every grant it hands out
+    /// is a value only this store could have produced and names which session it was issued
+    /// for ([`Self::session_of_grant`]). Each call mints another one — the nonce it carries is
+    /// drawn per issue — and nothing is written: the token carries everything needed to
+    /// resolve it, so handing one out leaves the store exactly as the previous caller saw it.
+    pub(super) fn minted_session_grant(&self, kind: &str, session_id: &str) -> String {
+        let nonce = ::uuid::Uuid::new_v4().as_hyphenated().to_string();
+        ::hex::encode(
+            self.notebook_address_key
+                .mint(&session_grant_cursor(kind, session_id, &nonce)),
+        )
+    }
+
+    /// The `SessionId` the authenticator `token` was issued for UNDER THE GRANT `kind`, or
+    /// `None` for any value this store did not mint as one of that grant: a token of ANOTHER
+    /// kind names no session here, so no grant's token stands in for another's, and neither
+    /// does one tampered with or one another store minted.
+    pub(super) fn session_of_grant(&self, kind: &str, token: &str) -> Option<String> {
         let cursor = self
             .notebook_address_key
             .cursor_of(&::hex::decode(token).ok()?)?;
         let mut parts = cursor.split(CURSOR_SEPARATOR);
-        let kind = parts.next()?;
+        let minted = parts.next()?;
         let session_id = parts.next()?;
         let nonce = parts.next()?;
-        if parts.next().is_some() || kind != "notebookauth" || nonce.is_empty() {
+        if parts.next().is_some() || minted != kind || nonce.is_empty() {
             return None;
         }
         Some(session_id.to_string())

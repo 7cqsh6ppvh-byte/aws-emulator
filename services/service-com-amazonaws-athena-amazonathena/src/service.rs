@@ -81,6 +81,16 @@ pub mod input_validation;
 /// member points at rather than an API call, so no modelled route can serve it.
 pub(crate) mod notebook_editor;
 
+/// What every route that serves an address this service PUBLISHED has in common: what makes a
+/// request one of those opens, how its path and query are read, and how one fetch of it is
+/// answered. See the module docs of that file.
+pub(crate) mod published_address;
+
+/// Serves the connection endpoint `GetSessionEndpoint` hands a session's caller the signed
+/// address of. See the module docs of that file: the endpoint is the address an API member
+/// points at rather than an API call, so no modelled route can serve it.
+pub(crate) mod session_connection;
+
 use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdReportingOperation,
 };
@@ -108,6 +118,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// notebook. Claimed through [`Service::override_operation`], which hands it the
     /// requests it claims (see [`notebook_editor`]).
     notebook_editor: notebook_editor::NotebookEditorRoute<Eng>,
+    /// Serves the signed address `GetSessionEndpoint` hands out for a session's connection
+    /// endpoint. Claimed through [`Service::override_operation`], which hands it the requests
+    /// it claims (see [`session_connection`]).
+    session_connection: session_connection::SessionConnectionRoute<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -120,7 +134,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 Arc::clone(&engine),
             )),
             refusal_body: RequestIdReportingOperation::header(input_validation::REFUSAL_BODY),
-            notebook_editor: notebook_editor::NotebookEditorRoute::new(engine),
+            notebook_editor: notebook_editor::NotebookEditorRoute::new(Arc::clone(&engine)),
+            session_connection: session_connection::SessionConnectionRoute::new(engine),
         }
     }
 }
@@ -170,6 +185,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // [`notebook_editor`]).
         if self.notebook_editor.claims(req).is_some() {
             return Some(&self.notebook_editor as &dyn ErasedOperation);
+        }
+
+        // The open of a session's CONNECTION ENDPOINT, which the generated table cannot serve
+        // for the same reason: the model binds no operation to that path, because the endpoint
+        // is what a `GetSessionEndpointResponse` member points at rather than an API call (see
+        // [`session_connection`]).
+        if self.session_connection.claims(req).is_some() {
+            return Some(&self.session_connection as &dyn ErasedOperation);
         }
         None
     }

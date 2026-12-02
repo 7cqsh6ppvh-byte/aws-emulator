@@ -384,8 +384,9 @@ async fn a_resource_arn_is_refused_for_the_first_condition_it_breaks() {
     given_spark_work_group(&router, SPARK_WORK_GROUP).await;
     // A real session exists throughout, so each refusal below is about the value the request
     // carried rather than about an account holding no sessions at all. Its id is the one the
-    // service mints; the ARN that RESOLVES below addresses a session seeded under an id the
-    // published expression admits.
+    // service mints, which the published expression admits — that an ARN naming a minted
+    // session RESOLVES is what `tests/all/minted_session_id_is_addressable.rs` drives — while
+    // the ARN that resolves below addresses a session seeded under an id of that same form.
     let session_id = given_session(&router, SPARK_WORK_GROUP).await;
     let addressable = "s-0f1e2d3c4b5a";
     given_seeded_session(&engine, SPARK_WORK_GROUP, addressable);
@@ -453,10 +454,10 @@ async fn a_resource_arn_is_refused_for_the_first_condition_it_breaks() {
             ),
         ),
         (
-            "a session segment the service mints no id in the form of",
+            "a session segment carrying a separator the expression admits none of",
             format!(
                 "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
-                 {session_id}"
+                 s-0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
             ),
         ),
         (

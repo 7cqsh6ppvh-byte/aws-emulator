@@ -1,24 +1,203 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `GetSessionEndpoint` answers about one session, and why it hands out no connection.
+//! The CONNECTION one session serves, and what `GetSessionEndpoint` answers about it.
 //!
 //! `GetSessionEndpoint` "Gets a connection endpoint and authentication token for a given
-//! session Id", and its response carries `$EndpointUrl`, `$AuthToken` and
-//! `$AuthTokenExpirationTime`. Athena does not vend that grant to a caller of this API,
-//! though: the live interface of a Spark session is reached through the service's own notebook
-//! flow, and a request made with a caller's own credentials is refused — RECORDED behaviour,
-//! consistently over repeated attempts on a session that is IDLE and running work, so it is
-//! not a readiness race. The refusal is the one sentence this service states about a
-//! session-addressed request it will not act on
-//! ([`session_not_authorized`]), so nothing is minted here and no address is composed.
+//! session Id", and its response carries `$EndpointUrl` ("The endpoint for connecting to the
+//! session"), `$AuthToken` ("Authentication token for the connection") and
+//! `$AuthTokenExpirationTime` ("Expiration time of the auth token"). So one grant in two
+//! parts, composed here from the session's own record:
 //!
-//! What this module states is the condition reported BEFORE that one: a client connects to a
-//! session whose resources are UP, so a session still acquiring them, one shutting down and
-//! one whose resources are gone are refused for their STATE, in the sentence Athena words for
-//! that class ([`session_endpoint_unavailable`]) — the refusal a caller repairs by waiting or
-//! by starting another session rather than by holding different credentials.
+//! * the ADDRESS of the connection endpoint that session serves ([`session_connection_url`]),
+//!   presigned against this emulator's own signer so a caller that follows it reaches the
+//!   emulator that answered rather than an address nothing serves — the route that serves it
+//!   is `crate::service::session_connection`, which answers the session the connection is for
+//!   ([`session_connection_at_address`]) — and valid for as long as the grant is;
+//! * the AUTHENTICATOR of that connection
+//!   ([`ComAmazonawsAthenaAmazonathenaState::session_connection_auth_token`]), a token of the
+//!   connection grant's OWN kind — it resolves as a connection authenticator and as nothing
+//!   else, so it is neither a notebook address's token
+//!   ([`ComAmazonawsAthenaAmazonathenaState::notebook_auth_token`]) nor usable as one —
+//!   together with the instant it stops working ([`session_connection_token_expiry`]).
+//!
+//! A client CONNECTS to what the call reports, and only a session whose resources are UP has
+//! anything to connect to, which is the condition reported before any grant is composed: a
+//! session still acquiring them, one shutting down and one whose resources are gone are
+//! refused for their STATE, in the sentence Athena words for that class
+//! ([`session_endpoint_unavailable`]) — the refusal a caller repairs by waiting or by starting
+//! another session.
+//!
+//! Nothing here writes: the token carries everything needed to resolve it and the address is
+//! derived from the session the request named, so handing a grant out leaves the store exactly
+//! as the next caller would have found it.
+
+use std::time::{Duration, SystemTime};
 
 use super::*;
+
+/// The path segment, on this emulator, the connection endpoint of one session is addressed
+/// on — the sibling of the segments that session's user interfaces are addressed on
+/// ([`LIVE_UI_PATH`], [`PERSISTENCE_UI_PATH`]), because a connection to the engine behind a
+/// session and an interface onto it are different things to open.
+pub const SESSION_CONNECTION_PATH: &str = "connect";
+
+/// How long one connection grant is good for: both the validity its address is signed for and
+/// the lifetime of the token reported beside it, the two being one grant.
+///
+/// A CHOSEN bound — Athena publishes no validity for a session's connection endpoint — set to
+/// the cadence this service's other grant over a session publishes for refreshing its token
+/// ([`NOTEBOOK_AUTH_TOKEN_LIFETIME`]), so a client holding both refreshes them on one cadence.
+pub const SESSION_CONNECTION_GRANT_VALIDITY: Duration = NOTEBOOK_AUTH_TOKEN_LIFETIME;
+
+/// The kind of grant over a session a CONNECTION's authenticator is minted under; see
+/// [`ComAmazonawsAthenaAmazonathenaState::minted_session_grant`].
+const CONNECTION_GRANT_KIND: &str = "connectionauth";
+
+/// The media type the connection endpoint's own answer is served as: the document
+/// [`session_connection_at_address`] composes is JSON.
+pub const SESSION_CONNECTION_MEDIA_TYPE: &str = "application/json";
+
+/// The presigned address of the connection endpoint the session `session_id` serves, carrying
+/// the grant's own authentication token.
+///
+/// Query-signed by this emulator's own signer for [`SESSION_CONNECTION_GRANT_VALIDITY`], the
+/// way this service's other addresses are ([`session_dashboard_url`], [`notebook_url`]): a
+/// caller that follows it reaches the emulator that answered — the route that serves it is
+/// `crate::service::session_connection` — and the address carries the instant it was signed and
+/// how long it stays valid, so it stops working rather than opening a connection for ever.
+///
+/// The token travels IN the address as well as beside it in the response, because the address
+/// is signed over its own query: a client that appended the token afterwards would invalidate
+/// that signature, so what a client follows is this address as it was handed out.
+///
+/// `None` when the request cannot be signed, which the answering call reports as its modelled
+/// server error rather than an address that verifies nowhere.
+#[must_use]
+pub fn session_connection_url(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    session_id: &str,
+    auth_token: &str,
+) -> Option<String> {
+    let path = session_connection_path(session_id);
+    let request = ::smithy_server_runtime::SignedUrlRequest::new(
+        ::http::Method::GET,
+        ctx.identity().signing_name(),
+        &path,
+    )
+    .query(AUTH_TOKEN_QUERY_FIELD, auth_token);
+    match ctx
+        .url_signer()
+        .sign(request, SESSION_CONNECTION_GRANT_VALIDITY)
+    {
+        Ok(url) => Some(url.as_str().to_string()),
+        Err(error) => {
+            ::tracing::warn!(error = ?error, "a session connection URL could not be presigned");
+            None
+        }
+    }
+}
+
+/// The path segment, on this emulator, the connection endpoint of one session is served at.
+/// Decoded, as the signer takes it, and read back by the route that serves it
+/// ([`session_in_connection_path`]).
+fn session_connection_path(session_id: &str) -> String {
+    format!("/{SESSIONS_PATH_PREFIX}/{session_id}/{SESSION_CONNECTION_PATH}/")
+}
+
+/// The session whose connection endpoint `segments` are the path of, or `None` when they are
+/// the path of no connection endpoint of this service.
+///
+/// `segments` are the path's segments percent-DECODED, which is the view the signer built the
+/// address from; the trailing segment the path ends with is empty.
+#[must_use]
+pub fn session_in_connection_path(segments: &[String]) -> Option<String> {
+    match segments {
+        [prefix, session_id, endpoint, tail @ ..]
+            if prefix == SESSIONS_PATH_PREFIX
+                && endpoint == SESSION_CONNECTION_PATH
+                && !session_id.is_empty()
+                && tail.iter().all(String::is_empty) =>
+        {
+            Some(session_id.clone())
+        }
+        _ => None,
+    }
+}
+
+/// What the connection endpoint of one session answers a caller that followed its address, or
+/// `None` where this emulator serves no connection there.
+///
+/// Every one of those is answered the same way, so a refusal tells a caller nothing about which
+/// it was: an address carrying no connection token this store minted, one minted for ANOTHER
+/// session or under another grant over this one, a session this account no longer holds, and a
+/// session whose resources are not up — which has nothing behind it to connect to, exactly as
+/// the call that hands the grant out reports.
+///
+/// What is served is the session the connection is FOR, read out of the one registry every
+/// session-addressed operation reads: its id, the workgroup it runs in, the state its resources
+/// are in, the engine behind it and the notebook it was started in — so what a client reads at
+/// the endpoint cannot disagree with what `GetSession` reports. Nothing is computed here: the
+/// work a session runs is submitted through this API's own `StartCalculationExecution` and read
+/// back through it.
+pub fn session_connection_at_address<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    session_id: &str,
+    token: &str,
+    now: SystemTime,
+) -> Option<String> {
+    let state = super::service_state(engine)?;
+    let store = state.lock();
+    if store.session_connection_auth_token_session(token)? != session_id {
+        return None;
+    }
+    let session = store.sessions.session(session_id)?;
+    if !session.is_ready_at(now) {
+        return None;
+    }
+    Some(
+        ::serde_json::json!({
+            "sessionId": session.id,
+            "workGroup": session.work_group,
+            "state": session.state_at(now),
+            "engineVersion": session.engine_version,
+            "notebookId": session.notebook_id,
+        })
+        .to_string(),
+    )
+}
+
+/// When the authentication token of a connection grant issued at `now` expires, as
+/// `GetSessionEndpointResponse$AuthTokenExpirationTime` reports it.
+///
+/// An INSTANT, as the member's `Timestamp` type and its own prose ("Expiration time of the
+/// auth token") both state — unlike the LIFETIME in seconds the notebook grant's own member
+/// carries ([`auth_token_expiration_time`]) — and the instant the address this grant hands out
+/// stops verifying at, the two being one grant.
+#[must_use]
+pub fn session_connection_token_expiry(now: SystemTime) -> ::aws_smithy_types::DateTime {
+    reported_time(
+        now.checked_add(SESSION_CONNECTION_GRANT_VALIDITY)
+            .unwrap_or(now),
+    )
+}
+
+impl ComAmazonawsAthenaAmazonathenaState {
+    /// A FRESH authenticator for a connection to the session `session_id`: a token of the
+    /// connection grant's own kind, from the one minting of a grant over a session this
+    /// service has ([`Self::minted_session_grant`]).
+    ///
+    /// Each issue mints another one, and nothing is written — see that minting.
+    pub fn session_connection_auth_token(&self, session_id: &str) -> String {
+        self.minted_session_grant(CONNECTION_GRANT_KIND, session_id)
+    }
+
+    /// The `SessionId` a CONNECTION authenticator was issued for, or `None` for any value this
+    /// store did not mint as one: a notebook address's token included, so one grant's token
+    /// cannot be presented as the other's.
+    pub fn session_connection_auth_token_session(&self, token: &str) -> Option<String> {
+        self.session_of_grant(CONNECTION_GRANT_KIND, token)
+    }
+}
 
 /// The message a request for the connection endpoint of a session whose resources are not UP
 /// is refused with.

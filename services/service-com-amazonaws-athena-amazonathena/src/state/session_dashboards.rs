@@ -237,6 +237,11 @@ pub fn addressed_session<'arn>(arn: &'arn str, region: &str) -> Option<Addressed
 /// the live interface of `GetResourceDashboardResponse$Url`'s pair.
 pub const LIVE_UI_PATH: &str = "live";
 
+/// The first segment of the paths this service serves ONE session's own addresses under: the
+/// two interfaces below, and the connection endpoint beside them
+/// ([`SESSION_CONNECTION_PATH`]).
+pub const SESSIONS_PATH_PREFIX: &str = "sessions";
+
 /// The path segment the interface of a session whose resources are GONE is served on: the
 /// persistent interface of that same pair, which is what remains to read once a session has
 /// been shut down.
@@ -265,7 +270,7 @@ pub fn session_dashboard_url(
     session_id: &str,
     ui_path: &str,
 ) -> Option<String> {
-    let path = format!("/sessions/{session_id}/{ui_path}/");
+    let path = format!("/{SESSIONS_PATH_PREFIX}/{session_id}/{ui_path}/");
     let request = ::smithy_server_runtime::SignedUrlRequest::new(
         ::http::Method::GET,
         ctx.identity().signing_name(),

@@ -748,12 +748,24 @@ impl SessionRegistry {
     }
 }
 
-/// A fresh `SessionId`: a version-4 UUID in its hyphenated, lower-case form, well inside
-/// the modelled `SessionId` length (1..256) and inside the charset this service measures a
-/// `SessionId` against ([`SESSION_ID_PATTERN`]). Minted from the maintained crate rather than
-/// laid out here.
+/// The label every `SessionId` this service mints opens with.
+///
+/// A session of this service is written `s-` and then the body: the form the expression this
+/// service publishes for an ARN naming a session states for its session segment
+/// ([`RESOURCE_ARN_PATTERN`], whose session segment is `s-` followed by lower-case
+/// alphanumerics), so an ARN naming a session this service minted is an ARN that service's own
+/// operations can read. Inside the charset a `SessionId` is measured against as well
+/// ([`SESSION_ID_PATTERN`]).
+pub const SESSION_ID_PREFIX: &str = "s-";
+
+/// A fresh `SessionId`: [`SESSION_ID_PREFIX`] and a version-4 UUID's lower-case hexadecimal
+/// body, well inside the modelled `SessionId` length (1..256), inside the charset this service
+/// measures a `SessionId` against ([`SESSION_ID_PATTERN`]) and inside the session segment of
+/// the ARN expression this service publishes ([`RESOURCE_ARN_PATTERN`]) — so every id this
+/// service issues can be addressed by an ARN of its own. The randomness comes from the
+/// maintained crate rather than being laid out here.
 pub fn new_session_id() -> String {
-    ::uuid::Uuid::new_v4().as_hyphenated().to_string()
+    format!("{SESSION_ID_PREFIX}{}", ::uuid::Uuid::new_v4().simple())
 }
 
 /// A fresh `ExecutorId`: the UUID `ExecutorsSummary$ExecutorId` documents ("The UUID of the

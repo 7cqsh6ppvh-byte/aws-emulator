@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSessionEndpoint
-//! IMPLEMENTED: refuses every request for the connection endpoint of a session — the live
-//! interface of a Spark session is reached through Athena's own notebook flow and this API
-//! vends it to no caller presenting credentials of its own — after judging the request's own
-//! input: a `SessionId` outside the character constraint the service applies is stated as that
-//! constraint, a session id this account holds none under is refused as a reference this
-//! service will not act on, and a session whose resources are not up is refused for the state
-//! it is in.
+//! IMPLEMENTED: reports the connection grant of the session the request names — the presigned
+//! address of the connection endpoint that session serves, an authentication token of that
+//! grant's own kind and the instant the token expires (`crate::state::session_connection_url`)
+//! — after judging the request's own input: a `SessionId` outside the character constraint the
+//! service applies is stated as that constraint, a session id this account holds none under is
+//! refused as a reference this service will not act on, and a session whose resources are not
+//! up has nothing to connect to and is refused for the state it is in.
 //!
 //! ## Shape of an operation
 //!
@@ -138,7 +138,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // No IAM decision here, for the reason `GetSession` states: an Athena action is
         // scoped by the WORKGROUP the request names, and a session-addressed request names
@@ -187,16 +187,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // A session whose resources ARE up still hands out no connection here. The live
-        // endpoint of a Spark session is reached through Athena's own notebook interface, and
-        // this API vends it to no caller presenting credentials of its own: RECORDED
-        // behaviour, consistently over repeated attempts on a session that is IDLE and
-        // running work, so it is not a readiness race. The refusal is the one sentence this
-        // service states about a session-addressed request it will not act on
-        // (`crate::state::session_not_authorized`), which is what Athena answers such a call
-        // with — stated AFTER the request's own input has been judged above, so a caller
-        // whose argument or whose session is the problem is still told that first.
-        Err(crate::state::session_not_authorized())
+        // The grant itself, for a session whose resources ARE up: "Gets a connection endpoint
+        // and authentication token for a given session Id". Both parts are composed from this
+        // session's own record (`crate::state::session_endpoint`) — the address presigned
+        // against this emulator, so a caller that follows it reaches the emulator that
+        // answered, and the token one of the connection grant's own kind, naming the session
+        // it was issued for. Nothing is written for either: the token carries everything
+        // needed to resolve it, so a caller after this one finds the session exactly as it was.
+        let auth_token = store.session_connection_auth_token(&session.id);
+        let Some(endpoint_url) =
+            crate::state::session_connection_url(ctx, &session.id, &auth_token)
+        else {
+            return Err(GetSessionEndpointErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("The session connection URL could not be signed".to_string()),
+                },
+            )
+            .into());
+        };
+
+        Ok(GetSessionEndpointOutput {
+            // Required: "The endpoint for connecting to the session."
+            endpoint_url,
+            // Required: "Authentication token for the connection".
+            auth_token,
+            // Required: "Expiration time of the auth token" — the instant this issue stops
+            // working, which is the instant its address stops verifying.
+            auth_token_expiration_time: crate::state::session_connection_token_expiry(now),
+        })
     }
 }
 
