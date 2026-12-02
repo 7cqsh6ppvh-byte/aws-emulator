@@ -87,6 +87,9 @@ mod new_password_challenge;
 /// The second factor a sign-in presents: which MFA challenge a user owes, what
 /// answers it, and what satisfying it leaves behind.
 mod mfa_challenge;
+/// Which challenge a response answers, and the refusal a `ChallengeName` its
+/// own session is not waiting on earns.
+mod challenge_dispatch;
 /// The proof of possession a remembered device owes before it stands in for the
 /// user's second factor: the device SRP exchange and the credentials it runs
 /// over.
@@ -131,6 +134,7 @@ pub use device_records::*;
 pub use domain_name::*;
 pub use feature_plan::*;
 pub use attributes::*;
+pub use challenge_dispatch::*;
 pub use client_preconditions::*;
 pub use new_password_challenge::*;
 pub use risk_exceptions::*;
@@ -2722,10 +2726,21 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     }
 
     /// Forget the outstanding sign-in state of `username` in `user_pool_id`:
-    /// the challenge sessions and the passkey registrations that could still
-    /// carry a sign-in to completion. Called when the user they belong to is
-    /// deleted, which is why a deleted user profile "can no longer be used to
-    /// sign in" (`DeleteUser` in this service's model).
+    /// the passkey registrations that could still carry a sign-in to
+    /// completion. Called when the user they belong to is deleted, which is why
+    /// a deleted user profile "can no longer be used to sign in" (`DeleteUser`
+    /// in this service's model).
+    ///
+    /// The challenge SESSIONS that user's sign-ins minted stay stored, exactly
+    /// as the issued tokens do: a session is a value this service handed out, so
+    /// one presented after the profile is gone resolves the session it names and
+    /// finds the user gone — which is what makes the call that presents it a
+    /// refusal for the user that is gone ([`ChallengeSessionRefusal::UserCannotSignIn`]
+    /// for a challenge response, [`SoftwareTokenRefusal::SessionUserGone`] for a
+    /// software-token call) rather than a value this service never issued. What
+    /// bounds the session map is the same thing that bounds it for a live user:
+    /// [`Self::start_session`] sweeps every session the clock has expired and
+    /// evicts the oldest at [`MAX_AUTH_SESSIONS`].
     ///
     /// The tokens already ISSUED to that user stay stored and keep naming it:
     /// they are self-contained bearer tokens their holder still has, so one
@@ -2737,8 +2752,6 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// that bounds it for a live user: [`Self::mint_tokens`] sweeps every record
     /// the clock has expired and evicts the oldest at [`MAX_ISSUED_TOKENS`].
     pub fn forget_user_sign_in_state(&mut self, user_pool_id: &str, username: &str) {
-        self.auth_sessions
-            .retain(|_, s| !(s.user_pool_id == user_pool_id && s.username == username));
         self.web_authn_registrations
             .retain(|_, r| !(r.user_pool_id == user_pool_id && r.username == username));
     }

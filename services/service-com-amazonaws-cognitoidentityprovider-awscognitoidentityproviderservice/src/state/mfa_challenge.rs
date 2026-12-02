@@ -211,6 +211,14 @@ impl UserPool {
     /// one this user does not hold or one it no longer remembers, bypasses
     /// nothing.
     ///
+    /// The POOL's own MFA mode is read FIRST: a pool that asks for no second
+    /// factor at all ([`UserPool::offers_mfa`]) challenges no sign-in over the
+    /// factors a user has activated, so turning MFA off completes the next
+    /// sign-in rather than leaving its users to answer a challenge the pool no
+    /// longer asks — and turning it back on asks over those same factors again,
+    /// which this reads live rather than from anything the earlier sign-in
+    /// stored.
+    ///
     /// On a pool that asks a remembered device to AUTHENTICATE itself —
     /// `ChallengeRequiredOnNewDevice` is "When true, a remembered device can
     /// sign in with device authentication instead of SMS and time-based
@@ -225,6 +233,11 @@ impl UserPool {
         presented_device_key: Option<&str>,
         now: SystemTime,
     ) -> SecondFactor {
+        // The factor stands between this sign-in and its tokens only while the
+        // pool asks for one.
+        if !self.offers_mfa() {
+            return SecondFactor::Complete;
+        }
         let activated = user.presentable_mfa_settings();
         if activated.is_empty() {
             return if self.requires_mfa() {

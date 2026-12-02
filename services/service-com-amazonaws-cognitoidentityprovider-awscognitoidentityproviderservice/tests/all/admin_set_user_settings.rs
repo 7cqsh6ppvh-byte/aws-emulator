@@ -153,11 +153,30 @@ async fn pool(router: &MultiServiceRouter, name: &str, case_sensitive: bool) -> 
         );
     }
     let created = ok(router, "CreateUserPool", &Value::Object(body)).await;
-    created["UserPool"]["Id"]
+    let user_pool_id = created["UserPool"]["Id"]
         .as_str()
         .expect("a minted pool id")
-        .to_string()
+        .to_string();
+    // The pool OFFERS SMS message MFA, which is what makes an MFA option a
+    // configuration one of its users can hold: the mode asks for a second factor
+    // and the SMS settings are the delivery path its code travels.
+    ok(
+        router,
+        "SetUserPoolMfaConfig",
+        &json!({
+            "UserPoolId": &user_pool_id,
+            "MfaConfiguration": "OPTIONAL",
+            "SmsMfaConfiguration": { "SmsConfiguration": { "SnsCallerArn": SNS_CALLER_ARN } },
+        }),
+    )
+    .await;
+    user_pool_id
 }
+
+/// The Amazon SNS caller a pool sends its SMS messages through
+/// (`SmsConfigurationType.SnsCallerArn`), which is what makes SMS message MFA a
+/// factor the pool offers.
+const SNS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/sms-caller";
 
 /// Create an app client that allows the password sign-in this suite uses, and
 /// return its minted `ClientId`.
@@ -599,24 +618,30 @@ const REFUSED_CASES: &[RefusedCase] = &[
     RefusedCase {
         case: "another standard attribute is not one an MFA option can name",
         submitted: &[(Some("SMS"), Some("email"))],
-        message: "Invalid AttributeName: email",
+        message: UNSUPPORTED_ATTRIBUTE,
     },
     RefusedCase {
         case: "a custom attribute is not one an MFA option can name either",
         submitted: &[(Some("SMS"), Some("custom:mobile"))],
-        message: "Invalid AttributeName: custom:mobile",
+        message: UNSUPPORTED_ATTRIBUTE,
     },
     RefusedCase {
         case: "an option that names no attribute names none an MFA code is sent for",
         submitted: &[(Some("SMS"), None)],
-        message: "an MFA option must name phone_number as its AttributeName",
+        message: UNSUPPORTED_ATTRIBUTE,
     },
     RefusedCase {
         case: "a bad option refuses the whole list, whatever precedes it",
         submitted: &[SMS_OPTION, (Some("SMS"), Some("address"))],
-        message: "Invalid AttributeName: address",
+        message: UNSUPPORTED_ATTRIBUTE,
     },
 ];
+
+/// The sentence an MFA option naming any other attribute is refused with:
+/// `phone_number` is the one attribute such an option may name, and the refusal
+/// names no value the request carried.
+const UNSUPPORTED_ATTRIBUTE: &str =
+    "Only phone_number attribute is currently supported as a MFA option.";
 
 #[tokio::test]
 async fn admin_set_user_settings_refuses_an_option_that_is_no_sms_configuration() {

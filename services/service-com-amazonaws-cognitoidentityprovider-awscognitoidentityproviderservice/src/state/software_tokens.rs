@@ -65,6 +65,27 @@ pub const ONE_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE: &str =
 /// the request.
 pub const NO_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE: &str = "Invalid Access Token";
 
+/// The message a software-token ASSOCIATION owes a pool that has not activated
+/// TOTP MFA.
+///
+/// `SoftwareTokenMfaConfigType.Enabled` is "the activation state of TOTP MFA"
+/// and `SetUserPoolMfaConfig` is what "sets the user pool multi-factor
+/// authentication (MFA) ... configuration" (this service's model), so the
+/// factor a setup enrols the user in exists on the pool only once that
+/// configuration turns it on — and `SoftwareTokenMFANotFoundException` is
+/// "thrown when the software token time-based one-time password (TOTP)
+/// multi-factor authentication (MFA) isn't activated for the user pool"
+/// (that error in this service's model), which is exactly this precondition.
+/// The sentence states the factor that is not enabled and the pool that has not
+/// enabled it, and names no value from the request or from the pool; it is told
+/// apart from the user's own missing enrolment
+/// ([`NO_SOFTWARE_TOKEN_MESSAGE`]), which is what a VERIFICATION reports for a
+/// user that has associated no key — a verification of a key the user DID
+/// associate stands whatever the pool's mode has become since, and takes effect
+/// the moment the factor is enabled again.
+pub const SOFTWARE_TOKEN_MFA_NOT_ENABLED_MESSAGE: &str =
+    "Software Token MFA has not been enabled by the userPool.";
+
 /// A fresh `SecretCode`: "a unique generated shared secret code that is used by
 /// the TOTP algorithm to generate a one-time code"
 /// (`AssociateSoftwareToken.SecretCode` in this service's model).
@@ -236,10 +257,13 @@ pub enum SoftwareTokenRefusal {
     /// already answered ([`SESSION_ALREADY_USED_MESSAGE`]).
     SessionAlreadyUsed,
     /// The `Session` resolves no session of this request: a value this emulator
-    /// never handed out, one a call this operation's `Session` does not come
-    /// from handed out, or one started for a user its pool no longer holds
-    /// ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]).
+    /// never handed out, or one a call this operation's `Session` does not come
+    /// from handed out ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]).
     SessionNotForThisRequest,
+    /// The `Session` resolves a session of this request's own exchange, started
+    /// for a user the pool no longer holds: the session is this request's, and
+    /// the USER it names is what is gone ([`USER_NOT_FOUND_MESSAGE`]).
+    SessionUserGone,
 }
 
 /// What presenting a one-time password for a user's software token did
@@ -371,6 +395,15 @@ impl User {
 }
 
 impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
+    /// Whether the pool `user_pool_id` ACTIVATES TOTP MFA, which is the
+    /// pool-level precondition of every software-token setup call
+    /// ([`SOFTWARE_TOKEN_MFA_NOT_ENABLED_MESSAGE`]). A pool this emulator no
+    /// longer holds activates nothing.
+    pub fn activates_software_token_mfa(&self, user_pool_id: &str) -> bool {
+        self.pool(user_pool_id)
+            .is_some_and(|pool| pool.mfa_factors_offered().software_token)
+    }
+
     /// The stored user a software-token call is for, as of `now`, or why the
     /// credentials it carries identify none.
     ///
@@ -427,12 +460,14 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     return Err(SoftwareTokenRefusal::SessionNotForThisRequest);
                 }
                 // The user the session was started for may have been deleted
-                // since, in which case the session resolves no user of this
-                // request either.
+                // since. The session is still one of THIS request's exchange —
+                // the value resolves, and the app client it was issued for is
+                // this one — so what the call cannot resolve is the user, which
+                // is the resource the refusal then reports.
                 let username = self
                     .pool(&stored.user_pool_id)
                     .and_then(|pool| pool.user(&stored.username))
-                    .ok_or(SoftwareTokenRefusal::SessionNotForThisRequest)?
+                    .ok_or(SoftwareTokenRefusal::SessionUserGone)?
                     .username
                     .clone();
                 Ok(SoftwareTokenCaller {

@@ -117,6 +117,20 @@ async fn pool_with_clients(
     }
     let hiding = client_ids.pop().expect("the hiding client");
     let reporting = client_ids.pop().expect("the reporting client");
+    // The pool OFFERS SMS message MFA, which is what makes an MFA option a
+    // configuration one of its users can hold.
+    ok(
+        router,
+        "SetUserPoolMfaConfig",
+        &json!({
+            "UserPoolId": &user_pool_id,
+            "MfaConfiguration": "OPTIONAL",
+            "SmsMfaConfiguration": {
+                "SmsConfiguration": { "SnsCallerArn": "arn:aws:iam::000000000000:role/sms-caller" }
+            },
+        }),
+    )
+    .await;
     (user_pool_id, reporting, hiding)
 }
 

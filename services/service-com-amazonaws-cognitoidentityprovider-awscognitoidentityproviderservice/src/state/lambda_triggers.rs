@@ -135,6 +135,13 @@ const PRE_AUTHENTICATION_SOURCE: &str = "PreAuthentication_Authentication";
 /// The trigger whose configured function every pre-token-generation event is delivered to.
 const PRE_TOKEN_GENERATION_TRIGGER: &str = "PreTokenGeneration";
 
+/// The trigger whose configured function every post-authentication event is delivered to.
+const POST_AUTHENTICATION_TRIGGER: &str = "PostAuthentication";
+
+/// The one `triggerSource` a post-authentication event carries: the trigger's name and
+/// the stage that reached it, which for this trigger is the completed sign-in.
+const POST_AUTHENTICATION_SOURCE: &str = "PostAuthentication_Authentication";
+
 /// The trigger version a pool that configures the LEGACY `PreTokenGeneration` member alone
 /// asks for: `PreTokenGenerationVersionConfigType.LambdaVersion` is "the user pool trigger
 /// version of the request that Amazon Cognito sends to your Lambda function. Higher-numbered
@@ -413,6 +420,62 @@ pub fn pre_authentication(
         pool,
         function_arn,
         PRE_AUTHENTICATION_TRIGGER,
+        event,
+    ))
+}
+
+/// The post-authentication invocation a COMPLETED sign-in of `username` in
+/// `user_pool_id` owes, or `None` when the pool configures no post-authentication
+/// function, or holds no such user, and so nothing is invoked.
+///
+/// "The configuration of a `PostAuthentication` Lambda trigger in a user pool. This
+/// trigger can take custom actions after a user signs in"
+/// (`LambdaConfigType$PostAuthentication` in this service's model): the sign-in has
+/// happened, and what the function answers decides whether it is ANSWERED — so the
+/// operation that fires it is gated on the function returning ([`invoke_gating`]), and a
+/// function that reports an error leaves the sign-in refused with no tokens minted.
+///
+/// `newDeviceUsed` reports whether the user signed in on a device this pool does not
+/// already hold for it: the key the request presented is what names the device
+/// (`AuthParameters`: "Add `DEVICE_KEY` if you want to bypass multi-factor
+/// authentication with a remembered device", this service's model), so a sign-in that
+/// presented a key the user holds no device under used a new one, and one that presented
+/// no key named no device at all.
+///
+/// Built while the caller still holds the state lock, and invoked by [`invoke`] once that
+/// lock is released.
+#[must_use]
+pub fn post_authentication(
+    state: &State,
+    user_pool_id: &str,
+    username: &str,
+    presented_device_key: Option<&str>,
+    caller: Caller<'_>,
+    client_metadata: Option<&HashMap<String, String>>,
+) -> Option<Dispatch> {
+    let pool = state.pool(user_pool_id)?;
+    let function_arn = pool.lambda_config.post_authentication.clone()?;
+    let user = pool.user(username)?;
+    let mut members = Map::new();
+    members.insert(
+        "newDeviceUsed".to_string(),
+        Value::Bool(
+            presented_device_key.is_some_and(|device_key| !user.devices.contains_key(device_key)),
+        ),
+    );
+    let event = event(
+        pool,
+        Subject::Stored(user),
+        POST_AUTHENTICATION_SOURCE,
+        EVENT_VERSION,
+        caller,
+        client_metadata,
+        members,
+    );
+    Some(dispatch(
+        pool,
+        function_arn,
+        POST_AUTHENTICATION_TRIGGER,
         event,
     ))
 }
@@ -746,6 +809,43 @@ pub async fn fire_pre_authentication(
     client_metadata: Option<&HashMap<String, String>>,
 ) -> Result<(), Failure> {
     let dispatch = pre_authentication(&store.lock(), user_pool_id, username, caller, client_metadata);
+    match dispatch {
+        Some(dispatch) => invoke_gating(ctx, &dispatch).await.map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// Fire the post-authentication trigger of the COMPLETED sign-in of `username` in
+/// `user_pool_id`, and report what it leaves the sign-in to answer.
+///
+/// The sign-in is authenticated either way — the credential was proved and whatever it
+/// moved is already persisted — and what the failure changes is what the operation
+/// ANSWERS: the trigger "can take custom actions after a user signs in"
+/// (`LambdaConfigType$PostAuthentication` in this service's model) and sits before the
+/// tokens, so a function that fails leaves the call refused and mints none. Every
+/// operation that COMPLETES a sign-in fires it — the sign-ins that complete on the
+/// credential alone and the challenge responses that complete one — so a pool that uses
+/// the trigger to veto a sign-in vetoes it whichever call completed it. A token refresh
+/// signs nobody in, so it fires nothing.
+///
+/// Locks exactly as [`fire_pre_authentication`] does, and for the same reason.
+pub async fn fire_post_authentication(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    store: &::engine::ServiceState<State>,
+    user_pool_id: &str,
+    username: &str,
+    presented_device_key: Option<&str>,
+    caller: Caller<'_>,
+    client_metadata: Option<&HashMap<String, String>>,
+) -> Result<(), Failure> {
+    let dispatch = post_authentication(
+        &store.lock(),
+        user_pool_id,
+        username,
+        presented_device_key,
+        caller,
+        client_metadata,
+    );
     match dispatch {
         Some(dispatch) => invoke_gating(ctx, &dispatch).await.map(|_| ()),
         None => Ok(()),

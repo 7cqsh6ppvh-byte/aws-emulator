@@ -372,6 +372,16 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> VerifySoftwar
         crate::state::SoftwareTokenRefusal::SessionNotForThisRequest => {
             not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
         }
+        // The session IS this request's — it resolves, and the call this operation's
+        // `Session` comes from handed it out — and the user it was started for is what
+        // is gone, so the refusal reports that user rather than the session, in the one
+        // sentence this service reports an unresolved user with.
+        crate::state::SoftwareTokenRefusal::SessionUserGone => {
+            VerifySoftwareTokenErrorModeled::UserNotFoundException(UserNotFoundException {
+                message: Some(crate::state::USER_NOT_FOUND_MESSAGE.to_string()),
+            })
+            .into()
+        }
     }
 }
 

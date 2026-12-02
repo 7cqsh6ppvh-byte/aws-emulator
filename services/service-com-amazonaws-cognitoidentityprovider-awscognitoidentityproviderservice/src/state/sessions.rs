@@ -78,8 +78,9 @@ pub enum ChallengeSessionRefusal {
     /// for another user than the response names, so the session is bound to a
     /// sign-in this request is not part of.
     BoundElsewhere,
-    /// It was issued for a user that may no longer sign in at all, so the
-    /// challenge it maintains the state of is answerable by nobody.
+    /// It was issued for a user that may no longer sign in at all — one the pool
+    /// has deactivated, and one it no longer holds at all — so the challenge it
+    /// maintains the state of is answerable by nobody.
     UserCannotSignIn,
     /// The sign-in the session maintained the state of is already over: it was
     /// completed on this session, or continued on a session of its own.
@@ -99,9 +100,9 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
     /// session has to have been issued for the app client the request names
     /// ([`resolve_challenge_session`]) and for a user that may still sign in
     /// ([`ChallengeSessionRefusal::UserCannotSignIn`]) — a deactivated user's
-    /// outstanding challenge is answerable by nobody, and is told so without
-    /// anything about the user — and only then do the session's own states
-    /// decide.
+    /// outstanding challenge is answerable by nobody, and so is the challenge of
+    /// a user the pool no longer holds, each told so without anything about the
+    /// user — and only then do the session's own states decide.
     ///
     /// A REPORTING resolution: it moves nothing but the expiry sweep every read
     /// of the session store owes ([`Self::session`]), so no refusal spends the
@@ -117,7 +118,7 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
         let signs_in = self
             .pool(user_pool_id)
             .and_then(|pool| pool.user(&session.username))
-            .is_none_or(|user| user.enabled);
+            .is_some_and(|user| user.enabled);
         if !signs_in {
             return Err(ChallengeSessionRefusal::UserCannotSignIn);
         }

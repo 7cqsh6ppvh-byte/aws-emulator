@@ -82,8 +82,8 @@ const NOT_VERIFIED: &str = "User has not verified software token mfa";
 /// the precondition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PoolOffers {
-    /// No `SetUserPoolMfaConfig` call at all, so the pool stores no
-    /// `SoftwareTokenMfaConfiguration`.
+    /// A `SetUserPoolMfaConfig` call that stores no
+    /// `SoftwareTokenMfaConfiguration` at all, so the pool holds none.
     Nothing,
     /// `SoftwareTokenMfaConfiguration` stored with `Enabled: false`.
     SoftwareTokenOff,
@@ -228,28 +228,26 @@ struct Fixture {
     access_token: String,
 }
 
-/// Build [`Fixture`] in a pool named `name` that offers `offers`.
-async fn fixture(emulator: &Emulator, name: &str, offers: PoolOffers) -> Fixture {
+/// Build [`Fixture`] in a pool named `name`.
+///
+/// The pool is created with TOTP MFA ON, whatever the row asks for in the end:
+/// enrolling a software token is possible only on a pool that activates the
+/// factor, so the posture the row wants is applied once the enrolment is done
+/// ([`offer`]).
+async fn fixture(emulator: &Emulator, name: &str) -> Fixture {
     let user_pool_id = pool(emulator, name, json!({})).await;
-    let software_token = match offers {
-        PoolOffers::Nothing => None,
-        PoolOffers::SoftwareTokenOff => Some(false),
-        PoolOffers::SoftwareTokenOn => Some(true),
-    };
-    if let Some(enabled) = software_token {
-        ok(
-            emulator,
-            "SetUserPoolMfaConfig",
-            &json!({
-                "UserPoolId": user_pool_id,
-                // Optional MFA demands nothing of a user, so the rows are about
-                // the activation alone.
-                "MfaConfiguration": "OPTIONAL",
-                "SoftwareTokenMfaConfiguration": { "Enabled": enabled },
-            }),
-        )
-        .await;
-    }
+    ok(
+        emulator,
+        "SetUserPoolMfaConfig",
+        &json!({
+            "UserPoolId": user_pool_id,
+            // Optional MFA demands nothing of a user, so the rows are about
+            // the activation alone.
+            "MfaConfiguration": "OPTIONAL",
+            "SoftwareTokenMfaConfiguration": { "Enabled": true },
+        }),
+    )
+    .await;
     let client_id = app_client(emulator, &user_pool_id, "preference-client", json!({})).await;
     ok(
         emulator,
@@ -322,6 +320,34 @@ async fn enrol(emulator: &Emulator, case: &str, token: &str, enrolment: Enrolmen
     }
 }
 
+/// Leave the pool `user_pool_id` offering the software token as `offers`, which
+/// is the POOL-level half of the precondition under test.
+async fn offer(emulator: &Emulator, user_pool_id: &str, offers: PoolOffers) {
+    let mut body = Map::new();
+    body.insert("UserPoolId".to_string(), json!(user_pool_id));
+    // Optional MFA demands nothing of a user, so the rows are about the
+    // activation alone.
+    body.insert("MfaConfiguration".to_string(), json!("OPTIONAL"));
+    match offers {
+        // This call SETS the pool's MFA configuration, so a request carrying no
+        // software-token block leaves the pool holding none.
+        PoolOffers::Nothing => {}
+        PoolOffers::SoftwareTokenOff => {
+            body.insert(
+                "SoftwareTokenMfaConfiguration".to_string(),
+                json!({ "Enabled": false }),
+            );
+        }
+        PoolOffers::SoftwareTokenOn => {
+            body.insert(
+                "SoftwareTokenMfaConfiguration".to_string(),
+                json!({ "Enabled": true }),
+            );
+        }
+    }
+    ok(emulator, "SetUserPoolMfaConfig", &Value::Object(body)).await;
+}
+
 /// The request one row submits on its half of the surface: only the settings
 /// structure `member`, asking for the factor to be activated and for
 /// `preferred`.
@@ -379,8 +405,12 @@ async fn a_software_token_activation_reports_the_precondition_that_is_missing() 
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let emulator = emulator();
-        let fixture = fixture(&emulator, &format!("preference-pool-{index}"), row.offers).await;
+        let fixture = fixture(&emulator, &format!("preference-pool-{index}")).await;
         enrol(&emulator, case, &fixture.access_token, row.enrolment).await;
+        // The pool's posture is applied once the enrolment is done, so a row
+        // about a pool that offers the factor no longer still has the user's own
+        // enrolment behind it.
+        offer(&emulator, &fixture.user_pool_id, row.offers).await;
 
         let body = preference_body(
             &fixture,
@@ -441,12 +471,7 @@ async fn a_software_token_activation_reports_the_precondition_that_is_missing() 
 #[tokio::test]
 async fn the_other_factors_keep_the_delivery_configuration_sentence() {
     let emulator = emulator();
-    let fixture = fixture(
-        &emulator,
-        "other-factor-pool",
-        PoolOffers::SoftwareTokenOn,
-    )
-    .await;
+    let fixture = fixture(&emulator, "other-factor-pool").await;
 
     // The user holds no verified phone number and no verified email address, so
     // neither message factor reaches it.
@@ -480,7 +505,7 @@ async fn the_other_factors_keep_the_delivery_configuration_sentence() {
 #[tokio::test]
 async fn verifying_the_authenticator_turns_the_refused_call_into_a_stored_preference() {
     let emulator = emulator();
-    let fixture = fixture(&emulator, "enrolment-pool", PoolOffers::SoftwareTokenOn).await;
+    let fixture = fixture(&emulator, "enrolment-pool").await;
     let associated = ok_self_service(
         &emulator,
         "AssociateSoftwareToken",

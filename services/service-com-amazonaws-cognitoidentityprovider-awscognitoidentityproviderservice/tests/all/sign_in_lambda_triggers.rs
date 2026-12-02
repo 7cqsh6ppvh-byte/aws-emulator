@@ -713,7 +713,7 @@ async fn a_pool_that_configures_no_sign_in_trigger_invokes_nothing() {
             json!({
                 "LambdaConfig": {
                     "CustomMessage": function_arn("us-east-1", "custom-message"),
-                    "PostAuthentication": function_arn("us-east-1", "post-auth"),
+                    "UserMigration": function_arn("us-east-1", "user-migration"),
                 }
             }),
         ),

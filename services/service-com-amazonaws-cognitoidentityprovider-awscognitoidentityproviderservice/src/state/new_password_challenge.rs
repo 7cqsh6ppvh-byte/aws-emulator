@@ -41,6 +41,10 @@ pub enum NewPasswordChallengeRefusal {
     /// A required attribute the challenge asked for is still without a value
     /// after the response's own entries are applied.
     RequiredAttributeUnset(String),
+    /// The response submits a value for an alias attribute of the pool that
+    /// already names another user of it, so storing it would leave two users
+    /// answering to the one name ([`ALIAS_EXISTS_MESSAGE`]).
+    AliasTaken(String),
     /// The user the session was started for is gone, or the pool is.
     UserNotFound,
     /// That user is disabled, so no sign-in of it completes.
@@ -70,6 +74,7 @@ impl NewPasswordChallengeRefusal {
             Self::RequiredAttributeUnset(name) => {
                 format!("Invalid attributes given, {name} is missing")
             }
+            Self::AliasTaken(_) => ALIAS_EXISTS_MESSAGE.to_string(),
             Self::UserNotFound => USER_NOT_FOUND_MESSAGE.to_string(),
             Self::UserDisabled => "User is disabled.".to_string(),
             Self::PasswordReused => PASSWORD_REUSED_MESSAGE.to_string(),
@@ -164,6 +169,24 @@ pub fn answer_new_password_challenge(
         .ok_or(NewPasswordChallengeRefusal::UserNotFound)?;
     if !stored.enabled {
         return Err(NewPasswordChallengeRefusal::UserDisabled);
+    }
+    // An alias value names ONE user of the pool, so this response may not store
+    // a value the pool already resolves to another user of it — that user's
+    // username, a sign-in or alias value it answers to, or its own id
+    // ([`UserPool::names_another_user`]). The same rule every other writer of a
+    // user attribute applies ([`plan_attribute_update`]), and over the same
+    // attributes: an alias attribute whose value is vouched for by a verified
+    // flag ([`verified_flag`]) becomes an alias only once that flag says so,
+    // and this response sets no flag, so only an alias attribute that carries
+    // none — a `preferred_username`, which is a NAME its holder answers to — is
+    // an alias the moment it is written.
+    if let Some(taken) = requested
+        .iter()
+        .filter(|(name, _)| pool.is_alias_attribute(name) && verified_flag(name).is_none())
+        .find(|(_, value)| pool.names_another_user(value, &stored.username))
+        .map(|(name, _)| name.clone())
+    {
+        return Err(NewPasswordChallengeRefusal::AliasTaken(taken));
     }
     // The OUTSTANDING session is the state the server holds for this challenge: a
     // `Session` is "the session identifier that maintains the state of

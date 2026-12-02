@@ -521,6 +521,22 @@ async fn get_user_auth_factors_reports_the_factors_the_stored_user_can_sign_in_w
             .await;
         }
         if row.activate_sms_mfa {
+            // The pool OFFERS SMS message MFA, which is what makes an MFA option
+            // a configuration one of its users can hold.
+            ok(
+                &router,
+                "SetUserPoolMfaConfig",
+                &json!({
+                    "UserPoolId": user.user_pool_id,
+                    "MfaConfiguration": "OPTIONAL",
+                    "SmsMfaConfiguration": {
+                        "SmsConfiguration": {
+                            "SnsCallerArn": "arn:aws:iam::000000000000:role/sms-caller"
+                        }
+                    },
+                }),
+            )
+            .await;
             let (status, payload) = dispatch(
                 &router,
                 "SetUserSettings",

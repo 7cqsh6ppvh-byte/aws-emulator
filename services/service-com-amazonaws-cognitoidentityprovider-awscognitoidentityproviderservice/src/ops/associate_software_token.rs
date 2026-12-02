@@ -198,6 +198,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             )
             .map_err(caller_rejected)?;
+        // TOTP MFA is a factor the POOL activates: `SoftwareTokenMfaConfigType.Enabled`
+        // is "the activation state of TOTP MFA" (this service's model), and
+        // `SoftwareTokenMFANotFoundException` is "thrown when the software token
+        // time-based one-time password (TOTP) multi-factor authentication (MFA) isn't
+        // activated for the user pool" (that error in this service's model) — so a pool
+        // that has not activated it has no factor for this call to begin setting up, and
+        // nothing is minted or stored for it. Asked once the call is known to be for a
+        // stored user of a stored pool, and read LIVE, so turning TOTP on makes the
+        // enrolment possible from then on.
+        if !guard.activates_software_token_mfa(&caller.user_pool_id) {
+            return Err(software_token_mfa_not_found());
+        }
         // The key is minted only once the call is known to be for a stored user, by
         // the one component that generates secrets — as the sign-in operations of
         // this service mint the credential a completed sign-in hands back.
@@ -286,6 +298,14 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
         crate::state::SoftwareTokenRefusal::SessionNotForThisRequest => {
             not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
         }
+        // The session IS this request's and the user it was started for is what is
+        // gone, so the refusal reports that user rather than the session. This
+        // operation models no `UserNotFoundException`, so the user that is gone is
+        // reported as the resource that cannot be found, exactly as a live access
+        // token naming a deleted user is ([`crate::state::TokenRejection::UserGone`]).
+        crate::state::SoftwareTokenRefusal::SessionUserGone => {
+            resource_not_found(crate::state::USER_NOT_FOUND_MESSAGE)
+        }
     }
 }
 
@@ -294,6 +314,18 @@ fn not_authorized(message: &str) -> AssociateSoftwareTokenError {
     AssociateSoftwareTokenErrorModeled::NotAuthorizedException(NotAuthorizedException {
         message: Some(message.to_string()),
     })
+    .into()
+}
+
+/// This operation's answer to a pool that has not ACTIVATED TOTP MFA, so that the
+/// factor this call begins setting up is one the pool does not offer at all
+/// ([`crate::state::SOFTWARE_TOKEN_MFA_NOT_ENABLED_MESSAGE`]).
+fn software_token_mfa_not_found() -> AssociateSoftwareTokenError {
+    AssociateSoftwareTokenErrorModeled::SoftwareTokenMFANotFoundException(
+        SoftwareTokenMFANotFoundException {
+            message: Some(crate::state::SOFTWARE_TOKEN_MFA_NOT_ENABLED_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 

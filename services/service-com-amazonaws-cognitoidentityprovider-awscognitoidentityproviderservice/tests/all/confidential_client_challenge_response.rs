@@ -53,6 +53,10 @@ const GOOD_PASSWORD: &str = "Passw0rd!2024";
 /// The challenge an administrator-created user has to answer.
 const NEW_PASSWORD_REQUIRED: &str = "NEW_PASSWORD_REQUIRED";
 
+/// The sentence a response naming a challenge whose own precondition is the
+/// authentication state the session holds is refused with.
+const INVALID_CHALLENGE_STATE: &str = "Invalid code or auth state for the user.";
+
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
@@ -699,10 +703,27 @@ async fn a_challenge_response_answers_only_the_challenge_its_own_session_is_wait
 
     // A `ChallengeName` the session is not waiting on. The rows span other
     // values of `ChallengeNameType`
-    // (`smithy_query(query="shape",shape="ChallengeNameType")`).
-    for (index, challenge_name) in ["SMS_MFA", "EMAIL_OTP", "CUSTOM_CHALLENGE", "MFA_SETUP"]
-        .iter()
-        .enumerate()
+    // (`smithy_query(query="shape",shape="ChallengeNameType")`), and the refusal
+    // is the one the NAMED challenge words: the `MFA_SETUP` response names the
+    // registration session a setup handed out, which a sign-in waiting on
+    // another challenge has none of, so the session is one this request may not
+    // answer with.
+    let other_challenges: &[(&str, &str, &str)] = &[
+        ("SMS_MFA", "CodeMismatchException", INVALID_CHALLENGE_STATE),
+        ("EMAIL_OTP", "CodeMismatchException", INVALID_CHALLENGE_STATE),
+        (
+            "CUSTOM_CHALLENGE",
+            "CodeMismatchException",
+            INVALID_CHALLENGE_STATE,
+        ),
+        (
+            "MFA_SETUP",
+            "NotAuthorizedException",
+            "Invalid session for the user.",
+        ),
+    ];
+    for (index, (challenge_name, expected_code, expected_message)) in
+        other_challenges.iter().enumerate()
     {
         let username = format!("other-challenge-user-{index}");
         let session = user_owing_a_password_change(&router, &fixture, &username).await;
@@ -720,26 +741,43 @@ async fn a_challenge_response_answers_only_the_challenge_its_own_session_is_wait
         .await;
         assert_eq!(
             (status, error_code(&payload)),
-            (400, "CodeMismatchException"),
-            "case {challenge_name:?}: expected a CodeMismatchException, got {status} with {payload}"
+            (400, *expected_code),
+            "case {challenge_name:?}: expected a {expected_code}, got {status} with {payload}"
         );
         let message = error_message(&payload);
         assert_eq!(
-            message, "Invalid code or auth state for the user.",
-            "case {challenge_name:?}: expected the auth-state refusal, got {message:?}"
+            message, *expected_message,
+            "case {challenge_name:?}: expected the refusal that challenge words, got {message:?}"
         );
-        // The session is untouched, so it still answers the challenge it holds.
-        let (status, _) = respond(
+        // What the refusal left the session at: a leg this sign-in cannot take
+        // ends the attempt the response arrived on, while a response that
+        // merely carries the wrong authentication state leaves the challenge
+        // answerable.
+        let (status, payload) = respond(
             &router,
             &fixture,
             &session,
             json!({ "USERNAME": username, "NEW_PASSWORD": GOOD_PASSWORD }),
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {challenge_name:?}: the refused response must leave the session answerable"
-        );
+        if *expected_code == "CodeMismatchException" {
+            assert_eq!(
+                status, 200,
+                "case {challenge_name:?}: the refused response must leave the session answerable, \
+                 got {status} with {payload}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (
+                    400,
+                    "NotAuthorizedException",
+                    "Invalid session for the user, session can only be used once."
+                ),
+                "case {challenge_name:?}: the spent session answers no further response, got \
+                 {status} with {payload}"
+            );
+        }
     }
 
     // A `Session` value this emulator never handed out, across the modelled

@@ -923,6 +923,22 @@ async fn password_sign_in(
             user_pool_id,
             username,
         } => {
+            // The user is signed in, so the pool's post-authentication trigger "can take
+            // custom actions after a user signs in"
+            // (`LambdaConfigType$PostAuthentication` in this service's model) and gates
+            // what this call answers: a function that fails leaves the sign-in refused
+            // with no tokens minted.
+            crate::state::lambda_triggers::fire_post_authentication(
+                ctx,
+                store,
+                &user_pool_id,
+                &username,
+                auth_parameters.get(DEVICE_KEY).map(String::as_str),
+                caller,
+                client_metadata,
+            )
+            .await
+            .map_err(trigger_failed)?;
             // The authentication is complete, so the tokens it answers with are the next
             // stage, and the pre-token-generation trigger gates them: "called after user
             // authentication flows have completed" is this generation's own documented

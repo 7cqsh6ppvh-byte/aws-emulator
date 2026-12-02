@@ -706,6 +706,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
             // Nothing has asked for a verification code yet; the sign-up's own
             // confirmation code is issued below, once the user is stored.
             outstanding_codes: ::std::collections::BTreeMap::new(),
+            code_attempts: ::std::collections::BTreeMap::new(),
             // A registered user has registered no passkey: one exists only once
             // a registration this user started has completed.
             web_authn_credentials: Vec::new(),

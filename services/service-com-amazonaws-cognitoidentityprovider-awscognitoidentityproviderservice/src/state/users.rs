@@ -119,6 +119,20 @@ pub struct User {
     /// [`CodePurpose`]'s variants and the attributes a message is sent for at all
     /// ([`delivery_medium`]).
     pub outstanding_codes: BTreeMap<CodePurpose, VerificationCode>,
+    /// How many times this user has presented a value that was NOT the code
+    /// outstanding for a purpose, keyed by that purpose and ordered so a read is
+    /// stable.
+    ///
+    /// Amazon Cognito bounds those attempts: a confirmation answered with wrong
+    /// code after wrong code ends in the attempt budget being spent rather than
+    /// in another report about the code
+    /// ([`MAX_CODE_ATTEMPTS`]), so what the budget is spent
+    /// on is counted per user and per purpose. A fresh code for a purpose
+    /// restarts its budget ([`User::issue_code`]) and an accepted one clears it
+    /// ([`User::consume_code`]), so the count is of CONSECUTIVE failures
+    /// against one delivered code. Bounded exactly as
+    /// [`User::outstanding_codes`] is.
+    pub code_attempts: BTreeMap<CodePurpose, u32>,
     /// The passkey credentials registered to this user, in REGISTRATION order:
     /// `WebAuthnCredentialDescription.CreatedAt` is "the date and time when the
     /// item was created" (this service's model), and a completed registration
@@ -682,7 +696,13 @@ impl User {
     /// Record `code` as the code outstanding for `purpose`, REPLACING whatever
     /// was outstanding for it before \u2014 which is what makes a re-sent code
     /// supersede the one before it \u2014 and return what was stored.
+    ///
+    /// A fresh code RESTARTS the attempt budget of its purpose: the refusal a
+    /// spent budget earns asks the caller to "resend confirmation code and
+    /// retry" ([`CODE_ATTEMPTS_SPENT_MESSAGE`]), so the resend is what makes the
+    /// code answerable again.
     pub fn issue_code(&mut self, purpose: CodePurpose, code: VerificationCode) -> VerificationCode {
+        self.code_attempts.remove(&purpose);
         self.outstanding_codes.insert(purpose, code.clone());
         code
     }
@@ -690,6 +710,29 @@ impl User {
     /// The code outstanding for `purpose`, or `None` when nothing is.
     pub fn outstanding_code(&self, purpose: &CodePurpose) -> Option<&VerificationCode> {
         self.outstanding_codes.get(purpose)
+    }
+
+    /// Whether this user has spent its budget of attempts at the code for
+    /// `purpose` ([`MAX_CODE_ATTEMPTS`]), so that no further value presented for
+    /// it is checked against anything.
+    pub fn code_attempts_spent(&self, purpose: &CodePurpose) -> bool {
+        self.code_attempts
+            .get(purpose)
+            .is_some_and(|attempts| *attempts >= MAX_CODE_ATTEMPTS)
+    }
+
+    /// Record one FAILED attempt at the code for `purpose` and report whether
+    /// that attempt SPENT the budget ([`User::code_attempts_spent`]).
+    ///
+    /// Counted on the attempt that failed rather than on the check itself: a
+    /// value that was accepted spends the code instead
+    /// ([`User::consume_code`]), and a budget already spent is not counted
+    /// further, so the stored count cannot grow past its own bound however many
+    /// times a caller presents a value.
+    pub fn record_failed_code_attempt(&mut self, purpose: &CodePurpose) -> bool {
+        let attempts = self.code_attempts.entry(purpose.clone()).or_insert(0);
+        *attempts = attempts.saturating_add(1).min(MAX_CODE_ATTEMPTS);
+        *attempts >= MAX_CODE_ATTEMPTS
     }
 
     /// Check `presented` against the code outstanding for `purpose` as of `now`.
@@ -725,8 +768,11 @@ impl User {
     }
 
     /// Spend the code outstanding for `purpose`: a delivered code is accepted
-    /// ONCE, so presenting it again finds nothing outstanding.
+    /// ONCE, so presenting it again finds nothing outstanding. The attempt
+    /// budget of that purpose goes with it: the code the failures were counted
+    /// against is gone.
     pub fn consume_code(&mut self, purpose: &CodePurpose) -> Option<VerificationCode> {
+        self.code_attempts.remove(purpose);
         self.outstanding_codes.remove(purpose)
     }
 
@@ -1042,6 +1088,31 @@ pub const CODE_MISMATCH_MESSAGE: &str = "Invalid verification code provided, ple
 /// ([`CodeRejection::Expired`]): it asks for a code to be REQUESTED, because
 /// there is none to present.
 pub const EXPIRED_CODE_MESSAGE: &str = "Invalid code provided, please request a code again.";
+
+/// How many values a user may present for one delivered code before the
+/// attempts it is answerable with are spent
+/// ([`User::code_attempts_spent`]).
+///
+/// Amazon Cognito bounds the attempts rather than letting a caller guess a code
+/// without limit — the refusal it answers once they are spent asks for the code
+/// to be re-sent ([`CODE_ATTEMPTS_SPENT_MESSAGE`]) — and publishes no number for
+/// it, so this bound is this emulator's own: small enough that the lockout is
+/// reached well inside a recorded run of wrong codes, and above one so a caller
+/// that mistypes a code can correct it.
+pub const MAX_CODE_ATTEMPTS: u32 = 5;
+
+/// The message a value presented for a code whose attempt budget is already
+/// spent is refused with ([`MAX_CODE_ATTEMPTS`]).
+///
+/// It reports the budget that is spent and the remediation that restores it —
+/// a re-sent code, which restarts the budget ([`User::issue_code`]) — and names
+/// no value from the request. Amazon Cognito reports it as the code not being
+/// what the server expected (`CodeMismatchException` is "thrown if the provided
+/// code doesn't match what the server was expecting", this service's model)
+/// rather than as an expired code, so a caller can tell an exhausted budget
+/// apart from a code there is none of ([`EXPIRED_CODE_MESSAGE`]).
+pub const CODE_ATTEMPTS_SPENT_MESSAGE: &str =
+    "Exceed max confirmation code attempts. Please resend confirmation code and retry.";
 
 /// One device of a user: the device a sign-in minted a `DeviceKey` for, as the
 /// device operations stored it, and what every later device read of this user

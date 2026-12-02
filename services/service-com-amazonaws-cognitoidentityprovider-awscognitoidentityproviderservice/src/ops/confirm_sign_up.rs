@@ -314,18 +314,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let username = user.username.clone();
 
+            // The attempts a user may make at one delivered code are BOUNDED: a
+            // confirmation answered with wrong code after wrong code ends in that
+            // budget being spent ([`crate::state::MAX_CODE_ATTEMPTS`]), and from then
+            // on nothing presented is checked against the code at all — the caller
+            // resends the code, which is what restores the budget. Asked before the
+            // code is read, so a budget already spent is answered as the spent budget
+            // it is whatever value the request carried.
+            let purpose = crate::state::CodePurpose::SignUpConfirmation;
+            if user.code_attempts_spent(&purpose) {
+                return Err(code_attempts_spent());
+            }
             // The code is checked against the one STORED for this user's sign-up, and the
             // record says which attribute the message went to — which is the attribute the
-            // user "confirms ownership of" by answering it.
-            let accepted = user
-                .check_code(
-                    &crate::state::CodePurpose::SignUpConfirmation,
-                    &input.confirmation_code,
-                    now,
-                )
-                .map_err(code_rejected)?;
-            let attribute = accepted.attribute.clone();
-            let destination = accepted.destination.clone();
+            // user "confirms ownership of" by answering it. Read out of the stored code
+            // here, so the borrow of the pool ends before a failed attempt is recorded
+            // against the user.
+            let checked = user
+                .check_code(&purpose, &input.confirmation_code, now)
+                .map(|accepted| (accepted.attribute.clone(), accepted.destination.clone()));
+            let (attribute, destination) = match checked {
+                Ok(accepted) => accepted,
+                Err(rejection) => {
+                    // The attempt FAILED, so it counts against this user's budget for
+                    // the code — and the attempt that spends the budget is answered as
+                    // the spent budget rather than as the value it presented.
+                    let spent = guard
+                        .pool_mut(&user_pool_id)
+                        .and_then(|pool| pool.user_mut(&username))
+                        .is_some_and(|user| user.record_failed_code_attempt(&purpose));
+                    return Err(if spent {
+                        code_attempts_spent()
+                    } else {
+                        code_rejected(rejection)
+                    });
+                }
+            };
+            let pool = guard.pool(&user_pool_id).ok_or_else(internal_error)?;
 
             // Confirming the value makes it an ACTIVE alias of this user
             // ([`crate::state::User::alias_is_active`]), and an alias value names ONE user
@@ -437,6 +462,20 @@ fn trigger_failed(failure: crate::state::lambda_triggers::Failure) -> ConfirmSig
             .into()
         }
     }
+}
+
+/// This operation's refusal of a value presented for a code whose attempt budget
+/// this user has already spent ([`crate::state::MAX_CODE_ATTEMPTS`]).
+///
+/// Reported as the code not being what the server expected —
+/// `CodeMismatchException`, one of this operation's own modelled errors — rather
+/// than as an expired code, so a caller can tell an exhausted budget apart from a
+/// code there is none of ([`crate::state::CODE_ATTEMPTS_SPENT_MESSAGE`]).
+fn code_attempts_spent() -> ConfirmSignUpError {
+    ConfirmSignUpErrorModeled::CodeMismatchException(CodeMismatchException {
+        message: Some(crate::state::CODE_ATTEMPTS_SPENT_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// The modelled refusal a presented code earns: "this exception is thrown if the

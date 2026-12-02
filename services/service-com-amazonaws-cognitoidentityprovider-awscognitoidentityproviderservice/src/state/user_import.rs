@@ -476,6 +476,7 @@ fn place_row(
         // one.
         devices: BTreeMap::new(),
         outstanding_codes: BTreeMap::new(),
+        code_attempts: BTreeMap::new(),
         web_authn_credentials: Vec::new(),
         provider_links: BTreeMap::new(),
         software_token_registered: false,

@@ -678,12 +678,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             let session = guard
                 .challenge_session(&session_token, &user_pool_id, &input.client_id, now)
                 .map_err(challenge_session_refused)?;
-            // `ChallengeName` is "the name of the challenge that you are responding to", so
-            // it has to name the challenge this session is waiting on; one that names
-            // another answers no challenge, and the state the response carries is not the
-            // state the server holds.
+            // `ChallengeName` is "the name of the challenge that you are responding to",
+            // so a response that names another challenge than its session is waiting on
+            // answers none — and WHICH refusal it earns is decided by the challenge the
+            // REQUEST names, each one's own precondition on the sign-in
+            // ([`crate::state::challenge_name_refusal`]), by the one rule both response
+            // operations judge a named challenge by.
             if input.challenge_name != session.challenge_name {
-                return Err(invalid_challenge_state());
+                let refusal = crate::state::challenge_name_refusal(
+                    &input.challenge_name,
+                    &session.challenge_name,
+                );
+                // A leg this sign-in cannot take ends the attempt the response
+                // arrived on, so the session it presented carries no further
+                // response.
+                if refusal.spends_the_session() {
+                    guard.end_session(&session_token);
+                }
+                return Err(challenge_name_refused(refusal));
             }
             // A response that names a DEVICE answers for that device, so the key has to
             // name one this pool registered to the session's own user: a key naming no
@@ -996,6 +1008,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             }
         };
 
+        // The challenge is answered, so the sign-in is COMPLETE: the pool's
+        // post-authentication trigger "can take custom actions after a user signs in"
+        // (`LambdaConfigType$PostAuthentication` in this service's model) and gates what
+        // this call answers, so a function that fails leaves the sign-in refused with no
+        // tokens minted.
+        crate::state::lambda_triggers::fire_post_authentication(
+            ctx,
+            &state,
+            &user_pool_id,
+            &username,
+            responses.get(DEVICE_KEY).map(String::as_str),
+            caller,
+            input.client_metadata.as_ref(),
+        )
+        .await
+        .map_err(trigger_failed)?;
+
         // The challenge the sign-in asked for is answered, so the tokens it completes with
         // are the next stage, and the pool's pre-token-generation trigger gates them: the
         // challenge that was answered is what names this generation's documented trigger
@@ -1217,7 +1246,41 @@ fn challenge_refused(
             invalid_password(message)
         }
         crate::state::NewPasswordChallengeRefusal::UserNotFound => user_not_found(),
+        crate::state::NewPasswordChallengeRefusal::AliasTaken(_) => alias_exists(),
         crate::state::NewPasswordChallengeRefusal::PasswordReused => password_reused(),
+    }
+}
+
+/// This operation's `AliasExistsException` for an attribute value the challenge
+/// response would store that already names another user of the pool as that
+/// user's alias: `AliasExistsException` reports "the value of an alias attribute
+/// [that] is already linked to another user profile" (this service's model), in
+/// the one sentence every writer of a user attribute reports that collision with
+/// ([`crate::state::ALIAS_EXISTS_MESSAGE`]).
+fn alias_exists() -> RespondToAuthChallengeError {
+    RespondToAuthChallengeErrorModeled::AliasExistsException(AliasExistsException {
+        message: Some(crate::state::ALIAS_EXISTS_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// How this operation reports a `ChallengeName` that is not the challenge its own
+/// stored session is waiting on ([`crate::state::ChallengeNameRefusal`]): the
+/// modelled error each one amounts to, carrying the one sentence that challenge
+/// words.
+fn challenge_name_refused(
+    refusal: crate::state::ChallengeNameRefusal,
+) -> RespondToAuthChallengeError {
+    use crate::state::ChallengeNameRefusal as Refusal;
+    match refusal {
+        Refusal::SessionNotApplicable => session_not_for_this_request(),
+        Refusal::DeviceSrpBeforeAuthentication => {
+            not_authorized(crate::state::DEVICE_SRP_BEFORE_AUTHENTICATION_MESSAGE)
+        }
+        Refusal::ChosenFactorNotTriggerable => {
+            not_authorized(crate::state::CHOSEN_MFA_METHOD_NOT_TRIGGERED_MESSAGE)
+        }
+        Refusal::InvalidChallengeState => invalid_challenge_state(),
     }
 }
 

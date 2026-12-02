@@ -2077,6 +2077,18 @@ impl UserPool {
         self.mfa_configuration == MFA_REQUIRED
     }
 
+    /// Whether this pool challenges any sign-in for a second factor at all:
+    /// `MfaConfiguration` "sets multi-factor authentication (MFA) to be on,
+    /// off, or optional" (this service's model), so [`MFA_OFF`] is the mode in
+    /// which no sign-in presents a second factor — whatever factors its user
+    /// has activated, since the pool that would challenge over them asks for
+    /// none. The two modes that DO are the required one, which asks every
+    /// sign-in ([`Self::requires_mfa`]), and the optional one, which asks the
+    /// sign-ins of users that activated a factor.
+    pub fn offers_mfa(&self) -> bool {
+        self.mfa_configuration != MFA_OFF
+    }
+
     /// The `UserMFASettingList` settings `user` can SET UP as an MFA factor of
     /// this pool, in the order that member documents its values in.
     ///

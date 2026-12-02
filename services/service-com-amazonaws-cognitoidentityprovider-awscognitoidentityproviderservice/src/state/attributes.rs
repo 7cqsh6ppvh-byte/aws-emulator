@@ -1319,15 +1319,27 @@ pub enum MfaOptionRejection {
     /// The submitted delivery medium, which is not the one SMS MFA travels by,
     /// or `None` where the option set no medium at all.
     DeliveryMedium(Option<String>),
-    /// The submitted attribute name, which is not the one an MFA option may
-    /// name, or `None` where the option named no attribute at all.
-    AttributeName(Option<String>),
+    /// The option named an attribute that is not the one an MFA option may
+    /// name, or named none at all.
+    AttributeName,
 }
 
 impl MfaOptionRejection {
-    /// What the refusal reports: the member of the submitted option that an SMS
-    /// MFA configuration cannot carry, and the value submitted for it. Only
-    /// submitted values are named, so nothing stored is disclosed.
+    /// What the refusal reports.
+    ///
+    /// A submitted DELIVERY MEDIUM that is not the one SMS MFA travels by names
+    /// the member and the value submitted for it, so only submitted values are
+    /// named and nothing stored is disclosed.
+    ///
+    /// A submitted ATTRIBUTE NAME is refused with the one fixed sentence Amazon
+    /// Cognito answers it with: `MFAOptionType.AttributeName` is "the attribute
+    /// name of the MFA option type. The only valid value is `phone_number`"
+    /// (this service's model), and the refusal states that one supported
+    /// attribute rather than quoting the name the request carried — so an
+    /// option naming another attribute and one naming none at all carry the
+    /// same sentence. A value outside the FORM `AttributeNameType` declares is
+    /// not this refusal at all: the constraint walk reports it, stating the
+    /// member's position and the bound the value missed.
     pub fn message(&self) -> String {
         match self {
             Self::DeliveryMedium(Some(medium)) => format!(
@@ -1338,17 +1350,16 @@ impl MfaOptionRejection {
                 "Invalid MFAOptions: an MFA option must set {MFA_OPTION_DELIVERY_MEDIUM} as its \
                  DeliveryMedium"
             ),
-            Self::AttributeName(Some(name)) => format!(
-                "Invalid AttributeName: {name}, the only attribute name an MFA option can name \
-                 is {MFA_OPTION_ATTRIBUTE}"
-            ),
-            Self::AttributeName(None) => format!(
-                "Invalid MFAOptions: an MFA option must name {MFA_OPTION_ATTRIBUTE} as its \
-                 AttributeName"
-            ),
+            Self::AttributeName => UNSUPPORTED_MFA_OPTION_ATTRIBUTE_MESSAGE.to_string(),
         }
     }
 }
+
+/// The sentence an MFA option that names an attribute other than the one such
+/// an option may name is refused with (see [`MfaOptionRejection::message`]).
+/// Entirely fixed text, with no part taken from the request.
+pub const UNSUPPORTED_MFA_OPTION_ATTRIBUTE_MESSAGE: &str =
+    "Only phone_number attribute is currently supported as a MFA option.";
 
 /// The SMS MFA configuration a submitted `MFAOptionListType` asks one user to
 /// hold, or the refusal it earns.
@@ -1380,7 +1391,7 @@ pub fn sms_mfa_options(
         }
         match option.attribute_name.as_deref() {
             Some(MFA_OPTION_ATTRIBUTE) => {}
-            other => return Err(MfaOptionRejection::AttributeName(other.map(str::to_string))),
+            _ => return Err(MfaOptionRejection::AttributeName),
         }
         if !stored
             .iter()
@@ -1391,6 +1402,34 @@ pub fn sms_mfa_options(
     }
     Ok(stored)
 }
+
+/// The message an MFA option set on a user of `pool` is refused with when the
+/// pool asks for NO second factor at all, or `None` when it does ask for one.
+///
+/// An `MFAOptionType` "applies only to SMS multi-factor authentication (MFA)
+/// configurations" (that shape in this service's model), so storing one is
+/// changing the user's MFA setting — and `MfaConfiguration` "sets multi-factor
+/// authentication (MFA) to be on, off, or optional" for the whole pool, so a
+/// pool with it off has no MFA setting for a user of it to change
+/// ([`UserPool::offers_mfa`]). The sentence states exactly that and names no
+/// value from the request or from the pool.
+///
+/// An EMPTY list changes nothing — it is how a caller takes the factor away
+/// ([`User::set_sms_mfa_options`]) — so it is served whatever mode the pool is
+/// in.
+///
+/// A PURE function of the pool and the request: it writes nothing, so a request
+/// refused by it leaves the user exactly as it was.
+#[must_use]
+pub fn sms_mfa_option_pool_refusal(pool: &UserPool, requested: &[MFAOptionType]) -> Option<String> {
+    (!requested.is_empty() && !pool.offers_mfa())
+        .then(|| MFA_SETTING_WHILE_POOL_MFA_OFF_MESSAGE.to_string())
+}
+
+/// The sentence a per-user MFA setting is refused with on a pool whose MFA is
+/// off (see [`sms_mfa_option_pool_refusal`]). Entirely fixed text.
+pub const MFA_SETTING_WHILE_POOL_MFA_OFF_MESSAGE: &str =
+    "Cannot change the MFA setting when the user pool MFA is off.";
 
 /// Where a password-reset message for one user goes
 /// ([`UserPool::recovery_destination`]).

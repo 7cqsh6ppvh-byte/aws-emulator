@@ -193,6 +193,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let options = crate::state::sms_mfa_options(&input.mfa_options)
             .map_err(|rejection| invalid_parameter(rejection.message()))?;
+        // The factor those options configure is delivered by the POOL, so the pool has
+        // to offer it: an MFA option stored against a pool that asks for no second
+        // factor, or that holds no SMS settings to deliver one through, configures a
+        // factor nothing could ever send ([`crate::state::sms_mfa_option_pool_refusal`]).
+        // Decided before the write, so a refused request leaves the user as it was.
+        if let Some(message) = guard
+            .pool(&user_pool_id)
+            .and_then(|pool| crate::state::sms_mfa_option_pool_refusal(pool, &options))
+        {
+            return Err(invalid_parameter(message));
+        }
 
         let user = guard
             .pool_mut(&user_pool_id)

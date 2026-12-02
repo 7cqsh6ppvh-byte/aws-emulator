@@ -172,10 +172,25 @@ async fn pool(router: &MultiServiceRouter, name: &str, case_sensitive: bool) -> 
         );
     }
     let created = ok(router, "CreateUserPool", &Value::Object(body)).await;
-    created["UserPool"]["Id"]
+    let user_pool_id = created["UserPool"]["Id"]
         .as_str()
         .expect("a minted pool id")
-        .to_string()
+        .to_string();
+    // The pool OFFERS SMS message MFA, which is what makes an MFA option a
+    // configuration one of its users can hold.
+    ok(
+        router,
+        "SetUserPoolMfaConfig",
+        &json!({
+            "UserPoolId": &user_pool_id,
+            "MfaConfiguration": "OPTIONAL",
+            "SmsMfaConfiguration": {
+                "SmsConfiguration": { "SnsCallerArn": "arn:aws:iam::000000000000:role/sms-caller" }
+            },
+        }),
+    )
+    .await;
+    user_pool_id
 }
 
 /// Declare `names` as custom attributes of `user_pool_id`, so a user may hold
