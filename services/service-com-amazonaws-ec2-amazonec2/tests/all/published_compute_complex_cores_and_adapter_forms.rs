@@ -215,10 +215,20 @@ async fn a_launch_is_held_to_the_core_counts_the_type_publishes() {
             "case {case:?}: expected InvalidParameterValue, got {code:?} in {body}"
         );
         let message = super::ec2_query::error_message(&body);
-        assert!(
-            message.contains("cpuOptions.coreCount"),
-            "case {case:?}: the refusal must name the parameter cpuOptions.coreCount, got \
-             {message:?}"
+        // The sentence EC2 words a CPU count the type does not publish with: the value, the
+        // API member `CoreCount`, the instance type and the counts it does publish.
+        let expected = format!(
+            "A value of {cores} for CoreCount is not a valid value for the {instance_type} \
+             instance type. Valid values are [{}].",
+            published
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<String>>()
+                .join(", ")
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {message:?}"
         );
     }
 }

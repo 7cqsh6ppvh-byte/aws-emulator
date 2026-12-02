@@ -479,35 +479,57 @@ async fn a_count_the_instance_type_does_not_offer_refuses_the_launch() {
     let threads = param("CpuOptions.ThreadsPerCore", &most_threads.to_string());
     let cores = param("CpuOptions.CoreCount", &largest.to_string());
 
-    // (case, the CpuOptions fields, the parameter the refusal must name)
-    let rows: Vec<(String, Vec<Param>, &str)> = vec![
-        (
-            format!("one core below the {smallest} {instance_type} offers"),
-            vec![
+    // One row: the fields the launch carries, the API member the refusal must name, the
+    // count it refused and the counts the type publishes for that member.
+    struct RefusedRow {
+        case: String,
+        fields: Vec<Param>,
+        member: &'static str,
+        refused: i32,
+        published: Vec<i32>,
+    }
+
+    let rows: Vec<RefusedRow> = vec![
+        RefusedRow {
+            case: format!("one core below the {smallest} {instance_type} offers"),
+            fields: vec![
                 param("CpuOptions.CoreCount", &(smallest - 1).to_string()),
                 threads.clone(),
             ],
-            "cpuOptions.coreCount",
-        ),
-        (
-            format!("one core above the {largest} {instance_type} offers"),
-            vec![
+            member: "CoreCount",
+            refused: smallest - 1,
+            published: valid_cores.clone(),
+        },
+        RefusedRow {
+            case: format!("one core above the {largest} {instance_type} offers"),
+            fields: vec![
                 param("CpuOptions.CoreCount", &(largest + 1).to_string()),
                 threads.clone(),
             ],
-            "cpuOptions.coreCount",
-        ),
-        (
-            format!("one thread per core above the {most_threads} it runs"),
-            vec![
+            member: "CoreCount",
+            refused: largest + 1,
+            published: valid_cores.clone(),
+        },
+        RefusedRow {
+            case: format!("one thread per core above the {most_threads} it runs"),
+            fields: vec![
                 cores,
                 param("CpuOptions.ThreadsPerCore", &(most_threads + 1).to_string()),
             ],
-            "cpuOptions.threadsPerCore",
-        ),
+            member: "ThreadsPerCore",
+            refused: most_threads + 1,
+            published: valid_threads.clone(),
+        },
     ];
 
-    for (case, fields, member) in rows {
+    for RefusedRow {
+        case,
+        fields,
+        member,
+        refused,
+        published,
+    } in rows
+    {
         let mut params = vec![
             param("ImageId", AMI),
             param("InstanceType", instance_type),
@@ -526,9 +548,20 @@ async fn a_count_the_instance_type_does_not_offer_refuses_the_launch() {
             "case {case:?}: expected InvalidParameterValue, got {code:?} in {body}"
         );
         let message = super::ec2_query::error_message(&body);
-        assert!(
-            message.contains(member),
-            "case {case:?}: the refusal must name the parameter {member}, got {message:?}"
+        // The sentence EC2 words this class of refusal with: the value, the API member, the
+        // instance type that refused it and the counts that type publishes.
+        let expected = format!(
+            "A value of {refused} for {member} is not a valid value for the {instance_type} \
+             instance type. Valid values are [{}].",
+            published
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<String>>()
+                .join(", ")
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {message:?}"
         );
         let described = ok(&router, &case, "DescribeInstances", &[]).await;
         assert!(

@@ -654,50 +654,83 @@ pub fn requested_cpu_topology<E>(
     Ok((
         checked_cpu_count(
             CPU_CORE_COUNT_MEMBER,
+            instance_type,
             requested.core_count,
             offered(super::InstanceTypeRecord::valid_cores),
         )?,
         checked_cpu_count(
             CPU_THREADS_PER_CORE_MEMBER,
+            instance_type,
             requested.threads_per_core,
             offered(super::InstanceTypeRecord::valid_threads_per_core),
         )?,
     ))
 }
 
-/// The name `CpuOptionsRequest$CoreCount` carries in a refusal that names the parameter.
+/// The name `CpuOptionsRequest$CoreCount` carries in the refusal of a count the instance type
+/// cannot be configured with.
 ///
-/// EC2's parameter layer names a NESTED member by its path, in the lower camel case the wire
-/// spells it — which is what the recorded refusal of a launch naming an unknown instance
-/// profile carries for `IamInstanceProfile$Name` ("Value (…) for parameter
-/// iamInstanceProfile.name is invalid …").
-const CPU_CORE_COUNT_MEMBER: &str = "cpuOptions.coreCount";
+/// The API member as the model spells it, which is how EC2 names the two CPU counts in that
+/// refusal's own sentence ([`unpublished_cpu_count_message`]) — not the lower camel case wire
+/// path the generic parameter clause names a nested member by.
+const CPU_CORE_COUNT_MEMBER: &str = "CoreCount";
 
 /// The name `CpuOptionsRequest$ThreadsPerCore` carries in one, read the same way.
-const CPU_THREADS_PER_CORE_MEMBER: &str = "cpuOptions.threadsPerCore";
+const CPU_THREADS_PER_CORE_MEMBER: &str = "ThreadsPerCore";
 
-/// `asked`, when the type `offered` it — and the refusal EC2's parameter layer gives a
-/// member's invalid value otherwise, naming the parameter, the value and the counts the
-/// type does offer ([`unpublished_word_message`] is the same clause for a member whose
-/// values are words).
+/// `asked`, when the type `offered` it — and the refusal EC2 gives a CPU count the instance
+/// type cannot be configured with otherwise ([`unpublished_cpu_count_message`]).
 fn checked_cpu_count<E>(
     member: &str,
+    instance_type: Option<&str>,
     asked: Option<i32>,
     offered: Option<Vec<i32>>,
 ) -> Result<Option<i32>, Scaffolded<E>> {
     match (asked, offered) {
         (Some(asked), Some(offered)) if !offered.contains(&asked) => {
-            Err(invalid_parameter_value(format!(
-                "Value ({asked}) for parameter {member} is invalid. Valid values are {}",
-                offered
-                    .iter()
-                    .map(i32::to_string)
-                    .collect::<Vec<String>>()
-                    .join(", ")
+            Err(invalid_parameter_value(unpublished_cpu_count_message(
+                member,
+                instance_type.unwrap_or_default(),
+                asked,
+                &offered,
             )))
         }
         (asked, _) => Ok(asked),
     }
+}
+
+/// How EC2 states a CPU count an instance type does not publish as configurable: the value
+/// the request sent, the API member that carried it, the instance type that refused it and
+/// the counts that type does offer — "A value of `<value>` for `<Member>` is not a valid
+/// value for the `<type>` instance type. Valid values are `[<counts>]`."
+///
+/// RECORDED: this class of refusal is not worded as the generic "Value (…) for parameter …"
+/// clause [`unpublished_word_message`] writes — it names the API member rather than the wire
+/// path, names the instance type the value was refused for, and ends in a full stop. The ONE
+/// place that sentence is built, so a refused `CoreCount` and a refused `ThreadsPerCore` are
+/// worded the same way.
+///
+/// Both variable parts come from the request and the model: the value and the type as the
+/// caller sent them, and the counts the type publishes as `VCpuInfo$ValidCores` /
+/// `$ValidThreadsPerCore` ([`instance_type_record`], the one derivation `DescribeInstanceTypes`
+/// reports them from), as the SET that operation publishes them as — in the published order,
+/// bracketed.
+pub fn unpublished_cpu_count_message(
+    member: &str,
+    instance_type: &str,
+    asked: i32,
+    offered: &[i32],
+) -> String {
+    format!(
+        "A value of {asked} for {member} is not a valid value for the {} instance type. \
+         Valid values are [{}].",
+        echoed_resource_id(instance_type),
+        offered
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<String>>()
+            .join(", ")
+    )
 }
 
 /// The `HttpPutResponseHopLimit` a request asks for, or `None` when it asked for none —

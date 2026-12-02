@@ -41,8 +41,8 @@ use ec2::ops::types::ClientVpnEndpoint;
 use ec2::state::{
     ClientVpnTargetNetworkSpec as TargetNetworkSpec, ComAmazonawsEc2Amazonec2State as Ec2State,
     CLIENT_VPN_AUTHORIZATION_RULE_STATUS_ACTIVE, CLIENT_VPN_AUTHORIZATION_RULE_STATUS_AUTHORIZING,
-    CLIENT_VPN_AUTHORIZATION_RULE_STATUS_REVOKING, CLIENT_VPN_ENDPOINT_STATUS_DELETED,
-    CLIENT_VPN_ENDPOINT_STATUS_DELETING, INVALID_CLIENT_VPN_DUPLICATE_AUTHORIZATION_RULE,
+    CLIENT_VPN_AUTHORIZATION_RULE_STATUS_REVOKING, CLIENT_VPN_ENDPOINT_STATUS_DELETING,
+    INVALID_CLIENT_VPN_DUPLICATE_AUTHORIZATION_RULE,
     INVALID_CLIENT_VPN_ENDPOINT_AUTHORIZATION_RULE_NOT_FOUND,
     INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND,
 };
@@ -934,31 +934,29 @@ async fn deleting_an_endpoint_needs_its_target_networks_disassociated_first() {
         "only the endpoint that was not deleted still grants its network, got {left:?}"
     );
 
-    // The move the clock owes the endpoint, looked for until it holds.
+    // The move the clock owes the endpoint, looked for until it holds: reaching `deleted`
+    // takes the endpoint out of the account, so the describe stops finding it altogether.
     let deadline = Instant::now() + POLL_DEADLINE;
-    let settled = loop {
-        let (status, body) = call(
+    let (status, body) = loop {
+        let answered = call(
             &router,
             "DescribeClientVpnEndpoints",
             &[p("ClientVpnEndpointId.1", &detached)],
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "the deleted endpoint is still reported: got {status} with body {body}"
-        );
-        let held = element(&body, "code");
-        if held.as_deref() == Some(CLIENT_VPN_ENDPOINT_STATUS_DELETED)
-            || Instant::now() >= deadline
-        {
-            break held;
+        if answered.0 != 200 || Instant::now() >= deadline {
+            break answered;
         }
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     };
     assert_eq!(
-        settled.as_deref(),
-        Some(CLIENT_VPN_ENDPOINT_STATUS_DELETED),
-        "the clock owes the endpoint deleted, got {settled:?}"
+        status, 400,
+        "the settled take-down leaves no endpoint to describe: got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND,
+        "the describe of the gone endpoint is refused by lookup, got {body}"
     );
 
     // An endpoint the account never held is refused rather than reported as deleted.

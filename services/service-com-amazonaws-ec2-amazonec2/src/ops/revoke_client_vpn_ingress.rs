@@ -222,12 +222,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             group_id: access_group_id.unwrap_or_default(),
         };
         // A rule the endpoint does not have is refused rather than reported as revoked: a
-        // caller that revoked the wrong grant has to be told so.
+        // caller that revoked the wrong grant has to be told so, in the one sentence EC2
+        // words that refusal with, which names neither the network nor the endpoint.
         let Some(revoked) = store.revoke_client_vpn_authorization_rule(&key) else {
-            return Err(state::client_vpn_authorization_rule_not_found(
-                &destination_cidr,
-                &input.client_vpn_endpoint_id,
-            ));
+            return Err(state::client_vpn_authorization_rule_not_found());
         };
 
         // "The current state of the authorization rule"

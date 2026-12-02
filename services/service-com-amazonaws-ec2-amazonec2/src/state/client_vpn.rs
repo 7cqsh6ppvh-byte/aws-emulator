@@ -78,9 +78,14 @@ pub const CLIENT_VPN_ENDPOINT_STATUS_AVAILABLE: &str = "available";
 pub const CLIENT_VPN_ENDPOINT_STATUS_DELETING: &str = "deleting";
 
 /// "deleted" — the terminal state the clock owes a `deleting` endpoint ([`TRANSITION_DELAY`]
-/// later, through [`ComAmazonawsEc2Amazonec2State::materialize_due_transitions`]). The model
-/// declares it, so an endpoint that has been taken down is still REPORTED in it rather than
-/// disappearing from the store.
+/// later, through [`ComAmazonawsEc2Amazonec2State::materialize_due_transitions`]), which is
+/// the state `DeleteClientVpnEndpoint` answers for a take-down it has completed.
+///
+/// Reaching it is what takes the endpoint OUT of the store: a resource whose deletion has
+/// completed no longer exists, so every request naming it afterwards is answered
+/// [`INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND`] — the same reading
+/// [`ASSOCIATION_STATUS_DISASSOCIATED`] gives the terminal state of a target network
+/// association.
 pub const CLIENT_VPN_ENDPOINT_STATUS_DELETED: &str = "deleted";
 
 /// `InvalidClientVpnAssociationIdNotFound` (HTTP 400): the request named a target network
@@ -908,7 +913,9 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// An endpoint already on its way out keeps the state it is in and is owed nothing new,
     /// so a repeated delete reports that state rather than restarting the move or recording a
-    /// second deletion instant.
+    /// second deletion instant. An endpoint whose take-down has COMPLETED is no longer in the
+    /// store at all ([`CLIENT_VPN_ENDPOINT_STATUS_DELETED`]), so the caller's lookup refused
+    /// before this is reached.
     pub fn delete_client_vpn_endpoint(
         &mut self,
         endpoint_id: &str,
@@ -963,21 +970,52 @@ impl ComAmazonawsEc2Amazonec2State {
     /// would not have seen anyway. The `pending-associate` -> `available` move is NOT here —
     /// it belongs to the operation that associates a target network
     /// ([`Self::mark_client_vpn_endpoint_associated`]).
+    ///
+    /// An endpoint whose take-down has COMPLETED is DROPPED rather than kept in its terminal
+    /// state, the way [`Self::materialize_due_client_vpn_target_networks`] drops a
+    /// disassociated association and [`Self::delete_client_vpn_route`] drops a deleted route:
+    /// the endpoint no longer exists, so it is no longer one a describe reports or a request
+    /// can act on, and its bytes and its client token go back with it — so creating and
+    /// deleting one endpoint in a loop cannot fill the store up.
     pub(crate) fn materialize_due_client_vpn_endpoints(&mut self, now: Instant) {
-        let endpoints = &mut self.client_vpn_endpoints;
-        self.client_vpn_endpoint_moves.retain(|endpoint_id, owed| {
-            let Some(code) = owed.due_by(now).map(str::to_string) else {
-                return true;
-            };
-            if let Some(endpoint) = endpoints.get_mut(endpoint_id) {
-                endpoint.status = Some(crate::ops::types::ClientVpnEndpointStatus {
-                    code: Some(code),
-                    message: None,
-                });
+        let mut dropped: Vec<String> = Vec::new();
+        {
+            let endpoints = &mut self.client_vpn_endpoints;
+            self.client_vpn_endpoint_moves.retain(|endpoint_id, owed| {
+                let Some(code) = owed.due_by(now).map(str::to_string) else {
+                    return true;
+                };
+                if code == CLIENT_VPN_ENDPOINT_STATUS_DELETED {
+                    dropped.push(endpoint_id.clone());
+                } else if let Some(endpoint) = endpoints.get_mut(endpoint_id) {
+                    endpoint.status = Some(crate::ops::types::ClientVpnEndpointStatus {
+                        code: Some(code),
+                        message: None,
+                    });
+                }
+                // The move is applied once; nothing is owed on this endpoint any more.
+                false
+            });
+        }
+        let mut released = 0usize;
+        for endpoint_id in &dropped {
+            if let Some(endpoint) = self.client_vpn_endpoints.remove(endpoint_id) {
+                // Exactly what the endpoint was charged: the payload its insert charged
+                // ([`client_vpn_endpoint_payload_bytes`]) and the deletion instant the delete
+                // stamped on it ([`Self::delete_client_vpn_endpoint`]).
+                released = released.saturating_add(
+                    client_vpn_endpoint_payload_bytes(&endpoint)
+                        .saturating_add(endpoint.deletion_time.as_deref().map_or(0, str::len)),
+                );
             }
-            // The move is applied once; nothing is owed on this endpoint any more.
-            false
-        });
+        }
+        if released > 0 {
+            self.release_stored_bytes(released);
+        }
+        if !dropped.is_empty() {
+            self.client_vpn_endpoint_client_tokens
+                .retain(|_, named| !dropped.contains(named));
+        }
     }
 
     /// Apply the move every target network association that has reached its due instant by

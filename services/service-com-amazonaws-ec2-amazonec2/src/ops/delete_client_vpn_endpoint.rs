@@ -189,7 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ClientVpnEndpointStatusCode` declares — so the endpoint goes on being reported
         // while it is taken down, which is what lets a client watch a delete finish. An
         // endpoint already on its way out keeps the state it is in, so a repeated delete
-        // reports that state rather than restarting the move.
+        // reports that state rather than restarting the move — and one whose take-down has
+        // COMPLETED no longer exists, so the lookup above has already refused it rather than
+        // reporting a delete of something that is not there.
         let Some(status) = store.delete_client_vpn_endpoint(&input.client_vpn_endpoint_id) else {
             return Err(state::invalid_client_vpn_endpoint_id_not_found(
                 &input.client_vpn_endpoint_id,

@@ -71,21 +71,27 @@ pub fn client_vpn_duplicate_authorization_rule<E>(
     )
 }
 
+/// The sentence EC2 answers [`INVALID_CLIENT_VPN_ENDPOINT_AUTHORIZATION_RULE_NOT_FOUND`]
+/// with: a bare statement that the rule the request named is not one that can be revoked,
+/// carrying no part of the request.
+///
+/// Invariant text, exactly as [`CLIENT_VPN_ASSOCIATION_NOT_FOUND_MESSAGE`] is for an
+/// association this surface cannot resolve: what was wrong is that the endpoint holds no such
+/// grant, whatever network or group the request named, so neither is interpolated.
+pub const CLIENT_VPN_AUTHORIZATION_RULE_NOT_FOUND_MESSAGE: &str =
+    "Specified rule does not exist or cannot be deleted";
+
 /// Refuse a request naming an authorization rule the endpoint does not have: HTTP 400
-/// [`INVALID_CLIENT_VPN_ENDPOINT_AUTHORIZATION_RULE_NOT_FOUND`], in the sentence shape this
-/// surface words an absent member of an endpoint with
-/// ([`client_vpn_active_association_not_found`]).
-pub fn client_vpn_authorization_rule_not_found<E>(
-    destination_cidr: &str,
-    endpoint_id: &str,
-) -> Scaffolded<E> {
+/// [`INVALID_CLIENT_VPN_ENDPOINT_AUTHORIZATION_RULE_NOT_FOUND`] with
+/// [`CLIENT_VPN_AUTHORIZATION_RULE_NOT_FOUND_MESSAGE`].
+///
+/// One refusal for every grant the endpoint does not hold — a network no rule covers, a group
+/// that network is not granted to, and a rule already revoked — so no arm tells those apart.
+pub fn client_vpn_authorization_rule_not_found<E>() -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_CLIENT_VPN_ENDPOINT_AUTHORIZATION_RULE_NOT_FOUND,
         400,
-        format!(
-            "There is no authorization rule for {destination_cidr} in Client VPN endpoint \
-             {endpoint_id}"
-        ),
+        CLIENT_VPN_AUTHORIZATION_RULE_NOT_FOUND_MESSAGE,
     )
 }
 

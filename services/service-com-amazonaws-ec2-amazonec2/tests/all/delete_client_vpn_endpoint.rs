@@ -15,7 +15,8 @@
 //!    owes `deleted` — and stamps it with the instant it was deleted at.
 //! 2. An endpoint already on its way out keeps the state it is in, so a repeated delete
 //!    reports that state rather than restarting the move or recording a second deletion
-//!    instant.
+//!    instant — and once the take-down has COMPLETED the endpoint no longer exists, so a
+//!    describe and a further delete are both refused `InvalidClientVpnEndpointId.NotFound`.
 //! 3. A request whose own form cannot be served is refused before anything is resolved or
 //!    written: one that carries no endpoint id is `MissingParameter` in the ONE sentence this
 //!    surface words such a refusal, whichever side of dispatch resolved the absence — the
@@ -38,7 +39,7 @@ use ec2::ops::types::{ClientVpnEndpoint, ClientVpnEndpointStatus};
 use ec2::state::{
     missing_required_parameter_message, ClientVpnTargetNetworkSpec as TargetNetworkSpec,
     ComAmazonawsEc2Amazonec2State as Ec2State, CLIENT_VPN_ENDPOINT_STATUS_AVAILABLE,
-    CLIENT_VPN_ENDPOINT_STATUS_DELETED, CLIENT_VPN_ENDPOINT_STATUS_DELETING,
+    CLIENT_VPN_ENDPOINT_STATUS_DELETING,
     CLIENT_VPN_ENDPOINT_STATUS_PENDING_ASSOCIATE, DRY_RUN_OPERATION, DRY_RUN_OPERATION_MESSAGE,
     DRY_RUN_OPERATION_STATUS, INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND, MISSING_PARAMETER,
 };
@@ -149,24 +150,6 @@ async fn reported_state(
     (element(&body, "code"), element(&body, "deletionTime"))
 }
 
-/// Look at the endpoint AGAIN until the describe reports `wanted`, or a deadline far past the
-/// service's own transition span passes. Answers the state last seen.
-async fn poll_until_status(
-    case: &str,
-    router: &MultiServiceRouter,
-    endpoint_id: &str,
-    wanted: &str,
-) -> Option<String> {
-    let deadline = Instant::now() + POLL_DEADLINE;
-    loop {
-        let (held, _) = reported_state(case, router, endpoint_id).await;
-        if held.as_deref() == Some(wanted) || Instant::now() >= deadline {
-            return held;
-        }
-        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
-    }
-}
-
 /// Rule 1: whatever state an endpoint is reached in, the delete answers it `deleting`, the
 /// describe reports it `deleting` too, and it carries the instant it was deleted at.
 #[tokio::test]
@@ -221,9 +204,23 @@ async fn a_delete_begins_taking_down_the_endpoint_whatever_state_it_was_in() {
     }
 }
 
-/// Rule 2: a repeated delete reports the state the endpoint is in — `deleting` while it is on
-/// its way out, `deleted` once the clock has settled it — and the deletion instant is stamped
-/// once.
+/// Look at the endpoint AGAIN until the describe no longer finds it, or a deadline far past
+/// the service's own transition span passes. Answers the body last seen.
+async fn poll_until_gone(router: &MultiServiceRouter, endpoint_id: &str) -> (u16, String) {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let answered = call(router, DESCRIBE, &[p("ClientVpnEndpointId.1", endpoint_id)]).await;
+        if answered.0 != 200 || Instant::now() >= deadline {
+            return answered;
+        }
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// Rule 2: a repeated delete reports the state the endpoint is in while it is on its way out
+/// — `deleting`, with the deletion instant stamped once — and once the clock has settled the
+/// take-down the endpoint is gone: the describe and a further delete are both refused
+/// `InvalidClientVpnEndpointId.NotFound`.
 #[tokio::test]
 async fn a_repeated_delete_reports_the_state_the_endpoint_is_in() {
     let case = "an endpoint deleted three times";
@@ -259,33 +256,39 @@ async fn a_repeated_delete_reports_the_state_the_endpoint_is_in() {
          {repeated_instant:?}"
     );
 
-    // The move the clock owes the endpoint, looked for until it holds — and then a THIRD
-    // delete, which reports that terminal state rather than moving it back.
-    let settled = poll_until_status(case, &router, &endpoint, CLIENT_VPN_ENDPOINT_STATUS_DELETED)
-        .await;
+    // The move the clock owes the endpoint, looked for until it holds: reaching
+    // `deleted` is what takes the endpoint out of the account, so the describe stops finding
+    // it altogether.
+    let (status, body) = poll_until_gone(&router, &endpoint).await;
     assert_eq!(
-        settled.as_deref(),
-        Some(CLIENT_VPN_ENDPOINT_STATUS_DELETED),
-        "case {case:?}: the clock owes the endpoint {CLIENT_VPN_ENDPOINT_STATUS_DELETED:?}, got \
-         {settled:?}"
+        status, 400,
+        "case {case:?}: the settled take-down leaves no endpoint to describe, got {status} with \
+         body {body}"
     );
+    assert_eq!(
+        error_code(&body),
+        INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND,
+        "case {case:?}: expected the describe of the gone endpoint to be refused \
+         {INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND:?}, got {body}"
+    );
+
+    // And a THIRD delete, which is refused for an endpoint that no longer exists rather than
+    // reporting a delete of something that is not there.
     let (status, body) = call(&router, DELETE, &[p("ClientVpnEndpointId", &endpoint)]).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: deleting a deleted endpoint is served, got {status} with body {body}"
+        status, 400,
+        "case {case:?}: deleting a gone endpoint is refused, got {status} with body {body}"
     );
     assert_eq!(
-        element(&body, "code").as_deref(),
-        Some(CLIENT_VPN_ENDPOINT_STATUS_DELETED),
-        "case {case:?}: expected the delete of a deleted endpoint to report \
-         {CLIENT_VPN_ENDPOINT_STATUS_DELETED:?}, got {body}"
+        error_code(&body),
+        INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND,
+        "case {case:?}: expected the code {INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND:?}, got \
+         {body}"
     );
-    let (_, terminal_instant) = reported_state(case, &router, &endpoint).await;
     assert_eq!(
-        terminal_instant.as_deref(),
-        Some(first_instant.as_str()),
-        "case {case:?}: expected the deletion instant {first_instant:?} to survive the settled \
-         move, got {terminal_instant:?}"
+        error_message(&body),
+        format!("Endpoint {endpoint} does not exist"),
+        "case {case:?}: expected the sentence this surface words that refusal with, got {body}"
     );
 }
 

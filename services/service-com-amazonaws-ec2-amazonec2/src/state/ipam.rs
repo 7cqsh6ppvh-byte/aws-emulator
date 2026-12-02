@@ -2002,16 +2002,23 @@ pub fn invalid_ipam_resource_discovery_id_malformed<E>(id: &str) -> Scaffolded<E
 }
 
 /// Refuse a well-formed IPAM resource discovery id this account holds no discovery for: HTTP
-/// 400 `InvalidIpamResourceDiscoveryId.NotFound`, worded by the one writer of that refusal
-/// ([`id_not_found`]).
+/// 400 `InvalidIpamResourceDiscoveryId.NotFound`.
 ///
-/// The sentence is the recorded one for this resource's NotFound: "The ipam-resource-discovery
-/// ID '<id>' does not exist", with the id taken from the request.
+/// The wording is this resource's own — "The IPAM resource discovery (…) does not exist.",
+/// the parenthesised sentence the IPAM family's refusals take
+/// ([`invalid_ipam_id_not_found`], [`invalid_ipam_scope_id_not_found`]), naming the resource
+/// in prose and the id the REQUEST sent. That is why it is built here rather than through
+/// [`id_not_found`], whose sentence names the resource by its type token and quotes the id
+/// instead. The id is named the way every refusal of this crate that quotes a caller's value
+/// names one ([`echoed_resource_id`]).
 pub fn invalid_ipam_resource_discovery_id_not_found<E>(id: &str) -> Scaffolded<E> {
-    id_not_found(
+    Scaffolded::service_error(
         INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND,
-        &format!("{RESOURCE_TYPE_IPAM_RESOURCE_DISCOVERY} ID"),
-        id,
+        400,
+        format!(
+            "The IPAM resource discovery ({}) does not exist.",
+            echoed_resource_id(id)
+        ),
     )
 }
 
