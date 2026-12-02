@@ -6,7 +6,7 @@
 //!
 //! RULE: a success response states a member exactly when the stream's stored state has a
 //! value for it, and states it in the form the protocol carries that member's type in.
-//! Three halves of that rule are checked here:
+//! Four halves of that rule are checked here:
 //!
 //! * a maximum record size is part of EVERY stream's configuration — "The maximum record
 //!   size of a single record in kibibyte (KiB) that you can write to, and read from a
@@ -21,6 +21,13 @@
 //!   CONFIGURATION instead ("The encryption type used",
 //!   `StreamDescriptionSummary$EncryptionType`), which every stream has, so that member
 //!   keeps naming `NONE` and is asserted present here;
+//! * every per-stream COUNTER a summary carries — the open shards, the registered
+//!   consumers, the queues created on the stream, the channels associated with it — is a
+//!   count of the records this service holds for that stream, so it is stated in every
+//!   summary and reads 0 while nothing of that kind is attached, never left out. Each
+//!   counter counts its OWN kind: "Queues are not included in this count, even though they
+//!   share the stream's registered consumer limit with enhanced fan-out consumers.
+//!   QueueCount reports the number of queues" (`StreamDescriptionSummary$ConsumerCount`);
 //! * a member whose modelled type is a `Timestamp` travels on this `awsJson1_1` service as
 //!   an epoch-SECONDS number, and the instants this service keeps are kept to the
 //!   millisecond, so every such number is written with at most three fractional digits —
@@ -48,13 +55,16 @@ use aws_smithy_types::date_time::Format;
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     timestamp, DEFAULT_MAX_RECORD_SIZE_KI_B, ENCRYPTION_TYPE_KMS, ENCRYPTION_TYPE_NONE,
-    ENCRYPTION_UPDATE_DELAY, SHARD_ITERATOR_TYPE_TRIM_HORIZON, STREAM_MODE_ON_DEMAND,
-    STREAM_MODE_PROVISIONED,
+    ENCRYPTION_UPDATE_DELAY, QUEUE_ACTIVE, SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+    STREAM_MODE_ON_DEMAND, STREAM_MODE_PROVISIONED,
 };
 
+use crate::channel_lifecycle::{
+    poll_until_channel_active, role_arn, storage_configuration, stream_configuration,
+};
 use crate::shard_scaling::{shard_id, shard_map};
 use crate::stream_tags::{
-    error_code, past_activation, poll_until_active, stream_arn, Emulator, REGION,
+    error_code, past_activation, poll_until, poll_until_active, stream_arn, Emulator, REGION,
 };
 
 /// The published bounds of `MaxRecordSizeInKiB`, in KiB
@@ -567,4 +577,349 @@ fn a_stored_instant_is_reported_truncated_to_whole_milliseconds() {
              {written:?}"
         );
     }
+}
+
+/// The per-stream counters a `StreamDescriptionSummary` carries, each named with the kind of
+/// record it counts: `OpenShardCount` ("The number of open shards in the stream"),
+/// `ConsumerCount` ("The number of enhanced fan-out consumers registered with the stream"),
+/// `QueueCount` ("The number of queues created on the data stream") and `ChannelCount` ("The
+/// number of channels associated with the stream") —
+/// `smithy_query(query="shape",shape="StreamDescriptionSummary")`.
+const COUNTERS: [&str; 4] = [
+    "OpenShardCount",
+    "ConsumerCount",
+    "QueueCount",
+    "ChannelCount",
+];
+
+/// The number `summary` states for the counter `member`, failing the case when the member is
+/// absent — a counter a client reads directly is never left out of a summary.
+fn counter(case: &str, summary: &Value, member: &str) -> i64 {
+    summary
+        .get(member)
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| {
+            panic!("case {case}: expected the summary to state {member}, got {summary}")
+        })
+}
+
+/// The `CreateQueue` body for a queue named `name` on the stream `stream` names, carrying only
+/// the modelled required members.
+fn queue_body(name: &str, stream: &str) -> Value {
+    json!({
+        "QueueName": name,
+        "StreamConfigurationList": [{ "StreamARN": stream }],
+    })
+}
+
+/// The `CreateChannel` body for a channel named `name` sourcing the stream `stream` names,
+/// built from [`crate::channel_lifecycle`]'s builders rather than a second copy of them.
+fn channel_body(name: &str, stream: &str) -> Value {
+    json!({
+        "ChannelName": name,
+        "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+        "StreamConfigurationList": [stream_configuration(stream, "JSON", None)],
+        "S3DestinationConfiguration": {
+            "StorageConfiguration": storage_configuration("summary-counters-bucket"),
+        },
+    })
+}
+
+/// Look at the queue `arn` until it reports `ACTIVE` — the state its create owes it — through
+/// the crate's one poll loop.
+async fn poll_until_queue_active(emulator: &Emulator, case: &str, arn: &str) {
+    poll_until(
+        case,
+        &format!("the queue {arn} reports {QUEUE_ACTIVE}"),
+        || async {
+            let (status, response) = emulator
+                .call("DescribeQueue", &json!({ "QueueARN": arn }))
+                .await;
+            status == 200
+                && response["QueueDescription"]["QueueStatus"].as_str() == Some(QUEUE_ACTIVE)
+        },
+    )
+    .await;
+}
+
+/// One row of the counter table: what is attached to the stream when its summary is read.
+struct CounterRow {
+    label: &'static str,
+    /// `StreamModeDetails$StreamMode` the create names.
+    mode: &'static str,
+    /// How many consumers `RegisterStreamConsumer` registers with the stream.
+    consumers: i64,
+    /// How many queues `CreateQueue` creates on it. A queue is created on an on-demand
+    /// stream only, so a provisioned row carries none.
+    queues: i64,
+    /// How many channels `CreateChannel` sources from it, under the same capacity-mode rule.
+    channels: i64,
+}
+
+/// The table the counter half of the rule is checked over. The rows differ along the capacity
+/// mode of the stream and along how many records of each attachable kind it holds, including
+/// none of them — the recorded shape.
+fn counter_rows() -> Vec<CounterRow> {
+    vec![
+        // The recorded shape: a stream with nothing attached, whose counters all read 0.
+        CounterRow {
+            label: "counters-provisioned-bare",
+            mode: STREAM_MODE_PROVISIONED,
+            consumers: 0,
+            queues: 0,
+            channels: 0,
+        },
+        CounterRow {
+            label: "counters-provisioned-with-consumers",
+            mode: STREAM_MODE_PROVISIONED,
+            consumers: 2,
+            queues: 0,
+            channels: 0,
+        },
+        CounterRow {
+            label: "counters-on-demand-bare",
+            mode: STREAM_MODE_ON_DEMAND,
+            consumers: 0,
+            queues: 0,
+            channels: 0,
+        },
+        CounterRow {
+            label: "counters-on-demand-one-queue",
+            mode: STREAM_MODE_ON_DEMAND,
+            consumers: 0,
+            queues: 1,
+            channels: 0,
+        },
+        CounterRow {
+            label: "counters-on-demand-two-channels",
+            mode: STREAM_MODE_ON_DEMAND,
+            consumers: 0,
+            queues: 0,
+            channels: 2,
+        },
+        CounterRow {
+            label: "counters-on-demand-every-kind",
+            mode: STREAM_MODE_ON_DEMAND,
+            consumers: 1,
+            queues: 2,
+            channels: 1,
+        },
+    ]
+}
+
+/// Attach what `row` asks for to the stream `stream` names, answering the ARNs of the queues
+/// and the channels that were created so a later phase can wait for them to settle.
+async fn attach(emulator: &Emulator, row: &CounterRow, stream: &str) -> (Vec<String>, Vec<String>) {
+    let case = row.label;
+    for index in 0..row.consumers {
+        emulator
+            .ok(
+                case,
+                "RegisterStreamConsumer",
+                &json!({
+                    "StreamARN": stream,
+                    "ConsumerName": format!("{case}-consumer-{index}"),
+                }),
+            )
+            .await;
+    }
+    let mut queues = Vec::new();
+    for index in 0..row.queues {
+        let created = emulator
+            .ok(
+                case,
+                "CreateQueue",
+                &queue_body(&format!("{case}-queue-{index}"), stream),
+            )
+            .await;
+        queues.push(
+            created["QueueDescription"]["QueueARN"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: CreateQueue must answer a QueueARN"))
+                .to_string(),
+        );
+    }
+    let mut channels = Vec::new();
+    for index in 0..row.channels {
+        let created = emulator
+            .ok(
+                case,
+                "CreateChannel",
+                &channel_body(&format!("{case}-channel-{index}"), stream),
+            )
+            .await;
+        channels.push(
+            created["ChannelDescription"]["ChannelARN"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: CreateChannel must answer a ChannelARN"))
+                .to_string(),
+        );
+    }
+    (queues, channels)
+}
+
+/// Every summary states every per-stream counter, and each one counts the records of its own
+/// kind that this service holds for the stream — 0 while nothing of that kind is attached.
+#[tokio::test]
+async fn every_summary_states_every_counter_of_what_is_attached_to_the_stream() {
+    let emulator = Emulator::new();
+    let rows = counter_rows();
+
+    // Every stream is created before any of them is waited on, so the cases wait for one
+    // activation between them rather than one each.
+    for row in &rows {
+        let mut body = json!({
+            "StreamName": row.label,
+            "StreamModeDetails": { "StreamMode": row.mode },
+        });
+        if row.mode == STREAM_MODE_PROVISIONED {
+            body["ShardCount"] = json!(1);
+        }
+        emulator.ok(row.label, "CreateStream", &body).await;
+    }
+    for row in &rows {
+        poll_until_active(&emulator, row.label, row.label).await;
+    }
+
+    let mut attached = Vec::new();
+    for row in &rows {
+        let stream = stream_arn(REGION, row.label);
+        attached.push(attach(&emulator, row, &stream).await);
+    }
+    for (row, (queues, channels)) in rows.iter().zip(&attached) {
+        for arn in queues {
+            poll_until_queue_active(&emulator, row.label, arn).await;
+        }
+        for arn in channels {
+            poll_until_channel_active(&emulator, row.label, arn).await;
+        }
+    }
+
+    for row in &rows {
+        let case = row.label;
+        let summary = summary(&emulator, case, case).await;
+        for member in COUNTERS {
+            let reported = counter(case, &summary, member);
+            assert!(
+                reported >= 0,
+                "case {case}: expected {member} to count records, got {reported} in {summary}"
+            );
+        }
+        // Each counter counts its own kind, so a stream holding records of one kind reports
+        // them under that member alone.
+        assert_eq!(
+            counter(case, &summary, "QueueCount"),
+            row.queues,
+            "case {case}: expected QueueCount to report the {} queue(s) created on the \
+             stream, got {summary}",
+            row.queues
+        );
+        assert_eq!(
+            counter(case, &summary, "ChannelCount"),
+            row.channels,
+            "case {case}: expected ChannelCount to report the {} channel(s) associated with \
+             the stream, got {summary}",
+            row.channels
+        );
+        // "Queues are not included in this count ... QueueCount reports the number of queues"
+        // (`StreamDescriptionSummary$ConsumerCount`).
+        assert_eq!(
+            counter(case, &summary, "ConsumerCount"),
+            row.consumers,
+            "case {case}: expected ConsumerCount to report the {} registered consumer(s) and \
+             no queue, got {summary}",
+            row.consumers
+        );
+    }
+}
+
+/// The counters follow the store back DOWN: once an attachment is gone, the summary counts it
+/// no more — so what a summary reports is counted when it is read, not totalled at a create.
+#[tokio::test]
+async fn a_counter_falls_again_once_what_it_counted_is_gone() {
+    let emulator = Emulator::new();
+    let case = "counters-after-removal";
+    emulator
+        .ok(
+            case,
+            "CreateStream",
+            &json!({
+                "StreamName": case,
+                "StreamModeDetails": { "StreamMode": STREAM_MODE_ON_DEMAND },
+            }),
+        )
+        .await;
+    poll_until_active(&emulator, case, case).await;
+    let stream = stream_arn(REGION, case);
+
+    let row = CounterRow {
+        label: "counters-after-removal",
+        mode: STREAM_MODE_ON_DEMAND,
+        consumers: 1,
+        queues: 2,
+        channels: 1,
+    };
+    let (queues, channels) = attach(&emulator, &row, &stream).await;
+    for arn in &queues {
+        poll_until_queue_active(&emulator, case, arn).await;
+    }
+    for arn in &channels {
+        poll_until_channel_active(&emulator, case, arn).await;
+    }
+
+    let before = summary(&emulator, case, case).await;
+    assert_eq!(
+        (
+            counter(case, &before, "QueueCount"),
+            counter(case, &before, "ChannelCount"),
+            counter(case, &before, "ConsumerCount"),
+        ),
+        (2, 1, 1),
+        "case {case}: expected the attachments counted before any removal, got {before}"
+    );
+
+    // One queue of the two: the counter follows the record that went, not the kind.
+    let gone = queues
+        .first()
+        .unwrap_or_else(|| panic!("case {case}: the stream must hold a queue to delete"));
+    emulator
+        .ok(case, "DeleteQueue", &json!({ "QueueARN": gone }))
+        .await;
+    // A delete arms the queue's removal rather than performing it, so the case looks again
+    // until the store no longer holds it.
+    poll_until(case, "the deleted queue is counted no more", || async {
+        let (status, response) = emulator
+            .call("DescribeStreamSummary", &json!({ "StreamName": case }))
+            .await;
+        status == 200
+            && response["StreamDescriptionSummary"]["QueueCount"].as_i64() == Some(1)
+    })
+    .await;
+
+    for arn in &channels {
+        emulator
+            .ok(case, "DeleteChannel", &json!({ "ChannelARN": arn }))
+            .await;
+    }
+    emulator
+        .ok(
+            case,
+            "DeregisterStreamConsumer",
+            &json!({
+                "StreamARN": stream,
+                "ConsumerName": format!("{case}-consumer-0"),
+            }),
+        )
+        .await;
+
+    let after = summary(&emulator, case, case).await;
+    assert_eq!(
+        (
+            counter(case, &after, "QueueCount"),
+            counter(case, &after, "ChannelCount"),
+            counter(case, &after, "ConsumerCount"),
+        ),
+        (1, 0, 0),
+        "case {case}: expected every counter to follow the store back down, got {after}"
+    );
 }

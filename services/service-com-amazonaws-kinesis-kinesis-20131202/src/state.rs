@@ -1829,8 +1829,15 @@ impl Stream {
     /// This record as the modelled `StreamDescriptionSummary`. `queues` is how many queues
     /// this account holds on the stream, which the QUEUE store answers
     /// ([`ComAmazonawsKinesisKinesis20131202State::queues_on`]) because a queue is its own
-    /// record rather than part of the stream.
-    pub fn to_summary(&self, now: SystemTime, queues: usize) -> StreamDescriptionSummary {
+    /// record rather than part of the stream, and `channels` is how many channels source it
+    /// ([`ComAmazonawsKinesisKinesis20131202State::channels_sourcing`]), which is its own
+    /// record for the same reason.
+    pub fn to_summary(
+        &self,
+        now: SystemTime,
+        queues: usize,
+        channels: usize,
+    ) -> StreamDescriptionSummary {
         StreamDescriptionSummary {
             stream_name: self.name.clone(),
             stream_arn: self.arn.clone(),
@@ -1853,7 +1860,11 @@ impl Stream {
             // reports one: the value a create or an update named, or the default the
             // stream fell back to.
             max_record_size_in_ki_b: Some(self.max_record_size_in_ki_b),
-            channel_count: Some(0),
+            // "The number of channels associated with the stream"
+            // (`StreamDescriptionSummary$ChannelCount`), counted over the channels whose
+            // source streams name this one rather than stored on the stream, so a create and
+            // a delete of a channel are both reported here.
+            channel_count: Some(i32::try_from(channels).unwrap_or(i32::MAX)),
             // "The number of queues created on the data stream"
             // (`StreamDescriptionSummary$QueueCount`), counted over the queues this account
             // holds on it rather than stored on the stream, so a create and a delete of a

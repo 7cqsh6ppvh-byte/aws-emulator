@@ -223,9 +223,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`StreamDescriptionSummary$QueueCount`): a queue is its own record, so the count
         // comes from the queue store rather than from the stream's own fields.
         let queues = store.queues_on(now, &stream.arn);
+        // "The number of channels associated with the stream"
+        // (`StreamDescriptionSummary$ChannelCount`): a channel is its own record too, and the
+        // streams it names in its `StreamConfigurationList` are the ones it is associated
+        // with, so the count is of the channels sourcing this stream.
+        let channels = store.channels_sourcing(&stream.arn).len();
 
         Ok(DescribeStreamSummaryOutput {
-            stream_description_summary: stream.to_summary(now, queues),
+            stream_description_summary: stream.to_summary(now, queues, channels),
         })
     }
 }
