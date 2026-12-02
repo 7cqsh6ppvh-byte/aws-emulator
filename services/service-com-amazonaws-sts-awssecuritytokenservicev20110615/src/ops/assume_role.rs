@@ -489,6 +489,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // well as the target role's trust policy (`caller_identity_denies`).
         let caller_documents = crate::state::caller_identity_documents(iam.as_ref(), &caller);
 
+        // A federated-user session may not assume a role at ALL, and the refusal names the
+        // caller rather than the credential: "Roles may not be assumed by federated users"
+        // (`FEDERATED_USER_ASSUME_ROLE_MESSAGE`). It is asked before the class guard below,
+        // because that guard's sentence would say temporary credentials are the blocker —
+        // which an assumed-role session, which may chain into another role, disproves.
+        if caller.kind == Some(SessionKind::FederationToken) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::FEDERATED_USER_ASSUME_ROLE_MESSAGE,
+            ));
+        }
+
         // Which STS operations a temporary credential may call is documented per kind;
         // see `caller_may_call`.
         if !caller_may_call(caller.kind, Self::NAME) {

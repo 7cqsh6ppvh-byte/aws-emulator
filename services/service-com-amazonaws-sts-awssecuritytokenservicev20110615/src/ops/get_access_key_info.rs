@@ -152,7 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::{caller_may_call, long_term_identity};
+        use crate::state::long_term_identity;
 
         // "When you pass an access key ID to this operation, it returns the ID of the
         // Amazon Web Services account to which the keys belong" (this operation's
@@ -191,8 +191,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // change the answer — but the CALLER's own credential still has to be one that
         // may make this call, so it is resolved first and an expired one is refused
         // rather than answered, exactly as every other operation here refuses one.
+        //
+        // WHICH class of credential signed decides nothing here: what a temporary
+        // credential may not call is documented per class for the operations that VEND
+        // one (`crate::state::caller_may_call`, which lists this operation among the
+        // reports every class may make), and this operation vends nothing — it reports
+        // the account an access key id belongs to, and declares no error at all.
         let mut registry = state.lock();
-        let caller = crate::state::resolve_request_caller(
+        crate::state::resolve_request_caller(
             &mut registry,
             &caller_akid,
             ::std::time::SystemTime::now(),
@@ -204,13 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(expired.message()),
             })
         })?;
-        // Which STS operations a temporary credential may call is documented per kind;
-        // see `caller_may_call`.
-        if !caller_may_call(caller.kind, Self::NAME) {
-            return Err(crate::scaffolded::Scaffolded::access_denied(
-                crate::state::session_credentials_message(Self::NAME),
-            ));
-        }
 
         let recorded = registry
             .session(&input.access_key_id)

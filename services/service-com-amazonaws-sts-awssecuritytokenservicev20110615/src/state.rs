@@ -1821,11 +1821,33 @@ pub fn not_authorized_message(caller_arn: &str, action: &str, resource: &str) ->
     format!("User: {caller_arn} is not authorized to perform: {action} on resource: {resource}")
 }
 
+/// The STS operations that only REPORT on a credential or on a message, and so are served
+/// to every class of credential, long-term or temporary.
+///
+/// What a class of temporary credential may not call is documented per class (see
+/// [`caller_may_call`]), and every operation those lists withhold VENDS a credential —
+/// mints one, exchanges one or scopes one down. An operation that hands back no credential
+/// states no requirement on the credential class that asked: `GetAccessKeyInfo` "returns
+/// the account identifier for the specified access key ID", `GetCallerIdentity` the
+/// identity the calling credential speaks for, `DecodeAuthorizationMessage` the decision
+/// behind an encoded authorization message. `GetAccessKeyInfo` declares no errors at all
+/// (`smithy_query(query="operation",operation="GetAccessKeyInfo")`), which is the model
+/// saying the same thing: there is no condition under which it refuses.
+///
+/// So a report is answered whatever credential asked for it, and only the vending
+/// operations are decided by the caller's class.
+pub const REPORTING_OPERATIONS: &[&str] = &[
+    "GetCallerIdentity",
+    "GetAccessKeyInfo",
+    "DecodeAuthorizationMessage",
+];
+
 /// Whether a credential of `kind` may call the STS operation `operation`.
 ///
-/// Each kind of temporary credential this service vends is documented with the STS
-/// operations it may NOT call, and they differ, so the rule is the credential's class
-/// rather than one blanket ban:
+/// An operation that only reports is served to every class ([`REPORTING_OPERATIONS`]).
+/// For the operations that VEND a credential, each kind of temporary credential this
+/// service mints is documented with the ones it may NOT call, and they differ, so the rule
+/// is the credential's class rather than one blanket ban:
 ///
 /// * an `AssumeRole` session "cannot call the Amazon Web Services STS
 ///   `GetFederationToken` or `GetSessionToken` API operations" (`AssumeRole`);
@@ -1833,6 +1855,11 @@ pub fn not_authorized_message(caller_arn: &str, action: &str, resource: &str) ->
 ///   `GetCallerIdentity`" (`GetSessionToken`);
 /// * a `GetFederationToken` session "cannot call any STS operations except
 ///   `GetCallerIdentity`" (`GetFederationToken`).
+///
+/// Each list names `GetCallerIdentity` because a REPORT is one every class may make, which
+/// the check above has already answered for all of them ([`REPORTING_OPERATIONS`]); what is
+/// left for the arms below to decide is the operations that vend a credential, so the arm of
+/// a class that may vend nothing is simply `false`.
 ///
 /// A long-term access key (`None`) may call every one of them: `GetSessionToken` and
 /// `GetFederationToken` "must be called by using the long-term ... credentials of an IAM
@@ -1846,18 +1873,18 @@ pub fn not_authorized_message(caller_arn: &str, action: &str, resource: &str) ->
 /// model).
 #[must_use]
 pub fn caller_may_call(kind: Option<SessionKind>, operation: &str) -> bool {
+    if REPORTING_OPERATIONS.contains(&operation) {
+        return true;
+    }
     match kind {
         None => true,
         Some(SessionKind::AssumedRole) => {
             !matches!(operation, "GetFederationToken" | "GetSessionToken")
         }
         Some(SessionKind::SessionToken) => {
-            matches!(
-                operation,
-                "AssumeRole" | "GetCallerIdentity" | "GetScopedCredentials"
-            )
+            matches!(operation, "AssumeRole" | "GetScopedCredentials")
         }
-        Some(SessionKind::FederationToken) => operation == "GetCallerIdentity",
+        Some(SessionKind::FederationToken) => false,
     }
 }
 
@@ -2216,6 +2243,16 @@ pub fn invalid_session_tag(tags: Option<&[Tag]>) -> Option<String> {
 pub fn session_credentials_message(operation: &str) -> String {
     format!("Cannot call {operation} with session credentials")
 }
+
+/// How AWS refuses an `AssumeRole` asked for by a federated user: a statement about WHO
+/// the caller is — a federated-user session may not assume a role at all — rather than
+/// about the credential being temporary, with no variable part.
+///
+/// It is a different refusal from [`session_credentials_message`], and the two are not
+/// interchangeable: that sentence says a temporary credential of ANY class may not make the
+/// call, which is not true of an assume (a role session chains into another role), while
+/// this one names the one caller kind an assume is closed to.
+pub const FEDERATED_USER_ASSUME_ROLE_MESSAGE: &str = "Roles may not be assumed by federated users";
 
 /// The role id STS reports for a role ARN: a pure function of the ARN, so the same
 /// role keeps one id across every session and two roles never share one — without

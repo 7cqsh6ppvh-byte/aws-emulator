@@ -1348,11 +1348,14 @@ async fn one_session_holds_at_most_the_documented_number_of_tags_however_the_cha
 // ---------------------------------------------------------------------------
 // Which operations a credential's class may call
 // ---------------------------------------------------------------------------
-/// Each class of credential may call only the STS operations its own documentation
-/// leaves it: a long-term key may call them all, an `AssumeRole` session may not call
-/// `GetSessionToken` or `GetFederationToken`, a `GetSessionToken` session may call only
-/// `AssumeRole` and `GetCallerIdentity`, and a `GetFederationToken` session only
-/// `GetCallerIdentity`. Everything else is `AccessDenied`/403.
+/// Each class of credential may call only the STS operations that VEND a credential its
+/// own documentation leaves it: a long-term key may call them all, an `AssumeRole` session
+/// may not call `GetSessionToken` or `GetFederationToken`, a `GetSessionToken` session may
+/// call only `AssumeRole`, and a `GetFederationToken` session none of them. Everything
+/// else that vends is `AccessDenied`/403.
+///
+/// The operations that only REPORT — `GetCallerIdentity`, `GetAccessKeyInfo` — are served
+/// to every class; the suite in `session_credential_operation_classes` spans that rule.
 #[tokio::test]
 async fn a_credentials_class_bounds_which_sts_operations_it_may_call() {
     let (router, engine) = emulator();
@@ -1405,12 +1408,12 @@ async fn a_credentials_class_bounds_which_sts_operations_it_may_call() {
         ("a session token: GetSessionToken", session_key.clone(), "GetSessionToken", vec![], 403),
         ("a session token: GetFederationToken", session_key.clone(), "GetFederationToken", vec![("Name", "broker".to_string())], 403),
         ("a session token: GetCallerIdentity", session_key.clone(), "GetCallerIdentity", vec![], 200),
-        ("a session token: GetAccessKeyInfo", session_key, "GetAccessKeyInfo", vec![("AccessKeyId", LONG_TERM_KEY.to_string())], 403),
+        ("a session token: GetAccessKeyInfo", session_key, "GetAccessKeyInfo", vec![("AccessKeyId", LONG_TERM_KEY.to_string())], 200),
         ("a federation token: AssumeRole", federation_key.clone(), "AssumeRole", assume, 403),
         ("a federation token: GetSessionToken", federation_key.clone(), "GetSessionToken", vec![], 403),
         ("a federation token: GetFederationToken", federation_key.clone(), "GetFederationToken", vec![("Name", "broker".to_string())], 403),
         ("a federation token: GetCallerIdentity", federation_key.clone(), "GetCallerIdentity", vec![], 200),
-        ("a federation token: GetAccessKeyInfo", federation_key, "GetAccessKeyInfo", vec![("AccessKeyId", LONG_TERM_KEY.to_string())], 403),
+        ("a federation token: GetAccessKeyInfo", federation_key, "GetAccessKeyInfo", vec![("AccessKeyId", LONG_TERM_KEY.to_string())], 200),
     ];
 
     for (case, key, action, params, expected_status) in probes {
