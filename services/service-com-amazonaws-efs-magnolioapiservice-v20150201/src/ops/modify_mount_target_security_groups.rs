@@ -2,7 +2,9 @@
 
 //! @op ModifyMountTargetSecurityGroups
 //! IMPLEMENTED: replaces the security groups the mount target [`crate::state`] holds under
-//! the requested `MountTargetId`, and answers 204 with an empty body.
+//! the requested `MountTargetId` with the requested set, and answers 204 with an empty body;
+//! a request naming more groups than one network interface of the account may carry is
+//! refused with `SecurityGroupLimitExceeded` and leaves the stored set untouched.
 //!
 //! ## Shape of an operation
 //!
@@ -179,54 +181,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as efs;
 
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_server_error());
         };
+        let region = efs::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
-        // "An array of VPC security group IDs." The form and the count limit are modelled
-        // (`^sg-[0-9a-f]{8,40}$`, list length 0..100), so the boundary has already refused a
-        // malformed or over-long list; an absent list replaces the set with an empty one.
+        // "An array of VPC security group IDs." The form is modelled
+        // (`^sg-[0-9a-f]{8,40}$`) and so is the API ceiling on the list (length 0..100), so
+        // the boundary has already refused a malformed or far-too-long one; an absent list
+        // replaces the set with an empty one.
         let security_groups = input.security_groups.clone().unwrap_or_default();
+        // The groups go on ONE network interface, so how many of them a request may name is
+        // the account's own per-interface quota, read before this store's guard is taken.
+        let groups_per_interface = efs::security_groups_per_interface(&*self.engine, &region);
 
-        let mut state = state.lock();
-        state.materialize_due_transitions(now);
-
-        let Some(mount_target) = state.mount_targets.get_mut(&input.mount_target_id) else {
-            return Err(
-                ModifyMountTargetSecurityGroupsErrorModeled::MountTargetNotFound(
-                    MountTargetNotFound {
-                        error_code: "MountTargetNotFound".to_string(),
-                        message: Some(efs::mount_target_not_found_message(
-                            &input.mount_target_id,
-                        )),
-                    },
-                )
-                .into(),
-            );
+        // This service's OWN records first, under one short hold of the guard, so a request
+        // naming no mount target it holds — or one naming more groups than the interface can
+        // carry — is refused without asking another service anything. The guard is released
+        // again at the end of this block: the security groups below are another service's
+        // resources and this store's lock is never held across that hop.
+        let vpc_id = {
+            let mut state = state.lock();
+            state.materialize_due_transitions(now);
+            // The VPC the groups have to be groups OF is the one the mount target is placed
+            // in.
+            let vpc_id = own_record_refusal(&state, &input.mount_target_id)?;
+            // "Returned if the number of SecurityGroups specified in the request is greater
+            // than the limit, which is based on account quota" — the limit the request is
+            // measured against is that quota and not the modelled API ceiling, and the
+            // refusal comes BEFORE the write, so an over-quota request leaves the set in
+            // effect as the last accepted request left it.
+            if security_groups.len() > groups_per_interface {
+                return Err(
+                    ModifyMountTargetSecurityGroupsErrorModeled::SecurityGroupLimitExceeded(
+                        efs::security_group_limit_exceeded(),
+                    )
+                    .into(),
+                );
+            }
+            vpc_id
         };
-        // "This operation requires that the network interface of the mount target has been
-        // created and the lifecycle state of the mount target is not deleted."
-        if mount_target.network_interface_id.is_empty()
-            || mount_target.life_cycle_state == efs::LIFE_CYCLE_DELETING
-            || mount_target.life_cycle_state == efs::LIFE_CYCLE_DELETED
-            || mount_target.life_cycle_state == efs::LIFE_CYCLE_ERROR
+        // "Returned if one of the specified security groups doesn't exist in the subnet's
+        // virtual private cloud (VPC)." Which groups the account has is the answer of the
+        // service that owns them, so the request is measured against that and nothing else.
+        if let Some(unknown) =
+            efs::unknown_security_group(ctx, &region, &vpc_id, &security_groups).await
         {
             return Err(
-                ModifyMountTargetSecurityGroupsErrorModeled::IncorrectMountTargetState(
-                    IncorrectMountTargetState {
-                        error_code: "IncorrectMountTargetState".to_string(),
-                        message: Some(format!(
-                            "Mount target {} is in life cycle state {}",
-                            efs::quoted(&input.mount_target_id),
-                            mount_target.life_cycle_state
-                        )),
-                    },
+                ModifyMountTargetSecurityGroupsErrorModeled::SecurityGroupNotFound(
+                    efs::security_group_not_found(&unknown),
                 )
                 .into(),
             );
         }
+
+        // The write itself, under one hold of the guard. The refusals that depend on this
+        // service's own records are asked AGAIN, because the store moved on while the owner
+        // of security groups was being asked: the mount target could have been deleted or
+        // have left the state its interface can be changed in.
+        let mut state = state.lock();
+        state.materialize_due_transitions(now);
+        own_record_refusal(&state, &input.mount_target_id)?;
+        let Some(mount_target) = state.mount_targets.get_mut(&input.mount_target_id) else {
+            return Err(mount_target_not_found(&input.mount_target_id));
+        };
         // "This operation replaces the security groups in effect for the network interface
         // associated with a mount target, with the SecurityGroups provided in the request\"
         // — so the stored set is the requested one, which is what the matching read then
@@ -234,6 +253,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         mount_target.security_groups = security_groups;
         Ok(ModifyMountTargetSecurityGroupsOutput)
     }
+}
+
+/// Why this store cannot change the security groups of `mount_target_id` right now, or the
+/// `VpcId` the mount target is placed in when it can.
+///
+/// The refusals that depend only on THIS service's records, in one place because they are
+/// asked twice: once before the owner of security groups is asked anything, so a request
+/// naming no mount target this store holds costs no hop, and once again under the guard the
+/// change is written through, because the store moved on while that hop was in flight.
+fn own_record_refusal(
+    state: &crate::state::ComAmazonawsEfsMagnolioapiserviceV20150201State,
+    mount_target_id: &str,
+) -> Result<String, ModifyMountTargetSecurityGroupsError> {
+    use crate::state as efs;
+
+    let Some(mount_target) = state.mount_targets.get(mount_target_id) else {
+        return Err(mount_target_not_found(mount_target_id));
+    };
+    // "This operation requires that the network interface of the mount target has been
+    // created and the lifecycle state of the mount target is not deleted."
+    if mount_target.network_interface_id.is_empty()
+        || mount_target.life_cycle_state == efs::LIFE_CYCLE_DELETING
+        || mount_target.life_cycle_state == efs::LIFE_CYCLE_DELETED
+        || mount_target.life_cycle_state == efs::LIFE_CYCLE_ERROR
+    {
+        return Err(
+            ModifyMountTargetSecurityGroupsErrorModeled::IncorrectMountTargetState(
+                IncorrectMountTargetState {
+                    error_code: "IncorrectMountTargetState".to_string(),
+                    message: Some(format!(
+                        "Mount target {} is in life cycle state {}",
+                        efs::quoted(mount_target_id),
+                        mount_target.life_cycle_state
+                    )),
+                },
+            )
+            .into(),
+        );
+    }
+    Ok(mount_target.vpc_id.clone())
+}
+
+/// The modelled 404 for a `MountTargetId` the account has no mount target under, with the
+/// sentence every operation of this service that resolves one builds.
+fn mount_target_not_found(mount_target_id: &str) -> ModifyMountTargetSecurityGroupsError {
+    ModifyMountTargetSecurityGroupsErrorModeled::MountTargetNotFound(MountTargetNotFound {
+        error_code: "MountTargetNotFound".to_string(),
+        message: Some(crate::state::mount_target_not_found_message(
+            mount_target_id,
+        )),
+    })
+    .into()
 }
 
 /// A 500 `InternalServerError`, for the one case this handler cannot serve: the engine

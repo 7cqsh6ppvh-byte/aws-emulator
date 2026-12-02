@@ -296,6 +296,33 @@ async fn created_subnet(
     subnet_facts(router, case, &element(&created, "subnetId")).await
 }
 
+/// `how_many` security groups EC2 minted in `vpc`, as the ids it minted them under.
+///
+/// A security group is EC2's resource too, so the groups a mount target's interface carries
+/// are created through the service that OWNS them rather than written out here.
+async fn created_security_groups(
+    router: &MultiServiceRouter,
+    vpc: &str,
+    name: &str,
+    how_many: usize,
+) -> Vec<String> {
+    let mut ids = Vec::with_capacity(how_many);
+    for index in 0..how_many {
+        let created = ec2(
+            router,
+            "CreateSecurityGroup",
+            &[
+                ("VpcId", vpc),
+                ("GroupName", &format!("{name}-{index}")),
+                ("GroupDescription", &format!("group {index} of {name}")),
+            ],
+        )
+        .await;
+        ids.push(element(&created, "groupId"));
+    }
+    ids
+}
+
 /// Create a file system and answer its id once the clock-owed `creating` -> `available`
 /// transition has landed, which is what `CreateMountTarget` requires of it.
 async fn available_file_system(router: &MultiServiceRouter, token: &str) -> String {
@@ -464,6 +491,8 @@ async fn the_mount_target_refusals_and_the_security_group_replacement_carry_thei
         created_subnet(&router, "another subnet of that same zone", &vpc, "10.80.80.0/20", zone)
             .await;
     let file_system_id = available_file_system(&router, "refusal-contract").await;
+    // Every group named below is one EC2 minted in the VPC the mount target is placed in.
+    let held = created_security_groups(&router, &vpc, "efs-contract", 3).await;
     let created = efs(
         &router,
         "POST",
@@ -471,7 +500,7 @@ async fn the_mount_target_refusals_and_the_security_group_replacement_carry_thei
         Some(json!({
             "FileSystemId": file_system_id,
             "SubnetId": first.subnet_id,
-            "SecurityGroups": ["sg-0123456789abcdef0"],
+            "SecurityGroups": [held[0]],
         })),
     )
     .await;
@@ -539,7 +568,7 @@ async fn the_mount_target_refusals_and_the_security_group_replacement_carry_thei
 
     // The security groups in effect are REPLACED by the request's, and the matching read
     // answers exactly that set.
-    let groups = json!(["sg-00000000000000001", "sg-abcdef01"]);
+    let groups = json!([held[1], held[2]]);
     let modified = efs(
         &router,
         "PUT",
@@ -587,7 +616,7 @@ async fn the_mount_target_refusals_and_the_security_group_replacement_carry_thei
         &router,
         "PUT",
         &format!("/2015-02-01/mount-targets/{mount_target_id}/security-groups"),
-        Some(json!({ "SecurityGroups": ["sg-00000000000000001"] })),
+        Some(json!({ "SecurityGroups": [held[1]] })),
     )
     .await;
     assert_eq!(

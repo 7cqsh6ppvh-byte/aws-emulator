@@ -34,6 +34,13 @@ tracing = { workspace = true }
 # `src/state/ec2_subnets.rs` asks EC2 what the account has rather than deciding it here.
 # Only the generated client is needed; the emulator supplies the transport and credentials.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The Service Quotas store, which holds the value the account's adjustable quotas are in
+# force at: how many security groups one mount target's network interface may carry is the
+# account's "Security groups per network interface" quota, so
+# `src/state/security_group_quota.rs` reads it in the store `service-quotas` answers
+# `GetServiceQuota` from rather than deciding the number here. Reached as a store, not over
+# the callback, because it is a value read while this service's own guard is held.
+service-com-amazonaws-servicequotas-servicequotasv20190624 = { workspace = true }
 # `ipnet`: the ONE reading of a subnet's CIDR block — which addresses it can assign to a
 # mount target, and whether an address a request named lies inside it.
 ipnet = "2"

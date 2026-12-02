@@ -287,10 +287,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // "VPC security group IDs, of the form sg-xxxxxxxx." The form and the count
-        // limit are modelled (`^sg-[0-9a-f]{8,40}$`, list length 0..100), so the
-        // boundary has already refused a malformed or over-long list.
+        // "VPC security group IDs, of the form sg-xxxxxxxx." The form is modelled
+        // (`^sg-[0-9a-f]{8,40}$`) and so is the API ceiling on the list (length 0..100), so
+        // the boundary has already refused a malformed or far-too-long one. How MANY groups
+        // the request may name is a smaller, account-owned limit — "The maximum number of
+        // security groups depends on account quota" — and they all go on the ONE network
+        // interface this call creates, so the list is measured against the account's
+        // per-interface quota and an over-quota request mints no mount target at all.
         let security_groups = input.security_groups.clone().unwrap_or_default();
+        if security_groups.len() > efs::security_groups_per_interface(&*self.engine, &region) {
+            return Err(CreateMountTargetErrorModeled::SecurityGroupLimitExceeded(
+                efs::security_group_limit_exceeded(),
+            )
+            .into());
+        }
 
         let file_system_id = efs::file_system_id_of(&input.file_system_id).to_string();
 
@@ -337,6 +347,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // "These must be for the same VPC as the subnet specified", and
+        // `SecurityGroupNotFound` is "returned if one of the specified security groups
+        // doesn't exist in the subnet's virtual private cloud (VPC)" — so the groups the
+        // interface is given are measured against what the service that OWNS security groups
+        // holds in the VPC EC2 reported for the subnet, asked with this store's guard
+        // released like the subnet above.
+        if let Some(unknown) =
+            efs::unknown_security_group(ctx, &region, &subnet.vpc_id, &security_groups).await
+        {
+            return Err(CreateMountTargetErrorModeled::SecurityGroupNotFound(
+                efs::security_group_not_found(&unknown),
+            )
+            .into());
         }
 
         // The record itself, under one hold of the guard. EVERY refusal that depends on this

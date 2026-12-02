@@ -157,6 +157,68 @@ pub async fn resolve_subnet(
     })
 }
 
+/// The `DescribeSecurityGroups` filter that selects security groups BY ID (`group-id`,
+/// listed by that operation's own `Filters` documentation), asked the same way as
+/// [`SUBNET_ID_FILTER`]: an identifier the account has no group for is an absent row rather
+/// than a failure of the whole call.
+const SECURITY_GROUP_ID_FILTER: &str = "group-id";
+
+/// The first of `requested` that is no security group of the VPC `vpc_id`, as the account's
+/// own network reports them in `region` — the id a refusal names — or `None` when every one
+/// of them is a group of that VPC.
+///
+/// A security group is Amazon EC2's resource too, so which groups the account has is asked
+/// of EC2 and of nothing else. The modelled refusal is about the group not existing "in the
+/// subnet's virtual private cloud (VPC)", so a group of ANOTHER VPC is no group for this
+/// mount target's interface either; a mount target whose VPC this store does not know is
+/// checked for the group's existence alone.
+///
+/// This is a GATE: nothing of the group is kept, so a hop that could not be made — no EC2 in
+/// this process, an answer that could not be read — refuses nothing, and says so at `warn`
+/// (`services/common/src/network.rs` states which reading belongs to which).
+///
+/// ONE hop, asking about every identifier the request named.
+pub async fn unknown_security_group(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    vpc_id: &str,
+    requested: &[String],
+) -> Option<String> {
+    if requested.is_empty() {
+        return None;
+    }
+    let client = ec2(ctx, region).or_else(|| {
+        ::tracing::warn!("the request names no Region label, so EC2 cannot be asked");
+        None
+    })?;
+    let by_id = ::aws_sdk_ec2::types::Filter::builder()
+        .name(SECURITY_GROUP_ID_FILTER)
+        .set_values(Some(requested.to_vec()))
+        .build();
+    let described = match client.describe_security_groups().filters(by_id).send().await {
+        Ok(described) => described,
+        Err(error) => {
+            ::tracing::warn!(
+                %region,
+                %vpc_id,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the security groups a mount target names could not be resolved against EC2"
+            );
+            return None;
+        }
+    };
+    let held = described.security_groups();
+    requested
+        .iter()
+        .find(|group_id| {
+            !held.iter().any(|group| {
+                group.group_id() == Some(group_id.as_str())
+                    && (vpc_id.is_empty() || group.vpc_id() == Some(vpc_id))
+            })
+        })
+        .cloned()
+}
+
 /// The `ordinal`-th address a subnet addressing out of `cidr_block` can assign, counting from
 /// its first assignable one ([`RESERVED_LEADING_ADDRESSES`]).
 ///

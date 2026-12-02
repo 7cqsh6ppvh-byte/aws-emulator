@@ -41,7 +41,16 @@ pub use nfs_data_plane::*;
 mod ec2_subnets;
 pub use ec2_subnets::{
     assignable_ipv4, assignable_ipv6, ipv4_assignable, ipv6_assignable, resolve_subnet,
-    SubnetPlacement,
+    unknown_security_group, SubnetPlacement,
+};
+
+/// The security groups on a mount target's network interface: how many of them one interface
+/// may carry — the account's own Amazon VPC quota — and the two modelled refusals of a list
+/// that cannot go on it. Every operation that takes a mount target's `SecurityGroups` asks
+/// the same questions here.
+mod security_groups;
+pub use security_groups::{
+    security_group_limit_exceeded, security_group_not_found, security_groups_per_interface,
 };
 
 use crate::ops::types::{

@@ -15414,6 +15414,7 @@ dependencies = [
  "regex",
  "serde_json",
  "service-com-amazonaws-ec2-amazonec2",
+ "service-com-amazonaws-servicequotas-servicequotasv20190624",
  "service-common",
  "sha2 0.10.9",
  "tokio",

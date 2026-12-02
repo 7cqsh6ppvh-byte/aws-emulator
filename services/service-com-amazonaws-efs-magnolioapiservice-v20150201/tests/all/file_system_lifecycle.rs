@@ -1307,11 +1307,17 @@ async fn mount_target_security_groups_are_replaced_and_read_back() {
     let efs = Emulator::new();
     let file_system_id = efs.available_file_system("security-groups").await;
     let subnet = efs.account_subnet(0).await;
+    // Every group named below is one Amazon EC2 minted in the VPC the mount target is placed
+    // in: a mount target's groups are resolved against the inventory of the service that
+    // owns them, so a case names groups the account really has.
+    let held = efs
+        .account_security_groups(&subnet.vpc_id, "efs-replaced", 4)
+        .await;
     let created = efs
         .create_mount_target(json!({
             "FileSystemId": file_system_id,
             "SubnetId": subnet.subnet_id,
-            "SecurityGroups": ["sg-0123456789abcdef0"],
+            "SecurityGroups": [held[0]],
         }))
         .await;
     assert_eq!(
@@ -1327,25 +1333,25 @@ async fn mount_target_security_groups_are_replaced_and_read_back() {
         .await;
     assert_eq!(
         (at_create.status, at_create.get("SecurityGroups")),
-        (200, &json!(["sg-0123456789abcdef0"])),
+        (200, &json!([held[0]])),
         "the read must answer the set the create stored, got {} {:?}",
         at_create.status,
         at_create.body
     );
 
     let replacements: [(&str, Value); 5] = [
-        ("one other group", json!(["sg-00000000000000001"])),
+        ("one other group", json!([held[1]])),
         (
             "three groups, in the order the request lists them",
-            json!(["sg-00000000000000003", "sg-00000000000000001", "sg-abcdef01"]),
+            json!([held[3], held[1], held[2]]),
         ),
         (
             "the same three again, which changes nothing",
-            json!(["sg-00000000000000003", "sg-00000000000000001", "sg-abcdef01"]),
+            json!([held[3], held[1], held[2]]),
         ),
         (
             "the same three in another order",
-            json!(["sg-abcdef01", "sg-00000000000000003", "sg-00000000000000001"]),
+            json!([held[2], held[3], held[1]]),
         ),
         ("no group at all, which empties the set", json!([])),
     ];
@@ -1413,7 +1419,7 @@ async fn mount_target_security_groups_are_replaced_and_read_back() {
             "the deleted mount target",
             efs.modify_mount_target_security_groups(
                 &mount_target_id,
-                json!({ "SecurityGroups": ["sg-00000000000000001"] }),
+                json!({ "SecurityGroups": [held[1]] }),
             )
             .await,
         ),
@@ -1421,7 +1427,7 @@ async fn mount_target_security_groups_are_replaced_and_read_back() {
             "an id no mount target was ever minted under",
             efs.modify_mount_target_security_groups(
                 "fsmt-0123456789abcdef",
-                json!({ "SecurityGroups": ["sg-00000000000000001"] }),
+                json!({ "SecurityGroups": [held[1]] }),
             )
             .await,
         ),
@@ -1438,7 +1444,7 @@ async fn mount_target_security_groups_are_replaced_and_read_back() {
     let dead = efs
         .modify_mount_target_security_groups(
             &mount_target_id,
-            json!({ "SecurityGroups": ["sg-00000000000000001"] }),
+            json!({ "SecurityGroups": [held[1]] }),
         )
         .await;
     assert_eq!(
@@ -1535,12 +1541,16 @@ async fn create_mount_target_refuses_each_unsatisfiable_request() {
         described.get("MountTargets")
     );
 
-    // A well-formed security group id is accepted and stored against the mount target.
+    // A well-formed security group id of a group the account HAS is accepted and stored
+    // against the mount target.
+    let held = efs
+        .account_security_groups(&subnet.vpc_id, "efs-refusals", 2)
+        .await;
     let accepted = efs
         .create_mount_target(json!({
             "FileSystemId": file_system_id,
             "SubnetId": subnet_id,
-            "SecurityGroups": ["sg-0123456789abcdef0", "sg-abcdef01"],
+            "SecurityGroups": held,
         }))
         .await;
     assert_eq!(

@@ -202,6 +202,80 @@ impl Emulator {
         })
     }
 
+    /// The same emulator with the Service Quotas service mounted on the SAME shared engine,
+    /// so a suite can raise the account quota a handler reads a ceiling from through that
+    /// service's OWN `RequestServiceQuotaIncrease` — the store `GetServiceQuota` answers
+    /// from — rather than by writing an applied value into it by hand.
+    pub fn with_service_quotas() -> Self {
+        let mut emulator = Self::new();
+        emulator.router.register_service(
+            service_com_amazonaws_servicequotas_servicequotasv20190624::EmulatedService::new(
+                Arc::clone(&emulator.engine),
+            ),
+        );
+        emulator
+    }
+
+    /// Call `operation` of the Service Quotas service mounted on the same router
+    /// ([`Self::with_service_quotas`]), the way an SDK drives it: `POST /` with
+    /// `X-Amz-Target: ServiceQuotasV20190624.<Op>`, signed for that service so the router
+    /// can name it and the Region it is addressed to.
+    pub async fn quotas_call(&self, operation: &str, body: Value) -> Reply {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("servicequotas.{}.amazonaws.com", self.region))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header(
+                "x-amz-target",
+                format!("ServiceQuotasV20190624.{operation}"),
+            )
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{}/servicequotas/\
+                     aws4_request, SignedHeaders=host;x-amz-target, Signature=0123456789abcdef",
+                    self.region
+                ),
+            )
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("a well-formed request");
+        self.dispatch(request).await
+    }
+
+    /// `how_many` security groups of the account's own inventory in `vpc_id`, created through
+    /// Amazon EC2's own `CreateSecurityGroup` — the service that OWNS security groups — and
+    /// answered as the ids EC2 minted, in the order they were created.
+    ///
+    /// A mount target's groups are resolved against that inventory, so a suite names groups
+    /// the account really has instead of writing an id of its own.
+    pub async fn account_security_groups(
+        &self,
+        vpc_id: &str,
+        name: &str,
+        how_many: usize,
+    ) -> Vec<String> {
+        let ec2 = self.ec2();
+        let mut ids = Vec::with_capacity(how_many);
+        for index in 0..how_many {
+            let created = ec2
+                .create_security_group()
+                .vpc_id(vpc_id)
+                .group_name(format!("{name}-{index}"))
+                .description(format!("group {index} of {name}"))
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("EC2 must create the security group: {error:?}"));
+            ids.push(
+                created
+                    .group_id()
+                    .expect("EC2 must mint a security group id")
+                    .to_string(),
+            );
+        }
+        ids
+    }
+
     pub async fn send(&self, method: &str, path: &str, body: Option<Value>) -> Reply {
         let mut builder = http::Request::builder()
             .method(method)
@@ -219,6 +293,12 @@ impl Emulator {
             None => bytes::Bytes::new(),
         };
         let request = builder.body(bytes).expect("a well-formed request");
+        self.dispatch(request).await
+    }
+
+    /// One request through the router every mounted service is reached by, reduced to the
+    /// [`Reply`] the assertions read.
+    async fn dispatch(&self, request: http::Request<bytes::Bytes>) -> Reply {
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
         let error_type = response
