@@ -134,6 +134,7 @@ const EVENT_DATA_STORE_FIELDS: &[&str] = &[
 /// type, basic ones only those three.
 pub const ADVANCED_DATA_RESOURCE_TYPES: &[&str] = &[
     "AWS::AppConfig::Configuration",
+    "AWS::AppSync::GraphQLApi",
     "AWS::B2BI::Transformer",
     "AWS::Bedrock::AgentAlias",
     "AWS::Bedrock::FlowAlias",
@@ -156,6 +157,7 @@ pub const ADVANCED_DATA_RESOURCE_TYPES: &[&str] = &[
     "AWS::EC2::Snapshot",
     "AWS::ElasticMapReduce::Editor",
     "AWS::EMRWAL::Workspace",
+    "AWS::Events::EventBus",
     "AWS::FinSpace::Environment",
     "AWS::Glue::Table",
     "AWS::GreengrassV2::ComponentVersion",

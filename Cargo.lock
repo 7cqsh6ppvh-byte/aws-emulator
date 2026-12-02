@@ -13115,6 +13115,7 @@ dependencies = [
  "service-com-amazonaws-cloudtraildata-cloudtraildataservice",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-cognitoidentity-awscognitoidentityservice",
+ "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-s3-amazons3",

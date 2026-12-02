@@ -343,6 +343,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an entry may claim the reserved `aws.` source namespace (see
         // [`is_reserved_source`]).
         let service_publication = is_service_publication(ctx);
+        // What the CloudTrail DATA event of this publication reports about the
+        // REQUEST: the buses it reaches and the entries it carries, read before
+        // the entries are consumed by the routing below. Publishing an event acts
+        // on the contents of a bus rather than on the account's configuration, so
+        // the call is a data event of that bus — recorded in no event history and
+        // delivered only into the bucket of a trail whose selectors admit it (see
+        // [`crate::state::cloudtrail_data_events`]). The record is HELD on every
+        // path out of this handler, refusals included, and delivered by the
+        // wrapper this operation is served behind once the response exists.
+        //
+        // An event an emulated service hands to the bus IN PROCESS under its own
+        // reserved source is NOT an API call of the account — in AWS such an event
+        // never arrives through this API at all ([`is_service_publication`]) — so
+        // it is no data event of the bus it reaches and the account's trail says
+        // nothing about it.
+        let publication = crate::state::cloudtrail_data_events::Publication::of(
+            Self::NAME,
+            &region,
+            input.entries.iter().enumerate().filter(|(_, entry)| {
+                !(service_publication && entry.source.as_deref().is_some_and(is_service_source))
+            }),
+        );
 
         // "You can batch multiple event entries into one request for
         // efficiency. However, the total entry size must be less than 1MB"
@@ -368,6 +390,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .sum();
         if total_size > crate::state::MAX_ENTRY_SIZE_BYTES {
+            // A refused publication is recorded as much as a served one, carrying
+            // the code and the sentence the caller was answered with.
+            publication.hold(
+                &*self.engine,
+                ctx.parts(),
+                &crate::state::cloudtrail_data_events::Outcome::Refused {
+                    code: VALIDATION_EXCEPTION_CODE,
+                    message: crate::state::REQUEST_SIZE_EXCEEDED,
+                    stopped_at_authorization: false,
+                },
+                now,
+            );
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::REQUEST_SIZE_EXCEEDED,
             ));
@@ -401,6 +435,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::PUBLICATION_CONDITION_KEYS`]), and the first entry it
         // refuses refuses the whole request.
         if let Some(message) = publication_refused(&*self.engine, &state, ctx, &region, &screened) {
+            // Stopped at the PERMISSION CHECK, before the request was acted on:
+            // the record says that a caller asked to publish where it may not, and
+            // carries none of the refused request's own parameters.
+            publication.hold(
+                &*self.engine,
+                ctx.parts(),
+                &crate::state::cloudtrail_data_events::Outcome::Refused {
+                    code: ACCESS_DENIED_CODE,
+                    message: &message,
+                    stopped_at_authorization: true,
+                },
+                now,
+            );
             return Err(PutEventsErrorModeled::AccessDeniedException(AccessDeniedException {
                 message: Some(message),
             })
@@ -902,10 +949,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and one no delivery names, writes nothing.
         crate::state::bus_logs::deliver(&*self.engine, ctx, &bus_log_records).await;
 
-        Ok(PutEventsOutput {
+        let output = PutEventsOutput {
             failed_entry_count: i32::try_from(failed).unwrap_or(i32::MAX),
             entries: Some(entries),
-        })
+        };
+        // The LAST thing this handler does: the data event of the publication it
+        // served, held until the response that answers it exists — which is the
+        // only moment the id the caller was answered under, and so the record's
+        // `requestID`, is known.
+        publication.hold(
+            &*self.engine,
+            ctx.parts(),
+            &crate::state::cloudtrail_data_events::Outcome::Served(&output),
+            now,
+        );
+        Ok(output)
     }
 }
 
@@ -965,6 +1023,16 @@ const MALFORMED_DETAIL: &str = "MalformedDetail";
 /// condition stopped the publication, so the entry fails on its own row rather
 /// than refusing the request.
 const KMS_ENCRYPTION_EXCEPTION: &str = "KMSEncryptionException";
+
+/// The wire error code a request this operation refuses as a WHOLE is answered
+/// with, as the record of the refused call carries it (`errorCode`): the
+/// `ValidationException` the error channel renders for a request outside a limit
+/// this service enforces but the model does not express
+/// ([`crate::scaffolded::Scaffolded::validation`]), and the
+/// `AccessDeniedException` the model declares for a publication the account's
+/// policies do not permit.
+const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
+const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
 /// Why each bus this request names cannot have an event encrypted under its OWN
 /// customer managed key right now, keyed by the bus's name — and empty for a
@@ -1942,6 +2010,14 @@ pub(crate) fn compiled_targets(
 
 /// The API destination `arn` names, as the invocation needs it — `None` when the
 /// ARN names no API destination, or names one this account does not hold.
+///
+/// The stored `InvocationEndpoint` travels no further than the IN-PROCESS emulator
+/// transport: the invocation is made with the connector this emulator serves
+/// ITSELF ([`smithy_server_runtime::EmbeddedEmulator::http_connector`], taken in
+/// [`invoke_api_destination`]), so no socket is opened and no name is resolved for
+/// it — an endpoint this emulator serves nothing at answers the transport's own
+/// refusal rather than reaching a host. Nothing here, and nothing the delivery
+/// pass does with it, leaves the process.
 fn api_destination(
     store: &crate::state::ComAmazonawsEventbridgeAwseventsState,
     arn: &str,

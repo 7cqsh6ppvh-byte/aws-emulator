@@ -2554,6 +2554,10 @@ pub mod api_destination_pacing;
 /// carries those records into.
 pub mod bus_logs;
 
+/// The CloudTrail DATA events of this service: what the record of a publication
+/// reports, and the delivery of it into the account's trails.
+pub mod cloudtrail_data_events;
+
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///

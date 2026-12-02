@@ -22,7 +22,8 @@
 //! So this module is two things: the SELECTOR — the projection of one trail's advanced event
 //! selector, and the one match of a rendered event record against it ([`DataEventSelector`])
 //! — and the SEAM a serving service records a data event through
-//! ([`hold_data_event`] and [`DeliveringDataEvents`]).
+//! ([`hold_data_event`], [`hold_data_events`] for a call that is one data event per resource
+//! it acted on, and [`DeliveringDataEvents`]).
 //!
 //! # Why the seam is a wrapper
 //!
@@ -207,29 +208,34 @@ fn resource_members<'a>(record: &'a serde_json::Value, member: &str) -> Vec<&'a 
 }
 
 thread_local! {
-    /// The data event this thread is holding: built as the last thing the handler that served
+    /// The data events this thread is holding: built as the last thing the handler that served
     /// the call does, and taken by [`DeliveringDataEvents`] once the response that answers it
     /// exists — which is the only moment the id the caller was answered under is known.
+    ///
+    /// A LIST, because one API call can be several data events: a call that acts on the
+    /// contents of more than one resource is recorded once per resource, so a trail whose
+    /// selectors admit one of them receives that record alone and learns nothing of the
+    /// others. A call acting on one resource holds one record, which is the usual case.
     ///
     /// The two sides are ONE poll apart, the same invariant the management recorder rests on
     /// ([`crate::audited_operation`]): the framework's sequence serializes the handler's
     /// result with nothing awaited after `Operation::handle`, and the layer that takes the
-    /// record is the one that awaited that sequence. The record is TAKEN rather than read and
-    /// the slot is cleared before a run uses it, so a record can never be attributed to
+    /// record is the one that awaited that sequence. The records are TAKEN rather than read
+    /// and the slot is cleared before a run uses it, so a record can never be attributed to
     /// another call: a record naming a request no caller was answered under is the very
     /// defect `requestID` exists to prevent, so it is dropped instead.
-    static PENDING_DATA_EVENT: RefCell<Option<(ServedApiCall, SystemTime)>> =
-        const { RefCell::new(None) };
+    static PENDING_DATA_EVENTS: RefCell<Vec<(ServedApiCall, SystemTime)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
-/// The data event this thread is holding, taken out of the slot so it is read once.
-fn taken_data_event() -> Option<(ServedApiCall, SystemTime)> {
-    PENDING_DATA_EVENT.with(|slot| slot.borrow_mut().take())
+/// The data events this thread is holding, taken out of the slot so they are read once.
+fn taken_data_events() -> Vec<(ServedApiCall, SystemTime)> {
+    PENDING_DATA_EVENTS.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
 }
 
-/// Drop whatever data event this thread may still hold.
+/// Drop whatever data events this thread may still hold.
 fn forget_any_undelivered() {
-    drop(taken_data_event());
+    drop(taken_data_events());
 }
 
 /// Hold the data event `call`, served at `served_at`, until the response that answers it
@@ -240,8 +246,23 @@ fn forget_any_undelivered() {
 /// does. `served_at` is the instant the call was served, which is the record's `eventTime`
 /// and the minute its log file is named for — not the instant the write is made.
 pub fn hold_data_event(call: ServedApiCall, served_at: SystemTime) {
+    hold_data_events(vec![call], served_at);
+}
+
+/// Hold the data events `calls`, all served at `served_at`, until the response that answers
+/// them exists.
+///
+/// The same seam [`hold_data_event`] is, for a call that is SEVERAL data events: one API call
+/// that acts on the contents of more than one resource is recorded once per resource — the
+/// records of a batch each naming the one resource its part of the batch acted on — so a
+/// trail whose selectors name one of those resources is delivered that record and not the
+/// others. Whatever this thread held before is replaced, exactly as holding one record
+/// replaces it.
+pub fn hold_data_events(calls: Vec<ServedApiCall>, served_at: SystemTime) {
     forget_any_undelivered();
-    PENDING_DATA_EVENT.with(|slot| *slot.borrow_mut() = Some((call, served_at)));
+    PENDING_DATA_EVENTS.with(|slot| {
+        *slot.borrow_mut() = calls.into_iter().map(|call| (call, served_at)).collect();
+    });
 }
 
 /// What the serving SERVICE contributes to the delivery of one data event: the log files the
@@ -309,9 +330,9 @@ impl<W: ErasedOperation, S: DataEventDelivery> ErasedOperation for DeliveringDat
             // before the slot is used, so a record cannot be named on another call's response.
             forget_any_undelivered();
             let resp = self.inner.run(svc, req, ctx).await;
-            let pending = taken_data_event();
+            let pending = taken_data_events();
             let (resp, answered_as) = self.service.names_the_request(resp);
-            if let Some((call, served_at)) = pending {
+            for (call, served_at) in pending {
                 // Every write is made OUTSIDE the log's lock, after the response the caller
                 // gets has been rendered, so it changes nothing about what this call answers.
                 for log_file in self.service.delivered(call, served_at, &answered_as) {

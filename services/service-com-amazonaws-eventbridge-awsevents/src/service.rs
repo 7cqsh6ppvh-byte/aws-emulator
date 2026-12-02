@@ -24,8 +24,9 @@
 //!   correctly, or serve one THROUGH something of the service's own. This service
 //!   serves `PutEvents` through the wrapper that lets a refusal of its `Entries`
 //!   list state the entries the request carried (see the inline note on
-//!   `QuotingSubmittedValues`); every other request resolves through the
-//!   generated routing table.
+//!   `QuotingSubmittedValues`), and through the one that DELIVERS the CloudTrail
+//!   data event of the publication it served (`state::cloudtrail_data_events`);
+//!   every other request resolves through the generated routing table.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service words one here: the constraint clauses
 //!   the framework states, with a `@pattern` requirement reported as the service
@@ -49,8 +50,11 @@ use smithy_server_runtime::{
     ViolationKind,
 };
 
+use service_common::data_events::DeliveringDataEvents;
 use service_common::validation::SubmittedEcho;
 use std::sync::Arc;
+
+use crate::state::cloudtrail_data_events::EventBusDataEvents;
 
 /// The order this service lists an enumerated type's admissible values in, applied to
 /// every refusal this file words.
@@ -447,7 +451,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             list_rules::ListRules,
             list_tags_for_resource::ListTagsForResource,
             list_targets_by_rule::ListTargetsByRule,
-            put_events::PutEvents,
             put_partner_events::PutPartnerEvents,
             put_permission::PutPermission,
             put_rule::PutRule,
@@ -463,6 +466,27 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             update_connection::UpdateConnection,
             update_endpoint::UpdateEndpoint,
             update_event_bus::UpdateEventBus,
+        );
+        // This service's DATA plane: publishing an event acts on the CONTENTS of an
+        // event bus, which CloudTrail records as a data event of that bus rather
+        // than as a management event of the account. So the publication is served
+        // behind the wrapper that DELIVERS the record its handler holds, into the
+        // bucket of every trail whose event selectors admit it (see
+        // [`crate::state::cloudtrail_data_events`]). That wrapper is OUTERMOST,
+        // because the record names the request the CALLER was answered under and
+        // that id exists only once the response has been rendered. A publication is
+        // still a call of this service, so its refusals state the entries the
+        // request carried exactly as every row above does, through the same inner
+        // wrapper.
+        let data_events = Arc::new(EventBusDataEvents::new(Arc::clone(&engine)));
+        quoting_submitted_values.add_operation(
+            <crate::ops::put_events::PutEvents<Eng> as Operation>::NAME,
+            ::std::boxed::Box::new(DeliveringDataEvents::new(
+                QuotingSubmittedValues::new(crate::ops::put_events::PutEvents::new(Arc::clone(
+                    &engine,
+                ))),
+                data_events,
+            )) as ::std::boxed::Box<dyn ErasedOperation>,
         );
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
