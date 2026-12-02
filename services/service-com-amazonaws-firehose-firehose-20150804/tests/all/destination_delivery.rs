@@ -28,7 +28,7 @@ use quick_xml::Reader;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::delivery_stream_lifecycle::{PAST_THE_TRANSITION, REGION, ROLE_ARN};
+use crate::delivery_stream_lifecycle::{PAST_THE_TRANSITION, REGION, ROLE_ARN, SETTLE_DEADLINE};
 
 /// What a destination declaring a `RecordDeAggregation` processor delivers: the sub-records
 /// one accepted record packs, each partitioned on its own. The `#[path]` is what keeps it a
@@ -290,6 +290,31 @@ impl Emulator {
         request[member] = config;
         self.firehose_ok("CreateDeliveryStream", request).await;
         tokio::time::sleep(PAST_THE_TRANSITION).await;
+    }
+
+    /// Wait for `stream` to report the `ACTIVE` status the clock owes a freshly created
+    /// stream, by looking again until it does — which is when its data plane is served.
+    ///
+    /// The wait is on the CONDITION and not on a duration, so nothing that calls it depends
+    /// on how fast the host runs; [`SETTLE_DEADLINE`] only stops a wait that would never end.
+    pub(crate) async fn await_active(&self, stream: &str) {
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let described = self
+                .firehose_ok(
+                    "DescribeDeliveryStream",
+                    json!({ "DeliveryStreamName": stream }),
+                )
+                .await;
+            if described["DeliveryStreamDescription"]["DeliveryStreamStatus"] == json!("ACTIVE") {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{stream} must reach the ACTIVE status the clock owes it, got {described:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
     }
 
     /// `PutRecordBatch` with one record per entry of `records`.
@@ -841,23 +866,21 @@ fn delivery_rows() -> Vec<DeliveryRow> {
         DeliveryRow {
             case: "a prefix carrying a timestamp expression, which replaces the automatic one",
             member: "ExtendedS3DestinationConfiguration",
-            config: s3_destination("{bucket}", Some("stamped/!{timestamp:yyyy}/")),
+            config: {
+                let mut config = s3_destination("{bucket}", Some("stamped/!{timestamp:yyyy}/"));
+                // A `Prefix` carrying expressions says where its objects go itself, so the
+                // destination has to name an error output carrying the error output type
+                // (`crate::state::prefix_expression`); this row delivers every record, so
+                // nothing is written under it.
+                config["ErrorOutputPrefix"] =
+                    json!("stamped-err/!{firehose:error-output-type}/");
+                config
+            },
             compression: Compression::Uncompressed,
             key_prefix: "stamped/",
             automatic_time_prefix: false,
             file_extension: None,
             records: vec!["stamped"],
-            separator: "",
-        },
-        DeliveryRow {
-            case: "a prefix whose expression is never closed, which is not an expression",
-            member: "ExtendedS3DestinationConfiguration",
-            config: s3_destination("{bucket}", Some("raw/!{unclosed")),
-            compression: Compression::Uncompressed,
-            key_prefix: "raw/!{unclosed",
-            automatic_time_prefix: true,
-            file_extension: None,
-            records: vec!["malformed prefix"],
             separator: "",
         },
         DeliveryRow {

@@ -25,6 +25,7 @@ pub mod cloudwatch_logs_pipeline;
 pub mod delivery;
 pub mod iceberg_catalog;
 pub mod kinesis_source;
+pub mod prefix_expression;
 pub mod producer;
 pub mod reported_instants;
 pub mod stream_metrics;

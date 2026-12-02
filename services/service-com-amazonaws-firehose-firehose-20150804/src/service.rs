@@ -1043,6 +1043,18 @@ pub fn single_default_destination_table_message() -> String {
         .to_string()
 }
 
+/// A destination whose custom Amazon S3 object-key prefixes Firehose could not compile: the
+/// constraint the supplied prefixes do not satisfy.
+///
+/// The fixed text states that the fault is in the PREFIXES the request supplied, and the one
+/// variable part is the constraint one of them breaks
+/// (`crate::state::prefix_expression`): Firehose compiles both prefixes of each Amazon S3
+/// location before it writes the configuration, so a caller is told which rule of the
+/// expression language it broke rather than which member carried it.
+pub fn prefix_constraint_message(constraint: String) -> String {
+    format!("The supplied prefix(es) do not satisfy the following constraint: {constraint}")
+}
+
 /// A put that resolved no stream. Same rule as [`not_found_message`] — the account, not
 /// the probed name — in the wording the data plane uses.
 pub fn put_not_found_message() -> String {

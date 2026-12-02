@@ -170,6 +170,14 @@ async fn a_delivered_key_carries_the_documented_stream_version_timestamp_and_uni
         });
         if let Some(prefix) = row.prefix {
             config["Prefix"] = json!(prefix);
+            // A `Prefix` carrying expressions says where its objects go itself, so the
+            // destination has to name an error output carrying the error output type
+            // (`crate::state::prefix_expression`). No record of these rows fails to be
+            // placed, so nothing is ever written under it.
+            if prefix.contains("!{") {
+                config["ErrorOutputPrefix"] =
+                    json!(format!("{stream}-err/!{{firehose:error-output-type}}/"));
+            }
         }
         if let Some(compression) = row.compression {
             config["CompressionFormat"] = json!(compression);
@@ -189,7 +197,11 @@ async fn a_delivered_key_carries_the_documented_stream_version_timestamp_and_uni
             .await;
         legs.push((ordinal, stream, row));
     }
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // A put is served once the stream reports the ACTIVE status the clock owes it, which is
+    // the condition waited on here rather than a span of time.
+    for (_, stream, _) in &legs {
+        emulator.await_active(stream).await;
+    }
 
     let put_at = SystemTime::now();
     for (ordinal, stream, row) in &legs {

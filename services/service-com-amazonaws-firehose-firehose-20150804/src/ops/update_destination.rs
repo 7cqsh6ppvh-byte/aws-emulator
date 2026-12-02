@@ -386,6 +386,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::unsupported_iceberg_configuration(&updated) {
             return Err(invalid_argument(message));
         }
+        // And the same prefix-expression rules a created configuration answers: the prefixes
+        // the update leaves IN FORCE are the ones Firehose has to be able to evaluate, so a
+        // member the update does not carry is judged as the stored configuration holds it
+        // (`crate::state::prefix_expression`).
+        if let Some(message) =
+            crate::state::prefix_expression::invalid_prefix_expressions(&updated)
+        {
+            return Err(invalid_argument(message));
+        }
         destination.config = updated;
         // The configuration the update leaves behind is normalised exactly as a created
         // one is: the parameters Firehose fills in itself are materialised against the

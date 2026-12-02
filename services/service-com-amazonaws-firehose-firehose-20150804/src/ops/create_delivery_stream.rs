@@ -328,6 +328,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // delivery path read one normalised configuration.
         destination.normalise_processors();
 
+        // A custom Amazon S3 object-key prefix is a program Firehose evaluates per delivered
+        // object, so it is compiled while the configuration is being submitted: a pair of
+        // prefixes this service could never evaluate — or one that breaks a rule of the
+        // expression language — is an argument fault of THIS call, and nothing is registered
+        // under the name it asked for
+        // (`crate::state::prefix_expression`).
+        if let Some(message) =
+            crate::state::prefix_expression::invalid_prefix_expressions(&destination)
+        {
+            return Err(invalid_argument(message));
+        }
+
         // `DeliveryStreamType` defaults to `DirectPut`: "Provider applications access the
         // Firehose stream directly."
         let stream_type = input

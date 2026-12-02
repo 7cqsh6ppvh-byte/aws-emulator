@@ -145,6 +145,14 @@ impl PrefixForm {
     }
 }
 
+/// The error output a stream of these cases configures: a prefix of its own, carrying the one
+/// expression an `ErrorOutputPrefix` beside a `Prefix` with expressions has to carry
+/// (`crate::state::prefix_expression`). No case puts a record the destination cannot place,
+/// so nothing is written under it.
+fn error_output_prefix(stream: &str) -> String {
+    format!("{stream}-err/!{{firehose:error-output-type}}/")
+}
+
 /// How precisely a time field states an instant, which is how far the window it must fall in
 /// is truncated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +203,11 @@ async fn a_custom_time_zone_moves_every_time_field_a_delivered_key_carries() {
                 "RoleARN": ROLE_ARN,
                 "BucketARN": format!("arn:aws:s3:::{bucket}"),
                 "Prefix": form.prefix(&leg),
+                // A `Prefix` carrying expressions says where its objects go itself, so the
+                // destination has to name an error output carrying the error output type
+                // (`crate::state::prefix_expression`). It sits outside this case's own leg,
+                // so it is no part of what the delivered key is read from.
+                "ErrorOutputPrefix": error_output_prefix(&stream),
                 "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
                 "CompressionFormat": "UNCOMPRESSED",
             });
@@ -221,7 +234,11 @@ async fn a_custom_time_zone_moves_every_time_field_a_delivered_key_carries() {
             });
         }
     }
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // Every stream is awaited for the ACTIVE status the clock owes it, which is the
+    // condition a put needs rather than a span of time.
+    for leg in &legs {
+        emulator.await_active(&leg.stream).await;
+    }
 
     // The control plane round-trips the member the data plane is about to act on.
     for leg in &legs {
@@ -404,13 +421,14 @@ async fn an_update_naming_a_custom_time_zone_moves_every_later_delivery() {
                     "RoleARN": ROLE_ARN,
                     "BucketARN": format!("arn:aws:s3:::{bucket}"),
                     "Prefix": PrefixForm::Expressions.prefix(leg),
+                    "ErrorOutputPrefix": error_output_prefix(stream),
                     "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
                     "CompressionFormat": "UNCOMPRESSED",
                 },
             }),
         )
         .await;
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    emulator.await_active(stream).await;
 
     // Before the update: the destination names no zone, so the default decides.
     let put_at = SystemTime::now();
