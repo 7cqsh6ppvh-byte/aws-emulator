@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // us-east-1 "to create, VIEW, or edit these resources", so a read is as
         // restricted as a create. Checked through the crate's one owner of that
         // rule, before anything is read.
-        if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
+        if let Some(message) = crate::state::distribution_region_refusal(ctx.parts()) {
             return Err(invalid(message));
         }
 

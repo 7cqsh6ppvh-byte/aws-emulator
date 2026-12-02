@@ -4329,6 +4329,21 @@ pub fn domain_region_refusal(parts: &::http::request::Parts) -> Option<String> {
     (signed != DOMAIN_REGION_NAME).then(|| DOMAIN_REGION_ONLY_MESSAGE.to_string())
 }
 
+/// The refusal for a DISTRIBUTION call this request cannot be served by, and
+/// `None` when it can.
+///
+/// The same rule as [`domain_region_refusal`] — one Region serves these APIs, and
+/// what decides is the Region the request's SigV4 credential scope names — stated
+/// in the distribution family's OWN sentence
+/// ([`DISTRIBUTION_REGION_ONLY_MESSAGE`]). The operations whose resource IS a
+/// distribution ask this one; the domain, subdomain and certificate operations ask
+/// the other, so each family states the restriction the way it is recorded stating
+/// it and the rule itself still lives in one place.
+pub fn distribution_region_refusal(parts: &::http::request::Parts) -> Option<String> {
+    let signed = signed_region(parts)?;
+    (signed != DISTRIBUTION_REGION_NAME).then(|| DISTRIBUTION_REGION_ONLY_MESSAGE.to_string())
+}
+
 /// The kinds of record the restriction [`domain_region_refusal`] carries covers:
 /// the DNS zone, the CDN distribution, the SSL/TLS certificate a distribution is
 /// served with, and the subdomain a distribution is reachable at — the records
@@ -4558,6 +4573,11 @@ pub use metric_series::*;
 /// request names is resolved.
 mod metric_request;
 pub use metric_request::*;
+
+/// The rules one request VALUE has to satisfy, and the sentence each refusal
+/// states.
+mod input_rules;
+pub use input_rules::*;
 
 /// The units a metric read may ask a resource type's metrics for.
 mod metric_unit;

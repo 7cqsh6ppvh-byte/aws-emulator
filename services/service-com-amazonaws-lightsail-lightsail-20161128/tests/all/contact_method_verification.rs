@@ -440,16 +440,21 @@ async fn sending_a_verification_request_for_a_protocol_the_region_lacks_is_refus
 
 /// RULE: the protocols a verification may be sent for are exactly the modelled
 /// `ContactMethodVerificationProtocol` members (`Email` alone — "SMS contact
-/// methods don't need to be verified"), so any other value is refused by the
-/// boundary walk before the handler runs and nothing is written.
+/// methods don't need to be verified"), so any other value is refused with the
+/// modelled `InvalidInputException` — the exception's own name in the body's
+/// `code`, and a message naming the rejected value and the whole set it had to
+/// choose from — and nothing is written.
 #[tokio::test]
 async fn a_verification_protocol_the_model_does_not_admit_is_refused() {
     let emulator = Emulator::new();
     create(&emulator, None, "SMS", "+12065550100").await;
 
     // `SMS` is a `ContactProtocol` a contact method can be created under but not
-    // a `ContactMethodVerificationProtocol`; the rest are outside both.
-    for protocol in ["SMS", "Slack", "email", ""] {
+    // a `ContactMethodVerificationProtocol`; the rest are outside both. An EMPTY
+    // protocol is not one of them: a required member carrying no value supplies
+    // none, so it earns the required-parameter refusal instead (see
+    // `input_refusal_class.rs`).
+    for protocol in ["SMS", "Slack", "email"] {
         let case = format!("verifying the {protocol:?} protocol");
         let (status, body) = emulator
             .call(
@@ -463,8 +468,24 @@ async fn a_verification_protocol_the_model_does_not_admit_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
-            "case {case}: expected the boundary walk's ValidationException, got {body:?}"
+            "InvalidInputException",
+            "case {case}: expected the modelled InvalidInputException, got {body:?}"
+        );
+        assert_eq!(
+            body["code"].as_str(),
+            Some("InvalidInputException"),
+            "case {case}: expected the body code InvalidInputException, got {body:?}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(
+                format!(
+                    "The contact protocol {protocol} is not supported. The valid contact \
+                     protocol values are [Email]."
+                )
+                .as_str()
+            ),
+            "case {case}: expected the unsupported-protocol sentence, got {body:?}"
         );
     }
 

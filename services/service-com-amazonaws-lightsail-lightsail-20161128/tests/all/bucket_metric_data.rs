@@ -82,10 +82,6 @@ const EVERY_STATISTIC: &[&str] = &["Minimum", "Maximum", "Sum", "Average", "Samp
 /// and the same statistic named twice, which selects it no more than once.
 const STATISTIC_SETS: &[&[&str]] = &[&["Average"], &["Average", "Average"]];
 
-/// The body member `code` Lightsail sets on a rejection whose cause is that what
-/// the request names does not exist.
-const DOES_NOT_EXIST: &str = "DoesNotExist";
-
 /// Lightsail and Amazon S3 mounted on ONE shared engine, the way the router mounts
 /// every service: the object store the Lightsail control plane provisions a bucket
 /// in is the store the S3 data plane serves, and the store these metrics are
@@ -958,9 +954,10 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
 }
 
 /// RULE: a name no bucket of the request's region answers to — never created, or
-/// created in a different region — earns the service's `DoesNotExist` envelope:
-/// HTTP 400, the wire error `NotFoundException`, the body `code` `DoesNotExist`,
-/// and a message naming the resource type and the requested name.
+/// created in a different region — earns this operation's missing-resource
+/// refusal: HTTP 400, the wire error `NotFoundException`, the modelled exception's
+/// own name in the body `code`, and the sentence that names only the identifier
+/// the request carried, braced.
 #[tokio::test]
 async fn a_name_no_bucket_answers_to_earns_the_does_not_exist_envelope() {
     let emulator = Emulator::new();
@@ -1008,13 +1005,13 @@ async fn a_name_no_bucket_answers_to_earns_the_does_not_exist_envelope() {
         );
         assert_eq!(
             body["code"].as_str(),
-            Some(DOES_NOT_EXIST),
-            "case {case}: expected the body code {DOES_NOT_EXIST}, got {body:?}"
+            Some("NotFoundException"),
+            "case {case}: expected the body code NotFoundException, got {body:?}"
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(crate::instance_lifecycle::does_not_exist_message("Bucket", name).as_str()),
-            "case {case}: expected the resource-type/name message, got {body:?}"
+            Some(format!("Requested resource not found: {{{name}}}").as_str()),
+            "case {case}: expected the requested-resource-not-found sentence, got {body:?}"
         );
     }
 }
@@ -1023,11 +1020,12 @@ async fn a_name_no_bucket_answers_to_earns_the_does_not_exist_envelope() {
 // Refusals the modelled constraints own
 // ---------------------------------------------------------------------------
 
-/// RULE: a value outside a modelled constraint is refused by the boundary walk
-/// with its own 400 `ValidationException`, before the handler runs — the
-/// `MetricPeriod` range one past each published bound, and a name outside each
-/// enum this input reaches — while each published bound of the range is itself
-/// accepted.
+/// RULE: a value outside a modelled constraint this operation does not word
+/// itself is refused by the boundary walk with its own 400 `ValidationException`,
+/// before the handler runs — a name outside each enum this input reaches, and a
+/// bucket name outside the modelled length — while the `MetricPeriod` range is
+/// the operation's OWN refusal, pinned by `input_refusal_class.rs`, and each
+/// published bound of the range is itself accepted.
 #[tokio::test]
 async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk() {
     let emulator = Emulator::new();
@@ -1038,30 +1036,6 @@ async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk()
 
     let now = now_secs();
     let rows: &[(&str, Value)] = &[
-        (
-            "a period one second below the range",
-            request(
-                bucket,
-                "BucketSizeBytes",
-                "Bytes",
-                MIN_PERIOD - 1,
-                now - 3_600,
-                now,
-                &["Maximum"],
-            ),
-        ),
-        (
-            "a period one second above the range",
-            request(
-                bucket,
-                "BucketSizeBytes",
-                "Bytes",
-                MAX_PERIOD + 1,
-                now - 90_000,
-                now,
-                &["Maximum"],
-            ),
-        ),
         (
             "a metric name outside the modelled enum",
             request(

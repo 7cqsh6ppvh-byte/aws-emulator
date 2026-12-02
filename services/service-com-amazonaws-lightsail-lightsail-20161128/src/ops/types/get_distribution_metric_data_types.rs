@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#GetDistributionMetricDataRequest")]
+// `skip_validation = ["period", "distributionName"]`: both bounds are ones this
+// OPERATION states itself, in the service's own sentences and under the modelled
+// `InvalidInputException` (see `super::super::get_distribution_metric_data`), because
+// the generic constraint envelope is modelled on no Lightsail operation — the
+// granularity under the sentence that states the `MetricPeriod` range, the name under
+// the service's naming rule, whose refusal carries its own discriminator. The attribute
+// drops only these two members' constraint traits; both stay `@required`, and every
+// other member of the shape keeps its own.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#GetDistributionMetricDataRequest",
+    skip_validation = ["period", "distributionName"]
+)]
 #[derive(Debug, Clone)]
 pub struct GetDistributionMetricDataInput {
     pub distribution_name: String,

@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "to create, VIEW, or edit these resources", so reporting what a
         // distribution can be put on is as restricted as creating one. Checked
         // through the crate's one owner of that rule.
-        if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
+        if let Some(message) = crate::state::distribution_region_refusal(ctx.parts()) {
             return Err(invalid(message));
         }
 

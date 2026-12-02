@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#GetRelationalDatabaseLogEventsRequest")]
+// `skip_validation = ["relationalDatabaseName"]`: the naming rule is one this OPERATION
+// states itself, in the service's own words and under the modelled
+// `InvalidInputException` with the discriminator a malformed identifier carries (see
+// `super::super::get_relational_database_log_events`), because the generic constraint
+// envelope is modelled on no Lightsail operation. The attribute drops only this
+// member's constraint traits; the member stays `@required`, and every other member of
+// the shape keeps its own.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#GetRelationalDatabaseLogEventsRequest",
+    skip_validation = ["relationalDatabaseName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetRelationalDatabaseLogEventsInput {
     pub relational_database_name: String,

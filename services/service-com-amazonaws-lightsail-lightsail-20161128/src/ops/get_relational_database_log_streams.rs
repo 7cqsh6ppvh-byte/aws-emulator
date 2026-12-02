@@ -161,12 +161,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // database is addressed by name alone.
         let _ = ctx;
 
-        // `relationalDatabaseName` is a modelled `@required` member carrying the
-        // `ResourceName` pattern, so the centralized walk already refused an
-        // absent or malformed name. A well-formed name that names nothing is the
-        // service's `DoesNotExist` rejection, never an empty list of streams:
-        // "no such database" and "this database publishes no stream yet" are
-        // different answers.
+        // `relationalDatabaseName` is a modelled `@required` member, so the
+        // centralized walk already refused an absent name. Its `ResourceName`
+        // pattern is NOT one of the constraints that walk checks — the member
+        // carries `skip_validation` (see
+        // `super::types::get_relational_database_log_streams_types`), because the
+        // naming rule is one this service states ITSELF, in words and with a
+        // discriminator of its own, rather than one the generic constraint envelope
+        // may report. A well-formed name that names nothing is the service's
+        // `DoesNotExist` rejection, never an empty list of streams: "no such
+        // database" and "this database publishes no stream yet" are different
+        // answers.
+        //
+        // A required member that carried NO VALUE supplies none, so it is reported
+        // exactly as one the request left out — in the one sentence this service
+        // names every parameter it is missing with
+        // (`crate::state::missing_parameters_refusal`), the same sentence the
+        // request boundary states for a member that never arrived (see
+        // `crate::service`).
+        if let Some(message) = crate::state::missing_parameters_refusal(&[(
+            "relationalDatabaseName",
+            input.relational_database_name.as_str(),
+        )]) {
+            return Err(missing_parameters(message));
+        }
+
+        // "The name of your database for which to get log streams": a value that is
+        // no resource name names no database, and the service states its naming
+        // rule in words (`crate::state::invalid_resource_name_refusal`) rather than
+        // reporting the pattern it comes from.
+        if let Some(message) =
+            crate::state::invalid_resource_name_refusal(&input.relational_database_name)
+        {
+            return Err(invalid_name(message));
+        }
         let name = input.relational_database_name;
 
         crate::state::with_state(&*self.engine, |store| {
@@ -194,6 +222,28 @@ fn not_found(name: &str) -> GetRelationalDatabaseLogStreamsError {
         crate::state::RESOURCE_TYPE_RELATIONAL_DATABASE,
         name,
     )
+}
+
+/// The refusal of a request that supplied no value for a required member: the
+/// modelled `InvalidInputException` carrying the discriminator Lightsail reports
+/// for a parameter the caller did not supply
+/// (`crate::scaffolded::missing_params`).
+fn missing_parameters(message: String) -> GetRelationalDatabaseLogStreamsError {
+    GetRelationalDatabaseLogStreamsErrorModeled::InvalidInputException(
+        crate::scaffolded::missing_params(message),
+    )
+    .into()
+}
+
+/// The refusal of a read whose `relationalDatabaseName` is no resource name: the
+/// modelled `InvalidInputException` carrying the discriminator Lightsail reports
+/// for a malformed identifier (`crate::scaffolded::invalid_resource_name`), which
+/// is what lets a client tell a name it has to repair from any other bad argument.
+fn invalid_name(message: String) -> GetRelationalDatabaseLogStreamsError {
+    GetRelationalDatabaseLogStreamsErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_resource_name(message),
+    )
+    .into()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

@@ -186,13 +186,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // `relationalDatabaseName` and `logStreamName` are modelled `@required`
-        // members and the name carries the `ResourceName` pattern, so the
-        // centralized walk already refused an absent or malformed one. What is
-        // left is what the model cannot express: the interval has to be an
-        // interval, the database has to exist, the stream has to be one that
-        // database publishes, `startFromHead` has to name an end its engine
-        // serves, and a page token has to be one a previous page reported.
+        // members, so the centralized walk already refused an absent one. The
+        // name's `ResourceName` pattern is NOT one of the constraints it checks —
+        // the member carries `skip_validation` (see
+        // `super::types::get_relational_database_log_events_types`), because the
+        // naming rule is one this service states ITSELF, in words and with a
+        // discriminator of its own, rather than one the generic constraint envelope
+        // may report. What is left after it is what the model cannot express: the
+        // interval has to be an interval, the database has to exist, the stream has
+        // to be one that database publishes, `startFromHead` has to name an end its
+        // engine serves, and a page token has to be one a previous page reported.
         //
+        // A required member that carried NO VALUE supplies none, so it is
+        // reported exactly as one the request left out — in the one sentence this
+        // service names every parameter it is missing with
+        // (`crate::state::missing_parameters_refusal`), the same sentence the
+        // request boundary states for a member that never arrived (see
+        // `crate::service`). Both members are named, in the order the model
+        // declares them, so the caller repairs the whole request from one answer.
+        if let Some(message) = crate::state::missing_parameters_refusal(&[
+            (
+                "relationalDatabaseName",
+                input.relational_database_name.as_str(),
+            ),
+            ("logStreamName", input.log_stream_name.as_str()),
+        ]) {
+            return Err(missing_parameters(message));
+        }
+
+        // "The name of your database for which to get log events": a value that is
+        // no resource name names no database, and the service states its naming
+        // rule in words (`crate::state::invalid_resource_name_refusal`) rather than
+        // reporting the pattern it comes from.
+        if let Some(message) =
+            crate::state::invalid_resource_name_refusal(&input.relational_database_name)
+        {
+            return Err(invalid_name(message));
+        }
+
         // "The start of the time interval from which to get log events" / "The
         // end of the time interval from which to get log events": both members
         // are optional, so an absent bound leaves that side of the interval
@@ -356,6 +387,29 @@ fn invalid(message: String) -> GetRelationalDatabaseLogEventsError {
 fn invalid_rule(message: String) -> GetRelationalDatabaseLogEventsError {
     GetRelationalDatabaseLogEventsErrorModeled::InvalidInputException(
         crate::scaffolded::invalid_input_rule(message),
+    )
+    .into()
+}
+
+/// The refusal of a request that supplied no value for a required member: the
+/// modelled `InvalidInputException` carrying the discriminator Lightsail reports
+/// for a parameter the caller did not supply
+/// (`crate::scaffolded::missing_params`).
+fn missing_parameters(message: String) -> GetRelationalDatabaseLogEventsError {
+    GetRelationalDatabaseLogEventsErrorModeled::InvalidInputException(
+        crate::scaffolded::missing_params(message),
+    )
+    .into()
+}
+
+/// The refusal of a read whose `relationalDatabaseName` is no resource name: the
+/// same modelled `InvalidInputException`, carrying the discriminator Lightsail
+/// reports for a malformed identifier
+/// (`crate::scaffolded::invalid_resource_name`), which is what lets a client tell a
+/// name it has to repair from any other bad argument.
+fn invalid_name(message: String) -> GetRelationalDatabaseLogEventsError {
+    GetRelationalDatabaseLogEventsErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_resource_name(message),
     )
     .into()
 }

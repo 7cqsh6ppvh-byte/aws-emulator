@@ -181,9 +181,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_ms();
         // `protocol` targets the modelled `ContactMethodVerificationProtocol`
         // enum, whose only member is `Email` ("SMS contact methods don't need to
-        // be verified"), so the centralized walk refused every other value
-        // before this body ran and the lookup below is by the protocol the
-        // request carries rather than by a protocol this handler picks.
+        // be verified"). The member carries `skip_validation` (see
+        // `super::types::send_contact_method_verification_types`), because the set
+        // is one this service states ITSELF — naming every protocol a verification
+        // can be sent to, under the modelled `InvalidInputException` — rather than
+        // one the generic constraint envelope may report, so a value outside it is
+        // refused here and the lookup below is by the protocol the request carries
+        // rather than by a protocol this handler picks.
+        // A required member that carried NO VALUE supplies none, so it is reported
+        // exactly as one the request left out — in the one sentence this service
+        // names every parameter it is missing with
+        // (`crate::state::missing_parameters_refusal`), the same sentence the
+        // request boundary states for a member that never arrived (see
+        // `crate::service`). It comes FIRST, because a request that named no
+        // protocol at all is missing the parameter rather than naming one outside
+        // the set.
+        if let Some(message) =
+            crate::state::missing_parameters_refusal(&[("protocol", input.protocol.as_str())])
+        {
+            return Err(missing_parameters(message));
+        }
+        if let Some(message) = crate::state::unsupported_contact_protocol_refusal(
+            &input.protocol,
+            CONTACT_METHOD_VERIFICATION_PROTOCOL_VALUES,
+        ) {
+            return Err(invalid_rule(message));
+        }
         let protocol = input.protocol;
 
         crate::state::with_state(&*self.engine, |store| {
@@ -237,6 +260,28 @@ fn not_found(protocol: &str) -> SendContactMethodVerificationError {
         crate::state::RESOURCE_TYPE_CONTACT_METHOD,
         protocol,
     )
+}
+
+/// The refusal of a request that supplied no value for a required member: the
+/// modelled `InvalidInputException` carrying the discriminator Lightsail reports
+/// for a parameter the caller did not supply
+/// (`crate::scaffolded::missing_params`).
+fn missing_parameters(message: String) -> SendContactMethodVerificationError {
+    SendContactMethodVerificationErrorModeled::InvalidInputException(
+        crate::scaffolded::missing_params(message),
+    )
+    .into()
+}
+
+/// The refusal of a request whose `protocol` is outside the set a verification can
+/// be sent to: the modelled `InvalidInputException` carrying the discriminator the
+/// service is recorded reporting for that refusal, the exception's own name
+/// (`crate::scaffolded::invalid_input_rule`).
+fn invalid_rule(message: String) -> SendContactMethodVerificationError {
+    SendContactMethodVerificationErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_rule(message),
+    )
+    .into()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

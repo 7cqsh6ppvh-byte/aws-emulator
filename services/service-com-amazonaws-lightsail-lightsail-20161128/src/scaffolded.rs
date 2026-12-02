@@ -296,6 +296,57 @@ pub fn invalid_input_rule(message: impl Into<String>) -> crate::ops::types::Inva
     }
 }
 
+/// The value Lightsail puts in the `code` member of an input refusal whose cause is
+/// that a value the request carried is no resource NAME.
+///
+/// A third discriminator beside [`INVALID_PARAMS_CODE`] and
+/// [`INVALID_INPUT_EXCEPTION_CODE`], and the reason a client can tell a malformed
+/// identifier from any other bad argument without parsing the message: the naming rule
+/// is the one input fault a caller repairs by renaming rather than by changing what it
+/// asked for.
+pub const INVALID_RESOURCE_NAME_CODE: &str = "InvalidResourceName";
+
+/// The modelled `InvalidInputException` for a value that is no resource name:
+/// `message` — the service's naming-rule sentence, which
+/// [`crate::state::invalid_resource_name_refusal`] owns — and
+/// [`INVALID_RESOURCE_NAME_CODE`] in `code`.
+///
+/// The ONE owner of that pair, for the same reason the other two refusal builders are
+/// the owners of theirs.
+pub fn invalid_resource_name(
+    message: impl Into<String>,
+) -> crate::ops::types::InvalidInputException {
+    crate::ops::types::InvalidInputException {
+        code: Some(INVALID_RESOURCE_NAME_CODE.to_string()),
+        message: Some(message.into()),
+        ..Default::default()
+    }
+}
+
+/// The value Lightsail puts in the `code` member of an input refusal whose cause is
+/// that the request supplied NO value for a member it requires.
+///
+/// A fourth discriminator beside [`INVALID_PARAMS_CODE`],
+/// [`INVALID_INPUT_EXCEPTION_CODE`] and [`INVALID_RESOURCE_NAME_CODE`]: a parameter the
+/// caller did not supply is repaired by supplying it, which is a different repair from
+/// changing a value it did supply, so the two carry different discriminators.
+pub const MISSING_PARAMS_CODE: &str = "MissingParams";
+
+/// The modelled `InvalidInputException` for a request that supplied no value for a
+/// required member: `message` — the sentence naming every parameter it is missing,
+/// which [`crate::state::missing_parameters_message`] owns — and
+/// [`MISSING_PARAMS_CODE`] in `code`.
+///
+/// The ONE owner of that pair, for the same reason the other refusal builders are the
+/// owners of theirs.
+pub fn missing_params(message: impl Into<String>) -> crate::ops::types::InvalidInputException {
+    crate::ops::types::InvalidInputException {
+        code: Some(MISSING_PARAMS_CODE.to_string()),
+        message: Some(message.into()),
+        ..Default::default()
+    }
+}
+
 /// The message Lightsail refuses a request that named a resource by BOTH its own
 /// identifier and its kind with: fixed text naming the resource type, then the
 /// identifier the request carried.
@@ -337,6 +388,20 @@ pub fn resource_not_found_within_types_message(resource_types: &[&str], name: &s
 /// resource readers use, so the refusal is built through [`invalid_input_rule`], whose
 /// `code` is the one those recorded refusals carry.
 pub const REQUESTED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Requested resource not found.";
+
+/// The message the BUCKET metric read refuses a request naming a bucket this account
+/// does not hold with: the same fixed opening as
+/// [`REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`], then the identifier the request carried,
+/// braced.
+///
+/// A third missing-resource wording, and it belongs to the operation rather than to the
+/// resource kind — the bucket operations that act ON the record
+/// (`DeleteBucket`, `GetBucketAccessKeys`, …) word theirs with
+/// [`resource_does_not_exist_message`]. The braces are fixed text too: they are what
+/// the recorded sentence puts around the identifier.
+pub fn requested_resource_not_found_message(name: &str) -> String {
+    format!("Requested resource not found: {{{name}}}")
+}
 
 /// The HTTP status Lightsail answers its `NotFoundException` with ON THE WIRE.
 ///
@@ -428,6 +493,22 @@ impl<E> Scaffolded<E> {
         Self::NotFound(crate::ops::types::NotFoundException {
             code: Some(NOT_FOUND_EXCEPTION_CODE.to_string()),
             message: Some(resource_not_found_within_types_message(resource_types, name)),
+            ..Default::default()
+        })
+    }
+
+    /// The not-found rejection of an operation whose recorded refusal states only that
+    /// the identifier it was handed resolves to nothing: the same HTTP 400 and wire
+    /// error `NotFoundException`, the modelled exception's own name in `code`
+    /// ([`NOT_FOUND_EXCEPTION_CODE`]) and [`requested_resource_not_found_message`] as
+    /// the message.
+    ///
+    /// Neither the resource type nor the types searched appear in it, because the
+    /// recorded sentence names neither — only the identifier the request carried.
+    pub fn requested_resource_not_found(name: &str) -> Self {
+        Self::NotFound(crate::ops::types::NotFoundException {
+            code: Some(NOT_FOUND_EXCEPTION_CODE.to_string()),
+            message: Some(requested_resource_not_found_message(name)),
             ..Default::default()
         })
     }

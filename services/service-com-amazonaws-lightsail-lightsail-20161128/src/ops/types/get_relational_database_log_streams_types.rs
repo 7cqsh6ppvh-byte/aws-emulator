@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#GetRelationalDatabaseLogStreamsRequest")]
+// `skip_validation = ["relationalDatabaseName"]`: the same member, for the same reason,
+// as `GetRelationalDatabaseLogEventsInput` — the naming rule is stated by the handler in
+// the service's own words, under the modelled `InvalidInputException` (see
+// `super::super::get_relational_database_log_streams`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#GetRelationalDatabaseLogStreamsRequest",
+    skip_validation = ["relationalDatabaseName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetRelationalDatabaseLogStreamsInput {
     pub relational_database_name: String,

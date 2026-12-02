@@ -247,22 +247,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Lightsail serves the distribution APIs from the N. Virginia endpoint
         // ALONE, so the Region the request was signed for decides whether this
         // call is served at all — a distribution's metrics are not readable
-        // through any other Region's endpoint. Nothing else this operation
-        // reports comes from the request metadata: a distribution is a GLOBAL
-        // resource, identified across the account by its name alone.
-        if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
+        // through any other Region's endpoint. The sentence is the distribution
+        // family's own (`crate::state::distribution_region_refusal`). Nothing else
+        // this operation reports comes from the request metadata: a distribution
+        // is a GLOBAL resource, identified across the account by its name alone.
+        if let Some(message) = crate::state::distribution_region_refusal(ctx.parts()) {
             return Err(invalid(message));
         }
 
         // `distributionName`, `metricName`, `period`, `startTime`, `endTime`,
-        // `unit` and `statistics` are modelled `@required` members; the name's
-        // pattern, the `MetricPeriod` range (60..=86400) and every enum this
+        // `unit` and `statistics` are modelled `@required` members; every enum this
         // input reaches (`DistributionMetricName`, `MetricUnit` and the
-        // `MetricStatistic` entries of `statistics`) are modelled constraints, so
-        // the centralized walk refused anything outside them before this body
-        // ran. What is left is what the model cannot express: the window has to
-        // be a window, the unit has to be one a distribution metric is published
-        // in, and the request has to ask for at least one statistic.
+        // `MetricStatistic` entries of `statistics`) is a modelled constraint, so
+        // the centralized walk refused anything outside them before this body ran.
+        // `period` and `distributionName` are NOT among them — both carry
+        // `skip_validation` (see
+        // `super::types::get_distribution_metric_data_types`), because the
+        // `MetricPeriod` range and the `ResourceName` naming rule are bounds this
+        // service states ITSELF, in its own sentences and under the modelled
+        // `InvalidInputException`, rather than ones the generic constraint envelope
+        // may report. What is left after them is what the model cannot express: the
+        // window has to be a window, the unit has to be one a distribution metric
+        // is published in, and the request has to ask for at least one statistic.
+
+        // A required member that carried NO VALUE supplies none, so it is reported
+        // exactly as one the request left out — in the one sentence this service
+        // names every parameter it is missing with
+        // (`crate::state::missing_parameters_refusal`), the same sentence the
+        // request boundary states for a member that never arrived (see
+        // `crate::service`).
+        if let Some(message) = crate::state::missing_parameters_refusal(&[(
+            "distributionName",
+            input.distribution_name.as_str(),
+        )]) {
+            return Err(missing_parameters(message));
+        }
+
+        // "The name of the distribution for which to get metric data": a value
+        // that is no resource name names no distribution, and the service states
+        // its naming rule in words with a discriminator of its own
+        // (`crate::state::invalid_resource_name_refusal`) rather than reporting the
+        // pattern it comes from.
+        if let Some(message) =
+            crate::state::invalid_resource_name_refusal(&input.distribution_name)
+        {
+            return Err(invalid_name(message));
+        }
+
+        // "The granularity, in seconds, for the metric data points": a value
+        // outside the published range names no granularity this read can be
+        // answered at. The bounds are the modelled `MetricPeriod` range, owned once
+        // in `crate::state::invalid_metric_period_refusal`; the word this operation
+        // puts between them is its own ([`PERIOD_BOUNDS_JOINER`]).
+        if let Some(message) =
+            crate::state::invalid_metric_period_refusal(input.period, PERIOD_BOUNDS_JOINER)
+        {
+            return Err(invalid_rule(message));
+        }
+
+        // The second rule on the same member, stated in its own sentence: a
+        // granularity inside the range still has to be a whole number of minutes,
+        // because a window cut at anything else has no sample that can land in the
+        // middle of it (`crate::state::non_whole_minute_metric_period_refusal`).
+        if let Some(message) = crate::state::non_whole_minute_metric_period_refusal(input.period) {
+            return Err(invalid_rule(message));
+        }
 
         // "The start of the time interval for which to get metric data" / "The
         // end of the time interval": an interval whose end does not follow its
@@ -411,13 +460,44 @@ fn invalid(message: String) -> GetDistributionMetricDataError {
 /// The refusal of a read whose window or `unit` breaks one of this operation's
 /// own rules: the modelled `InvalidInputException` carrying the discriminator the
 /// service is recorded reporting for those refusals, the exception's own name
-/// (`crate::scaffolded::invalid_input_rule`).
+/// (`crate::scaffolded::invalid_input_rule`). The granularity refusal carries the
+/// same one.
 fn invalid_rule(message: String) -> GetDistributionMetricDataError {
     GetDistributionMetricDataErrorModeled::InvalidInputException(
         crate::scaffolded::invalid_input_rule(message),
     )
     .into()
 }
+
+/// The refusal of a read whose `distributionName` is no resource name: the same
+/// modelled `InvalidInputException`, carrying the discriminator Lightsail reports
+/// for a malformed identifier (`crate::scaffolded::invalid_resource_name`), which
+/// is what lets a client tell a name it has to repair from any other bad argument.
+fn invalid_name(message: String) -> GetDistributionMetricDataError {
+    GetDistributionMetricDataErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_resource_name(message),
+    )
+    .into()
+}
+
+/// The refusal of a request that supplied no value for a required member: the
+/// modelled `InvalidInputException` carrying the discriminator Lightsail reports
+/// for a parameter the caller did not supply
+/// (`crate::scaffolded::missing_params`).
+fn missing_parameters(message: String) -> GetDistributionMetricDataError {
+    GetDistributionMetricDataErrorModeled::InvalidInputException(
+        crate::scaffolded::missing_params(message),
+    )
+    .into()
+}
+
+/// The word this operation puts between the two bounds of the `MetricPeriod` range
+/// in the sentence it refuses a `period` outside it with.
+///
+/// Fixed text, and per operation: this read states "between 60 to 86400" where
+/// `GetBucketMetricData` states "between 60 and 86400". The bounds themselves are
+/// the model's, and are owned by `crate::state::invalid_metric_period_refusal`.
+const PERIOD_BOUNDS_JOINER: &str = "to";
 
 /// The store is unreachable — the engine is not the shared in-memory one. A
 /// modelled server fault, never a fresh engine.

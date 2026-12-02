@@ -1523,15 +1523,11 @@ async fn a_read_of_a_name_that_names_nothing_is_refused() {
 // The Region restriction
 // ---------------------------------------------------------------------------
 
-/// The refusal the documentation states verbatim, so its text is a requirement
-/// and not an example: `smithy_query(query="doc",shape="InvalidInputException")`
-/// reads "Domain and distribution APIs are only available in the N. Virginia
-/// (us-east-1) Amazon Web Services Region. Please set your Amazon Web Services
-/// Region configuration to us-east-1 to create, view, or edit these resources."
-const REGION_REFUSAL: &str = "Domain and distribution APIs are only available in the N. Virginia \
-                              (us-east-1) Amazon Web Services Region. Please set your Amazon Web \
-                              Services Region configuration to us-east-1 to create, view, or \
-                              edit these resources.";
+/// The sentence the distribution family states the Region restriction with, driven
+/// from the one place this test target holds it
+/// (`crate::input_refusal_class::DISTRIBUTION_REGION_REFUSAL`), so every
+/// distribution suite asserts the same text.
+const REGION_REFUSAL: &str = crate::input_refusal_class::DISTRIBUTION_REGION_REFUSAL;
 
 /// An Amazon Web Services Region the modelled `RegionName` enum does NOT list,
 /// so a case can sit outside the catalog: a scope naming a Region Lightsail does

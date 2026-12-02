@@ -498,10 +498,12 @@ async fn testing_an_alarm_that_is_not_stored_is_refused_and_changes_nothing() {
     );
 }
 
-/// RULE: `state` targets the modelled `AlarmState` enum and is `@required`, so a
-/// value outside that enum — or none at all — is refused by the constraint walk
-/// with its own 400 `ValidationException`, before the handler runs, and moves no
-/// alarm.
+/// RULE: `state` targets the modelled `AlarmState` enum, so a value outside that
+/// enum is refused by the constraint walk with its own 400 `ValidationException`,
+/// before the handler runs, and moves no alarm; the member being `@required`, a
+/// request that supplies no value for it at all earns the service's own
+/// required-parameter refusal instead (the modelled `InvalidInputException`,
+/// pinned by `input_refusal_class.rs`).
 #[tokio::test]
 async fn a_state_outside_the_modelled_enum_is_refused_before_the_handler() {
     let case = "states the model does not declare";
@@ -521,15 +523,26 @@ async fn a_state_outside_the_modelled_enum_is_refused_before_the_handler() {
         )
         .await;
 
-    for body in [
+    // (the request body, the wire error it earns)
+    for (body, expected) in [
         // A state of a different service's alarm vocabulary.
-        json!({"alarmName": "cpu", "state": "PENDING"}),
+        (
+            json!({"alarmName": "cpu", "state": "PENDING"}),
+            "ValidationException",
+        ),
         // The right member in the wrong case.
-        json!({"alarmName": "cpu", "state": "ok"}),
-        // Empty.
-        json!({"alarmName": "cpu", "state": ""}),
-        // The `@required` member omitted altogether.
-        json!({"alarmName": "cpu"}),
+        (
+            json!({"alarmName": "cpu", "state": "ok"}),
+            "ValidationException",
+        ),
+        // Empty: a value the enum does not admit either.
+        (
+            json!({"alarmName": "cpu", "state": ""}),
+            "ValidationException",
+        ),
+        // The `@required` member omitted altogether: the service names the
+        // parameter it is missing instead.
+        (json!({"alarmName": "cpu"}), "InvalidInputException"),
     ] {
         let (status, answered) = emulator.call("TestAlarm", body.clone()).await;
         assert_eq!(
@@ -538,9 +551,8 @@ async fn a_state_outside_the_modelled_enum_is_refused_before_the_handler() {
         );
         assert_eq!(
             error_code(&answered),
-            "ValidationException",
-            "case {case}: expected the boundary walk's ValidationException for {body}, got \
-             {answered:?}"
+            expected,
+            "case {case}: expected the wire error {expected} for {body}, got {answered:?}"
         );
     }
 

@@ -813,13 +813,14 @@ async fn a_log_nothing_publishes_is_refused() {
     }
 
     // Stream names this database publishes none of: another engine's log file, a
-    // near-miss spelling, an absolute path, an empty name and one differing only
-    // in case.
+    // near-miss spelling, an absolute path and one differing only in case. The
+    // EMPTY name is not one of them: a required member carrying no value supplies
+    // none, so it earns the required-parameter refusal rather than this one (see
+    // `input_refusal_class.rs`).
     for stream in [
         "error/postgresql.log",
         "error/mysql-error.log.0",
         "/error/mysql-error.log",
-        "",
         "ERROR/MYSQL-ERROR.LOG",
         "general/mysql-general.log.1",
     ] {

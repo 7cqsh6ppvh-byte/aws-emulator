@@ -179,6 +179,15 @@ pub fn bucket_metric_unit(metric_name: &str) -> Option<&'static str> {
 /// ([`unpublished_statistics_refusal`]).
 pub const BUCKET_METRIC_STATISTICS: &[&str] = &[STATISTIC_AVERAGE];
 
+/// The word this operation puts between the two bounds of the `MetricPeriod` range
+/// in the sentence it refuses a `period` outside it with.
+///
+/// Fixed text, and per operation: this read states "between 60 and 86400" where
+/// `GetDistributionMetricData` states "between 60 to 86400". The bounds themselves
+/// are the model's, and are owned by
+/// `crate::state::invalid_metric_period_refusal`.
+const PERIOD_BOUNDS_JOINER: &str = "and";
+
 /// The refusal message for a read whose `statistics` names a statistic the
 /// metric is not published with, and `None` when every statistic it names is
 /// published.
@@ -294,13 +303,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `bucketName`, `metricName`, `period`, `startTime`, `endTime`, `unit` and
         // `statistics` are modelled `@required` members; the name's length and
-        // pattern, the `MetricPeriod` range (60..=86400) and every enum this input
-        // reaches (`BucketMetricName`, `MetricUnit` and the `MetricStatistic`
-        // entries of `statistics`) are modelled constraints, so the centralized
-        // walk refused anything outside them before this body ran. What is left is
-        // what the model cannot express: the window has to be a window, the unit
-        // has to be one a bucket metric is published in, and the request has to
-        // ask for at least one statistic the metric is published with.
+        // pattern and every enum this input reaches (`BucketMetricName`,
+        // `MetricUnit` and the `MetricStatistic` entries of `statistics`) are
+        // modelled constraints, so the centralized walk refused anything outside
+        // them before this body ran. `period` is NOT among them — it carries
+        // `skip_validation` (see `super::types::get_bucket_metric_data_types`),
+        // because the `MetricPeriod` range is a bound this service states ITSELF,
+        // in its own sentence and under the modelled `InvalidInputException`,
+        // rather than one the generic constraint envelope may report. What is left
+        // after it is what the model cannot express: the window has to be a window,
+        // the unit has to be one a bucket metric is published in, and the request
+        // has to ask for at least one statistic the metric is published with.
+
+        // "The granularity, in seconds, of the returned data points": a value
+        // outside the published range names no granularity this read can be
+        // answered at. The bounds are the modelled `MetricPeriod` range, owned once
+        // in `crate::state::invalid_metric_period_refusal`; the word this operation
+        // puts between them is its own ([`PERIOD_BOUNDS_JOINER`]).
+        if let Some(message) =
+            crate::state::invalid_metric_period_refusal(input.period, PERIOD_BOUNDS_JOINER)
+        {
+            return Err(invalid_rule(message));
+        }
+
+        // The second rule on the same member, stated in its own sentence: a
+        // granularity inside the range still has to be a whole number of minutes,
+        // because a window cut at anything else has no sample that can land in the
+        // middle of it (`crate::state::non_whole_minute_metric_period_refusal`) —
+        // the rule every metric reader of this service holds a granularity to.
+        if let Some(message) = crate::state::non_whole_minute_metric_period_refusal(input.period) {
+            return Err(invalid_rule(message));
+        }
 
         // "The timestamp indicating the earliest data to be returned" / "the
         // latest data to be returned": a window whose end does not follow its
@@ -364,7 +397,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Metrics are reported for a bucket this account HOLDS in the region the
         // request is made in: a name no bucket record of that region answers to
-        // earns the service's `DoesNotExist` envelope, not an
+        // earns this operation's missing-resource refusal, not an
         // authoritative-looking series.
         //
         // This step only READS, and hands back an owned value rather than a guard,
@@ -520,13 +553,20 @@ fn invalid_rule(message: String) -> GetBucketMetricDataError {
     .into()
 }
 
-/// No bucket of that name is stored in that region: Lightsail's `DoesNotExist`
-/// rejection — HTTP 400, wire error `NotFoundException`, body `code`
-/// `DoesNotExist` and a message naming the resource type and the requested name.
-/// The region scopes the LOOKUP, but it is not part of the message: the identifier
-/// the message names is the one the request carried.
+/// No bucket of that name is stored in that region: HTTP 400, wire error
+/// `NotFoundException`, the modelled exception's own name in the body's `code` and
+/// the sentence this operation is recorded stating — fixed text and the braced
+/// identifier the request carried
+/// (`crate::scaffolded::requested_resource_not_found_message`), which names
+/// neither the resource type nor the region.
+///
+/// NOT the `DoesNotExist` envelope the bucket operations that act on the record
+/// answer (`DeleteBucket`, `GetBucketAccessKeys`, …): which missing-resource
+/// refusal a Lightsail request earns is the refusing OPERATION's own fact, the way
+/// the GUI-session calls and the container-service metric read each have theirs.
+/// The region scopes the LOOKUP, but it is not part of the message.
 fn not_found(name: &str) -> GetBucketMetricDataError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(crate::state::RESOURCE_TYPE_BUCKET, name)
+    crate::scaffolded::Scaffolded::requested_resource_not_found(name)
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

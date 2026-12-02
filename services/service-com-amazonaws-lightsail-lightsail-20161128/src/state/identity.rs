@@ -93,6 +93,24 @@ pub const DOMAIN_REGION_ONLY_MESSAGE: &str = "Domain and distribution APIs are o
      the N. Virginia (us-east-1) Amazon Web Services Region. Please set your Amazon Web Services \
      Region configuration to us-east-1 to create, view, or edit these resources.";
 
+/// The refusal a DISTRIBUTION call made outside [`DOMAIN_REGION_NAME`] is answered
+/// with.
+///
+/// The distribution family states the restriction in its own sentence, which the
+/// model documents separately from the domain one — the modelled
+/// `SetIpAddressTypeRequest$resourceType` documentation
+/// (`smithy_query(query="doc",shape="SetIpAddressTypeRequest",member="resourceType")`)
+/// reads "Distribution-related APIs are available only in the N. Virginia
+/// (us-east-1) Amazon Web Services Region. Set your Amazon Web Services Region
+/// configuration to us-east-1 to create, view, or edit distributions." — and the
+/// sentence the endpoint itself answers with names the Region plainly and the
+/// records it covers, so it is that sentence rather than the documentation's prose
+/// that is reproduced here. Every character is fixed text: nothing in it comes from
+/// the request.
+pub const DISTRIBUTION_REGION_ONLY_MESSAGE: &str = "Distribution-related APIs are only available \
+     in the us-east-1 Region. Please set your Region configuration to us-east-1 to create, view, \
+     or edit distribution resources.";
+
 /// The resource portion a disk ARN carries before its id. Mirrors the
 /// `Instance/<uuid>` form the modelled `Instance$arn` documentation shows, with
 /// this resource's own `ResourceType` value.

@@ -221,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at all. Asked of the crate's one owner of that rule, before anything is
         // read or written.
         if resource_type == crate::state::RESOURCE_TYPE_DISTRIBUTION {
-            if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
+            if let Some(message) = crate::state::distribution_region_refusal(ctx.parts()) {
                 return Err(invalid(message));
             }
         }

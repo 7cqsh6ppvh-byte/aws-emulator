@@ -211,20 +211,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
 
         // `loadBalancerName`, `metricName`, `period`, `startTime`, `endTime`,
-        // `unit` and `statistics` are modelled `@required` members; the name's
-        // pattern and every enum this input reaches (`LoadBalancerMetricName`,
-        // `MetricUnit` and the `MetricStatistic` entries of `statistics`) are
-        // modelled constraints, so the centralized walk refused anything outside
-        // them before this body ran. `period` is NOT among them — it carries
+        // `unit` and `statistics` are modelled `@required` members; every enum this
+        // input reaches (`LoadBalancerMetricName`, `MetricUnit` and the
+        // `MetricStatistic` entries of `statistics`) is a modelled constraint, so
+        // the centralized walk refused anything outside them before this body ran.
+        // `period` and `loadBalancerName` are NOT among them — both carry
         // `skip_validation` (see
-        // `super::types::get_load_balancer_metric_data_types`), because the
-        // granularity rule this service enforces is not the modelled
-        // `MetricPeriod` range and is reported with the rest of the request's
-        // findings. What is left is what the model cannot express: the window has
-        // to be a window, the granularity has to be a whole number of minutes, the
-        // window cut at it has to stay inside the service's datapoint limit, the
-        // request has to ask for at least one statistic, and the unit has to be
-        // the one the metric is published in.
+        // `super::types::get_load_balancer_metric_data_types`): the granularity
+        // rule this service enforces is not the modelled `MetricPeriod` range and
+        // is reported with the rest of the request's findings, and the naming rule
+        // is one the service states ITSELF, in words and with a discriminator of
+        // its own, rather than one the generic constraint envelope may report. What
+        // is left after them is what the model cannot express: the window has to be
+        // a window, the granularity has to be a whole number of minutes, the window
+        // cut at it has to stay inside the service's datapoint limit, the request
+        // has to ask for at least one statistic, and the unit has to be the one the
+        // metric is published in.
+
+        // A required member that carried NO VALUE supplies none, so it is reported
+        // exactly as one the request left out — in the one sentence this service
+        // names every parameter it is missing with
+        // (`crate::state::missing_parameters_refusal`), the same sentence the
+        // request boundary states for a member that never arrived (see
+        // `crate::service`).
+        if let Some(message) = crate::state::missing_parameters_refusal(&[(
+            "loadBalancerName",
+            input.load_balancer_name.as_str(),
+        )]) {
+            return Err(missing_parameters(message));
+        }
+
+        // "The name of the load balancer": a value that is no resource name names
+        // no load balancer, and the service states its naming rule in words with a
+        // discriminator of its own (`crate::state::invalid_resource_name_refusal`)
+        // rather than reporting the pattern it comes from. It is its own refusal
+        // rather than one of the request findings below: the findings are about what
+        // the read ASKS FOR and share one discriminator, while a malformed
+        // identifier is repaired by renaming and carries another.
+        if let Some(message) =
+            crate::state::invalid_resource_name_refusal(&input.load_balancer_name)
+        {
+            return Err(invalid_name(message));
+        }
 
         // What is wrong with the REQUEST is answered before the load balancer the
         // request names is resolved: a request that cannot describe a series
@@ -348,6 +376,28 @@ fn epoch_millis(
 /// that is wrong and the rule it broke.
 fn invalid(message: String) -> GetLoadBalancerMetricDataError {
     GetLoadBalancerMetricDataErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a request that supplied no value for a required member: the
+/// modelled `InvalidInputException` carrying the discriminator Lightsail reports
+/// for a parameter the caller did not supply
+/// (`crate::scaffolded::missing_params`).
+fn missing_parameters(message: String) -> GetLoadBalancerMetricDataError {
+    GetLoadBalancerMetricDataErrorModeled::InvalidInputException(
+        crate::scaffolded::missing_params(message),
+    )
+    .into()
+}
+
+/// The refusal of a read whose `loadBalancerName` is no resource name: the
+/// modelled `InvalidInputException` carrying the discriminator Lightsail reports
+/// for a malformed identifier (`crate::scaffolded::invalid_resource_name`), which
+/// is what lets a client tell a name it has to repair from any other bad argument.
+fn invalid_name(message: String) -> GetLoadBalancerMetricDataError {
+    GetLoadBalancerMetricDataErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_resource_name(message),
+    )
     .into()
 }
 

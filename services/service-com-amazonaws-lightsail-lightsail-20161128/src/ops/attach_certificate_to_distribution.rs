@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request was signed for decides whether this call is served at all.
         // Checked BEFORE anything is read or written, through the crate's one
         // owner of that rule, so a refused request attaches nothing.
-        if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
+        if let Some(message) = crate::state::distribution_region_refusal(ctx.parts()) {
             return Err(invalid(message));
         }
 

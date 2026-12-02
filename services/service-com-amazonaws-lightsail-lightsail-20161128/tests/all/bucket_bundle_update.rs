@@ -746,7 +746,10 @@ async fn a_bundle_update_the_rules_do_not_allow_changes_nothing() {
 
 /// RULE: both members are modelled `@required`, and `bundleId` carries the
 /// modelled `\S` pattern, so a request that leaves either out — or names an empty
-/// plan — is refused by the modelled-constraint walk before any bucket is read.
+/// plan — is refused before any bucket is read: a member the request supplies no
+/// value for earns the service's own required-parameter refusal (the modelled
+/// `InvalidInputException`, pinned by `input_refusal_class.rs`), and a value
+/// outside a modelled constraint the boundary walk's own `ValidationException`.
 #[tokio::test]
 async fn a_request_outside_the_modelled_constraints_is_refused_at_the_boundary() {
     let emulator = Emulator::new();
@@ -755,50 +758,58 @@ async fn a_request_outside_the_modelled_constraints_is_refused_at_the_boundary()
     create(&emulator, name, SMALL).await;
     let before = read(&emulator, name).await;
 
-    // (the case, the request body, the member the refusal is about)
-    let rows: &[(&str, Value, &str)] = &[
-        ("no bundleId at all", json!({"bucketName": name}), "bundleId"),
+    // (the case, the request body, the member the refusal is about, the wire
+    // error it earns)
+    let rows: &[(&str, Value, &str, &str)] = &[
+        (
+            "no bundleId at all",
+            json!({"bucketName": name}),
+            "bundleId",
+            "InvalidInputException",
+        ),
         (
             "an empty bundleId",
             json!({"bucketName": name, "bundleId": ""}),
             "bundleId",
+            "ValidationException",
         ),
         (
             "a blank bundleId",
             json!({"bucketName": name, "bundleId": " "}),
             "bundleId",
+            "ValidationException",
         ),
         (
             "no bucketName at all",
             json!({"bundleId": MEDIUM}),
             "bucketName",
+            "InvalidInputException",
         ),
         (
             "a bucketName shorter than the modelled minimum",
             json!({"bucketName": "ab", "bundleId": MEDIUM}),
             "bucketName",
+            "ValidationException",
         ),
         (
             "a bucketName outside the modelled pattern",
             json!({"bucketName": "Not-A-Bucket", "bundleId": MEDIUM}),
             "bucketName",
+            "ValidationException",
         ),
     ];
 
-    for (case, body, member) in rows {
+    for (case, body, member, expected) in rows {
         let (status, answered) = update(&emulator, REGION, body.clone()).await;
         assert_eq!(
             status, 400,
             "case {case}: expected HTTP 400, got {status} {answered:?}"
         );
-        // The boundary's own refusal, which is a different envelope from the
-        // handler's modelled `InvalidInputException`: the constraint walk answers
-        // before any bucket is read.
+        // Neither refusal is the handler's: both answer before any bucket is read.
         let code = error_code(&answered);
         assert_eq!(
-            code, "ValidationException",
-            "case {case}: expected the modelled-constraint walk's ValidationException, got \
-             {code} {answered:?}"
+            code, *expected,
+            "case {case}: expected the wire error {expected}, got {code} {answered:?}"
         );
         assert!(
             answered["message"]

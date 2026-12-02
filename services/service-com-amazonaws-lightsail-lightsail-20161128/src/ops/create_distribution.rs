@@ -200,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // BEFORE anything is read or written, so a refused request creates
         // nothing, and through the crate's one owner of that rule rather than
         // re-deriving it here.
-        if let Some(message) = crate::state::domain_region_refusal(ctx.parts()) {
+        if let Some(message) = crate::state::distribution_region_refusal(ctx.parts()) {
             return Err(invalid(message));
         }
 

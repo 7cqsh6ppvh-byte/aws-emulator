@@ -673,15 +673,11 @@ async fn a_name_no_distribution_answers_to_is_served_an_empty_series() {
 // The Region restriction
 // ---------------------------------------------------------------------------
 
-/// The refusal the documentation states verbatim, so its text is a requirement
-/// and not an example: `smithy_query(query="doc",shape="InvalidInputException")`
-/// reads "Domain and distribution APIs are only available in the N. Virginia
-/// (us-east-1) Amazon Web Services Region. Please set your Amazon Web Services
-/// Region configuration to us-east-1 to create, view, or edit these resources."
-const REFUSAL: &str = "Domain and distribution APIs are only available in the N. Virginia \
-                       (us-east-1) Amazon Web Services Region. Please set your Amazon Web \
-                       Services Region configuration to us-east-1 to create, view, or edit \
-                       these resources.";
+/// The sentence the distribution family states the Region restriction with, driven
+/// from the one place this test target holds it
+/// (`crate::input_refusal_class::DISTRIBUTION_REGION_REFUSAL`), so every
+/// distribution suite asserts the same text.
+const REFUSAL: &str = crate::input_refusal_class::DISTRIBUTION_REGION_REFUSAL;
 
 /// RULE: the distribution API is served by the N. Virginia (`us-east-1`) endpoint
 /// ALONE, so a request whose credential scope names any other Region is refused
@@ -800,10 +796,12 @@ async fn the_distribution_metric_api_is_served_from_the_n_virginia_endpoint_alon
 // Refusals the modelled constraints own
 // ---------------------------------------------------------------------------
 
-/// RULE: a value outside a modelled constraint is refused by the boundary walk
-/// with its own 400 `ValidationException`, before the handler runs — the
-/// `MetricPeriod` range one past each published bound, and a name outside each
-/// enum this input reaches.
+/// RULE: a value outside a modelled constraint this operation does not word
+/// itself is refused by the boundary walk with its own 400 `ValidationException`,
+/// before the handler runs — a name outside each enum this input reaches — while
+/// the `MetricPeriod` range is the operation's OWN refusal, pinned by
+/// `input_refusal_class.rs`, and each published bound of the range is itself
+/// accepted.
 #[tokio::test]
 async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk() {
     let emulator = Emulator::new();
@@ -812,30 +810,6 @@ async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk()
     distribution(&emulator, name).await;
 
     let rows: &[(&str, Value)] = &[
-        (
-            "a period one second below the range",
-            request(
-                name,
-                "Requests",
-                "None",
-                MIN_PERIOD - 1,
-                WINDOW_START,
-                WINDOW_START + 3_600,
-                &["Sum"],
-            ),
-        ),
-        (
-            "a period one second above the range",
-            request(
-                name,
-                "Requests",
-                "None",
-                MAX_PERIOD + 1,
-                WINDOW_START,
-                WINDOW_START + 90_000,
-                &["Sum"],
-            ),
-        ),
         (
             "a metric name outside the modelled enum",
             request(

@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#SendContactMethodVerificationRequest")]
+// `skip_validation = ["protocol"]`: the set of protocols a verification can be sent to
+// is one this OPERATION states itself, naming the whole set in the service's own
+// sentence and under the modelled `InvalidInputException` (see
+// `super::super::send_contact_method_verification`), because the generic constraint
+// envelope is modelled on no Lightsail operation. The attribute drops only this
+// member's constraint traits; the member stays `@required`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#SendContactMethodVerificationRequest",
+    skip_validation = ["protocol"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct SendContactMethodVerificationInput {
     pub protocol: String,

@@ -87,6 +87,7 @@
 //! `RegisterContainerImage` a pushed digest to register.
 
 use aws_smithy_runtime_api::http::{Response as RtResponse, StatusCode};
+use aws_smithy_schema_server::constraints::ViolationKind;
 use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
@@ -179,15 +180,40 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // Lightsail's model declares no generic constraint error at all: the only
+        // client-input error on its operations is `InvalidInputException`,
+        // documented as "Lightsail throws this exception when user input does not
+        // conform to the validation rules of an input field". So the framework's
+        // own envelope is never a refusal this service answers, and the one class
+        // reworded here is the one the service's own sentence is known for: a
+        // required member the request did not supply, which Lightsail answers by
+        // naming every one it is missing
+        // (`crate::state::missing_parameters_message`) — the same sentence a
+        // handler states for a required member that arrived carrying nothing.
+        //
+        // Every OTHER class is left to the operation that admits it: a bound, a
+        // pattern or a value set is worded per member by the handler, which is why
+        // those members carry `skip_validation` on their input shapes rather than
+        // being reworded into one service-wide sentence here.
+        let Refusal::Invalid(violations) = refusal else {
+            return None;
+        };
+        let missing: Vec<&str> = violations
+            .iter()
+            .filter(|violation| violation.kind == ViolationKind::MissingRequiredMember)
+            .map(|violation| violation.path.as_str())
+            .collect();
+        if missing.len() != violations.len() || missing.is_empty() {
+            return None;
+        }
+        Some(Refused {
+            // The modelled exception's own name, which is what an awsJson client
+            // reads out of `__type` to resolve the error shape.
+            code: crate::ops::types::InvalidInputException::shape_name().to_string(),
+            message: crate::state::missing_parameters_message(&missing),
+        })
     }
 
     fn override_routing_error(
