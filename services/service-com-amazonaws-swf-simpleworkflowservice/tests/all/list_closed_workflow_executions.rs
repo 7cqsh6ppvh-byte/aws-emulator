@@ -30,6 +30,14 @@ use service_com_amazonaws_swf_simpleworkflowservice::ops::types::CLOSE_STATUS_VA
 
 use crate::workflow_execution_lifecycle::{full_defaults, merge, seeded, string_at, Emulator};
 
+/// `CountClosedWorkflowExecutions`, which selects over the same stored closed runs with
+/// the same filters this suite's listing does — which is why it is a child of this suite
+/// rather than a second suite beside it. The `#[path]` is what keeps it one: this crate's
+/// `tests/all.rs` declares the suites directly under `tests/all/`, and a module of a
+/// `#[path]`-declared file resolves next to that file unless it says otherwise.
+#[path = "list_closed_workflow_executions/count_closed_workflow_executions.rs"]
+mod count_closed_workflow_executions;
+
 /// `oldestDate` is required, so every window needs a lower bound; this is the oldest
 /// instant the Unix-time form the filter documents can name ("The parameter values are
 /// in the Unix Time format"), and therefore a bound that excludes nothing.

@@ -212,15 +212,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "closeStatusFilter, executionFilter, typeFilter and tagFilter are mutually
         // exclusive. You can specify at most one of these in a request." The refusal
-        // names the shapes these members target — `closeStatusFilter`
-        // (CloseStatusFilter), `executionFilter` (WorkflowExecutionFilter),
-        // `typeFilter` (WorkflowTypeFilter) and `tagFilter` (TagFilter) — in the order
-        // the input declares them.
+        // names the shapes these members target — `executionFilter`
+        // (WorkflowExecutionFilter), `typeFilter` (WorkflowTypeFilter), `tagFilter`
+        // (TagFilter) and `closeStatusFilter` (CloseStatusFilter) — the three every
+        // visibility operation shares first, in their declaration order, then the
+        // close-status filter only these closed-execution operations have.
         crate::state::validate_exclusive_filters(&[
-            ("CloseStatusFilter", input.close_status_filter.is_some()),
             ("WorkflowExecutionFilter", input.execution_filter.is_some()),
             ("WorkflowTypeFilter", input.type_filter.is_some()),
             ("TagFilter", input.tag_filter.is_some()),
+            ("CloseStatusFilter", input.close_status_filter.is_some()),
         ])
         .map_err(crate::scaffolded::Scaffolded::validation)?;
 
@@ -266,11 +267,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         !execution.is_open()
                             && crate::state::execution_instant(execution, basis)
                                 .is_some_and(|at| crate::state::within_time_window(at, window))
-                            // "only workflow executions that match this close status are
-                            // listed": the stored close status is what it matches against.
-                            && input.close_status_filter.as_ref().is_none_or(|filter| {
-                                execution.close_status.as_deref() == Some(filter.status.as_str())
-                            })
+                            && crate::state::execution_matches_close_status(
+                                execution,
+                                input.close_status_filter.as_ref(),
+                            )
                             && crate::state::execution_matches_filters(
                                 execution,
                                 input.execution_filter.as_ref(),

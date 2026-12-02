@@ -7,15 +7,16 @@
 //!
 //! The rule every case here asserts: a request naming two or more of the exclusive
 //! filters is refused with HTTP 400, and the refusal names the conflicting filters by
-//! the SHAPE each input member targets, as a bracketed list in the order the operation
-//! declares those members:
+//! the SHAPE each input member targets, as a bracketed list — the three filters every
+//! visibility operation shares in their declaration order, then `closeStatusFilter`
+//! where the operation has one:
 //! `Cannot specify more than one exclusive filters in the same query: [<Shape>, ...]`.
 //! Only the filters the request actually supplied appear in the list, and a request
 //! naming at most one of them is not refused at all.
 //!
 //! Rows vary what the rule generalises over: which operation is asked (the two listings
-//! and the open-execution counter), which filters are supplied (every pair, every
-//! triple, and all four where the operation has four), and how many of them there are.
+//! and the two counters), which filters are supplied (every pair, every triple, and all
+//! four where the operation has four), and how many of them there are.
 //! The filter-member-to-shape mapping is read off the model:
 //! `smithy_query(query="operation", operation="ListClosedWorkflowExecutions,ListOpenWorkflowExecutions")`
 //! reports `executionFilter -> WorkflowExecutionFilter`, `typeFilter ->
@@ -60,19 +61,20 @@ static SHARED: [Filter; 3] = [
     },
 ];
 
-/// `ListClosedWorkflowExecutions` adds a fourth, declared before the shared three.
+/// The fourth filter the closed-execution operations add, which AWS names after the
+/// three every visibility operation shares.
 static CLOSE_STATUS: Filter = Filter {
     member: "closeStatusFilter",
     shape: "CloseStatusFilter",
     value: || json!({ "status": "COMPLETED" }),
 };
 
-/// The filters one operation declares, in declaration order, with the request body it
-/// needs before any filter is added.
+/// The filters one operation refuses with, in the order its refusal lists them, with the
+/// request body it needs before any filter is added.
 fn operations() -> Vec<(&'static str, Vec<&'static Filter>, Value)> {
     let shared: Vec<&'static Filter> = SHARED.iter().collect();
-    let mut closed: Vec<&'static Filter> = vec![&CLOSE_STATUS];
-    closed.extend(SHARED.iter());
+    let mut closed: Vec<&'static Filter> = SHARED.iter().collect();
+    closed.push(&CLOSE_STATUS);
     vec![
         (
             "ListOpenWorkflowExecutions",
@@ -86,14 +88,19 @@ fn operations() -> Vec<(&'static str, Vec<&'static Filter>, Value)> {
         ),
         (
             "ListClosedWorkflowExecutions",
+            closed.clone(),
+            json!({ "domain": DOMAIN, "startTimeFilter": { "oldestDate": 0 } }),
+        ),
+        (
+            "CountClosedWorkflowExecutions",
             closed,
             json!({ "domain": DOMAIN, "startTimeFilter": { "oldestDate": 0 } }),
         ),
     ]
 }
 
-/// Every selection of `declared` holding two or more filters, each as the subset in
-/// declaration order.
+/// Every selection of `declared` holding two or more filters, each as the subset in the
+/// order the refusal lists them.
 fn conflicting_selections(declared: &[&'static Filter]) -> Vec<Vec<&'static Filter>> {
     let mut selections = Vec::new();
     for mask in 0u32..(1 << declared.len()) {

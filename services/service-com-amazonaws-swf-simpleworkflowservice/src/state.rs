@@ -28,7 +28,7 @@ use crate::ops::types::{
     ChildWorkflowExecutionCanceledEventAttributes, ChildWorkflowExecutionCompletedEventAttributes,
     ChildWorkflowExecutionFailedEventAttributes, ChildWorkflowExecutionStartedEventAttributes,
     ChildWorkflowExecutionTerminatedEventAttributes, ChildWorkflowExecutionTimedOutEventAttributes,
-    CompleteWorkflowExecutionFailedEventAttributes,
+    CloseStatusFilter, CompleteWorkflowExecutionFailedEventAttributes,
     ContinueAsNewWorkflowExecutionFailedEventAttributes,
     DecisionTaskCompletedEventAttributes, DecisionTaskScheduledEventAttributes,
     DecisionTaskStartedEventAttributes, DecisionTaskTimedOutEventAttributes, DomainConfiguration,
@@ -4117,6 +4117,22 @@ pub fn within_time_window(at: DateTime, filter: &ExecutionTimeFilter) -> bool {
             .is_none_or(|latest| at <= instant_key(latest))
 }
 
+/// Whether an execution satisfies the `closeStatusFilter` the request named. A filter
+/// that was not given constrains nothing.
+///
+/// The member's own rule, stated on both closed-execution operations: "only workflow
+/// executions that match this close status are counted / are listed", so the stored
+/// `CloseStatus` is what it matches against — and a run with no close status (one still
+/// OPEN) matches no such filter. ONE decision, shared by the closed-execution count and
+/// the closed-execution listing, so the two cannot select different sets.
+pub fn execution_matches_close_status(
+    execution: &Execution,
+    close_status_filter: Option<&CloseStatusFilter>,
+) -> bool {
+    close_status_filter
+        .is_none_or(|filter| execution.close_status.as_deref() == Some(filter.status.as_str()))
+}
+
 /// Whether an execution satisfies the `executionFilter` / `typeFilter` / `tagFilter`
 /// the request named. A filter that was not given constrains nothing.
 ///
@@ -4151,9 +4167,11 @@ pub fn execution_matches_filters(
 ///
 /// The refusal names the conflicting filters by the SHAPE each input member targets
 /// (`WorkflowExecutionFilter`, `WorkflowTypeFilter`, `TagFilter`, `CloseStatusFilter`),
-/// as a bracketed list in the order the operation declares them, which is the
+/// as a bracketed list in the order the caller passes them, which is the
 /// machine-parsable list a caller reads the conflict out of. Each caller passes the
-/// shape names its own input members target.
+/// shape names its own input members target: the three filters every visibility
+/// operation shares in their declaration order, then `closeStatusFilter` where the
+/// operation has one.
 pub fn validate_exclusive_filters(filters: &[(&str, bool)]) -> Result<(), String> {
     let supplied: Vec<&str> = filters
         .iter()

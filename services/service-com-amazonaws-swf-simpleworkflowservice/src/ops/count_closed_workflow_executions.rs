@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CountClosedWorkflowExecutions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CountClosedWorkflowExecutions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! A visibility COUNT of the CLOSED workflow executions stored in one domain.
+//! Answers from state alone: the number it reports is the number of stored records the
+//! closed-execution listing would report for the same filters, and counting writes
+//! nothing.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CountClosedWorkflowExecutions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The rule it applies, from the model's own doc for this operation and its members:
+//! the count is the number of the addressed domain's stored runs that are CLOSED, whose
+//! instant for the single time filter the request names lies inside that filter's
+//! window, and which satisfy whichever single one of `closeStatusFilter` /
+//! `executionFilter` / `typeFilter` / `tagFilter` the request names — clipped to the
+//! most this API reports, with `truncated` saying whether it was clipped. A domain name
+//! the account holds no record of holds no such run, so it is answered with zero.
 //!
 //! ## Shape of an operation
 //!
@@ -176,20 +179,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CountClosedWorkflowExecutions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CountClosedWorkflowExecutionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CountClosedWorkflowExecutionsErrorModeled::OperationNotPermittedFault(
+                OperationNotPermittedFault {
+                    message: Some("the SWF domain store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // "closeStatusFilter, executionFilter, typeFilter and tagFilter are mutually
+        // exclusive. You can specify at most one of these in a request." The model
+        // cannot express that, so a request carrying two of them is refused here as a
+        // bad request rather than counted under some invented precedence. The refusal
+        // names the shapes these members target — `executionFilter`
+        // (WorkflowExecutionFilter), `typeFilter` (WorkflowTypeFilter), `tagFilter`
+        // (TagFilter) and `closeStatusFilter` (CloseStatusFilter) — the three every
+        // visibility operation shares first, in their declaration order, then the
+        // close-status filter only these closed-execution operations have.
+        crate::state::validate_exclusive_filters(&[
+            ("WorkflowExecutionFilter", input.execution_filter.is_some()),
+            ("WorkflowTypeFilter", input.type_filter.is_some()),
+            ("TagFilter", input.tag_filter.is_some()),
+            ("CloseStatusFilter", input.close_status_filter.is_some()),
+        ])
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // "startTimeFilter and closeTimeFilter are mutually exclusive. You must specify
+        // one of these in a request but not both." Which one is given also chooses the
+        // stored instant this count selects on: the start instant every run carries, or
+        // the close instant only a CLOSED run carries.
+        let (basis, window) = crate::state::resolve_execution_time_window(
+            input.start_time_filter.as_ref(),
+            input.close_time_filter.as_ref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        let swept_at = crate::state::now();
+        let mut guard = state.lock();
+        // The count is taken only after the service's own start-to-close reaping is
+        // materialised, so a run the clock closed is counted here — rather than staying
+        // invisible to both the open and the closed count.
+        guard.materialise_due_timeouts_in(&input.domain, swept_at);
+        // This operation is documented as an eventually consistent, best-effort REPORT
+        // over the domain's visibility store ("The results are best effort and may not
+        // exactly reflect recent updates and changes"), and it addresses no resource of
+        // its own: it answers the SIZE of the set of runs that match, so a domain name
+        // with no stored record holds no matching run and the answer is zero rather than
+        // the modelled `UnknownResourceFault`. Reporting that creates nothing: every
+        // call that ADDRESSES a resource (DescribeDomain, StartWorkflowExecution) still
+        // refuses such a name.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CountClosedWorkflowExecutions"))
+        // A domain's registration status does not gate the count either: deprecating a
+        // domain stops new registrations and starts in it, while its executions stay
+        // visible.
+        let matched = guard
+            .domains
+            .get(&input.domain)
+            .map(|domain| {
+                domain
+                    .executions
+                    .values()
+                    .filter(|execution| {
+                        // CLOSED only: a run still running is counted by
+                        // `CountOpenWorkflowExecutions` instead, and it carries no close
+                        // instant for a close-time window to select on either.
+                        !execution.is_open()
+                            && crate::state::execution_instant(execution, basis)
+                                .is_some_and(|at| crate::state::within_time_window(at, window))
+                            && crate::state::execution_matches_close_status(
+                                execution,
+                                input.close_status_filter.as_ref(),
+                            )
+                            && crate::state::execution_matches_filters(
+                                execution,
+                                input.execution_filter.as_ref(),
+                                input.type_filter.as_ref(),
+                                input.tag_filter.as_ref(),
+                            )
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+
+        // "If set to true, indicates that the actual count was more than the maximum
+        // supported by this API and the count returned is the truncated value."
+        let truncated = matched > crate::state::MAX_REPORTED_EXECUTION_COUNT;
+        let reported = matched.min(crate::state::MAX_REPORTED_EXECUTION_COUNT);
+        Ok(CountClosedWorkflowExecutionsOutput {
+            count: i32::try_from(reported).unwrap_or(i32::MAX),
+            truncated,
+        })
     }
 }
