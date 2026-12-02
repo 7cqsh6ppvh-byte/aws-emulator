@@ -3,13 +3,16 @@
 //! `EstimateTemplateCost`, end to end over the awsQuery wire.
 //!
 //! The rule under test: `EstimateTemplateCost` reads the template the request carries
-//! (CloudFormation reads a template as JSON or, failing that, as YAML) and answers the
-//! Simple Monthly Calculator URL of the estimate it saves for what that template declares:
-//! the calculator's estimate page naming an estimate id minted per call, since every call
-//! saves its own estimate. It refuses a body on FORM grounds only — past the documented
-//! `TemplateBody` maximum, readable as neither JSON nor YAML (refused at the line and
-//! column the reader stopped at), or declaring no resource — and writes nothing of this
+//! (CloudFormation reads a template as JSON or, failing that, as YAML) and answers the URL of
+//! the estimate it saves for what that template declares: the estimate page on the endpoint
+//! THIS emulator is served at, query-signed, naming an estimate id minted per call, since
+//! every call saves its own estimate. It refuses a body on FORM grounds only — past the
+//! documented `TemplateBody` maximum, readable as neither JSON nor YAML (refused at the line
+//! and column the reader stopped at), or declaring no resource — and writes nothing of this
 //! service's own.
+//!
+//! That the address is the emulator's OWN endpoint whatever base it is served at is pinned by
+//! `read_response_wire_members.rs`; every router here is the harness's unserved default.
 //!
 //! Every case drives the real request path (form-encoded body in, XML envelope out) through
 //! the shared wire harness, so what it asserts is what a client calling
@@ -20,22 +23,25 @@
 //! carrying a `Description`, a request carrying both `TemplateBody` and `TemplateURL`, and
 //! the Region the call is signed for.
 
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{MultiServiceRouter, UNSERVED_URL_BASE};
 
 use crate::harness::{
     call, call_in, member, router, router_with_engine, store, xml_text, REGION,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::TEMPLATE_BODY_MAX_BYTES;
 
-/// The page a Simple Monthly Calculator estimate is read on, which is what
-/// `EstimateTemplateCostOutput$Url` is a URL of ("an Amazon Web Services Simple Monthly
-/// Calculator URL with a query string that describes the resources required to run the
-/// template").
-const CALCULATOR_ESTIMATE_PAGE: &str = "https://calculator.aws/#/estimate";
+/// The page a saved estimate is read on: the estimate page of the endpoint this emulator is
+/// served at, which is the address `EstimateTemplateCostOutput$Url` names here — the real
+/// service's own calculator host is one this emulator does not answer on, and a URL a response
+/// hands a caller to fetch later must lead back to the emulator.
+const ESTIMATE_PAGE: &str = "/estimate";
 
-/// The query string that names the estimate: the producer segment a CloudFormation estimate
-/// carries, before the estimate's own hexadecimal id.
-const ID_PREFIX: &str = "?id=cloudformation/";
+/// The query parameter that names the saved estimate.
+const ID_PARAMETER: &str = "id";
+
+/// The producer segment a CloudFormation estimate's id carries, before the estimate's own
+/// hexadecimal id.
+const ID_PREFIX: &str = "cloudformation/";
 
 /// How many hexadecimal characters the estimate's own id carries.
 const ID_DIGITS: usize = 40;
@@ -91,15 +97,26 @@ fn reported_url(case: &str, status: u16, body: &str) -> String {
     })
 }
 
-/// A reported URL is the calculator's estimate page plus the estimate's id: the producer
-/// segment and [`ID_DIGITS`] lowercase hexadecimal characters.
+/// A reported URL is the estimate page of the endpoint this emulator is served at, signed,
+/// with the estimate's id in its query: the producer segment and [`ID_DIGITS`] lowercase
+/// hexadecimal characters.
 fn assert_url_shape(case: &str, url: &str) {
-    let prefix = format!("{CALCULATOR_ESTIMATE_PAGE}{ID_PREFIX}");
+    let prefix = format!("{}{ESTIMATE_PAGE}?", UNSERVED_URL_BASE);
     assert!(
         url.starts_with(&prefix),
         "case {case:?}: expected a URL starting {prefix:?}, got {url:?}"
     );
-    let id = &url[prefix.len()..];
+    // A URL a caller FETCHES later is query-signed, so following it reaches this emulator
+    // instead of being refused unauthenticated at its door.
+    assert!(
+        url.contains("X-Amz-Signature="),
+        "case {case:?}: expected a query-signed URL, got {url:?}"
+    );
+    let estimate = crate::read_response_wire_members::query_value(url, ID_PARAMETER)
+        .unwrap_or_else(|| panic!("case {case:?}: expected an {ID_PARAMETER} query, got {url:?}"));
+    let id = estimate.strip_prefix(ID_PREFIX).unwrap_or_else(|| {
+        panic!("case {case:?}: expected an id under {ID_PREFIX:?}, got {estimate:?}")
+    });
     assert_eq!(
         id.len(),
         ID_DIGITS,

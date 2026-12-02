@@ -183,7 +183,11 @@ pub const DEFAULT_LISTED_TEMPLATES: usize = 50;
 
 /// The `StatusReason` a generation that completed carries, as the service reports it for a
 /// template whose generation is `COMPLETE`.
-pub const GENERATION_COMPLETE_REASON: &str = "Template complete";
+///
+/// A generation is a walk over the resources the record covers, and what it reports when it
+/// concludes is that every one of them is done — the fixed text the service words that
+/// conclusion with, whichever call (the create or an update) started the generation.
+pub const GENERATION_COMPLETE_REASON: &str = "All resources complete";
 
 /// One resource of a generated template: what `ResourceDetail` reports for it.
 #[derive(Debug, Clone, PartialEq, Eq)]

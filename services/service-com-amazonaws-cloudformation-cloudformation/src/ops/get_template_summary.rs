@@ -258,8 +258,14 @@ fn summary_of(
         // type CloudFormation does not recognise: an absent `Warnings` says warnings were
         // not produced, while the warnings a configured call reports with no unrecognized
         // type to name say there was none.
+        //
+        // `Warnings` is a STRUCTURE whose one member is the list it is the warnings OF, so
+        // the warnings a call reports carry that list — as an empty element where there is
+        // no unrecognized type to name. Leaving the list out writes the structure as an
+        // empty element instead, which a reader deserializes as a scalar where a structure
+        // is modelled, so the member a client reads the warning off is lost.
         warnings: unrecognized.map(|unrecognized| Warnings {
-            unrecognized_resource_types: (!unrecognized.is_empty()).then_some(unrecognized),
+            unrecognized_resource_types: Some(unrecognized),
         }),
     }
 }

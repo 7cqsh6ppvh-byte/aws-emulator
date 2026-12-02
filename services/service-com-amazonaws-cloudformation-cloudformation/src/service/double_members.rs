@@ -1,27 +1,41 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service writes a `double` on the wire: with a fractional part, always.
+//! How this service's ENVELOPE writes a response member: the renderings CloudFormation applies
+//! that the model-derived serializer does not.
 //!
-//! CloudFormation's own XML envelope renders a floating-point member as a DOUBLE, so an
-//! integral one carries its fractional part — a `PercentageCompleted` of a hundred per cent
-//! is `100.0`, never `100`. Rust's shortest decimal rendering drops that part for an
-//! integral value, which is the whole of the difference: an SDK that round-trips the member
-//! then reads a different literal from the one the service wrote, and a client or test
-//! matching the body does not match.
+//! Two of them, each stated by the module that owns its rule.
 //!
-//! The rule is about the member's modelled TYPE, not about one operation: it holds for every
-//! `double` and `float` the model declares, wherever one appears — a member of the output
-//! struct, a member of a struct inside a list, a map value. So it is applied by the
-//! SERIALIZER this service answers modelled requests through
+//! 1. **A floating-point member is written as a DOUBLE, always.** CloudFormation's own XML
+//!    envelope renders one with its fractional part — a `PercentageCompleted` of a hundred per
+//!    cent is `100.0`, never `100`. Rust's shortest decimal rendering drops that part for an
+//!    integral value, which is the whole of the difference: an SDK that round-trips the member
+//!    then reads a different literal from the one the service wrote, and a client or test
+//!    matching the body does not match. That rule is [`rendered_as_a_double`], here.
+//! 2. **A reported generated template's ARN and its name are each written a SECOND time**,
+//!    under the element the live wire renders beside the modelled member
+//!    ([`generated_template_wire_members`]).
+//!
+//! Neither is about one operation: the first holds for every `double` and `float` the model
+//! declares and the second wherever a response carries either member, in each case as a member
+//! of the output struct, a member of a struct inside a list, or a map value. So both are
+//! applied by the SERIALIZER this service answers modelled requests through
 //! ([`smithy_server_runtime::Service::override_protocol`]) rather than by any handler, which
-//! cannot reach the rendering of its own output, and it is driven by the member schema the
+//! cannot reach the rendering of its own output, and both are driven by the member schema the
 //! generated code already hands the serializer rather than by the element's name.
 //!
-//! [`DoublesWithAFractionalPart`] is that serializer: every write delegates to the one the
-//! framework's protocol built, unchanged, except a floating-point write — which is rendered
-//! here and handed on as the TEXT of the very same member, so the element name, its
-//! position and every other byte of the envelope stay the framework's. Descending into a
-//! struct, a list or a map re-wraps, so the rule reaches a double at any depth.
+//! ONE serializer applies both, because a serializer is re-wrapped on the way into a struct, a
+//! list or a map: two wrappers composed would each be re-applied once per level, and the second
+//! rendering — which WRITES an element rather than re-rendering one — would then emit that
+//! element again for every level of nesting. [`DoublesWithAFractionalPart`] is that serializer,
+//! named for the rendering it computes itself: every write delegates to the one the framework's
+//! protocol built, unchanged, except a floating-point write — rendered here and handed on as
+//! the TEXT of the very same member, so the element name, its position and every other byte of
+//! the envelope stay the framework's — and a string write, which is followed by the element the
+//! second rule calls for ([`generated_template_wire_members::write_recorded_element`], a no-op
+//! for every member that has none). Descending into a struct, a list or a map re-wraps, so both
+//! rules reach a member at any depth.
+
+pub mod generated_template_wire_members;
 
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::Schema;
@@ -57,8 +71,10 @@ impl SerializableStruct for StructWithDoubleMembers<'_> {
     }
 }
 
-/// The serializer this service's responses are written through: the framework's, with every
-/// floating-point member rendered the way [`rendered_as_a_double`] states.
+/// The serializer this service's responses are written through: the framework's, with the
+/// renderings this module states applied — every floating-point member rendered the way
+/// [`rendered_as_a_double`] states, and a member the live wire renders an element beside
+/// followed by that element.
 pub struct DoublesWithAFractionalPart<'a> {
     inner: &'a mut dyn ShapeSerializer,
 }
@@ -143,8 +159,12 @@ impl ShapeSerializer for DoublesWithAFractionalPart<'_> {
         self.inner.write_big_decimal(schema, value)
     }
 
+    /// A string is written exactly as the framework writes it, and is followed by the element
+    /// the live wire renders beside it where that member has one — the same text, under that
+    /// element's own name ([`generated_template_wire_members`]).
     fn write_string(&mut self, schema: &Schema, value: &str) -> Result<(), SerdeError> {
-        self.inner.write_string(schema, value)
+        self.inner.write_string(schema, value)?;
+        generated_template_wire_members::write_recorded_element(self.inner, schema, value)
     }
 
     fn write_blob(&mut self, schema: &Schema, value: &[u8]) -> Result<(), SerdeError> {
@@ -168,7 +188,7 @@ impl ShapeSerializer for DoublesWithAFractionalPart<'_> {
 ///
 /// This is what the protocol hands the framework's `serialize_output` / `serialize_error` in
 /// place of the value it was given, so the whole envelope — status, element names, namespace,
-/// request id — stays the framework's and only the floating-point members are re-rendered.
+/// request id — stays the framework's and only this module's renderings are applied.
 pub struct WithDoublesAsDoubles<'a> {
     inner: &'a dyn SerializableStruct,
 }
