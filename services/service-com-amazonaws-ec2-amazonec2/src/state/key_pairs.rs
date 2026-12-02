@@ -154,14 +154,19 @@ pub fn invalid_key_pair_id_not_found<E>(key_pair_id: &str) -> Scaffolded<E> {
 /// Split from [`invalid_key_pair_id_not_found`] because WHICH sentence a refusal of this code
 /// carries is a fact of the call that answers it, recorded by its own caller — the same
 /// reading [`specified_launch_template_id_not_found`] gives the launch-template pair.
+///
+/// The KIND is spelled the way the model spells that resource type —
+/// [`RESOURCE_TYPE_KEY_PAIR`], the `key-pair` member of the modelled `ResourceType` enum
+/// (`smithy_query(query="shape",shape="ResourceType")`) — rather than in English words, which
+/// is how every other `The <kind> ID '<id>' does not exist` refusal of a TAGGABLE resource of
+/// this crate names its kind ([`id_not_found_message`], carrying `local-gateway`,
+/// `instance-event-window`, `verified-access-group`). So the sentence is built through that
+/// one template, with the id the REQUEST gave.
 pub fn tagged_key_pair_id_not_found<E>(key_pair_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_KEY_PAIR_NOT_FOUND,
         400,
-        format!(
-            "The key pair ID '{}' does not exist",
-            echoed_resource_id(key_pair_id)
-        ),
+        id_not_found_message(&format!("{RESOURCE_TYPE_KEY_PAIR} ID"), key_pair_id),
     )
 }
 

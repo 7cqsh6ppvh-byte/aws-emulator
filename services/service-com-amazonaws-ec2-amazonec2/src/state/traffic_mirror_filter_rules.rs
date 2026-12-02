@@ -134,13 +134,15 @@ pub const TRAFFIC_MIRROR_FILTER_RULE_ALREADY_EXISTS: &str = "TrafficMirrorFilter
 
 /// Refuse a create at a rule number the filter already holds a rule at in that direction:
 /// HTTP 400 [`TRAFFIC_MIRROR_FILTER_RULE_ALREADY_EXISTS`], naming the rule number the request
-/// sent — the sentence this error class is worded with for every other numbered rule of this
-/// service ([`super::network_acl_entry_already_exists`]).
+/// sent — "This number must be unique for each Traffic Mirror rule in a given direction"
+/// (`CreateTrafficMirrorFilterRuleRequest$RuleNumber`), so the sentence states that the number
+/// is taken: the fixed `Rule number ` and ` is already in use` around it, the wording this
+/// surface answers the class with, and nothing of another resource family's template.
 pub fn traffic_mirror_filter_rule_already_exists<E>(rule_number: i32) -> Scaffolded<E> {
     Scaffolded::service_error(
         TRAFFIC_MIRROR_FILTER_RULE_ALREADY_EXISTS,
         400,
-        format!("The traffic mirror filter rule identified by {rule_number} already exists."),
+        format!("Rule number {rule_number} is already in use"),
     )
 }
 
