@@ -1,33 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the validity window `ImportCertificate` reads AGAINST THE CLOCK,
-//! over material whose windows are placed relative to the instant the suite runs at —
-//! rather than in whole calendar years — and over RSA key material beside the elliptic
-//! curves.
+//! End-to-end tests for what `ImportCertificate` does with material whose validity window
+//! is placed AGAINST THE CLOCK — relative to the instant the suite runs at rather than in
+//! whole calendar years — and over RSA key material beside the elliptic curves.
 //!
-//! RULE under test: `ImportCertificate` admits material only while EVERY certificate the
-//! request carries — the leaf in `Certificate` and each PEM member of `CertificateChain`
-//! — is inside its own validity window at the instant of the call ("the current time must
-//! be between the Not Before and Not After certificate fields", the operation's own
-//! guidelines), and a chain must in addition BE a PEM encoding of certificates ("the
-//! certificate, private key, and certificate chain must be PEM-encoded"). Each refusal is
-//! `ValidationException` with HTTP 400 under the fixed sentence naming what the material
-//! is and which member carried it, and NOTHING is stored: the refused name appears in no
-//! `ListCertificates` page, under any `keyTypes` filter and under any
-//! `CertificateStatuses` filter. Nothing else is read out of the chain: a chain of an
-//! authority that did not sign the leaf, inside its own window, is admitted, served back
-//! verbatim, and leaves `Issuer` the name the LEAF's own DER carries.
+//! RULE under test: whether `ImportCertificate` admits material is decided by the material
+//! the request carries — each body PEM-encoded, the `Certificate` body exactly one X.509
+//! certificate with a non-empty issuer, the `PrivateKey` its unencrypted matching key —
+//! and by nothing outside the request, so where the serving host's clock falls relative to
+//! the certificate's own validity window decides nothing: the same bodies are admitted
+//! whenever they are sent, and the window is a fact READ out of the certificate's DER and
+//! reported as `NotBefore`/`NotAfter`. What the `CertificateChain` body is still held to is
+//! being a PEM encoding of certificates ("the certificate, private key, and certificate
+//! chain must be PEM-encoded"), each defect refused with `ValidationException` (HTTP 400)
+//! under the fixed sentence naming what the body is, storing nothing.
 //!
 //! What this suite adds to [`crate::imported_certificate_validity_window`], which places
-//! its windows in whole calendar years and mints only elliptic-curve material: a window
-//! is read against the clock, not against a calendar the rows happen to sit either side
-//! of, so a row whose window closed a day ago is refused and a row whose window opens
-//! tomorrow is refused too; and the reading is the same for an RSA key pair, the family
-//! the documented guidelines are usually met with, as for a curve. Its minting is its own
-//! for exactly those two reasons — the shared `Blueprint` fixes a window to January 1st of
-//! two years and generates only the keys `rcgen`'s own backend mints — while the wire
-//! harness (the router, the calls, the paging read) is the shared one every ACM suite
-//! uses.
+//! its windows in whole calendar years and mints only elliptic-curve material: a window is
+//! placed by the clock, so a row whose window closed a day ago and a row whose window opens
+//! tomorrow are both covered however long ago such material was minted; and the reading is
+//! the same for an RSA key pair, the family the documented guidelines are usually met with,
+//! as for a curve. Its minting is its own for exactly those two reasons — the shared
+//! `Blueprint` fixes a window to January 1st of two years and generates only the keys
+//! `rcgen`'s own backend mints — while the wire harness (the router, the calls, the paging
+//! read) is the shared one every ACM suite uses.
 //!
 //! Every certificate here is built by `rcgen` and `aws-lc-rs` — something other than the
 //! code under test — and every assertion goes through the same router the emulator serves
@@ -43,49 +39,13 @@ use crate::certificate_lifecycle::{
     call, describe, error_code, error_message, list_all_arns, router, KEY_ALGORITHMS,
 };
 
-/// The sentence for a `Certificate` whose own window has CLOSED. Written out here rather
-/// than reached from the service, so no assertion is made against the text it is
-/// asserting; fixed text in full, carrying nothing of the request.
-const CERTIFICATE_EXPIRED: &str =
-    "The certificate is expired. You can Import a certificate only during its validity \
-     period.";
-
-/// The sentence for a `Certificate` whose own window has NOT OPENED yet: the other side
-/// of the same bound, in the service's own words for it.
-const CERTIFICATE_NOT_YET_VALID: &str =
-    "The certificate is not valid yet. You can Import a certificate only during its \
-     validity period.";
-
-/// The sentence for a `CertificateChain` carrying a certificate whose window has closed —
-/// it names the chain, and identifies no member of it.
-const CHAIN_CERTIFICATE_EXPIRED: &str =
-    "A certificate in the chain is expired. You can Import a certificate only during its \
-     validity period.";
-
-/// And for a chain member whose window has not opened yet, named the same way.
-const CHAIN_CERTIFICATE_NOT_YET_VALID: &str =
-    "A certificate in the chain is not valid yet. You can Import a certificate only \
-     during its validity period.";
-
 /// The sentence for a `CertificateChain` that is not a PEM encoding of certificates.
+/// Written out here rather than reached from the service, so no assertion is made against
+/// the text it is asserting; fixed text in full, carrying nothing of the request.
 const CHAIN_NOT_PEM: &str = "The certificate chain is not PEM-encoded or is not valid.";
 
 /// The sentence for a well-formed PEM of another type handed in as the chain.
 const CHAIN_WRONG_PEM: &str = "Passed PEM is not a certificate chain.";
-
-/// Every `CertificateStatus` the model declares
-/// (`smithy_query(query="shape", shape="com.amazonaws.acm#CertificateStatus")`), so a
-/// refused import can be shown absent under EACH status filter rather than under the one
-/// a report happened to name.
-const CERTIFICATE_STATUSES: &[&str] = &[
-    "PENDING_VALIDATION",
-    "ISSUED",
-    "INACTIVE",
-    "EXPIRED",
-    "VALIDATION_TIMED_OUT",
-    "REVOKED",
-    "FAILED",
-];
 
 /// Whole seconds in one day, for placing a row's window relative to the clock.
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -155,7 +115,7 @@ struct Minted {
 }
 
 /// Whole seconds from the UNIX epoch to the instant `days` days from now: how a row
-/// places its window relative to the clock the service reads the window against.
+/// places its window relative to the clock the admission rule must NOT read.
 fn from_epoch(days: i64) -> std::time::Duration {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -261,98 +221,78 @@ async fn stored_arns(router: &MultiServiceRouter) -> Vec<String> {
     arns
 }
 
-/// One row of the window table: what it exercises, the key the material carries, the
-/// window as `(opens, closes)` whole days from the instant the suite runs at, and the
-/// sentence the import must be refused under — `None` for a window that is open at that
-/// instant, which must be admitted.
-type WindowRow = (&'static str, Key, (i64, i64), Option<&'static str>);
+/// One row of the window table: what it exercises, the key the material carries, and the
+/// window as `(opens, closes)` whole days from the instant the suite runs at.
+type WindowRow = (&'static str, Key, (i64, i64));
 
 /// The rows the window table runs over.
 ///
 /// Each window is placed in days from NOW, so a row keeps its relation to the clock
-/// whenever the suite runs. They differ along which side of the window the instant falls
-/// on, how far outside it that instant is (a day, a month, a decade), how long the window
-/// is (two days, a month, two years) and which key family carries it — so a reading keyed
-/// to one distance, one window length or one key family cannot pass the table.
+/// whenever the suite runs. They differ along which side of the window the instant falls on
+/// (before it, inside it, after it), how far outside it that instant is (a day, a month, a
+/// decade), how long the window is (two days, a month, two years) and which key family
+/// carries it — so an admission rule that read the clock could not pass the table whichever
+/// side it read.
 fn window_rows() -> Vec<WindowRow> {
     vec![
         (
             "an RSA-2048 certificate whose window closed a month ago",
             Key::Rsa2048,
             (-400, -30),
-            Some(CERTIFICATE_EXPIRED),
         ),
         (
             "a certificate whose window closed yesterday",
             Key::Rsa2048,
             (-3, -1),
-            Some(CERTIFICATE_EXPIRED),
         ),
         (
             "a P-256 certificate whose window closed a decade ago",
             Key::EcP256,
             (-4_000, -3_650),
-            Some(CERTIFICATE_EXPIRED),
         ),
         (
             "an RSA-2048 certificate whose window opens in a month",
             Key::Rsa2048,
             (30, 400),
-            Some(CERTIFICATE_NOT_YET_VALID),
         ),
         (
             "a P-384 certificate whose window opens tomorrow",
             Key::EcP384,
             (1, 3),
-            Some(CERTIFICATE_NOT_YET_VALID),
         ),
         (
             "an RSA-2048 certificate inside a year-long window",
             Key::Rsa2048,
             (-30, 365),
-            None,
         ),
         (
             "a P-256 certificate inside a two-day window",
             Key::EcP256,
             (-1, 1),
-            None,
         ),
         (
             "a P-384 certificate inside a window open either side of now",
             Key::EcP384,
             (-400, 400),
-            None,
         ),
     ]
 }
 
-/// RULE: the leaf is admitted only while its own window is open AT THE INSTANT OF THE
-/// CALL, whatever key family carries it; material on either side of the window is refused
-/// in that side's own words and stored nowhere, and an admitted record reports the window
-/// its own DER carries.
+/// RULE: the leaf is admitted on its own material, whatever key family carries it and
+/// WHEREVER the serving host's clock falls relative to its window — before it, inside it or
+/// after it — and the record reports the window the certificate's own DER carries.
 #[tokio::test]
-async fn the_import_window_is_read_against_the_clock() {
+async fn the_import_window_is_reported_and_never_read_against_the_clock() {
     let router = router();
     let mut admitted: Vec<String> = Vec::new();
 
-    for (index, (case, key, window, refusal)) in window_rows().into_iter().enumerate() {
+    for (index, (case, key, window)) in window_rows().into_iter().enumerate() {
         let common_name = format!("row-{index}.clock.import.example.com");
         let minted = mint(&common_name, key, window, false);
         let body = import_body(&minted);
 
-        if let Some(expected) = refusal {
-            refused(&router, case, &body, expected).await;
-            continue;
-        }
-
         let arn = import(&router, case, &body).await;
         let detail = describe(&router, &arn).await;
-        assert_eq!(
-            detail["Status"].as_str(),
-            Some("ISSUED"),
-            "case {case:?}: an imported certificate is already issued, got {detail}"
-        );
         assert_eq!(
             detail["Type"].as_str(),
             Some("IMPORTED"),
@@ -392,50 +332,23 @@ async fn the_import_window_is_read_against_the_clock() {
         admitted.push(arn);
     }
 
-    // The refused rows left nothing behind: the store holds exactly the admitted ones,
-    // under every key type the model declares.
+    // Every row is its own record: the store holds one certificate per row, under every
+    // key type the model declares.
     admitted.sort();
     let listed = stored_arns(&router).await;
     assert_eq!(
         listed, admitted,
-        "case {:?}: only the admitted imports may be stored, got {listed:?}",
+        "case {:?}: every admitted import must be stored exactly once, got {listed:?}",
         "every window row above"
     );
-
-    // And under every status filter: a refused import is in no page, and the admitted
-    // ones are reported under the status they really hold — never under EXPIRED, which is
-    // where a certificate refused for an expired window would surface if it had been
-    // stored.
-    for status in CERTIFICATE_STATUSES {
-        let mut under_status = list_all_arns(
-            &router,
-            &json!({
-                "Includes": { "keyTypes": KEY_ALGORITHMS },
-                "CertificateStatuses": [status],
-            }),
-        )
-        .await;
-        under_status.sort();
-        let expected: Vec<String> = if *status == "ISSUED" {
-            admitted.clone()
-        } else {
-            Vec::new()
-        };
-        assert_eq!(
-            under_status, expected,
-            "case {status:?}: expected {expected:?} under this status filter, got \
-             {under_status:?}"
-        );
-    }
 }
 
-/// RULE: the same window reading covers each member of the CHAIN, which must also BE a
-/// PEM encoding of certificates — every defect refused under its own sentence, with
-/// nothing stored — while a chain whose members are all inside their windows is admitted
-/// however unrelated they are to the leaf, served back verbatim, and decides no fact the
-/// record reports.
+/// RULE: the CHAIN is held to being a PEM encoding of certificates and to nothing else —
+/// each defect refused under its own sentence with nothing stored, while the window a chain
+/// member carries is read against no clock either, so a chain of authorities outside their
+/// own windows is admitted, served back verbatim, and decides no fact the record reports.
 #[tokio::test]
-async fn a_chain_is_held_to_the_same_clock_and_to_being_a_chain() {
+async fn a_chain_is_held_only_to_being_a_pem_encoding_of_certificates() {
     let router = router();
 
     let leaf_name = "chained.clock.import.example.com";
@@ -461,35 +374,8 @@ async fn a_chain_is_held_to_the_same_clock_and_to_being_a_chain() {
 
     // Rows differ along which side of its window a member fell on, which position it
     // holds in the body, how many members the body frames, and — for the material
-    // defects — what the body is instead of a chain. The accepted row runs last, so the
-    // store read below shows the refusals stored nothing.
+    // defects — what the body is instead of a chain.
     let rows: &[(&str, String, Option<&str>)] = &[
-        (
-            "one authority whose window closed",
-            closed_authority.certificate.clone(),
-            Some(CHAIN_CERTIFICATE_EXPIRED),
-        ),
-        (
-            "an authority whose window has not opened",
-            future_authority.certificate.clone(),
-            Some(CHAIN_CERTIFICATE_NOT_YET_VALID),
-        ),
-        (
-            "a closed authority below an open one",
-            format!(
-                "{}{}",
-                open_authority.certificate, closed_authority.certificate
-            ),
-            Some(CHAIN_CERTIFICATE_EXPIRED),
-        ),
-        (
-            "a closed authority above an open one",
-            format!(
-                "{}{}",
-                closed_authority.certificate, open_authority.certificate
-            ),
-            Some(CHAIN_CERTIFICATE_EXPIRED),
-        ),
         (
             "a CERTIFICATE block whose content is not base64",
             "-----BEGIN CERTIFICATE-----\nnot-base64!!!\n-----END CERTIFICATE-----\n".to_string(),
@@ -504,6 +390,32 @@ async fn a_chain_is_held_to_the_same_clock_and_to_being_a_chain() {
             "the leaf's own private key as the chain",
             leaf.private_key.clone(),
             Some(CHAIN_WRONG_PEM),
+        ),
+        (
+            "one authority whose window closed",
+            closed_authority.certificate.clone(),
+            None,
+        ),
+        (
+            "an authority whose window has not opened",
+            future_authority.certificate.clone(),
+            None,
+        ),
+        (
+            "a closed authority below an open one",
+            format!(
+                "{}{}",
+                open_authority.certificate, closed_authority.certificate
+            ),
+            None,
+        ),
+        (
+            "a closed authority above an open one",
+            format!(
+                "{}{}",
+                closed_authority.certificate, open_authority.certificate
+            ),
+            None,
         ),
         (
             "an authority unrelated to the leaf, inside its window",
@@ -567,7 +479,7 @@ async fn a_chain_is_held_to_the_same_clock_and_to_being_a_chain() {
     let listed = stored_arns(&router).await;
     assert_eq!(
         listed, admitted,
-        "case {:?}: only the admitted chain row may be stored, got {listed:?}",
+        "case {:?}: only the admitted chain rows may be stored, got {listed:?}",
         "every chain row above"
     );
 }
