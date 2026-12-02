@@ -100,6 +100,10 @@ fn published(family: &str, spec: &ClusterParameterSpec) -> Catalogued {
 /// A value `spec` admits that is the CALLER's own, for a test that needs ONE: a value its
 /// published domain carries which DIFFERS from the value the family publishes as the default.
 ///
+/// `pub(crate)` because the sibling suite for the `user` report's page composition
+/// (`db_parameter_user_report_composition`) fills a group through the SAME generator rather
+/// than growing a second copy of it.
+///
 /// The difference matters because a group is a delta over what its family publishes: a setting
 /// that merely repeats the published value sources no value of its own, so the parameter keeps
 /// reporting under its published source and a read narrowed to `Source` `user` carries it not at
@@ -111,7 +115,7 @@ fn published(family: &str, spec: &ClusterParameterSpec) -> Catalogued {
 /// This is deliberately not the bounds-and-one-past generator the value rule is driven by
 /// (`db_parameters`): what is wanted here is a value that lands, so the row it writes can be
 /// read back.
-fn an_admitted_value(spec: &ClusterParameterSpec) -> String {
+pub(crate) fn an_admitted_value(spec: &ClusterParameterSpec) -> String {
     if spec.allowed_values.contains(',') {
         let published = || spec.allowed_values.split(',').map(str::trim);
         return published()
@@ -138,7 +142,11 @@ fn an_admitted_value(spec: &ClusterParameterSpec) -> String {
 }
 
 /// One page of `group`'s parameter report: the rows it carried and the `Marker` it answered.
-async fn page(
+///
+/// `pub(crate)` with the two helpers below for the same reason [`an_admitted_value`] is: the
+/// sibling suite for the caller's half of the report reads a page, fills a group and derives a
+/// family's writable rows through THESE rather than through copies of them.
+pub(crate) async fn page(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,
@@ -200,7 +208,9 @@ async fn every_row(
 }
 
 /// Write `settings` into `group`, in requests of at most the documented per-request maximum.
-async fn write_all(
+///
+/// `pub(crate)`; see [`page`].
+pub(crate) async fn write_all(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,
@@ -218,7 +228,9 @@ async fn write_all(
 /// The modifiable parameters of `family`'s published catalogue, each with a value it admits —
 /// what a caller can legitimately write on a group of that family, which is the table the rows
 /// below are driven by.
-fn writable(family: &str) -> Vec<(&'static ClusterParameterSpec, String)> {
+///
+/// `pub(crate)`; see [`page`].
+pub(crate) fn writable(family: &str) -> Vec<(&'static ClusterParameterSpec, String)> {
     let catalog = family_parameters(
         family,
         published_db_parameters(family)

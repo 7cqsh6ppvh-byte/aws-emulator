@@ -873,10 +873,17 @@ const MYSQL_BINLOG_CACHE_SIZES: &str = "4096-18446744073709547520";
 /// (`service_common::rds_cluster_parameters::ClusterParameterSpec::admits`), never through a
 /// signed 64-bit integer, which could not hold it.
 ///
-/// A parameter the engine AUTOSIZES — one whose default it computes at startup rather than
-/// publishing — carries an empty `default_value` and reports no `ParameterValue` at all,
-/// which is what AWS reports for it. MySQL's `back_log` is the one such entry here
-/// ("Default Value: -1 (autosized)", computed from the permitted connection count).
+/// `default_value` is the value the published list states for the parameter, and the list
+/// states one only where the managed service pins it: a parameter the engine AUTOSIZES (one
+/// whose default it computes at startup rather than publishing, such as MySQL's `back_log` —
+/// "Default Value: -1 (autosized)", computed from the permitted connection count — and
+/// `host_cache_size`) and a parameter whose value the engine's own build settles with nothing
+/// pinned over it (the transaction completion type and the MyISAM concurrent-insert mode
+/// here) therefore carry an EMPTY column, and report no `ParameterValue` at all. The column is
+/// what a group's setting is compared against, so an entry carrying a value the published list
+/// does not state would read a caller's setting of that value as no value of the caller's and
+/// drop the parameter out of the report of the caller's own settings
+/// (`crate::state::DbParameterGroupRecord::parameter_is_an_override`).
 ///
 /// `minimum_engine_version` is the release the MANAGED SERVICE publishes the parameter as
 /// applicable from, as its own parameter list for these families states it per entry,
@@ -1227,7 +1234,11 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         // and `RELEASE`), which is the whole run from 0 to 2 and so is published as that
         // range (see [`parameter`]).
         "0-2",
-        "0",
+        // The published list carries NO value for this parameter: the managed service pins
+        // none and the engine's own build settles the transaction completion type, so the
+        // report carries no `ParameterValue` for it and every value a caller sets for it is
+        // the caller's own (`crate::state::DbParameterGroupRecord::parameter_is_an_override`).
+        "",
         true,
         "",
         // The published text names the three behaviours beside their numbers, and ends
@@ -1240,7 +1251,8 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "integer",
         // `NEVER`, `AUTO` and `ALWAYS` as the engine numbers them: the run from 0 to 2.
         "0-2",
-        "1",
+        // No published value, for the same reason the completion type above carries none.
+        "",
         true,
         "",
         "Allows INSERT and SELECT statements to run concurrently for MyISAM tables that \
@@ -1254,10 +1266,12 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "10",
         true,
         "",
-        // The engine's own published sentence for the variable, rather than a re-wording of
-        // it: the text a report carries is the published metadata of the parameter.
-        "The number of seconds that the mysqld server waits for a connect packet before \
-         responding with Bad handshake.",
+        // The published sentence for the variable, rather than a re-wording of it: the text a
+        // report carries is the published metadata of the parameter, down to the published
+        // list's own spelling of the server program and the DOUBLE space that follows it —
+        // written as published, not tidied.
+        "The number of seconds that the MySQLd  server waits for a connect packet \
+         before responding with Bad handshake.",
     ),
     parameter(
         "default_password_lifetime",
@@ -1310,8 +1324,10 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "0",
         true,
         "",
-        "If this is set to a nonzero value, all tables are closed every flush_time seconds \
-         to free up resources and synchronize unflushed data to disk.",
+        // The published sentence, which states what the setting is FOR and the caveat the
+        // list carries with it, rather than a re-wording of the engine manual's text.
+        "Frees up resources and synchronize unflushed data to disk. Recommended only on \
+         systems with minimal resources.",
     ),
     parameter(
         "general_log",
@@ -1339,8 +1355,11 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         // the MANAGED engine carries that plugin from, which is the release reported — the
         // same reading the binary-log recovery parameter of this table carries.
         "8.0.35",
-        "The period of time in seconds that a Group Replication group member waits before \
-         expelling from the group a member suspected of having failed.",
+        // The published sentence, which names the SUSPICION the wait starts from; a report
+        // carries it as published rather than shortened.
+        "This option specifies the period of time in seconds that a Group Replication group \
+         member waits after creating a suspicion, before expelling from the group the member \
+         suspected of having failed.",
     ),
     parameter(
         "host_cache_size",

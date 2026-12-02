@@ -39,8 +39,12 @@ use crate::engine_default_parameters::{published_source, reported, Reported};
 
 /// Which parameter-group level a row drives: the two groups a value can be written on, over the
 /// two catalogues a family publishes.
+///
+/// `pub(crate)` with [`one_row`] because the sibling suite for the caller's half of the report
+/// (`db_parameter_user_report_composition`) reads a named row of a group through the SAME reader
+/// rather than growing a second copy of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Level {
+pub(crate) enum Level {
     /// A DB (instance) parameter group: `ModifyDBParameterGroup` / `DescribeDBParameters`.
     Instance,
     /// A DB CLUSTER parameter group: `ModifyDBClusterParameterGroup` /
@@ -246,7 +250,9 @@ async fn rows_for(
 /// The one row `group`'s report carries for `name` under `source`, or `None` where it carries
 /// none — and a panic where it carries the same parameter twice, since each parameter of a group
 /// has ONE source.
-async fn one_row(
+///
+/// `pub(crate)`; see [`Level`].
+pub(crate) async fn one_row(
     router: &MultiServiceRouter,
     level: Level,
     case: &str,

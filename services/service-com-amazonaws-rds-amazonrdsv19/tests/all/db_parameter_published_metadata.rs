@@ -68,10 +68,12 @@ const ROWS: &[MetadataRow] = &[
         carried_by_the_earlier_line: true,
     },
     MetadataRow {
+        // The published sentence spells the server program `MySQLd` and carries a double
+        // space after it; a report carries the text as published rather than tidied.
         case: "a published text that is a sentence naming the server program",
         name: "connect_timeout",
-        description: "The number of seconds that the mysqld server waits for a connect packet \
-                      before responding with Bad handshake.",
+        description: "The number of seconds that the MySQLd  server waits for a connect \
+                      packet before responding with Bad handshake.",
         minimum_engine_version: None,
         carried_by_the_earlier_line: true,
     },
@@ -88,9 +90,9 @@ const ROWS: &[MetadataRow] = &[
         // carries no such parameter at all.
         case: "a minimum later than the release the engine introduced the variable in",
         name: "group_replication_member_expel_timeout",
-        description: "The period of time in seconds that a Group Replication group member \
-                      waits before expelling from the group a member suspected of having \
-                      failed.",
+        description: "This option specifies the period of time in seconds that a Group \
+                      Replication group member waits after creating a suspicion, before \
+                      expelling from the group the member suspected of having failed.",
         minimum_engine_version: Some("8.0.35"),
         carried_by_the_earlier_line: false,
     },
@@ -101,6 +103,16 @@ const ROWS: &[MetadataRow] = &[
                       authenticated successfully.",
         minimum_engine_version: Some("8.0.2"),
         carried_by_the_earlier_line: false,
+    },
+    MetadataRow {
+        // The published text states what the setting is FOR and carries the caveat the list
+        // carries with it, rather than describing the mechanism the engine manual describes.
+        case: "a published text that states a purpose and a caveat",
+        name: "flush_time",
+        description: "Frees up resources and synchronize unflushed data to disk. Recommended \
+                      only on systems with minimal resources.",
+        minimum_engine_version: None,
+        carried_by_the_earlier_line: true,
     },
 ];
 

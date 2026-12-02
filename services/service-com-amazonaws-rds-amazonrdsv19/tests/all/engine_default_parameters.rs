@@ -56,14 +56,21 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// same published set.
 pub(crate) const DATA_TYPES: [&str; 4] = ["boolean", "float", "integer", "string"];
 
-/// The parameters whose value the engine does not PUBLISH, and which therefore report no
+/// The parameters the published list carries NO value for, and which therefore report no
 /// `ParameterValue` at all: MySQL's `back_log` is autosized from the permitted connection
 /// count ("Default Value: -1 (autosized)") and `host_cache_size` is autosized the same way
-/// ("Default Value: -1 (signifies autosizing)"). Every other published parameter must report
-/// the value its engine runs with — or, where the managed service supplies that value, the
-/// value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these are the NAMED exceptions, not a
-/// licence to omit one.
-const AUTOSIZED: [&str; 2] = ["back_log", "host_cache_size"];
+/// ("Default Value: -1 (signifies autosizing)"), while the transaction completion type and the
+/// MyISAM concurrent-insert mode are settled by the engine's own build with no value pinned by
+/// the managed service, so the published list states none for them either. Every other
+/// published parameter must report the value its engine runs with — or, where the managed
+/// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
+/// are the NAMED exceptions, not a licence to omit one.
+const NO_PUBLISHED_VALUE: [&str; 4] = [
+    "back_log",
+    "completion_type",
+    "concurrent_insert",
+    "host_cache_size",
+];
 
 /// The published parameters whose reported value the managed SERVICE supplies rather than the
 /// engine's own build, and which a report therefore sources `system` with that value: the
@@ -254,10 +261,15 @@ async fn every_published_family_reports_its_engines_defaults() {
                 published_source(name),
                 parameter.source
             );
-            assert!(
-                parameter.value.is_some() || AUTOSIZED.contains(&name.as_str()),
-                "case {case:?}: {name} must report the value the engine runs with, got \
-                 {:?}",
+            // Read in BOTH directions: a parameter the published list states a value for must
+            // report it, and one of the named rows the list states none for must report none —
+            // so the list cannot be used to excuse a value that is published, nor a published
+            // value invented for a row that has none.
+            assert_eq!(
+                parameter.value.is_none(),
+                NO_PUBLISHED_VALUE.contains(&name.as_str()),
+                "case {case:?}: {name} must report the value the engine runs with unless it is \
+                 one of {NO_PUBLISHED_VALUE:?}, which report none, got {:?}",
                 parameter.value
             );
             assert!(

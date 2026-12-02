@@ -425,7 +425,11 @@ const UNBOUNDED_VALUE: &str = "UTC";
 ///
 /// The range halves come from `ClusterParameterSpec::range`, the same reader the service
 /// itself admits a value with, so a published bound is read here exactly as it is there.
-fn admitted_and_refused(spec: &ClusterParameterSpec) -> (Vec<String>, Vec<String>) {
+///
+/// `pub(crate)` because the sibling suite for the caller's half of the report
+/// (`db_parameter_user_report_composition`) drives a parameter across its published domain
+/// through the SAME generator rather than growing a second domain walker.
+pub(crate) fn admitted_and_refused(spec: &ClusterParameterSpec) -> (Vec<String>, Vec<String>) {
     if spec.allowed_values.is_empty() {
         // The engine publishes no domain for this parameter at all — a path the managed
         // service owns (`basedir`), a setting whose values are a whole table of the
