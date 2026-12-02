@@ -23,6 +23,9 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # Hex codec for ListMonitors' opaque NextToken (and its round-trip back to a name).
 hex = { workspace = true }
+# `getrandom`: the operating system's entropy, which the opaque `QueryId` `StartQuery`
+# mints is drawn from (see `crate::state::mint_query_id`).
+getrandom = "0.3"
 # The shared restJson1 date-time timestamp codec (`date_time_json`), which this model's
 # `@timestampFormat("date-time")` members are read with and written with.
 service-common = { path = "../common" }

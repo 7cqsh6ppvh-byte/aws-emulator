@@ -878,7 +878,10 @@ fn seed_query(
 }
 
 /// `GET /Monitors/{monitor}/Queries/{query_id}/Results` with `query` appended.
-async fn query_results(
+///
+/// Shared with `crate::query_interface`, which drives the same reader, so the two suites
+/// cannot disagree about the path or about escaping the id into it.
+pub(crate) async fn query_results(
     router: &MultiServiceRouter,
     monitor: &str,
     query_id: &str,

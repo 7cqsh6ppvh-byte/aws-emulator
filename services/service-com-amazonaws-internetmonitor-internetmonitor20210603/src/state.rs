@@ -584,9 +584,6 @@ pub struct ComAmazonawsInternetmonitorInternetmonitor20210603State {
     /// through [`Self::record_query`]; read through [`Self::query_for`], which also
     /// checks the monitor the query belongs to.
     pub queries: BTreeMap<String, QueryRecord>,
-    /// The next query sequence number, which [`mint_query_id`] renders into a `QueryId`.
-    /// Monotonic for the life of the store, so no two queries can be handed the same id.
-    pub next_query_seq: u64,
 }
 
 impl Default for ComAmazonawsInternetmonitorInternetmonitor20210603State {
@@ -602,7 +599,6 @@ impl Default for ComAmazonawsInternetmonitorInternetmonitor20210603State {
             internet_events: BTreeMap::new(),
             health_events: BTreeMap::new(),
             queries: BTreeMap::new(),
-            next_query_seq: 0,
         };
         for event in seed_internet_events(SystemTime::now()) {
             store.record_internet_event(event);
@@ -662,14 +658,6 @@ impl ComAmazonawsInternetmonitorInternetmonitor20210603State {
             self.queries.remove(&oldest);
         }
         self.queries.insert(record.query_id.clone(), record);
-    }
-
-    /// Take the next query sequence number, advancing the counter. [`mint_query_id`]
-    /// renders it into the `QueryId` `StartQuery` hands back.
-    pub fn take_query_seq(&mut self) -> u64 {
-        let seq = self.next_query_seq;
-        self.next_query_seq = self.next_query_seq.saturating_add(1);
-        seq
     }
 
     /// Forget every query of `monitor_name`, for a monitor that no longer exists: its
@@ -919,17 +907,35 @@ pub fn epoch_seconds(at: SystemTime) -> f64 {
     }
 }
 
+/// How many bytes of entropy a minted [`mint_query_id`] carries: 48, which base64url
+/// encodes as exactly [`QUERY_ID_LENGTH`] characters with no padding.
+pub const QUERY_ID_ENTROPY_BYTES: usize = 48;
+
+/// How many characters a minted `QueryId` carries.
+pub const QUERY_ID_LENGTH: usize = QUERY_ID_ENTROPY_BYTES / 3 * 4;
+
 /// The `QueryId` `StartQuery` hands back for the query it starts: "the
-/// internally-generated identifier of a specific query", minted from the store's
-/// monotonic query counter so it is unique for the life of the store and DERIVED FROM
-/// STORED STATE rather than from a random source this crate would need a new dependency
-/// for.
+/// internally-generated identifier of a specific query", or `None` where the operating
+/// system hands over no entropy at all.
 ///
-/// Internet Monitor renders one as a canonical hyphenated UUID, so that is the form: the
-/// version (`4`) and variant (`8`) nibbles sit where a UUID carries them and the counter
-/// fills the node field, offset by one so the first id minted is not the nil UUID.
-pub fn mint_query_id(seq: u64) -> String {
-    format!("00000000-0000-4000-8000-{:012x}", seq.saturating_add(1))
+/// Internet Monitor hands back a long, opaque token: [`QUERY_ID_LENGTH`] characters of
+/// unpadded base64url (RFC 4648 §5, so every character is one a URI path segment carries
+/// unescaped — the id travels as the `{QueryId}` `@httpLabel` of `GetQueryStatus`,
+/// `GetQueryResults` and `StopQuery`). It is drawn from the operating system's own
+/// entropy, so it carries no account, no clock and no sequence a caller could read a
+/// query count out of or step to another caller's query — which is what the cross-monitor
+/// scoping of a query rests on.
+///
+/// Being unguessable is what the identifier IS, so there is no second source to fall back
+/// on: anything this service could derive from its own state (a counter, the clock) would
+/// be the enumerable id again. An entropy source that answers nothing therefore mints
+/// nothing, and the caller answers the server error its own model declares.
+pub fn mint_query_id() -> Option<String> {
+    let mut bytes = [0_u8; QUERY_ID_ENTROPY_BYTES];
+    ::getrandom::fill(&mut bytes).ok()?;
+    // This workspace's own base64url codec (`service_common`), unpadded, rather than a
+    // second encoder written here.
+    Some(::service_common::jwt::encode_base64url(&bytes))
 }
 
 /// The message AWS words a not-found monitor with, built from the request and the
@@ -955,6 +961,16 @@ pub const INVALID_REQUEST_BODY_MESSAGE: &str = "Invalid request body";
 /// The message the query interface words a `QueryId` it cannot resolve for the monitor the
 /// request named with, carried by the modelled `ValidationException` (HTTP 400).
 pub const INVALID_QUERY_ID_MESSAGE: &str = "Invalid query ID provided";
+
+/// The message the query interface words a `NextToken` it did not issue with, carried by
+/// the modelled `ValidationException` (HTTP 400).
+///
+/// Fixed text, like [`INVALID_QUERY_ID_MESSAGE`]: the query interface states the class of
+/// the failure — the token it was handed is not one of its own — and interpolates neither
+/// the token, nor a member name, nor anything from state. One rule for every token the
+/// query interface issues, so a page token and a query id it cannot resolve are refused in
+/// the same voice.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid next-token provided";
 
 /// The message this service words a request whose time window selects no instant with,
 /// carried by the modelled `ValidationException` (HTTP 400). The text is fixed: it states

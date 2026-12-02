@@ -4,7 +4,9 @@
 //!
 //! Reports the repository of data a started query holds: the `Fields` that repository is
 //! made of and the `Data` rows the query selected, paged by `MaxResults` with an opaque
-//! `NextToken`.
+//! `NextToken` — a token this interface did not issue is refused with the modelled
+//! `ValidationException` (HTTP 400) and the wording
+//! [`crate::state::INVALID_NEXT_TOKEN_MESSAGE`].
 //!
 //! A `QueryId` is "an internally-generated identifier for a specific query" of one
 //! monitor, so this `@readonly` operation resolves (`MonitorName`, `QueryId`) against the
@@ -749,7 +751,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         return Err(GetQueryResultsErrorModeled::ValidationException(
                             ValidationException {
                                 message: Some(
-                                    "NextToken is not a token this service issued.".to_string(),
+                                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
                                 ),
                             },
                         )

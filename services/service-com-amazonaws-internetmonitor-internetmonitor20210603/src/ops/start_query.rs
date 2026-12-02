@@ -12,6 +12,16 @@
 //! and nothing is recorded. What the monitor has COLLECTED decides nothing about the start:
 //! a monitor that monitors no resource still serves a query, whose result reports no row.
 //!
+//! `FilterParameters` is how a request states how the query is filtered, so a request that
+//! carries the member with no element at all states nothing and is refused as the
+//! input-validation failure it is (`BadRequestException`, 400, the wording
+//! [`crate::state::INVALID_REQUEST_BODY_MESSAGE`]) whatever `QueryType` it asked for and
+//! whatever the monitor holds; a request that OMITS the member is the unfiltered query and
+//! is served.
+//!
+//! The minted `QueryId` is an opaque token, not a readable id — see
+//! [`crate::state::mint_query_id`].
+//!
 //! A `StartTime` that lies after the `EndTime` is a window that selects no instant, which
 //! every operation of this service that bounds data by a window the request carries refuses
 //! alike — the rule and its wording live in [`crate::state::ordered_time_window`] — with the
@@ -102,6 +112,8 @@
 //!
 //! * `AccessDeniedException` (HTTP 403) — You don't have sufficient permission to perform
 //!   this action.
+//! * `BadRequestException` (HTTP 400) — widened in through `extra_errors` (see below): the
+//!   shape this service answers an input-validation failure of the request body with.
 //! * `InternalServerException` (HTTP 500) — An internal error occurred.
 //! * `LimitExceededException` (HTTP 403) — The request exceeded a service quota.
 //! * `ThrottlingException` (HTTP 429) — The request was denied due to request throttling.
@@ -122,12 +134,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-internetmonitor-interne
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// Every refusal this handler decides for itself is worded with a shape the model declares
-// for THIS operation, so nothing is widened in through `extra_errors` here.
-#[smithy_macros::operation_error("com.amazonaws.internetmonitor#StartQuery")]
+// `BadRequestException` is widened in through `extra_errors`, as `CreateMonitor` does:
+// this SERVICE models it (`TagResource` lists it, "A bad request was received", HTTP 400)
+// and it is the shape Internet Monitor answers an input-validation failure of a request
+// BODY with — the same shape and wording `crate::service`'s refusal seam answers a value
+// outside a modelled constraint with. The filter-list check below is that same class of
+// failure, which no modelled constraint expresses. Every refusal of this operation's own
+// SEMANTICS (an account that is not linked, a monitor this account does not hold, a window
+// that selects no instant) stays the modelled `ValidationException`.
+#[smithy_macros::operation_error(
+    "com.amazonaws.internetmonitor#StartQuery",
+    extra_errors = ["BadRequestException"]
+)]
 #[derive(Debug)]
 pub enum StartQueryErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    BadRequestException(BadRequestException),
     InternalServerException(InternalServerException),
     LimitExceededException(LimitExceededException),
     ThrottlingException(ThrottlingException),
@@ -185,6 +207,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "You filter the query results to return by providing parameters that you specify
+        // with `FilterParameters`": the member is a POSITIVE specification of how the query
+        // is filtered, so a request that carries it with no element specifies nothing and
+        // is not the same request as one that omits it. The body is refused as the
+        // input-validation failure it is — HTTP 400, `BadRequestException`,
+        // `INVALID_REQUEST_BODY_MESSAGE` — before anything is resolved or recorded, with
+        // the same shape and wording `crate::service`'s refusal seam answers a value
+        // outside a modelled constraint with. Omitting the member is how a caller asks for
+        // an unfiltered query, and it is still served.
+        if input
+            .filter_parameters
+            .as_ref()
+            .is_some_and(|filters| filters.is_empty())
+        {
+            return Err(StartQueryErrorModeled::BadRequestException(BadRequestException {
+                message: Some(crate::state::INVALID_REQUEST_BODY_MESSAGE.to_string()),
+            })
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartQueryError::Modeled(StartQueryErrorModeled::InternalServerException(
                 InternalServerException {
@@ -242,7 +284,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::ordered_time_window(Some(start_time), Some(end_time))
             .map_err(StartQueryErrorModeled::ValidationException)?;
 
-        let query_id = crate::state::mint_query_id(store.take_query_seq());
+        // The identifier of a query is an unguessable token or it is not an identifier of
+        // this interface at all (`crate::state::mint_query_id`), so a host whose entropy
+        // source answers nothing starts no query and the caller is told the server could
+        // not serve the call, rather than being handed an id another caller could guess.
+        let Some(query_id) = crate::state::mint_query_id() else {
+            return Err(StartQueryErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("query identifier could not be generated".to_string()),
+                },
+            )
+            .into());
+        };
         let record = crate::state::QueryRecord::new(
             query_id.clone(),
             &input.monitor_name,

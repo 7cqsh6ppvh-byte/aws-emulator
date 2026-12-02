@@ -17,6 +17,15 @@
 //!   one wording every window-carrying operation of this service refuses that class with.
 //! * A `QueryId` no query of the named monitor carries is refused by both readers with the
 //!   modelled `ValidationException` (400) — `StopQuery` never succeeds as a no-op for one.
+//! * A request body that carries `FilterParameters` with no element states no filter at
+//!   all and is refused as an input-validation failure (400 `BadRequestException`),
+//!   whatever the query type, the window or the monitor; omitting the member is how a
+//!   caller asks for an unfiltered query, and that is served.
+//! * The minted `QueryId` is a long, opaque URL-safe token — not an enumerable one — and
+//!   is still the addressable `{QueryId}` path label of every reader, scoped to the monitor
+//!   that started the query.
+//! * A `NextToken` the query interface did not issue is refused with the modelled
+//!   `ValidationException` (400) and leaves the untokened read answering the same `Fields`.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator binary
 //! mounts. The harness (`emulator`, `emulator_on`, `call`, `create_monitor`) lives in
@@ -32,16 +41,41 @@ use service_com_amazonaws_internetmonitor_internetmonitor20210603::ops::types::{
 };
 use service_com_amazonaws_internetmonitor_internetmonitor20210603::state::{
     invalid_resource_id_message, monitor_resource_path, service_state, QueryRecord,
-    INVALID_QUERY_ID_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, INVALID_TIME_WINDOW_MESSAGE,
-    MONITOR_STATE_ACTIVE,
+    INVALID_NEXT_TOKEN_MESSAGE, INVALID_QUERY_ID_MESSAGE, INVALID_REQUEST_BODY_MESSAGE,
+    INVALID_TIME_WINDOW_MESSAGE, MONITOR_STATE_ACTIVE,
     QUERY_STATUS_CANCELED, QUERY_STATUS_QUEUED, QUERY_STATUS_RUNNING, QUERY_STATUS_SUCCEEDED,
     QUERY_STEP_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::feed_and_query_results::query_results;
 use crate::monitor_lifecycle::{
     call, create_monitor, emulator, emulator_on, error_code, error_message, settled_monitor,
 };
+
+/// The shortest `QueryId` the query interface hands back, in characters.
+///
+/// Written out here as an expectation rather than read from the service: AWS's own answer
+/// is a long, opaque token of at least this many characters drawn only from the URL-safe
+/// base64 alphabet (see [`in_query_id_alphabet`]), and the model pins no pattern for
+/// `StartQueryOutput$QueryId`
+/// (`smithy_query(query="shape",shape="StartQueryOutput")` reports a plain `String`), so
+/// the recorded form is the authority.
+const MIN_QUERY_ID_LENGTH: usize = 64;
+
+/// The characters a `QueryId` is drawn from: unpadded URL-safe base64 (RFC 4648 §5), which
+/// is also what keeps the id addressable as the `{QueryId}` path label of
+/// `GetQueryStatus`, `GetQueryResults` and `StopQuery`.
+fn in_query_id_alphabet(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '-' || character == '_'
+}
+
+/// Whether `query_id` is of the form AWS hands a minted `QueryId` back in: at least
+/// [`MIN_QUERY_ID_LENGTH`] characters, every one of them in the URL-safe base64 alphabet
+/// (so no `=` padding and nothing a path segment would have to escape).
+fn is_opaque_query_id(query_id: &str) -> bool {
+    query_id.len() >= MIN_QUERY_ID_LENGTH && query_id.chars().all(in_query_id_alphabet)
+}
 
 /// A resource ARN a monitor can monitor: a VPC, one of the resource kinds the model names
 /// ("Resources can be VPCs, NLBs, Amazon CloudFront distributions, or Amazon WorkSpaces
@@ -62,12 +96,15 @@ fn wire_time(at: SystemTime) -> String {
 }
 
 /// A `StartQuery` body for `query_type` over the two hours before `now`.
+///
+/// `FilterParameters` is OMITTED: that is how a request asks for an unfiltered query (a
+/// request that carries the member empty is refused — see
+/// `start_query_refuses_an_explicitly_empty_filter_parameters_list`).
 fn start_body(query_type: &str, now: SystemTime) -> Value {
     json!({
         "StartTime": wire_time(now - Duration::from_secs(2 * 60 * 60)),
         "EndTime": wire_time(now),
         "QueryType": query_type,
-        "FilterParameters": [],
     })
 }
 
@@ -376,7 +413,6 @@ async fn start_query_refuses_a_request_it_cannot_serve() {
         "StartTime": wire_time(now),
         "EndTime": wire_time(now - Duration::from_secs(60)),
         "QueryType": QUERY_TYPE_VALUES[0],
-        "FilterParameters": [],
     });
 
     let cases = vec![
@@ -481,7 +517,6 @@ async fn send_window(
                 "StartTime": wire_time(start),
                 "EndTime": wire_time(end),
                 "QueryType": QUERY_TYPE_VALUES[0],
-                "FilterParameters": [],
             })),
         )
         .await
@@ -611,10 +646,11 @@ async fn a_start_query_carrying_filter_parameters_keeps_what_it_filtered_on() {
     let router = emulator_on(Arc::clone(&engine));
     monitor_with_resources(&router, "filtered-monitor").await;
 
-    // `FilterParameters` is a list of structures — the member kind the rest of this suite
-    // only ever sends empty — and its `Operator` is one of `OPERATOR_VALUES`
-    // (`smithy_query(query="shape",shape="Operator")`). The rows below walk the forms a
-    // request can send it in: one filter, several, and one carrying several values.
+    // `FilterParameters` is a list of structures — a member the rest of this suite OMITS,
+    // which is how a request asks for an unfiltered query — and its `Operator` is one of
+    // `OPERATOR_VALUES` (`smithy_query(query="shape",shape="Operator")`). The rows below
+    // walk the forms a request can send it in: one filter, several, and one carrying
+    // several values.
     let now = SystemTime::now();
     let filters = json!([
         { "Field": "city", "Operator": OPERATOR_VALUES[0], "Values": ["Seattle"] },
@@ -717,11 +753,8 @@ async fn a_started_query_is_queued_and_the_clock_carries_it_to_succeeded() {
             .unwrap_or_else(|| panic!("case {query_type:?}: no QueryId in {started}"))
             .to_string();
         assert!(
-            query_id.len() == 36
-                && query_id
-                    .chars()
-                    .all(|c| c.is_ascii_hexdigit() || c == '-'),
-            "case {query_type:?}: expected a minted identifier, got {query_id:?}"
+            is_opaque_query_id(&query_id),
+            "case {query_type:?}: expected an opaque minted identifier, got {query_id:?}"
         );
         assert_eq!(
             reported_status(&router, query_type, "lifecycle-monitor", &query_id).await,
@@ -1003,9 +1036,9 @@ async fn a_query_id_the_named_monitor_has_no_query_for_is_refused_by_both_reader
     // deleted, and ids that are not of the minted form at all.
     let cases: Vec<(&str, &str, String)> = vec![
         (
-            "a well-formed id nothing minted",
+            "an id of the minted form nothing minted",
             "owning-monitor",
-            "00000000-0000-4000-8000-000000000000".to_string(),
+            "X".repeat(MIN_QUERY_ID_LENGTH),
         ),
         (
             "another monitor's query id",
@@ -1086,6 +1119,354 @@ async fn a_query_id_the_named_monitor_has_no_query_for_is_refused_by_both_reader
         assert_eq!(
             status, 200,
             "case {monitor:?}: the monitor must stay readable, got {status} with {got}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// A request body that states no filter at all
+// ---------------------------------------------------------------------------------------
+
+/// How many queries the store holds for `monitor`.
+fn recorded_queries(engine: &engine::InMemoryEngine, monitor: &str) -> usize {
+    let state = service_state(engine).expect("the service's own store");
+    let store = state.lock();
+    store
+        .queries
+        .values()
+        .filter(|query| query.monitor_name == monitor)
+        .count()
+}
+
+#[tokio::test]
+async fn start_query_refuses_an_explicitly_empty_filter_parameters_list() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator_on(Arc::clone(&engine));
+    monitor_with_resources(&router, "resourceful-monitor").await;
+    create_monitor(&router, json!({ "MonitorName": "resourceless-monitor" })).await;
+    for monitor in ["resourceful-monitor", "resourceless-monitor"] {
+        settled_monitor(&router, monitor, monitor, MONITOR_STATE_ACTIVE).await;
+    }
+
+    // The rows differ along everything the refusal is NOT keyed to: which monitor is
+    // queried and whether it monitors any resource, which of the model's `QueryType`
+    // members is asked for (`QUERY_TYPE_VALUES`), and which window the request carries.
+    // What every row has in common is the one thing it IS keyed to — `FilterParameters`
+    // present and empty.
+    let now = SystemTime::now();
+    let windows: [(&str, SystemTime, SystemTime); 3] = [
+        ("the hour before now", now - Duration::from_secs(3_600), now),
+        (
+            "a day-long window a week back",
+            now - Duration::from_secs(7 * 86_400),
+            now - Duration::from_secs(6 * 86_400),
+        ),
+        ("a single instant", now, now),
+    ];
+    for monitor in ["resourceful-monitor", "resourceless-monitor"] {
+        for query_type in QUERY_TYPE_VALUES {
+            for (window, start, end) in &windows {
+                let case = format!("{monitor} asked for {query_type} over {window}");
+                let (status, refused) = start_query(
+                    &router,
+                    monitor,
+                    json!({
+                        "StartTime": wire_time(*start),
+                        "EndTime": wire_time(*end),
+                        "QueryType": query_type,
+                        "FilterParameters": [],
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected 400, got {status} with {refused}"
+                );
+                assert_eq!(
+                    error_code(&refused),
+                    "BadRequestException",
+                    "case {case:?}: expected BadRequestException, got {refused}"
+                );
+                assert_eq!(
+                    error_message(&refused),
+                    INVALID_REQUEST_BODY_MESSAGE,
+                    "case {case:?}: expected message {INVALID_REQUEST_BODY_MESSAGE:?}, got \
+                     {refused}"
+                );
+            }
+        }
+    }
+
+    // A refused body started nothing, and left the monitor it named exactly where it was.
+    for monitor in ["resourceful-monitor", "resourceless-monitor"] {
+        let held = recorded_queries(&engine, monitor);
+        assert_eq!(
+            held, 0,
+            "case {monitor:?}: a refused start must record no query, got {held}"
+        );
+        let got = settled_monitor(&router, monitor, monitor, MONITOR_STATE_ACTIVE).await;
+        assert_eq!(
+            got["Status"], MONITOR_STATE_ACTIVE,
+            "case {monitor:?}: the refusal must leave the monitor ACTIVE, got {got}"
+        );
+    }
+
+    // The controls: the member OMITTED is how a caller asks for an unfiltered query, and
+    // the member carrying filters is how it asks for a filtered one. Both are served, so
+    // what the refusal above discriminates is the empty list and nothing else.
+    let one_filter = json!([{ "Field": "city", "Operator": OPERATOR_VALUES[0], "Values": ["Seattle"] }]);
+    let several_filters = json!([
+        { "Field": "city", "Operator": OPERATOR_VALUES[0], "Values": ["Seattle"] },
+        { "Field": "country", "Operator": OPERATOR_VALUES[1], "Values": ["US", "CA"] },
+    ]);
+    let controls: Vec<(&str, Value)> = vec![
+        ("FilterParameters omitted", json!(null)),
+        ("one filter", one_filter),
+        ("several filters", several_filters),
+    ];
+    let mut served = 0_usize;
+    for monitor in ["resourceful-monitor", "resourceless-monitor"] {
+        for (control, filters) in &controls {
+            let mut body = json!({
+                "StartTime": wire_time(now - Duration::from_secs(3_600)),
+                "EndTime": wire_time(now),
+                "QueryType": QUERY_TYPE_VALUES[0],
+            });
+            if !filters.is_null() {
+                body["FilterParameters"] = filters.clone();
+            }
+            let (status, started) = start_query(&router, monitor, body).await;
+            assert_eq!(
+                status, 200,
+                "control {control:?} on {monitor:?}: expected 200, got {status} with {started}"
+            );
+            assert!(
+                started["QueryId"]
+                    .as_str()
+                    .is_some_and(is_opaque_query_id),
+                "control {control:?} on {monitor:?}: expected a minted QueryId, got {started}"
+            );
+            served += 1;
+        }
+    }
+
+    // Every served start is backed by a recorded query, so the controls prove a start
+    // rather than an empty success.
+    let held: usize = ["resourceful-monitor", "resourceless-monitor"]
+        .iter()
+        .map(|monitor| recorded_queries(&engine, monitor))
+        .sum();
+    assert_eq!(
+        held, served,
+        "every served start must record its query, got {held} for {served} starts"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// The form of the minted QueryId
+// ---------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_minted_query_id_is_an_opaque_token_scoped_to_its_own_monitor() {
+    let router = emulator();
+    monitor_with_resources(&router, "minting-monitor").await;
+    monitor_with_resources(&router, "second-monitor").await;
+
+    // One start per `QueryType` on each of two monitors, so the form is checked over the
+    // whole catalog and across monitors rather than on one start.
+    let now = SystemTime::now();
+    let mut minted: Vec<(String, String)> = Vec::new();
+    for monitor in ["minting-monitor", "second-monitor"] {
+        for query_type in QUERY_TYPE_VALUES {
+            let case = format!("{monitor} asked for {query_type}");
+            let (status, started) =
+                start_query(&router, monitor, start_body(query_type, now)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} with {started}"
+            );
+            let query_id = started["QueryId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: no QueryId in {started}"))
+                .to_string();
+            assert!(
+                query_id.len() >= MIN_QUERY_ID_LENGTH,
+                "case {case:?}: expected at least {MIN_QUERY_ID_LENGTH} characters, got \
+                 {query_id:?} of {}",
+                query_id.len()
+            );
+            let outside: Vec<char> = query_id
+                .chars()
+                .filter(|character| !in_query_id_alphabet(*character))
+                .collect();
+            assert!(
+                outside.is_empty(),
+                "case {case:?}: every character must be URL-safe base64, got {outside:?} in \
+                 {query_id:?}"
+            );
+            minted.push((case, query_id));
+        }
+    }
+
+    // The ids are not a counter: no two of them are equal, and no two of them agree on a
+    // long leading run, which is what a minted-from-a-sequence id does.
+    for (left_index, (left_case, left)) in minted.iter().enumerate() {
+        for (right_case, right) in minted.iter().skip(left_index + 1) {
+            assert_ne!(
+                left, right,
+                "cases {left_case:?} and {right_case:?} were handed the same QueryId {left:?}"
+            );
+            let shared = left
+                .chars()
+                .zip(right.chars())
+                .take_while(|(left, right)| left == right)
+                .count();
+            assert!(
+                shared < 8,
+                "cases {left_case:?} and {right_case:?}: a minted QueryId must not be \
+                 enumerable, but {left:?} and {right:?} share {shared} leading characters"
+            );
+        }
+    }
+
+    // The token is still the addressable `{QueryId}` path label of every reader: each id
+    // resolves for the monitor that started it, and is refused for the other monitor of
+    // the same account.
+    for (case, query_id) in &minted {
+        let owner = if case.starts_with("minting-monitor") {
+            "minting-monitor"
+        } else {
+            "second-monitor"
+        };
+        let other = if owner == "minting-monitor" {
+            "second-monitor"
+        } else {
+            "minting-monitor"
+        };
+
+        let reported = reported_status(&router, case, owner, query_id).await;
+        assert!(
+            [
+                QUERY_STATUS_QUEUED,
+                QUERY_STATUS_RUNNING,
+                QUERY_STATUS_SUCCEEDED
+            ]
+            .contains(&reported.as_str()),
+            "case {case:?}: the owning monitor must report a lifecycle status, got {reported:?}"
+        );
+        let (status, served) = query_results(&router, owner, query_id, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the owning monitor must serve the results, got {status} with {served}"
+        );
+
+        let (status, refused) = query_results(&router, other, query_id, "").await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: another monitor's read expected 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: another monitor's read expected ValidationException, got {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            INVALID_QUERY_ID_MESSAGE,
+            "case {case:?}: another monitor's read unexpected message in {refused}"
+        );
+    }
+
+    // Neither monitor was moved by any of that.
+    for monitor in ["minting-monitor", "second-monitor"] {
+        let got = settled_monitor(&router, monitor, monitor, MONITOR_STATE_ACTIVE).await;
+        assert_eq!(
+            got["Status"], MONITOR_STATE_ACTIVE,
+            "case {monitor:?}: the monitor must stay ACTIVE, got {got}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// A NextToken the query interface did not issue
+// ---------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn get_query_results_refuses_a_next_token_it_did_not_issue() {
+    let router = emulator();
+    monitor_with_resources(&router, "tokened-monitor").await;
+
+    let now = SystemTime::now();
+    let (status, started) = start_query(
+        &router,
+        "tokened-monitor",
+        start_body(QUERY_TYPE_VALUES[0], now),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "starting the query under test: expected 200, got {status} with {started}"
+    );
+    let query_id = started["QueryId"]
+        .as_str()
+        .expect("a minted QueryId")
+        .to_string();
+
+    // The untokened read is the baseline: the repository's own columns.
+    let (status, whole) = query_results(&router, "tokened-monitor", &query_id, "").await;
+    assert_eq!(
+        status, 200,
+        "the untokened read: expected 200, got {status} with {whole}"
+    );
+    let fields = whole["Fields"].clone();
+    assert!(
+        fields.as_array().is_some_and(|columns| !columns.is_empty()),
+        "the untokened read must report the repository's columns, got {whole}"
+    );
+
+    // The rows differ along the FORM of the forged token: a word, a padded base64 blob, a
+    // long token of the alphabet an identifier of this interface is drawn from, and a
+    // token that decodes but names no resume point. None of them is a token this interface
+    // issued, so each is refused alike.
+    let forged: Vec<(&str, String)> = vec![
+        ("a word", "not-a-token".to_string()),
+        ("a padded base64 blob", "eyJhIjoxfQ==".to_string()),
+        ("a long opaque-looking token", "A".repeat(96)),
+        // Hexadecimal that decodes to text naming no resume point ("nope").
+        ("a token that decodes to a word", "6e6f7065".to_string()),
+    ];
+    for (case, token) in &forged {
+        let (status, refused) = query_results(
+            &router,
+            "tokened-monitor",
+            &query_id,
+            &format!("NextToken={token}"),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            INVALID_NEXT_TOKEN_MESSAGE,
+            "case {case:?}: expected message {INVALID_NEXT_TOKEN_MESSAGE:?}, got {refused}"
+        );
+
+        // The refusal changed nothing: the untokened read still answers the same columns.
+        let (status, again) = query_results(&router, "tokened-monitor", &query_id, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the untokened read must still be served, got {status} with {again}"
+        );
+        assert_eq!(
+            again["Fields"], fields,
+            "case {case:?}: the untokened read must report the same Fields, got {again}"
         );
     }
 }
