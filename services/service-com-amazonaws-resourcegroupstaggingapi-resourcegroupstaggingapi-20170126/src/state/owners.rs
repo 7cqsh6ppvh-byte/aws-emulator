@@ -50,8 +50,8 @@
 //! service's API is discoverable here, and one it no longer holds is gone from
 //! the projection) while an ARN in its namespace stays [`Resolution::Unowned`]
 //! for a write, which keeps [`crate::state`]'s own store the tag home for the
-//! ARNs this API is asked to tag directly. AWS Systems Manager and Amazon
-//! EventBridge Scheduler are linked that way.
+//! ARNs this API is asked to tag directly. AWS Systems Manager is linked that
+//! way.
 //!
 //! [`visit`] can also serve a namespace for the resources the owner HOLDS alone,
 //! which is the narrowest way a namespace joins the write half: an ARN that
@@ -281,6 +281,7 @@ pub fn visit<Eng: Send + Sync + 'static>(
         "lambda" => lambda(engine, arn, change),
         "logs" => logs(engine, arn, change),
         "s3" => s3(engine, arn, change),
+        "scheduler" => scheduler(engine, arn, change),
         "secretsmanager" => secretsmanager(engine, arn, change),
         "sns" => sns(engine, arn, change),
         "states" => states(engine, arn, change),
@@ -1537,6 +1538,91 @@ fn logs<Eng: Send + Sync + 'static>(
     Resolution::Present {
         tags: Some(tags.clone()),
     }
+}
+
+/// Amazon EventBridge Scheduler: a schedule GROUP, whose tags are the group's own — the
+/// one resource type that service holds a tag set for, and the only one its tagging
+/// operations take an ARN of (`TagResource$ResourceArn` is modelled `@pattern` over the
+/// `schedule-group/<name>` form alone).
+///
+/// So an ARN of any OTHER `scheduler` resource — a schedule's — addresses nothing that
+/// service holds a tag set for and stays [`Resolution::Unowned`], leaving
+/// [`crate::state`]'s own store its tag home, exactly as for a namespace no owner serves;
+/// that is this emulator's linkage boundary, as the module documentation describes.
+fn scheduler<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    /// One EventBridge Scheduler tag record from a pair.
+    fn tag(key: &str, value: &str) -> owner_scheduler::ops::types::Tag {
+        owner_scheduler::ops::types::Tag {
+            key: key.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    let Some(state) = owner_scheduler::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    if owner_scheduler::state::schedule_group_name_from_arn(&arn.arn).is_none() {
+        return Resolution::Unowned;
+    }
+    let now = SystemTime::now();
+    let mut state = state.lock();
+    // As for the owners above: a group removal the clock has already made due is
+    // materialised first, so an ARN whose group that service would already have dropped
+    // resolves as absent rather than being tagged back into existence.
+    state.settle(now);
+    // A tag write never brings a resource into being, so an ARN that service holds no
+    // group for is a per-resource failure carrying ITS not-found identity — the status its
+    // `ResourceNotFoundException` is modelled with, its code, and the sentence that
+    // service words the missing group in, composed by that service rather than assembled
+    // here out of the ARN text.
+    let Some(name) = state.group_name_for_arn(&arn.arn, &arn.region) else {
+        return absent_with_status(
+            404,
+            "ResourceNotFoundException",
+            owner_scheduler::state::group_arn_does_not_exist(&arn.arn),
+        );
+    };
+    let held = state.group_tags(&name);
+    let mut pairs: Tags = plain_tag_pairs!(held);
+    // Nothing to write is nothing to store, as it is for that service's own tag
+    // operations: a removal from a group that holds no tag leaves it exactly as it is, so a
+    // no-op never materialises the row the built-in group would otherwise need.
+    let writes = match change {
+        Some(Change::Upsert { tags: upserts, .. }) => !upserts.is_empty(),
+        Some(Change::Remove(_)) => !held.is_empty(),
+        None => false,
+    };
+    if let Some(change) = change.filter(|_| writes) {
+        if let Err(would_hold) = change.apply(&mut pairs) {
+            return Resolution::TooManyTags(would_hold);
+        }
+        // Applied through that service's OWN tag edits, which keep a record the change
+        // does not name at its position with its stored value, for the reason
+        // `option_tag_list!` gives. The row the built-in group needs on its first write is
+        // materialised by that service too.
+        let group = state.group_for_write(&name, &arn.region);
+        let changed = match change {
+            Change::Upsert { tags: upserts, .. } => {
+                let written: Vec<owner_scheduler::ops::types::Tag> = upserts
+                    .iter()
+                    .map(|(key, value)| tag(key, value))
+                    .collect();
+                group.merge_tags(written)
+            }
+            Change::Remove(keys) => group.remove_tags(keys.iter().map(String::as_str)),
+        };
+        // Tagging and untagging are modifications of the schedule group, which is what
+        // that service's own tag writes move the group's last-modification reading for, so
+        // it moves here on exactly the same condition: only when the stored set changed.
+        if changed {
+            group.last_modification_date = Some(now);
+        }
+    }
+    Resolution::Present { tags: Some(pairs) }
 }
 
 /// AWS Secrets Manager: a secret, whose tags are the secret's own.
