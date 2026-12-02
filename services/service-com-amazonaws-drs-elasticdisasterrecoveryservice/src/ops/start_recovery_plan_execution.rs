@@ -1,15 +1,41 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartRecoveryPlanExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartRecoveryPlanExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartRecoveryPlanExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Begins an execution of the Recovery Plan the request's `recoveryPlanArn` addresses:
+//! mints the execution's id and its ARN under the plan's own ARN, stores the mode, the
+//! source servers and the tags the request supplied with `startedAt` set to the instant
+//! of the call, and answers 201 with the STORED execution — so a following
+//! `GetRecoveryPlanExecution` reads back exactly what was started.
+//!
+//! Three refusals are decided from the plan and the executions the store holds, BEFORE
+//! anything is written, so a refused start leaves the store exactly as it was:
+//!
+//! * an ARN this account holds no plan for is the modelled `ResourceNotFoundException`
+//!   (404), the one refusal every plan operation shares
+//!   (`crate::state::recovery_plans::not_found`);
+//! * a plan whose steps recover nothing has no execution to start — it is refused with
+//!   the modelled `ValidationException` (400) naming the plan, because a Recovery Plan
+//!   orchestrates the recovery of source servers and only a `SERVER` step recovers any
+//!   (`crate::state::recovery_plan_executions`);
+//! * a plan that already has an execution in a non-terminal status takes no second one
+//!   — the operation is documented "a plan cannot have more than one execution in a
+//!   non-terminal status at a time" — which is the modelled `ConflictException` (409).
+//!
+//! A start that repeats a `clientToken` an earlier start carried reports THAT execution
+//! again rather than beginning a second one: the token is modelled `@idempotencyToken`,
+//! so it identifies the REQUEST, and a repeat of one request is the execution it already
+//! began. A token reused by a start that asks for something else — another plan, another
+//! mode, other source servers or other tags — is the modelled `ConflictException` (409)
+//! naming the execution that holds the token, never an execution of a plan the caller
+//! did not name.
+//!
+//! An execution is accepted in the non-terminal `CREATED` status, and the clock owes it
+//! its terminal status a fixed span later
+//! (`crate::state::recovery_plan_executions::SETTLES_AFTER`): the modelled failure state,
+//! carrying the `errorDetail` that says the plan's steps were not carried out, because
+//! this emulator launches no recovery instance. The transition is owed by the CLOCK, so
+//! no call here waits for it, and once it is due the plan can be executed again.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +192,164 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartRecoveryPlanExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartRecoveryPlanExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartRecoveryPlanExecution"))
+        // `ctx` carries request metadata only: an execution hangs off the plan the
+        // request's ARN addresses, and its own ARN is derived from the plan's, which
+        // already names its partition, Region and account.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                StartRecoveryPlanExecutionErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the service store is unavailable".to_string(),
+                        retry_after_seconds: 0,
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+        // One reading of the clock for the whole call: what the execution's `startedAt`
+        // reports, what the transition it is owed is measured from, and the instant the
+        // statuses of the executions already held are judged at.
+        let now = ::std::time::SystemTime::now();
+
+        // The one reading every plan operation performs
+        // (`crate::state::recovery_plans`): the id the ARN addresses is what the store
+        // is keyed by, and the stored plan's own ARN must match the request's in full,
+        // so an ARN carrying that id under another Region or account addresses no plan
+        // here — and a plan that has been deleted addresses none at all.
+        let Some(plan) = store.recovery_plan(&input.recovery_plan_arn) else {
+            return Err(
+                StartRecoveryPlanExecutionErrorModeled::ResourceNotFoundException(
+                    crate::state::recovery_plans::not_found(&input.recovery_plan_arn),
+                )
+                .into(),
+            );
+        };
+        let plan_arn = plan.arn.clone();
+        let plan_id = plan.id.clone();
+        let executable = plan.executable();
+        let holds_steps = !plan.steps.is_empty();
+
+        // What this start asks for, read out of the request before anything is written:
+        // an execution carries a tag set and a source-server list whether or not the
+        // request named them, so a start that named none asks for the empty ones.
+        let tags = input.tags.unwrap_or_default();
+        let source_servers = input.source_servers.unwrap_or_default();
+
+        // `clientToken` is modelled `@idempotencyToken`: it names ONE request. A start
+        // carrying a token a stored execution was begun with IS that start when it asks
+        // for the same thing, so it reports that execution and begins nothing; a start
+        // that reuses the token for anything else — another plan, another mode, other
+        // servers or tags — is told the token is taken rather than handed an execution
+        // it did not ask for. The member's length starts at 0, and an empty token names
+        // no request, so it is read as no token at all.
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty());
+        if let Some(already) = client_token.and_then(|token| store.execution_started_with(token)) {
+            if already.started_by(&plan_arn, &input.mode, &source_servers, &tags) {
+                return Ok(StartRecoveryPlanExecutionOutput {
+                    recovery_plan_execution: already.to_wire(now),
+                });
+            }
+            let token = client_token.unwrap_or_default().to_string();
+            let taken_arn = already.arn.clone();
+            let taken_id = already.id.clone();
+            return Err(StartRecoveryPlanExecutionErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(format!(
+                        "Client token '{token}' was already used to start recovery plan \
+                         execution '{taken_id}'."
+                    )),
+                    code: None,
+                    resource_id: Some(taken_arn),
+                    resource_type: Some(
+                        crate::state::recovery_plan_executions::RESOURCE_TYPE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // A plan orchestrates the recovery of source servers, so a plan whose steps
+        // recover none has no execution to start: refused as the modelled client-input
+        // error, naming the plan asked for, with nothing written.
+        if !executable {
+            let message = if holds_steps {
+                crate::state::recovery_plan_executions::no_server_steps_message(&plan_id)
+            } else {
+                crate::state::recovery_plan_executions::no_steps_message(&plan_id)
+            };
+            return Err(StartRecoveryPlanExecutionErrorModeled::ValidationException(
+                crate::state::field_validation_failed(message),
+            )
+            .into());
+        }
+
+        // "A plan cannot have more than one execution in a non-terminal status at a
+        // time": the execution already running is the state this request conflicts
+        // with, so it is the resource the refusal reports.
+        if let Some(running) = store.running_execution(&plan_arn, now) {
+            let running_arn = running.arn.clone();
+            return Err(StartRecoveryPlanExecutionErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(format!(
+                        "Recovery plan '{plan_id}' already has an execution in progress."
+                    )),
+                    code: None,
+                    resource_id: Some(running_arn),
+                    resource_type: Some(
+                        crate::state::recovery_plan_executions::RESOURCE_TYPE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // The emulator's own bound on this store: without it a caller that can reach
+        // the port could loop this call until the host is out of memory. The refusal is
+        // the modelled `ServiceQuotaExceededException` (402), so a client sees a DRS
+        // error rather than a dead emulator.
+        if store.recovery_plan_executions.len() >= crate::state::recovery_plan_executions::QUOTA {
+            return Err(
+                StartRecoveryPlanExecutionErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "Cannot create more than {} recovery plan executions",
+                            crate::state::recovery_plan_executions::QUOTA
+                        )),
+                        code: None,
+                        resource_id: None,
+                        resource_type: Some(
+                            crate::state::recovery_plan_executions::RESOURCE_TYPE.to_string(),
+                        ),
+                        service_code: Some(crate::state::SERVICE_CODE.to_string()),
+                        quota_code: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Write, then report the execution as it now stands IN the store, so a 201 can
+        // only describe what was persisted — never the request echoed past a failed
+        // write.
+        let stored = store
+            .start_recovery_plan_execution(
+                &plan_arn,
+                input.mode,
+                tags,
+                client_token.map(std::string::ToString::to_string),
+                source_servers,
+                now,
+            )
+            .to_wire(now);
+
+        Ok(StartRecoveryPlanExecutionOutput {
+            recovery_plan_execution: stored,
+        })
     }
 }
+

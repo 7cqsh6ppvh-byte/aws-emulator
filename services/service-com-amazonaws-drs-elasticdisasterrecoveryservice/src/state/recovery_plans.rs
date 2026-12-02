@@ -118,6 +118,23 @@ pub struct RecoveryPlanRecord {
 }
 
 impl RecoveryPlanRecord {
+    /// Whether any step this plan holds is a `SERVER` step — a step that recovers
+    /// source servers, the modelled `RecoveryPlanStepConfiguration` being a union of
+    /// exactly that and a timed pause.
+    ///
+    /// The ONE scan over a plan's step composition: the plan's own [`Self::status`]
+    /// reads it, and so does the rule that decides whether a plan has an execution to
+    /// start (`crate::state::recovery_plan_executions`), so the two cannot disagree
+    /// about what a plan's steps amount to.
+    pub fn has_server_step(&self) -> bool {
+        self.steps.iter().any(|held| {
+            matches!(
+                held.step.configuration,
+                RecoveryPlanStepConfiguration::serverStepConfiguration(_)
+            )
+        })
+    }
+
     /// The plan's `status`: [`STATUS_ACTIVE`] for a plan whose steps do not make it
     /// unexecutable, [`STATUS_INVALID`] for one whose step composition does.
     ///
@@ -129,17 +146,10 @@ impl RecoveryPlanRecord {
     /// reports `ACTIVE`, as the service does for every plan a create has just
     /// minted.
     pub fn status(&self) -> &'static str {
-        let unexecutable = !self.steps.is_empty()
-            && !self.steps.iter().any(|held| {
-                matches!(
-                    held.step.configuration,
-                    RecoveryPlanStepConfiguration::serverStepConfiguration(_)
-                )
-            });
-        if unexecutable {
-            STATUS_INVALID
-        } else {
+        if self.steps.is_empty() || self.has_server_step() {
             STATUS_ACTIVE
+        } else {
+            STATUS_INVALID
         }
     }
 

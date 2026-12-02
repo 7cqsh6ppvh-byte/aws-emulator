@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 pub mod ec2_subnets;
 pub mod launch_actions;
 pub mod launch_configuration_templates;
+pub mod recovery_plan_executions;
 pub mod recovery_plan_steps;
 pub mod recovery_plans;
 pub mod tags;
@@ -40,6 +41,18 @@ pub struct ComAmazonawsDrsElasticdisasterrecoveryserviceState {
     /// is `@paginated`, and the ids this service mints ascend with creation (see
     /// [`Self::next_id`]), so the map's key order IS creation order.
     pub recovery_plans: BTreeMap<String, recovery_plans::RecoveryPlanRecord>,
+    /// Recovery Plan Executions, keyed by the execution id this service mints.
+    ///
+    /// A [`BTreeMap`] for the same reason as the plans above:
+    /// `ListRecoveryPlanExecutions` is `@paginated`, and the ids this service mints
+    /// ascend with creation (see [`Self::next_id`]), so the map's key order IS creation
+    /// order.
+    ///
+    /// An execution is its own resource — it is deleted by its own operation rather
+    /// than with the plan it executes — so it is held beside the plans rather than on
+    /// the plan record (see `crate::state::recovery_plan_executions`).
+    pub recovery_plan_executions:
+        BTreeMap<String, recovery_plan_executions::RecoveryPlanExecutionRecord>,
     /// Launch Configuration Templates, keyed by `launchConfigurationTemplateID`.
     ///
     /// A [`BTreeMap`] for the same reason as the templates above:

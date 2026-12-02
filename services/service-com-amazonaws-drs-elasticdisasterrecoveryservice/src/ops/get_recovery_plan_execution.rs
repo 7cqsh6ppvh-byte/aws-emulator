@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetRecoveryPlanExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetRecoveryPlanExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetRecoveryPlanExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the Recovery Plan Execution the request's `recoveryPlanExecutionArn`
+//! addresses, exactly as the store holds it
+//! (`crate::state::recovery_plan_executions`), so a started execution and an execution
+//! read back cannot disagree about any member; an ARN this account holds no execution
+//! for is the modelled `ResourceNotFoundException` (404).
+//!
+//! A read reports the execution's status at the instant of the call — the status is a
+//! function of the stored instants and the clock alone — and writes nothing, so reading
+//! an execution cannot move it or change what a later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +152,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetRecoveryPlanExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetRecoveryPlanExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetRecoveryPlanExecution"))
+        // `ctx` carries request metadata only: an execution is addressed by the ARN in
+        // the request, which already names its Region and account, so nothing here is
+        // read off the request's credential scope.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                GetRecoveryPlanExecutionErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the service store is unavailable".to_string(),
+                        retry_after_seconds: 0,
+                    },
+                )
+                .into(),
+            );
+        };
+        let store = state.lock();
+
+        // The one reading every execution operation performs
+        // (`crate::state::recovery_plan_executions`): the id the ARN addresses is what
+        // the store is keyed by, and the stored execution's own ARN must match the
+        // request's in full, so an ARN carrying that id under another Region, account
+        // or plan addresses no execution here.
+        let Some(execution) = store.recovery_plan_execution(&input.recovery_plan_execution_arn)
+        else {
+            return Err(
+                GetRecoveryPlanExecutionErrorModeled::ResourceNotFoundException(
+                    crate::state::recovery_plan_executions::not_found(
+                        &input.recovery_plan_execution_arn,
+                    ),
+                )
+                .into(),
+            );
+        };
+
+        Ok(GetRecoveryPlanExecutionOutput {
+            recovery_plan_execution: execution.to_wire(::std::time::SystemTime::now()),
+        })
     }
 }
