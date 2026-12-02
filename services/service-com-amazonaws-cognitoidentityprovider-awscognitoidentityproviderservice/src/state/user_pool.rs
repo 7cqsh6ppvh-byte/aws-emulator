@@ -502,6 +502,33 @@ pub fn reached_endpoint_authority(
         .or_else(|| ::service_common::data_plane_addressing::served_endpoint_authority(served_base))
 }
 
+/// The token issuer the user pool `user_pool_id` PUBLISHES, read out of that pool's own
+/// record in `engine` ([`UserPool::issuer`]) — `None` when this emulator holds no pool of
+/// that id, and so publishes no issuer for it.
+///
+/// The one answer to "which issuer does this pool stamp into the tokens it mints" for a
+/// service OTHER than this one that has to REPORT that pool's issuer (a policy store's
+/// user-pool identity source reports it as the identity source's `issuer`, and its
+/// discovery URL under it). A pool publishes its issuer on an endpoint this emulator
+/// answers on, decided when the pool was created and stored with it, so a reader that
+/// derived an issuer of its own instead would announce one the pool's own tokens disagree
+/// with — and a verifier joining a token to that reader's record could not match the two.
+///
+/// Only the PUBLISHED issuer crosses this seam: no key material, and nothing of the pool's
+/// configuration. [`is_pool_issuer`] is the sibling reading for a verifier that holds an
+/// issuer and asks whether it names a pool of a Region.
+///
+/// LOCK ORDER: this takes THIS service's state lock, so a caller holding its own service's
+/// lock takes this one last — the order [`crate::state`] is read in from outside already.
+pub fn published_pool_issuer<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    user_pool_id: &str,
+) -> Option<String> {
+    let pools = service_state(engine)?;
+    let pools = pools.lock();
+    Some(pools.pool(user_pool_id)?.issuer())
+}
+
 /// Whether `issuer` is a token issuer of the user pool `pool_id` of `region` —
 /// the reading every verifier of a user-pool token shares, here and in the
 /// services that resolve one (an API Gateway `COGNITO_USER_POOLS` authorizer, a

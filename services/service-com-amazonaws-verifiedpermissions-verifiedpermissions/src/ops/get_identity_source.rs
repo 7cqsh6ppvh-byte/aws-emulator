@@ -7,11 +7,13 @@
 //! [`crate::ops::create_identity_source`] persisted. `@readonly`: this handler
 //! writes nothing.
 //!
-//! The reported `issuer` and the deprecated `details.discoveryUrl` are COMPUTED
-//! from the stored user pool ARN, in the forms the model documents
-//! (`https://cognito-idp.<region>.amazonaws.com/<user-pool-id>` and that URL
-//! plus `/.well-known/openid-configuration`); see
-//! [`crate::state::CognitoUserPoolSource`].
+//! The reported `issuer` and the deprecated `details.discoveryUrl` are the
+//! issuer the user pool the source points at PUBLISHES, read from that pool,
+//! and the discovery document under it ([`crate::state::user_pool_issuer`]) —
+//! "the OIDC `issuer` ID of the Amazon Cognito user pool" and "the well-known
+//! URL that points to this user pool's OIDC discovery endpoint" are statements
+//! about the pool, so they are read from the pool rather than derived a second
+//! time here and left to disagree with the `iss` of the tokens it mints.
 //!
 //! Every other member is read out of state as it was stored, including
 //! `configuration.cognitoUserPoolConfiguration.groupConfiguration`: a user pool
@@ -96,7 +98,12 @@ impl<Eng> GetIdentitySource<Eng> {
 }
 
 /// A persisted configuration as the modeled `ConfigurationDetail`.
-pub(crate) fn configuration_detail(
+///
+/// `engine` is the shared engine the handler holds: a Cognito source's `issuer` is the one
+/// the pool it points at publishes, which is read from that pool's own service
+/// ([`crate::state::user_pool_issuer::reported_issuer`]).
+pub(crate) fn configuration_detail<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
     configuration: &crate::state::IdentitySourceConfiguration,
 ) -> ConfigurationDetail {
     match configuration {
@@ -104,7 +111,7 @@ pub(crate) fn configuration_detail(
             ConfigurationDetail::cognitoUserPoolConfiguration(CognitoUserPoolConfigurationDetail {
                 user_pool_arn: cognito.user_pool_arn.clone(),
                 client_ids: cognito.client_ids.clone(),
-                issuer: cognito.issuer(),
+                issuer: crate::state::user_pool_issuer::reported_issuer(engine, cognito),
                 // A user pool source always maps its groups to an entity type —
                 // the one the write named or the service's own default, resolved
                 // and stored by the write — so the containing structure is
@@ -158,7 +165,8 @@ pub(crate) fn configuration_detail(
 /// the same stored source: `IdentitySourceItemDetails` is member-identical to
 /// `IdentitySourceDetails`, so the list operation re-types this result rather
 /// than deciding a second time what the deprecated view contains.
-pub(crate) fn details_for(
+pub(crate) fn details_for<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
     configuration: &crate::state::IdentitySourceConfiguration,
 ) -> Option<IdentitySourceDetails> {
     match configuration {
@@ -166,7 +174,9 @@ pub(crate) fn details_for(
             Some(IdentitySourceDetails {
                 client_ids: Some(cognito.client_ids.clone()),
                 user_pool_arn: Some(cognito.user_pool_arn.clone()),
-                discovery_url: Some(cognito.discovery_url()),
+                discovery_url: Some(crate::state::user_pool_issuer::reported_discovery_url(
+                    engine, cognito,
+                )),
                 // `OpenIdIssuer` models exactly one value.
                 open_id_issuer: Some("COGNITO".to_string()),
             })
@@ -238,8 +248,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             principal_entity_type: source.principal_entity_type.clone(),
             created_date: source.created_date,
             last_updated_date: source.last_updated_date,
-            configuration: Some(configuration_detail(&source.configuration)),
-            details: details_for(&source.configuration),
+            configuration: Some(configuration_detail(&*self.engine, &source.configuration)),
+            details: details_for(&*self.engine, &source.configuration),
         })
     }
 }

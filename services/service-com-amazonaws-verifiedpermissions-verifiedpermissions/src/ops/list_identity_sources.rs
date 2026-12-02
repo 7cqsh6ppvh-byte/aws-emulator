@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.max_results,
             crate::state::DEFAULT_PAGE_SIZE,
             |source| matches_filters(source, input.filters.as_deref()),
-            identity_source_item,
+            |source| identity_source_item(&*self.engine, source),
         );
 
         Ok(ListIdentitySourcesOutput {
@@ -235,7 +235,10 @@ fn matches_filters(
 /// `IdentitySourceItemDetails` are member-for-member the same as
 /// `ConfigurationDetail` and `IdentitySourceDetails`, so there is ONE place that
 /// decides what a read says about an identity source.
-fn identity_source_item(source: &crate::state::IdentitySource) -> IdentitySourceItem {
+fn identity_source_item<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    source: &crate::state::IdentitySource,
+) -> IdentitySourceItem {
     IdentitySourceItem {
         policy_store_id: source.policy_store_id.clone(),
         identity_source_id: source.identity_source_id.clone(),
@@ -243,9 +246,10 @@ fn identity_source_item(source: &crate::state::IdentitySource) -> IdentitySource
         created_date: source.created_date,
         last_updated_date: source.last_updated_date,
         configuration: Some(configuration_item(
-            super::get_identity_source::configuration_detail(&source.configuration),
+            super::get_identity_source::configuration_detail(engine, &source.configuration),
         )),
-        details: super::get_identity_source::details_for(&source.configuration).map(item_details),
+        details: super::get_identity_source::details_for(engine, &source.configuration)
+            .map(item_details),
     }
 }
 

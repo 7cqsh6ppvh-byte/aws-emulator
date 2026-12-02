@@ -8,10 +8,13 @@
 //! scope out of its statement, parsing a template, evaluating an authorization
 //! request) live beside it in [`cedar`], so every operation reaches one
 //! implementation rather than re-deriving the policy language, and the reading of
-//! an identity token an authorization call presents lives in [`token`].
+//! an identity token an authorization call presents lives in [`token`]. Which issuer a
+//! user-pool identity source REPORTS — the one the pool it points at publishes — lives in
+//! [`user_pool_issuer`].
 
 pub mod cedar;
 pub mod token;
+pub mod user_pool_issuer;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -657,9 +660,14 @@ pub struct CognitoUserPoolSource {
 }
 
 impl CognitoUserPoolSource {
-    /// The pool's OIDC issuer, in the form the model documents for
+    /// The issuer DERIVED from the stored ARN, in the form the model documents for
     /// `CognitoUserPoolConfigurationDetail$issuer`:
     /// `https://cognito-idp.<region>.amazonaws.com/<user-pool-id>`.
+    ///
+    /// What a READ reports is the issuer the pool itself publishes
+    /// ([`crate::state::user_pool_issuer::reported_issuer`]), because one pool has one
+    /// issuer and the pool is what stamps it into the tokens it mints; this derivation is
+    /// what remains for a pool this emulator no longer holds, which publishes none.
     pub fn issuer(&self) -> String {
         format!(
             "https://cognito-idp.{}.amazonaws.com/{}",
@@ -667,11 +675,12 @@ impl CognitoUserPoolSource {
         )
     }
 
-    /// The pool's OIDC discovery URL, in the form the model documents for
-    /// `IdentitySourceDetails$discoveryUrl`:
-    /// `https://cognito-idp.<region>.amazonaws.com/<user-pool-id>/.well-known/openid-configuration`.
+    /// The discovery URL under [`Self::issuer`], in the form the model documents for
+    /// `IdentitySourceDetails$discoveryUrl` — built by the same locator every read builds
+    /// under the issuer it reports
+    /// ([`crate::state::user_pool_issuer::discovery_url_under`]).
     pub fn discovery_url(&self) -> String {
-        format!("{}/.well-known/openid-configuration", self.issuer())
+        crate::state::user_pool_issuer::discovery_url_under(&self.issuer())
     }
 }
 
