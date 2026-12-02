@@ -1,0 +1,110 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.devopsagent#Asset": {
+      "type": "structure",
+      "members": {
+        "assetId": {
+          "target": "com.amazonaws.devopsagent#ResourceId",
+          "traits": {
+            "smithy.api#documentation": "<p>The unique identifier for this asset</p>",
+            "smithy.api#required": {}
+          }
+        },
+        "assetType": {
+          "target": "com.amazonaws.devopsagent#AssetType",
+          "traits": {
+            "smithy.api#documentation": "<p>The type of this asset</p>",
+            "smithy.api#required": {}
+          }
+        },
+        "metadata": {
+          "target": "smithy.api#Document",
+          "traits": {
+            "smithy.api#documentation": "<p>The metadata for this asset</p>",
+            "smithy.api#required": {}
+          }
+        },
+        "version": {
+          "target": "smithy.api#Integer",
+          "traits": {
+            "smithy.api#documentation": "<p>The version number of this asset</p>",
+            "smithy.api#required": {}
+          }
+        },
+        "createdAt": {
+          "target": "smithy.api#Timestamp",
+          "traits": {
+            "smithy.api#documentation": "<p>Timestamp when this asset was created</p>",
+            "smithy.api#required": {}
+          }
+        },
+        "updatedAt": {
+          "target": "smithy.api#Timestamp",
+          "traits": {
+            "smithy.api#documentation": "<p>Timestamp when this asset was last updated</p>",
+            "smithy.api#required": {}
+          }
+        },
+        "creator": {
+          "target": "com.amazonaws.devopsagent#AssetIdentity",
+          "traits": {
+            "smithy.api#documentation": "<p>The identity that created this asset</p>"
+          }
+        },
+        "editor": {
+          "target": "com.amazonaws.devopsagent#AssetIdentity",
+          "traits": {
+            "smithy.api#documentation": "<p>The identity that last changed this asset</p>"
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#documentation": "<p>Represents an asset in an agent space, including its identifier, type, metadata, version, and timestamps.</p>"
+      }
+    },
+    "com.amazonaws.devopsagent#AssetIdentity": {
+      "type": "structure",
+      "members": {
+        "uid": {
+          "target": "smithy.api#String",
+          "traits": {
+            "smithy.api#documentation": "<p>The unique identifier of the principal</p>",
+            "smithy.api#required": {}
+          }
+        },
+        "displayName": {
+          "target": "smithy.api#String",
+          "traits": {
+            "smithy.api#documentation": "<p>The kind of identity the principal is</p>",
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#documentation": "<p>An identity an asset is attributed to.</p>"
+      }
+    },
+    "com.amazonaws.devopsagent#ResourceId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#documentation": "<p>Generic resource identifier (allows alphanumeric characters, hyphens, and underscores; 1-128 characters)</p>",
+        "smithy.api#length": {
+          "min": 1,
+          "max": 128
+        },
+        "smithy.api#pattern": "^[a-zA-Z0-9_.-]+$"
+      }
+    },
+    "com.amazonaws.devopsagent#AssetType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#documentation": "<p>The type of asset (e.g. skill, artifact)</p>",
+        "smithy.api#length": {
+          "min": 1,
+          "max": 64
+        }
+      }
+    }
+  }
+}

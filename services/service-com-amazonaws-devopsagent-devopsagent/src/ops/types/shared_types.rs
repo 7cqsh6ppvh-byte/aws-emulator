@@ -48,44 +48,6 @@ pub struct AssetSourceUrlContent {
     pub url: String,
 }
 
-/// `Asset`. Its schema and codec come from [`devops_schema_and_codec!`] rather than
-/// `#[smithy_macros::smithy(shape = ...)]` because it carries the `creator`/`editor`
-/// attribution the checked-in model does not declare, which the vendored codegen cannot
-/// generate — see `types/wire_schema.rs`. The wire FORM of its instants is not a
-/// reason: that belongs to the value (`types/date_time_wire.rs`), not to the schema.
-///
-/// The modelled members below are the model's, member for member: same shape ids, same
-/// wire names, same order, same shape types; the two unmodelled ones follow them.
-#[derive(Debug, Clone)]
-pub struct Asset {
-    pub asset_id: String,
-    pub asset_type: String,
-    pub metadata: ::aws_smithy_types::Document,
-    pub version: i32,
-    pub created_at: ::aws_smithy_types::DateTime,
-    pub updated_at: ::aws_smithy_types::DateTime,
-    /// The identity that created this asset.
-    pub creator: Option<AssetIdentity>,
-    /// The identity that last changed this asset, absent while nothing has.
-    pub editor: Option<AssetIdentity>,
-}
-
-devops_schema_and_codec!(
-    Asset,
-    ASSET_SCHEMA,
-    "com.amazonaws.devopsagent#Asset",
-    "com.amazonaws.devopsagent",
-    "Asset",
-    (M_ASSET_ID, asset_id, "assetId", 0, req, string),
-    (M_ASSET_TYPE, asset_type, "assetType", 1, req, string),
-    (M_METADATA, metadata, "metadata", 2, req, document),
-    (M_VERSION, version, "version", 3, req, integer),
-    (M_CREATED_AT, created_at, "createdAt", 4, req, timestamp),
-    (M_UPDATED_AT, updated_at, "updatedAt", 5, req, timestamp),
-    (M_CREATOR, creator, "creator", 6, opt, struct_of(AssetIdentity)),
-    (M_EDITOR, editor, "editor", 7, opt, struct_of(AssetIdentity)),
-);
-
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#AccessDeniedException")]
 #[derive(Debug, Clone, Default)]
 pub struct AccessDeniedException {
@@ -401,6 +363,7 @@ pub enum ServiceConfiguration {
     Remoteagent(RemoteAgentConfiguration),
     Remoteagentsigv4(RemoteAgentSigV4Configuration),
     Msteams(MSTeamsConfiguration),
+    Agentspace(AgentSpaceConfiguration),
     releaseManagement(ReleaseManagementConfiguration),
 }
 
@@ -638,6 +601,15 @@ pub struct MSTeamsBidirectionalConfiguration {
     pub enabled: Option<bool>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#AgentSpaceConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AgentSpaceConfiguration {
+    pub target_agent_space_arn: String,
+    pub relationship_type: String,
+    pub target_agent_space_name: Option<String>,
+    pub target_agent_space_description: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#ReleaseManagementConfiguration")]
 #[derive(Debug, Clone)]
 pub struct ReleaseManagementConfiguration {
@@ -744,6 +716,7 @@ pub enum AdditionalServiceDetails {
     Mcpserversigv4(RegisteredMCPServerSigV4Details),
     Remoteagent(RegisteredRemoteAgentDetails),
     Remoteagentsigv4(RegisteredRemoteAgentSigV4Details),
+    Agentspace(RegisteredAgentSpaceServiceDetails),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#RegisteredGithubServiceDetails")]
@@ -847,8 +820,18 @@ pub struct RegisteredRemoteAgentSigV4Details {
     pub role_arn: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#RegisteredAgentSpaceServiceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct RegisteredAgentSpaceServiceDetails {
+    pub assumable_role_arn: String,
+}
+
 /// The values `AgentSpacePreferenceKey` accepts on the wire.
 pub const AGENT_SPACE_PREFERENCE_KEY_VALUES: &[&str] = &["elevatedActionsEnabled"];
+
+
+/// The values `AgentSpaceRelationshipType` accepts on the wire.
+pub const AGENT_SPACE_RELATIONSHIP_TYPE_VALUES: &[&str] = &["consumer", "dependency", "lead", "member"];
 
 
 /// The values `ApprovalActionType` accepts on the wire.
@@ -936,7 +919,7 @@ pub const ORG_SOURCE_ACCOUNT_REASON_CODE_VALUES: &[&str] = &["accessDenied", "ac
 
 
 /// The values `PostRegisterServiceSupportedService` accepts on the wire.
-pub const POST_REGISTER_SERVICE_SUPPORTED_SERVICE_VALUES: &[&str] = &["azureidentity", "dynatrace", "eventChannel", "gitlab", "mcpserver", "mcpserverdatadog", "mcpservergrafana", "mcpservernewrelic", "mcpserversigv4", "mcpserversplunk", "pagerduty", "remoteagent", "remoteagentsigv4", "servicenow"];
+pub const POST_REGISTER_SERVICE_SUPPORTED_SERVICE_VALUES: &[&str] = &["agentspace", "azureidentity", "dynatrace", "eventChannel", "gitlab", "mcpserver", "mcpserverdatadog", "mcpservergrafana", "mcpservernewrelic", "mcpserversigv4", "mcpserversplunk", "pagerduty", "remoteagent", "remoteagentsigv4", "servicenow"];
 
 
 /// The values `Priority` accepts on the wire.
@@ -972,7 +955,7 @@ pub const SCHEDULER_STATE_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `Service` accepts on the wire.
-pub const SERVICE_VALUES: &[&str] = &["azure", "azuredevops", "azureidentity", "dynatrace", "eventChannel", "github", "gitlab", "mcpserver", "mcpserverdatadog", "mcpservergrafana", "mcpservernewrelic", "mcpserversigv4", "mcpserversplunk", "msteams", "pagerduty", "remoteagent", "remoteagentsigv4", "servicenow", "slack"];
+pub const SERVICE_VALUES: &[&str] = &["agentspace", "azure", "azuredevops", "azureidentity", "dynatrace", "eventChannel", "github", "gitlab", "mcpserver", "mcpserverdatadog", "mcpservergrafana", "mcpservernewrelic", "mcpserversigv4", "mcpserversplunk", "msteams", "pagerduty", "remoteagent", "remoteagentsigv4", "servicenow", "slack"];
 
 
 /// The values `SourceAccountType` accepts on the wire.

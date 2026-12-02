@@ -14,12 +14,10 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// The schema/codec macros a structure of this service uses when the vendored codegen
-// cannot build them from the model — because the structure carries a member the model does
-// not declare, or a member whose declared timestamp format the codegen does not read.
-// Hand-added, not generated; see the module's own note. `#[macro_use]`, and declared FIRST,
-// so the macros are in the textual scope of every module below.
-#[macro_use]
+// `Asset`, the one structure of this service that carries members the checked-in model
+// snapshot declares none of, generated from the crate's own overlay model instead. Declared
+// here rather than in the generated `shared_types` for the reason the module states.
+// Hand-added, not generated; see the module's own note.
 pub mod wire_schema;
 
 // The attribution an asset carries, which the checked-in model declares no member for.
@@ -99,6 +97,8 @@ pub mod update_recommendation_types;
 pub mod update_trigger_types;
 pub mod validate_aws_associations_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use wire_schema::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use attribution_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

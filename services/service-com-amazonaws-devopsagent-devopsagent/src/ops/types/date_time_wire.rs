@@ -26,9 +26,10 @@
 //! same resource — cannot disagree about it.
 //!
 //! Nothing here chooses a rendering per MEMBER: a member's wire form belongs to its schema,
-//! and the vendored codegen builds that from the model (see `types/wire_schema.rs` for the
-//! two things it cannot build, and `types/timestamp_format_wire.rs` for the other form an
-//! instant of this service can take).
+//! and the vendored codegen builds that from a model (see `types/wire_schema.rs` for the
+//! one structure whose schema the checked-in snapshot cannot state, and
+//! `types/timestamp_format_wire.rs` for the other form an instant of this service can
+//! take).
 
 use std::time::SystemTime;
 

@@ -42,6 +42,7 @@ pub enum ServiceDetails {
     Mcpserversigv4(MCPServerSigV4ServiceDetails),
     Remoteagent(RemoteAgentServiceDetails),
     Remoteagentsigv4(RemoteAgentSigV4ServiceDetails),
+    Agentspace(AgentSpaceServiceDetails),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#DynatraceServiceDetails")]
@@ -330,6 +331,12 @@ pub struct RemoteAgentSigV4AuthorizationConfig {
     pub region: String,
     pub service: String,
     pub role_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#AgentSpaceServiceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct AgentSpaceServiceDetails {
+    pub assumable_role_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#RegisterServiceOutput")]
