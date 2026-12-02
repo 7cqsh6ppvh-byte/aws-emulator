@@ -22,8 +22,8 @@
 //!    carries on.
 //! 3. THE EVENT CARRIES WHAT THE HOOK DECIDES ON. The functions here answer with a reason
 //!    built out of their OWN event — the conversation for a hook of the invocation, the tool
-//!    request for a hook of a tool call — so a reason that comes back empty is an event that
-//!    carried neither.
+//!    request for a hook of a tool call, and the POINT of the loop the event was raised at —
+//!    so a reason that comes back empty is an event that carried neither.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -95,6 +95,11 @@ fn invocation_hook_source(decision: &str) -> String {
 /// `failureMode` settles what is applied.
 const UNREADABLE_HOOK_SOURCE: &str =
     "def handler(event, context):\n    return {\"decision\": \"maybe\"}\n";
+
+/// A hook function whose reason is the POINT its own event names, the way a function serving
+/// several points branches on it: a reason carrying `None` is an event that named no point.
+const POINT_HOOK_SOURCE: &str = "def handler(event, context):\n\
+     \x20   return {\"decision\": \"allow\", \"reason\": \"point:\" + str(event.get(\"event\"))}\n";
 
 /// A hook function stating `decision`, whose reason is built from the TOOL REQUEST its own
 /// event carried.
@@ -592,6 +597,50 @@ async fn every_invocation_hook_fires_and_its_decision_is_reported() {
              kinds {kinds:?}"
         );
     }
+}
+
+/// RULE 3, on the POINT of the agent loop: the event a hook target is handed names the point
+/// it was raised at, so ONE function attached to several points can tell them apart — and the
+/// point it names is the point the `hookEvent` reporting its decision is reported under.
+///
+/// One function, attached to BOTH points of one invocation, is what makes this the rule rather
+/// than one point's spelling: the two decisions it answers differ only in the point its own
+/// event named. The remaining points are covered by the unit test over every member of
+/// `HarnessHook` beside the payload builder, so this suite deploys one function and serves one
+/// invocation rather than one of each per point.
+#[tokio::test]
+async fn the_event_a_hook_is_handed_names_the_point_it_was_raised_at() {
+    let router = router();
+    let reporting = create_function(&router, "point-hook", POINT_HOOK_SOURCE).await;
+    let case = "both points of an invocation, one function serving them";
+    let harness = create_harness(
+        &router,
+        "pointed",
+        json!([
+            hook("beforeInvocation", "screen", lambda_target(&reporting, None)),
+            hook("afterInvocation", "audit", lambda_target(&reporting, None)),
+        ]),
+        None,
+    )
+    .await;
+    let frames = invoke_harness(&router, case, &harness, conversation()).await;
+    let kinds = event_kinds(&frames);
+    let reported = hook_events(&frames);
+    // What the target read out of its own event (its reason), beside the point the decision is
+    // reported under: the two name the same point.
+    let read: Vec<(String, String)> = reported
+        .iter()
+        .map(|(_, point, _, reason)| (point.clone(), reason.clone()))
+        .collect();
+    let wanted: Vec<(String, String)> = ["before_invocation", "after_invocation"]
+        .iter()
+        .map(|point| ((*point).to_string(), format!("point:{point}")))
+        .collect();
+    assert_eq!(
+        read, wanted,
+        "case {case:?}: expected each target to read the point its event was raised at, got \
+         {reported:?} from the event kinds {kinds:?}"
+    );
 }
 
 /// RULES 1-3 over the hooks of `before_tool_call`: the turn asks for the tool the harness

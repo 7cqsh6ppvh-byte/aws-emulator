@@ -140,15 +140,28 @@ pub fn repeated_harness_hook_name(hooks: &[HarnessHook]) -> Option<&str> {
         .find(|name| !seen.insert(name))
 }
 
-/// The modelled refusal a hook list repeating a name gets: the member it is carried
-/// in and the name that is repeated, in the one shape this service reports a refused
-/// member in ([`field_validation_failed`]).
+/// The modelled refusal a hook list repeating a name gets: the rule the service
+/// states for hook names, followed by the name the request repeated.
+///
+/// The sentence states the RULE and names the value that broke it, taken from the
+/// request's own hook list; the `fieldList` entry names the member that list is
+/// carried in, as every refused member of this service is reported
+/// ([`field_validation_failed`]).
 pub fn harness_hook_name_repeated(name: &str) -> ValidationException {
-    field_validation_failed(
-        HOOKS_MEMBER,
-        &format!("a hook named {name} is already configured on this harness"),
-    )
+    let why = format!("{HOOK_NAMES_UNIQUE_RULE}{name}");
+    ValidationException {
+        message: why.clone(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: HOOKS_MEMBER.to_string(),
+            message: why,
+        }]),
+    }
 }
+
+/// The rule a refused hook list is refused by, as this service states it, up to the
+/// repeated name the sentence ends with.
+const HOOK_NAMES_UNIQUE_RULE: &str = "Lifecycle hook names must be unique within a harness: ";
 
 /// The request member a harness's hooks are carried in, as `CreateHarness` and
 /// `UpdateHarness` both spell it.

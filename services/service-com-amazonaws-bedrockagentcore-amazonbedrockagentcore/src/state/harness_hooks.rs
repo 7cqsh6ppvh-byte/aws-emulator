@@ -430,7 +430,10 @@ fn hook_event_payload(
     let mut payload = json!({
         "hookEventId": event_id,
         "name": hook.name,
-        "type": hook.event,
+        // The POINT of the agent loop that raised this event, as `HarnessHookEventType`
+        // spells it. A target that serves several points reads it to tell which one is
+        // asking, so it is carried under the one member name a hook target reads it from.
+        HOOK_POINT_PAYLOAD_MEMBER: hook.event,
         "harnessArn": context.harness_arn,
         "harnessId": context.harness_id,
         "runtimeSessionId": context.runtime_session_id,
@@ -441,6 +444,17 @@ fn hook_event_payload(
     }
     payload.to_string().into_bytes()
 }
+
+/// The member of a hook event that names the POINT of the agent loop the event was raised
+/// at, as `HarnessHookEventType` spells its value: a hook target that serves more than one
+/// point branches on it, so it is what tells `before_invocation` from `before_tool_call` in
+/// the event a target is handed.
+///
+/// The event a hook function receives is a Lambda event rather than a modelled shape, so the
+/// VALUE comes from `HarnessHookEventType` while the member NAME comes from the behaviour
+/// recorded for a `lambda` hook target: a function registered at the start of an invocation
+/// is handed an event whose `event` member is that point's own name.
+const HOOK_POINT_PAYLOAD_MEMBER: &str = "event";
 
 /// The member of a hook event's `context` that carries the tool request a hook about a
 /// tool call decides on, beside the `messages` every hook event carries, under the name the
@@ -475,6 +489,46 @@ fn event_discriminator(event: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the event a hook target is handed names the POINT of the agent loop it was
+    /// raised at, for every point a hook can be attached to, beside the hook's own name.
+    #[test]
+    fn every_hook_event_names_the_point_it_was_raised_at() {
+        let messages = json!([{"role": "user", "content": [{"text": "hello"}]}]);
+        let context = HookEventContext {
+            harness_arn: "arn:aws:bedrock-agentcore:us-east-1:000000000000:harness/h-0123456789",
+            harness_id: "h-0123456789",
+            runtime_session_id: "session",
+            actor_id: None,
+            messages: &messages,
+        };
+        for point in [
+            HOOK_EVENT_BEFORE_INVOCATION,
+            HOOK_EVENT_AFTER_INVOCATION,
+            HOOK_EVENT_BEFORE_TOOL_CALL,
+            HOOK_EVENT_AFTER_TOOL_CALL,
+        ] {
+            let hook = ConfiguredHook {
+                name: "screen".to_string(),
+                event: point,
+                target: ConfiguredHookTarget::Asynchronous,
+            };
+            let payload = hook_event_payload("event-id", &hook, context, None);
+            let handed: Value =
+                ::serde_json::from_slice(&payload).expect("the event is a JSON document");
+            assert_eq!(
+                handed.get(HOOK_POINT_PAYLOAD_MEMBER).and_then(Value::as_str),
+                Some(point),
+                "case {point:?}: expected the event to name the point it was raised at, got \
+                 {handed}"
+            );
+            assert_eq!(
+                handed.get("name").and_then(Value::as_str),
+                Some(hook.name.as_str()),
+                "case {point:?}: expected the event to name the hook, got {handed}"
+            );
+        }
+    }
 
     /// RULE: the decision a hook applies is the one its target STATED when the target
     /// stated one of the two the model declares, whatever case it wrote it in, and the one

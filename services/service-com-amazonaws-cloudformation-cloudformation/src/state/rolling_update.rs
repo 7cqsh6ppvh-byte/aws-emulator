@@ -453,7 +453,7 @@ impl RollingUpdate {
             if batch_in_flight || !self.replacements_due(now) {
                 return self.held_or_expired(now, &replacements, signals);
             }
-            return BatchStep::LaunchReplacements(reported.desired_capacity);
+            return BatchStep::LaunchReplacements(self.working_capacity(reported));
         }
         if batch_in_flight || !self.batch.is_empty() {
             // The batch is through when the group is back to its desired size with the
@@ -514,6 +514,27 @@ impl RollingUpdate {
             return self.held_or_expired(now, &replacements, signals);
         }
         BatchStep::Replace(outstanding.into_iter().take(size).collect())
+    }
+
+    /// The capacity the group has to hold for the batch in flight to be replaced: the capacity
+    /// the group was declared with, plus the instances the policy's floor makes it BORROW where
+    /// it can spare none of its own ("this value must be less than the `MaxSize` of the Auto
+    /// Scaling group"), and never less than the capacity the owning service already reports.
+    ///
+    /// Derived rather than echoed from the read: what that read answered is one instant's
+    /// account of the group, and a replacement that borrowed capacity for the batch in flight
+    /// would be SHRUNK again by an account taken before the growth reached the group — which
+    /// takes a second instance out of service, below the floor the policy states, instead of
+    /// launching the one the batch is waiting for. The borrowed part is the same quantity the
+    /// growth asks for, read off the policy and the batch rather than off a count this
+    /// replacement kept, so the two cannot disagree.
+    fn working_capacity(&self, reported: &GroupReport) -> usize {
+        let borrowed = (self.policy.min_instances_in_service + self.batch.len())
+            .saturating_sub(self.desired);
+        let room = reported.max_size.saturating_sub(self.desired);
+        reported
+            .desired_capacity
+            .max(self.desired + borrowed.min(room))
     }
 
     /// [`BatchStep::Hold`], or the failure a batch that has run out of time earns.

@@ -15,6 +15,10 @@
 //! `HarnessHooks` is `@uniqueItems` with `@length(max: 20)`, which makes two IDENTICAL hooks
 //! a wire-level refusal; this rule is about two DIFFERENT hooks sharing one name, which the
 //! model's own constraints admit.
+//!
+//! The refusal STATES that rule and names the hook name the request repeated: the sentence
+//! around the name is fixed and the name itself is read off the request's own hook list, so
+//! a client matching on the refusal reads the same text whichever name was repeated.
 
 use std::sync::Arc;
 
@@ -38,6 +42,16 @@ const SECOND_HOOK_ARN: &str = "arn:aws:lambda:us-east-1:000000000000:function:se
 
 /// The error code a refused request carries.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The fixed text of the refusal, up to the repeated hook name it ends with.
+const HOOK_NAMES_UNIQUE: &str = "Lifecycle hook names must be unique within a harness: ";
+
+/// A hook name of the longest form the member admits (`HarnessHookName`, `@length(1..64)`
+/// with `@pattern(^[a-zA-Z0-9_-]+$)`, source `smithy_query(query="shape",
+/// shape="HarnessHookName")`), so the rule is read on a name the issue did not cite and on
+/// the published upper bound of the member the name is carried in.
+const LONGEST_HOOK_NAME: &str =
+    "hook-64-chars-long_0123456789_0123456789_0123456789_0123456789ab";
 
 /// One answer: the status, the error code and the parsed body.
 struct Answer {
@@ -132,29 +146,36 @@ fn create_body(name: &str, hooks: &Value) -> Value {
 #[tokio::test]
 async fn create_refuses_a_hook_list_that_repeats_a_name() {
     let router = router();
+    assert_eq!(
+        LONGEST_HOOK_NAME.len(),
+        64,
+        "case \"the longest-name row\": expected the member's published upper bound, got {}",
+        LONGEST_HOOK_NAME.len()
+    );
 
-    // (case, the hook list, whether the name is repeated in it)
+    // (case, the hook list, the name it repeats — `None` for a list that repeats none)
     //
     // The rows span the class the rule generalises over: two hooks of the SAME point under
     // one name, two hooks of DIFFERENT points under one name, a repeat that is not the
-    // first pair of the list, a list whose names differ only in case (two names, not one),
-    // and the lists a harness may hold.
-    let rows: Vec<(&str, Value, bool)> = vec![
+    // first pair of the list, a repeated name of another form (the longest `HarnessHookName`
+    // admits), a list whose names differ only in case (two names, not one), and the lists a
+    // harness may hold.
+    let rows: Vec<(&str, Value, Option<&str>)> = vec![
         (
             "two hooks of one point sharing a name",
             json!([
                 hook("beforeInvocation", "screen", FIRST_HOOK_ARN),
                 hook("beforeInvocation", "screen", SECOND_HOOK_ARN),
             ]),
-            true,
+            Some("screen"),
         ),
         (
             "two hooks of different points sharing a name",
             json!([
-                hook("beforeInvocation", "screen", FIRST_HOOK_ARN),
-                hook("beforeToolCall", "screen", SECOND_HOOK_ARN),
+                hook("beforeInvocation", "gate", FIRST_HOOK_ARN),
+                hook("beforeToolCall", "gate", SECOND_HOOK_ARN),
             ]),
-            true,
+            Some("gate"),
         ),
         (
             "a repeat later in the list",
@@ -163,7 +184,15 @@ async fn create_refuses_a_hook_list_that_repeats_a_name() {
                 hook("afterInvocation", "audit", FIRST_HOOK_ARN),
                 hook("afterToolCall", "screen", SECOND_HOOK_ARN),
             ]),
-            true,
+            Some("screen"),
+        ),
+        (
+            "a repeated name of the longest form the member admits",
+            json!([
+                hook("beforeInvocation", LONGEST_HOOK_NAME, FIRST_HOOK_ARN),
+                hook("afterInvocation", LONGEST_HOOK_NAME, SECOND_HOOK_ARN),
+            ]),
+            Some(LONGEST_HOOK_NAME),
         ),
         (
             "names differing only in case",
@@ -171,12 +200,12 @@ async fn create_refuses_a_hook_list_that_repeats_a_name() {
                 hook("beforeInvocation", "screen", FIRST_HOOK_ARN),
                 hook("beforeInvocation", "Screen", SECOND_HOOK_ARN),
             ]),
-            false,
+            None,
         ),
         (
             "one hook alone",
             json!([hook("beforeInvocation", "screen", FIRST_HOOK_ARN)]),
-            false,
+            None,
         ),
         (
             "four hooks, one per point, all named apart",
@@ -186,21 +215,30 @@ async fn create_refuses_a_hook_list_that_repeats_a_name() {
                 hook("beforeToolCall", "guard", SECOND_HOOK_ARN),
                 hook("afterToolCall", "record", SECOND_HOOK_ARN),
             ]),
-            false,
+            None,
         ),
-        ("no hooks at all", json!([]), false),
+        ("no hooks at all", json!([]), None),
     ];
     for (index, (case, hooks, repeated)) in rows.into_iter().enumerate() {
         let name = format!("harness{index}");
         let expected_hooks = hooks.as_array().map(Vec::len).unwrap_or_default();
         let answer = send(&router, "POST", "/harnesses", Some(&create_body(&name, &hooks))).await;
-        if repeated {
+        if let Some(repeated_name) = repeated {
             assert_eq!(
                 (answer.status, answer.code.as_str()),
                 (400, VALIDATION_EXCEPTION),
                 "case {case:?}: expected the modelled validation refusal, got {} {} with {}",
                 answer.status,
                 answer.code,
+                answer.body
+            );
+            // The refusal STATES the rule and names the repeated hook name the REQUEST
+            // carried, and nothing else of the request.
+            assert_eq!(
+                answer.body.get("message").and_then(Value::as_str),
+                Some(format!("{HOOK_NAMES_UNIQUE}{repeated_name}").as_str()),
+                "case {case:?}: expected the refusal to state the rule and name \
+                 {repeated_name:?}, got {}",
                 answer.body
             );
             // Nothing was created: the NAME is still free, which a second create under it
@@ -267,15 +305,23 @@ async fn update_refuses_a_hook_list_that_repeats_a_name_and_changes_nothing() {
         .unwrap_or_else(|| panic!("setup: the create reports a harnessId, got {}", created.body))
         .to_string();
 
-    // (case, the hook list the update carries, whether it repeats a name)
-    let rows: Vec<(&str, Value, bool)> = vec![
+    // (case, the hook list the update carries, the name it repeats)
+    let rows: Vec<(&str, Value, Option<&str>)> = vec![
         (
             "an update repeating a name",
             json!([
                 hook("beforeToolCall", "guard", FIRST_HOOK_ARN),
                 hook("afterToolCall", "guard", SECOND_HOOK_ARN),
             ]),
-            true,
+            Some("guard"),
+        ),
+        (
+            "an update repeating another name, of the longest form the member admits",
+            json!([
+                hook("beforeInvocation", LONGEST_HOOK_NAME, FIRST_HOOK_ARN),
+                hook("afterInvocation", LONGEST_HOOK_NAME, SECOND_HOOK_ARN),
+            ]),
+            Some(LONGEST_HOOK_NAME),
         ),
         (
             "an update whose names are distinct",
@@ -283,7 +329,7 @@ async fn update_refuses_a_hook_list_that_repeats_a_name_and_changes_nothing() {
                 hook("beforeToolCall", "guard", FIRST_HOOK_ARN),
                 hook("afterToolCall", "record", SECOND_HOOK_ARN),
             ]),
-            false,
+            None,
         ),
     ];
     for (case, hooks, repeated) in rows {
@@ -298,13 +344,22 @@ async fn update_refuses_a_hook_list_that_repeats_a_name_and_changes_nothing() {
         .await;
         let after = send(&router, "GET", &format!("/harnesses/{harness_id}"), None).await;
         let now_held = after.body.pointer("/harness/hooks").cloned();
-        if repeated {
+        if let Some(name) = repeated {
             assert_eq!(
                 (answer.status, answer.code.as_str()),
                 (400, VALIDATION_EXCEPTION),
                 "case {case:?}: expected the modelled validation refusal, got {} {} with {}",
                 answer.status,
                 answer.code,
+                answer.body
+            );
+            // The same sentence a refused CREATE is answered with: the rule, then the name
+            // the request repeated.
+            assert_eq!(
+                answer.body.get("message").and_then(Value::as_str),
+                Some(format!("{HOOK_NAMES_UNIQUE}{name}").as_str()),
+                "case {case:?}: expected the refusal to state the rule and name {name:?}, got \
+                 {}",
                 answer.body
             );
             assert_eq!(
