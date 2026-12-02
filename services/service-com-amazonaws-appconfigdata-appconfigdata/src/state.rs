@@ -221,17 +221,21 @@ pub struct Session {
     pub minted_at: SystemTime,
     /// When THIS token stops being usable ([`TOKEN_LIFETIME`] after it was minted).
     pub expires_at: SystemTime,
-    /// When the SESSION was last polled, which is what the session's own minimum poll
-    /// interval is measured from. `None` until the first poll.
+    /// When the poll that MINTED the token this entry is keyed by was served, which is
+    /// what the session's own minimum poll interval is measured from. `None` for the token
+    /// a session was STARTED with, which no poll minted.
     ///
-    /// The instant belongs to the whole poll CHAIN rather than to one of its tokens:
-    /// `RequiredMinimumPollIntervalInSeconds` constrains the session — the client that
-    /// established it may not call more frequently than that — and every token the chain
-    /// has minted resolves to that one session. So every entry of this session's
-    /// [`Session::chain`] carries the same value, written together by the poll that served
-    /// ([`ComAmazonawsAppconfigdataAppconfigdataState::record_chain_poll`]), and whichever
-    /// still-live token of the chain the client presents next is held to the same floor.
-    pub last_polled_at: Option<SystemTime>,
+    /// The instant belongs to the TOKEN the rotation handed back rather than to the whole
+    /// poll chain. `RequiredMinimumPollIntervalInSeconds` bounds the RATE a session is
+    /// polled at — "the client that established the session can't call
+    /// `GetLatestConfiguration` more frequently than every 60 seconds" — and the token a
+    /// served poll mints is the one a client honouring `NextPollIntervalInSeconds` presents
+    /// next, so holding that successor to the interval is what bounds the rate. A token
+    /// that has already served a poll keeps the instant it was minted at and stays usable
+    /// for the rest of its lifetime, which is what makes re-presenting a token the client
+    /// still holds — the documented recovery after a poll whose response it failed to
+    /// persist — a poll that is served rather than refused.
+    pub minted_by_poll_at: Option<SystemTime>,
     /// When the token this entry is keyed by was last used for a poll, if it has been.
     /// A token is bounded by its lifetime and by nothing else, so this refuses no poll:
     /// it records what the entry has already done, which is what orders eviction when
@@ -448,7 +452,7 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
             created_at: now,
             minted_at: now,
             expires_at: expiry(now),
-            last_polled_at: None,
+            minted_by_poll_at: None,
             last_used_at: None,
         };
         self.store_session(session, now)
@@ -580,25 +584,6 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// [`MAX_RECLAIMED_TOKENS`] applies to this.
     pub fn reclaimed_token_count(&self) -> usize {
         self.reclaimed_tokens.len()
-    }
-
-    /// Record, on every token entry of `chain`, that the SESSION was polled at `now` —
-    /// the instant the session's own minimum poll interval is measured from
-    /// ([`Session::last_polled_at`]).
-    ///
-    /// `RequiredMinimumPollIntervalInSeconds` constrains the SESSION: the client that
-    /// established it may not poll more frequently than the interval it asked for. Every
-    /// token one chain has minted resolves to that one session, and a token is bounded by
-    /// TIME and by nothing else, so the client may present any token it still holds;
-    /// recording the instant on all of them is what holds the next poll to the floor
-    /// whichever token of the chain it presents, exactly as the withdrawal the triple owes
-    /// is recorded on all of them ([`Self::withdraw_chain`]).
-    pub fn record_chain_poll(&mut self, chain: &str, now: SystemTime) {
-        for session in self.sessions.values_mut() {
-            if session.chain == chain {
-                session.last_polled_at = Some(now);
-            }
-        }
     }
 
     /// Record that `token` served a poll at `now`.

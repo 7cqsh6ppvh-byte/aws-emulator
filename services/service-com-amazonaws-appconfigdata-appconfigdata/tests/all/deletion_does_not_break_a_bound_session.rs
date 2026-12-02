@@ -44,7 +44,7 @@
 //! deleted through AppConfig's own operations, exactly as an operator would. The one thing
 //! no operation exposes is the clock, so the instants a row needs — how long the client has
 //! been idle, and the refusal having fallen due — are moved in the store
-//! (`backdate_last_poll`, `expire_withdrawal_deadline`) instead of being waited out.
+//! (`backdate_token_mint`, `expire_withdrawal_deadline`) instead of being waited out.
 
 use std::time::Duration;
 
@@ -351,7 +351,7 @@ async fn a_removal_leaves_a_bound_session_polling_until_the_refusal_falls_due() 
         // The row's session has been idle for twice the interval the service tells a client
         // to poll at, so what follows is the poll of a client honouring that cadence rather
         // than one that happened to poll in the same instant as the removal.
-        emulator.backdate_last_poll(&token, IDLE_FOR);
+        emulator.backdate_token_mint(&token, IDLE_FOR);
         assert_eq!(
             emulator.withdrawal_deadline(&token),
             None,
@@ -976,7 +976,7 @@ async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
         // The client re-presents the token the row names — one minted BEFORE the removal —
         // after being idle for twice the cadence the service told it to poll at.
         let presented = chain[case.re_presented].clone();
-        emulator.backdate_last_poll(&presented, IDLE_FOR);
+        emulator.backdate_token_mint(&presented, IDLE_FOR);
         let served = emulator.get_latest_configuration(&presented).await;
         assert_eq!(
             served.status,

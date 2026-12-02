@@ -23,12 +23,12 @@
 //! cleared from, every token entry the chain has minted
 //! ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`]) — so a
 //! client re-presenting a token it still holds converges on the refusal exactly like one
-//! following the rotation. The instant a served poll happened at belongs to the chain the
-//! same way: the floor `RequiredMinimumPollIntervalInSeconds` sets is a constraint on the
-//! SESSION, so a served poll records its instant on every token entry of the chain
-//! ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::record_chain_poll`]) and a
-//! client polling faster than the cadence it negotiated is refused whichever of its tokens
-//! it presents. Every
+//! following the rotation. The floor `RequiredMinimumPollIntervalInSeconds` sets is NOT
+//! recorded that way: it is realised on the token a served poll MINTS
+//! ([`crate::state::Session::minted_by_poll_at`]), which is the token a client honouring
+//! `NextPollIntervalInSeconds` presents next, so presenting that successor before the
+//! interval has passed is refused while a token the client has already polled stays
+//! serveable for the rest of its own lifetime. Every
 //! answer — the content, the content
 //! type, the version label, the rotated token and the poll interval — is read out of
 //! persisted state: the session out of this service's own store, the configuration out
@@ -391,31 +391,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(expired);
             }
 
-            // Honour the floor the session asked for: a session that set
-            // `RequiredMinimumPollIntervalInSeconds` may not poll faster than that, and
+            // Honour the floor the session asked for: the token a served poll MINTED may
+            // not be presented before the interval the session negotiated has passed, and
             // the refusal serves nothing and rotates nothing, so the same token answers
-            // once the interval has passed.
+            // once the interval has.
             //
-            // The floor is a constraint on the SESSION — the client that established it
-            // may not call more frequently than the interval it asked for — so the instant
-            // it is measured from is the session's, carried by every token entry of the
-            // poll chain (`crate::state::Session::last_polled_at`, written by
-            // `crate::state::ComAmazonawsAppconfigdataAppconfigdataState::record_chain_poll`
-            // below). A client re-presenting a token it still holds is therefore held to
-            // the same cadence as one following the rotation.
+            // The floor bounds the RATE a session is polled at, and it is realised on the
+            // token the rotation handed back (`crate::state::Session::minted_by_poll_at`,
+            // written on the successor this handler stores below): that successor is the
+            // token a client honouring `NextPollIntervalInSeconds` presents next, so
+            // holding IT to the interval is what holds the client to the cadence it
+            // negotiated. The token a session was STARTED with was minted by no poll and
+            // carries no such instant, and a token that has already served a poll keeps the
+            // instant it was minted at — so re-presenting a token the client still holds,
+            // the documented recovery after a poll whose response it failed to persist, is
+            // served for the rest of that token's lifetime.
             //
             // ONE value feeds both the floor enforced here and the interval reported
             // below, so the response never advertises a cadence other than the one
             // enforced. A non-positive stored value is no floor at all (the modelled
             // 15..86400 range refuses one at the boundary, before this handler runs).
-            if let (Some(minimum), Some(last_polled_at)) =
-                (required_minimum(&session), session.last_polled_at)
+            if let (Some(minimum), Some(minted_by_poll_at)) =
+                (required_minimum(&session), session.minted_by_poll_at)
             {
                 let minimum = std::time::Duration::from_secs(u64::from(minimum.unsigned_abs()));
-                let since_last_poll = now
-                    .duration_since(last_polled_at)
+                let since_minted = now
+                    .duration_since(minted_by_poll_at)
                     .unwrap_or(std::time::Duration::ZERO);
-                if since_last_poll < minimum {
+                if since_minted < minimum {
                     return Err(bad_configuration_token("PollIntervalNotSatisfied"));
                 }
             }
@@ -563,15 +566,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(state.withdraw_chain(&session.chain, session.withdrawal_due_at, now))
                 }
             };
-            next_session.last_polled_at = Some(now);
-            // The instant a served poll happened at is the SESSION's, not the presented
-            // token's: `RequiredMinimumPollIntervalInSeconds` constrains the session, and
-            // every token of this poll chain resolves to it. So it is recorded on every
-            // entry of the chain and not only on the successor this poll mints — a token
-            // is bounded by time and by nothing else, so the client may re-present one it
-            // still holds, and that poll has to be held to the same floor
-            // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::record_chain_poll`).
-            state.record_chain_poll(&session.chain, now);
+            // The successor this poll MINTS carries the instant it was minted at: the
+            // floor `RequiredMinimumPollIntervalInSeconds` sets is realised by refusing
+            // that token until the interval has passed, which is what holds a client
+            // following the rotation to the cadence it negotiated. Nothing is written onto
+            // the token that was PRESENTED — a token is bounded by TIME and by nothing
+            // else, so a client may re-present one it still holds and be served for the
+            // rest of that token's lifetime.
+            next_session.minted_by_poll_at = Some(now);
             state.store_session(next_session, now)
         };
 

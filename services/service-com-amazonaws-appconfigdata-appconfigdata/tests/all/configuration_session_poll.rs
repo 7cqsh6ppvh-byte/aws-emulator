@@ -495,10 +495,15 @@ impl Emulator {
             .withdrawal_due_at
     }
 
-    /// Backdate when the session `token` was last polled, so what follows is the poll of a
-    /// client that has been idle that long — the cadence a client honouring
-    /// `NextPollIntervalInSeconds` polls at, which no test can wait out.
-    pub(crate) fn backdate_last_poll(&self, token: &str, ago: Duration) {
+    /// Backdate the instant the poll that MINTED the token `token` was served, so the poll
+    /// that follows is the poll of a client that has waited the interval out — the cadence a
+    /// client honouring `NextPollIntervalInSeconds` polls at, which no test can wait out.
+    ///
+    /// The floor a session negotiated is realised on the token a served poll minted
+    /// (`state::Session::minted_by_poll_at`), so this is what satisfies it. A token the
+    /// session was STARTED with was minted by no poll and is floored by nothing, so moving
+    /// the instant onto one changes no verdict.
+    pub(crate) fn backdate_token_mint(&self, token: &str, ago: Duration) {
         let state = self.state();
         let mut store = state.lock();
         let session = store
@@ -506,7 +511,7 @@ impl Emulator {
             .get_mut(token)
             .unwrap_or_else(|| panic!("no session is stored under the token {token}"));
         let then = SystemTime::now() - ago;
-        session.last_polled_at = Some(then);
+        session.minted_by_poll_at = Some(then);
     }
 
     /// Start a session over a triple, named however the caller spells it.

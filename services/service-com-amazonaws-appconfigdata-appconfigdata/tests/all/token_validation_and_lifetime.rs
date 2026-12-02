@@ -414,18 +414,18 @@ async fn a_token_inside_its_lifetime_is_served_however_often_it_has_been_present
     }
 }
 
-/// Put the instant the session was last polled one whole negotiated interval into the
-/// past, so the poll that follows is the poll of a client honouring the cadence it was
-/// told to poll at — which is what a test about the token's LIFETIME has to be, since a
-/// session's floor is a constraint on the session and refuses an early poll whichever of
-/// its tokens the client presents. A session that negotiated no floor has nothing to
-/// honour, so nothing is moved.
+/// Put the instant the token `token` was minted by a poll one whole negotiated interval
+/// into the past, so the poll that follows is the poll of a client honouring the cadence it
+/// was told to poll at — which is what a test about the token's LIFETIME has to be, since a
+/// session's floor refuses a poll of the token a served poll minted until the interval has
+/// passed. A session that negotiated no floor has nothing to honour, so nothing is moved.
 ///
 /// The interval is up to a day long and the passage of time is the one input no operation
 /// takes, so the stored instant is moved instead of waited for.
 fn honour_the_negotiated_cadence(emulator: &Emulator, token: &str, case: &LifetimeCase) {
     if let Some(requested) = case.requested {
-        emulator.backdate_last_poll(token, Duration::from_secs(u64::from(requested.unsigned_abs())));
+        let interval = Duration::from_secs(u64::from(requested.unsigned_abs()));
+        emulator.backdate_token_mint(token, interval);
     }
 }
 
