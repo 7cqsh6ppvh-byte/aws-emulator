@@ -206,6 +206,39 @@ pub fn attribute_key_too_long(key: &str) -> Option<String> {
     })
 }
 
+/// The `InvalidInput` text an account-id member outside the form an Amazon Web Services
+/// account id takes is refused with, or `None` for a request that names a well-formed one or
+/// names none at all.
+///
+/// Every member of this model that carries an account id targets `AWSAccountId`
+/// (`DiscoverInstances$OwnerAccount`, `DiscoverInstancesRevision$OwnerAccount` and
+/// `GetOperation$OwnerAccount`, each documented as "the ID of the Amazon Web Services
+/// account that owns the namespace"), whose `@length` is 12..12 — a width the boundary
+/// validator applies, and the whole of what the model can state. An account id is twelve
+/// DECIMAL DIGITS, so a value of the declared width that is not twelve digits names no
+/// account at all: it is a bad request rather than an account whose resources happen not to
+/// be here, and `InvalidInput` is the error this model declares for "one or more specified
+/// values aren't valid". The sentence is FIXED for the class — it echoes neither the value
+/// nor the member — and the form itself is the tree's one reading of an account id
+/// (`::service_common::arn::is_account_id`).
+///
+/// An absent member is no violation: the member is optional, and a request that names no
+/// owner is answered from this account's own resources.
+pub fn malformed_account_id(owner_account: Option<&String>) -> Option<&'static str> {
+    owner_account
+        .filter(|account| !::service_common::arn::is_account_id(account))
+        .map(|_| INVALID_ACCOUNT_ID_MESSAGE)
+}
+
+/// The sentence [`malformed_account_id`] refuses with, stated once for the class.
+pub const INVALID_ACCOUNT_ID_MESSAGE: &str = "Invalid AWS account ID format. Expected 12 digits.";
+
+/// The `InstancesRevision` the data plane reports for a service name that resolves to no
+/// stored service: `Revision` is documented as increasing with each register and deregister,
+/// so a name nothing was ever registered under has had none, and the revision of the empty
+/// instance set the discovery reads answer with is the one a service starts at.
+pub const NO_INSTANCES_REVISION: i64 = 0;
+
 /// What a handler reports when this service was mounted on an engine that holds no
 /// state at all.
 ///

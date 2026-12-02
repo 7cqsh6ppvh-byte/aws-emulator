@@ -2,7 +2,8 @@
 
 //! @op GetOperation
 //! Implemented: a real read of the operation record a mutating call filed, including
-//! the `Targets` map that carries the created resource's id.
+//! the `Targets` map that carries the created resource's id. An `OwnerAccount` that is no
+//! account id is refused as invalid input before the record is looked up.
 //!
 //! ## Shape of an operation
 //!
@@ -145,6 +146,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
+
+        // `OwnerAccount` names the account that owns a SHARED namespace, and a value that is
+        // no account id names no account at all: the form is applied before the record is
+        // looked up, because it is a fact about the REQUEST. This emulator holds one
+        // account's resources, so a well-formed id selects no other record.
+        if let Some(message) = crate::state::malformed_account_id(input.owner_account.as_ref()) {
+            return Err(GetOperationErrorModeled::InvalidInput(InvalidInput {
+                message: Some(message.to_string()),
+            })
+            .into());
+        }
 
         let now = std::time::SystemTime::now();
         let mut state = state.lock();

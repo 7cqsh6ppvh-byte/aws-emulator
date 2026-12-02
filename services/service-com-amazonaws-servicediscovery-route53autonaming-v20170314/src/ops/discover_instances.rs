@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DiscoverInstances
-//! Implemented: resolves the namespace and service BY NAME, then answers with the
-//! attribute maps that were persisted by `RegisterInstance`, filtered as the
-//! `QueryParameters`, `OptionalParameters` and `HealthStatus` members document — and,
+//! Implemented: resolves the namespace BY NAME, then the service BY NAME inside it, and
+//! answers with the attribute maps that were persisted by `RegisterInstance`, filtered as
+//! the `QueryParameters`, `OptionalParameters` and `HealthStatus` members document — and,
 //! where the request names no `HealthStatus`, with the instances a health-checked
-//! service still routes traffic to.
+//! service still routes traffic to. A service name the namespace does not hold is a lookup
+//! that found nothing rather than a refusal: the answer is the empty instance list and the
+//! zero revision.
 //!
 //! ## Shape of an operation
 //!
@@ -240,6 +242,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `OwnerAccount` names the account that owns a SHARED namespace, and a value that is
+        // no account id names no account at all: the form is applied before anything is
+        // resolved, because it is a fact about the REQUEST and not about what this emulator
+        // holds. This emulator holds one account's resources, so a well-formed id selects no
+        // other record and the lookups below are unchanged by it.
+        if let Some(message) = crate::state::malformed_account_id(input.owner_account.as_ref()) {
+            return Err(DiscoverInstancesErrorModeled::InvalidInput(InvalidInput {
+                message: Some(message.to_string()),
+            })
+            .into());
+        }
+
         // The filters are validated before anything is resolved: a request that names a
         // reserved attribute key is a bad request whatever namespace or service it
         // names. The members are checked in the order the model declares them.
@@ -268,12 +282,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored names are taken here, and the service resolved next, so the health
         // status changes the clock already owes this service's instances can be
         // materialised before anything is read.
-        let Some((namespace_id, namespace_name, namespace_discovery_name)) = state
+        let Some((namespace_id, namespace_discovery_name)) = state
             .namespace_by_http_name(&input.namespace_name)
             .map(|namespace| {
                 (
                     namespace.id.clone(),
-                    namespace.name.clone(),
                     namespace
                         .http_name
                         .clone()
@@ -289,16 +302,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The one answer for a service this namespace does not hold, whether the name
-        // index does not name it or the record it names is no longer stored: a read
-        // never depends on the two agreeing.
-        let service_not_found = || {
-            DiscoverInstancesErrorModeled::ServiceNotFound(ServiceNotFound {
-                message: Some(format!(
-                    "No service exists with the specified name {} in namespace {namespace_name}.",
-                    input.service_name
-                )),
-            })
+        // A `ServiceName` this namespace does not hold is a lookup that found NOTHING, not
+        // a refusal: the data plane answers the instance set registered under that name,
+        // which is empty, and the revision of an empty set, which is zero — so a client
+        // polling for a service that is not registered yet gets the same well-formed answer
+        // it gets for one whose instances have all been deregistered. The same answer stands
+        // whether the name index does not name the service or the record it names is no
+        // longer stored: a read never depends on the two agreeing.
+        let nothing_registered = || DiscoverInstancesOutput {
+            instances: Some(Vec::new()),
+            instances_revision: Some(crate::state::NO_INSTANCES_REVISION),
         };
 
         let Some(service_id) = state
@@ -306,14 +319,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&(namespace_id, input.service_name.clone()))
             .cloned()
         else {
-            return Err(service_not_found().into());
+            return Ok(nothing_registered());
         };
         // A status the service's own checker or a client decided on was due at its
         // stored instant whether or not anybody asked, so materialising it here is what
         // this read may write; it changes nothing a later caller would not have seen
         // anyway.
         let Some(service) = state.services.get_mut(&service_id) else {
-            return Err(service_not_found().into());
+            return Ok(nothing_registered());
         };
         service.apply_due_health_statuses(now);
         // The rest of this handler only reads, so the record is reborrowed immutably

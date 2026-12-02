@@ -144,6 +144,9 @@
 //!   expression still matches what it matched anchored, and
 //!   [`unanchored_keeping_inner_anchors`] for the services whose refusals quote an
 //!   expression that anchors its own BRANCHES as the model declares it,
+//!   [`unanchored_wrapping_an_anchored_expression`] for the services whose refusals quote
+//!   the expression inside the pair only where what the pair encloses carries an anchor of
+//!   its own,
 //!   [`unanchored_at_the_close`] for the services whose refusals drop only the anchor that
 //!   CLOSES the expression, [`unanchored_at_the_open`] for the services whose refusals drop
 //!   only the anchor that OPENS it, and
@@ -1985,6 +1988,41 @@ pub fn unanchored_unless_published_as_declared(regex: &str, published_as_declare
         return regex.to_string();
     }
     unanchored_keeping_inner_anchors(regex)
+}
+
+/// [`unanchored`] where the pair WRAPS an expression that carries an anchor of its own, and
+/// the model's own text everywhere else — the mirror of [`unanchored_keeping_inner_anchors`],
+/// for the services whose refusals quote the inside of that wrapping.
+///
+/// Same reading of the pair as [`unanchored`]: the `^` / `$` are how Smithy turns a find into
+/// a whole-value match, and a refusal quotes the expression the service PUBLISHES for the
+/// member's shape. What this adds is a discriminator on what the pair encloses, and it is the
+/// opposite of the one beside it, because the two dialects answer different APIs:
+///
+/// * an expression that carries an anchor INSIDE the pair already pins a value somewhere on
+///   its own, so the pair around it is the model's wrapping of an expression that was already
+///   a whole-value one — the published text is what the pair encloses, and the pair is
+///   dropped;
+/// * an expression that carries none is published WITH the pair, which is then part of the
+///   grammar a caller reads out of the message, so the model's text is quoted verbatim.
+///
+/// So a model that declares `^(?=^.{1,16}$)^[a-z]+$|(^\.$)$` for one shape and
+/// `^[!-~]{1,64}$` for another states the first without its pair and the second as declared,
+/// which is one API publishing both forms with no list to maintain: which form a shape takes
+/// is read off its own expression. An expression anchored at ONE end, or at neither, is
+/// [`unanchored`]'s own case and is quoted verbatim.
+///
+/// Which of the renderings a service states is part of its validation-message dialect (the
+/// module docs above), so this is one more dialect beside them rather than a change to any.
+/// The DROP is [`unanchored`]'s, called rather than restated, and the CHECK is always the
+/// model's pattern as written.
+#[must_use]
+pub fn unanchored_wrapping_an_anchored_expression(regex: &str) -> String {
+    let stated = unanchored(regex);
+    if stated == regex || regex_syntax(&stated).anchor {
+        return stated;
+    }
+    regex.to_string()
 }
 
 /// The class a published expression spells an unrestricted character run with, and the

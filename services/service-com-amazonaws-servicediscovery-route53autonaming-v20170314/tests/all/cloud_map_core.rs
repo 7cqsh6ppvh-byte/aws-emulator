@@ -948,18 +948,18 @@ async fn a_reused_token_naming_another_resource_is_not_a_replay() {
         "a token reused for another namespace name files its own operation, got {second}"
     );
     for name in ["scope-ns-a", "scope-ns-b"] {
-        // The namespace must exist: discovery resolves it and then fails on the
-        // service name, not on the namespace name.
-        let (status, code) = failure(
+        // The namespace must exist: discovery resolves it and then finds no service of
+        // that name, which is the empty answer rather than the namespace refusal.
+        let answered = ok(
             &router,
             "DiscoverInstances",
             json!({ "NamespaceName": name, "ServiceName": "scope-svc" }),
         )
         .await;
         assert_eq!(
-            (status, code.as_str()),
-            (400, "ServiceNotFound"),
-            "namespace {name:?} must have been created by the reused token"
+            answered["Instances"],
+            json!([]),
+            "namespace {name:?} must have been created by the reused token, got {answered}"
         );
     }
 
@@ -1483,13 +1483,6 @@ async fn unknown_and_conflicting_resources_answer_their_modelled_errors() {
             json!({ "NamespaceName": "nosuch-ns", "ServiceName": "errors-svc" }),
             400,
             "NamespaceNotFound",
-        ),
-        (
-            "discovery of a service that does not exist",
-            "DiscoverInstances",
-            json!({ "NamespaceName": "errors-ns", "ServiceName": "nosuch-svc" }),
-            400,
-            "ServiceNotFound",
         ),
     ];
 

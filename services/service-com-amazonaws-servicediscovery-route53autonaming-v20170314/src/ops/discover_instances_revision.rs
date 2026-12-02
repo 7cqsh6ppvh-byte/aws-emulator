@@ -2,9 +2,10 @@
 
 //! @op DiscoverInstancesRevision
 //! Implemented: resolves the namespace and service BY NAME exactly as
-//! `DiscoverInstances` does, then reports that service's stored `InstancesRevision`.
-//! Purely reporting — it persists nothing, so the revision only ever moves when
-//! `RegisterInstance`/`DeregisterInstance` change the instance set.
+//! `DiscoverInstances` does, then reports that service's stored `InstancesRevision` — and,
+//! for a service name the namespace does not hold, the revision of the empty instance set
+//! that read answers with. Purely reporting — it persists nothing, so the revision only ever
+//! moves when `RegisterInstance`/`DeregisterInstance` change the instance set.
 //!
 //! ## Shape of an operation
 //!
@@ -152,17 +153,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `OwnerAccount` names the account that owns a SHARED namespace. This emulator
-        // holds one account's resources (every namespace reports that one account as its
-        // `ResourceOwner`), so there is no cross-account namespace to select and the
-        // member does not change which record is resolved.
-        let _ = (ctx, &input.owner_account);
+        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DiscoverInstancesRevisionErrorModeled::InvalidInput(InvalidInput {
                 message: Some(crate::state::UNREACHABLE_STATE_MESSAGE.to_string()),
             })
             .into());
         };
+
+        // `OwnerAccount` names the account that owns a SHARED namespace, and a value that is
+        // no account id names no account at all: the form is applied before anything is
+        // resolved, because it is a fact about the REQUEST and not about what this emulator
+        // holds. This emulator holds one account's resources (every namespace reports that
+        // one account as its `ResourceOwner`), so a well-formed id selects no other record
+        // and does not change which record is resolved below.
+        if let Some(message) = crate::state::malformed_account_id(input.owner_account.as_ref()) {
+            return Err(DiscoverInstancesRevisionErrorModeled::InvalidInput(InvalidInput {
+                message: Some(message.to_string()),
+            })
+            .into());
+        }
 
         // Reporting only: the revision is read off the stored service record, so this
         // call changes nothing a later caller sees. What the clock already owes — a
@@ -185,24 +195,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let Some(service) = state
+        // A `ServiceName` this namespace does not hold is a lookup that found NOTHING, not
+        // a refusal: the revision reported is the one of the empty instance set
+        // `DiscoverInstances` answers with for the same name, which is zero — so the cheap
+        // revision poll stays usable for a service that is not registered yet.
+        let revision = state
             .service_ids_by_namespace_and_name
             .get(&(namespace.id.clone(), input.service_name.clone()))
             .and_then(|service_id| state.services.get(service_id))
-        else {
-            return Err(DiscoverInstancesRevisionErrorModeled::ServiceNotFound(
-                ServiceNotFound {
-                    message: Some(format!(
-                        "No service exists with the specified name {} in namespace {}.",
-                        input.service_name, namespace.name
-                    )),
-                },
-            )
-            .into());
-        };
+            .map_or(crate::state::NO_INSTANCES_REVISION, |service| {
+                service.instances_revision
+            });
 
         Ok(DiscoverInstancesRevisionOutput {
-            instances_revision: Some(service.instances_revision),
+            instances_revision: Some(revision),
         })
     }
 }

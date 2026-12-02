@@ -1685,6 +1685,76 @@ fn a_published_expression_is_quoted_as_the_model_declares_it() {
     }
 }
 
+/// RULE: [`super::unanchored_wrapping_an_anchored_expression`] drops the pair exactly where
+/// what it encloses carries an anchor of its OWN — the model's wrapping of an expression
+/// that was already a whole-value one — and quotes every other expression as the model
+/// declares it, which is the mirror of the rendering above.
+///
+/// The rows span what the rule generalises over: a body carrying an anchor through a
+/// look-around, through a branch of a top-level alternation, and at a plain position; a body
+/// carrying none (a class, a group, a look-ahead with no anchor, an alternation); the
+/// half-anchored forms no rendering may touch; and the regex constructs that can hide or fake
+/// an anchor — an escaped dollar, an escaped caret, a negated class and a class whose first
+/// member is a literal bracket.
+#[test]
+fn the_wrapping_rendering_drops_the_pair_only_around_an_anchored_expression() {
+    // (case, the model's pattern, what the rendering states)
+    let rows: [(&str, &str, &str); 14] = [
+        // The recorded Cloud Map `ServiceName` form: a length look-ahead and a dotted-label
+        // grammar, wrapped in a pair the service does not publish.
+        (
+            "a body anchored inside a look-ahead",
+            r"^((?=^.{1,12}$)^([a-z]|[a-z0-9])(\.([a-z]|[a-z0-9]))*$)|(^\.$)$",
+            r"((?=^.{1,12}$)^([a-z]|[a-z0-9])(\.([a-z]|[a-z0-9]))*$)|(^\.$)",
+        ),
+        ("a body anchored in one branch", "^(^a)|b$", "(^a)|b"),
+        ("a body anchored at a plain position", "^a$b$", "a$b"),
+        ("a body carrying no anchor", "^[!-~]{1,1024}$", "^[!-~]{1,1024}$"),
+        (
+            "a body that is one group carrying no anchor",
+            r"^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)$",
+            r"^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)$",
+        ),
+        (
+            "a body opening with a look-ahead that carries no anchor",
+            "^(?!arn:)[!-~]{1,253}$",
+            "^(?!arn:)[!-~]{1,253}$",
+        ),
+        ("a body that alternates and carries no anchor", "^a|b$", "^a|b$"),
+        ("anchored at the start only", "^abc", "^abc"),
+        ("anchored at the end only", "abc$", "abc$"),
+        ("no anchors at all", "[0-9]+", "[0-9]+"),
+        (
+            "a trailing escaped dollar, which is a literal and closes no pair",
+            r"^cost\$$",
+            r"^cost\$$",
+        ),
+        (
+            "an escaped caret in the body, which is a literal and no anchor",
+            r"^a\^b$",
+            r"^a\^b$",
+        ),
+        (
+            "a caret negating a class, and a literal bracket opening another",
+            "^[^:]+[]|]$",
+            "^[^:]+[]|]$",
+        ),
+        (
+            "branches that anchor themselves, sharing the outer pair",
+            "^a$|^b$",
+            "a$|^b",
+        ),
+    ];
+
+    for (case, pattern, stated) in rows {
+        let actual = super::unanchored_wrapping_an_anchored_expression(pattern);
+        assert_eq!(
+            actual, stated,
+            "case {case:?}: expected {stated:?}, got {actual:?}"
+        );
+    }
+}
+
 /// RULE: [`super::unanchored_at_the_close`] states the expression as the model declares
 /// it, less the `$` that closes it — so the opening `^` and every anchor the expression
 /// writes around its own branches stay, an expression that closes with no anchor is

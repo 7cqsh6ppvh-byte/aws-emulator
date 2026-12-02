@@ -6,8 +6,9 @@
 //! The rule under test: `DiscoverInstancesRevision` reports the `InstancesRevision`
 //! the service named by `(NamespaceName, ServiceName)` currently holds — a per-service
 //! counter that advances exactly once for each call that changes that service's
-//! instance set and for no other call, and an unresolvable namespace or service name
-//! is refused with that name's modelled not-found error.
+//! instance set and for no other call. An unresolvable NAMESPACE name is refused with that
+//! name's modelled not-found error; a service name the namespace does not hold is a lookup
+//! that found nothing, reported as the revision of an empty instance set.
 //!
 //! The harness (`emulator`, `ok`, `failure`, `namespace`, `service`) is the one
 //! `cloud_map_core` already defines; this suite reuses it rather than rebuilding it.
@@ -296,60 +297,98 @@ async fn each_service_carries_its_own_revision() {
     );
 }
 
-/// A name that resolves to no stored record is refused with that name's modelled
-/// not-found error, never with a revision for a service the caller did not name.
+/// A NAMESPACE name that resolves to no stored record is refused with that name's modelled
+/// not-found error, while a service name the resolved namespace does not hold is answered as
+/// the lookup it is: the revision of an empty instance set, which is zero — never a revision
+/// belonging to a service the caller did not name.
+///
+/// The rows differ along what the rule generalises over: which of the two names is
+/// unresolvable, the FORM the unresolvable name takes (a name nothing created, a resource id
+/// in a name slot, a name that is a stored service's — in another namespace), and whether
+/// that other namespace holds a service of the same name.
 #[tokio::test]
-async fn an_unresolvable_namespace_or_service_name_is_refused() {
+async fn an_unknown_service_name_reports_the_zero_revision_and_an_unknown_namespace_is_refused()
+{
     let router = emulator();
     let (_, namespace_id) = namespace(&router, "missing-ns").await;
     let service_id = service(&router, &namespace_id, "missing-svc").await;
     // A service of this name exists, but in ANOTHER namespace.
     let (_, other_namespace_id) = namespace(&router, "other-ns").await;
     service(&router, &other_namespace_id, "elsewhere-svc").await;
+    // One register, so the service that IS resolvable reports a revision no unknown name
+    // could be confused with.
+    ok(
+        &router,
+        "RegisterInstance",
+        json!({
+            "ServiceId": service_id,
+            "InstanceId": "i-1",
+            "Attributes": { "AWS_INSTANCE_IPV4": "10.0.0.1" },
+        }),
+    )
+    .await;
 
-    // (case, request, expected status, expected wire error code)
-    let cases: Vec<(&str, Value, u16, &str)> = vec![
+    // (case, request, the wire error code it is refused with — `None` for a request the
+    // data plane answers)
+    let refused: Vec<(&str, Value, Option<&str>)> = vec![
         (
             "an unknown namespace name",
             json!({ "NamespaceName": "no-such-ns", "ServiceName": "missing-svc" }),
-            400,
-            "NamespaceNotFound",
-        ),
-        (
-            "an unknown service name in a known namespace",
-            json!({ "NamespaceName": "missing-ns", "ServiceName": "no-such-svc" }),
-            400,
-            "ServiceNotFound",
+            Some("NamespaceNotFound"),
         ),
         (
             // `NamespaceName` is documented as the namespace's HttpName, so its id is
             // not a name this operation resolves.
             "the namespace id instead of its name",
             json!({ "NamespaceName": namespace_id, "ServiceName": "missing-svc" }),
-            400,
-            "NamespaceNotFound",
+            Some("NamespaceNotFound"),
+        ),
+        (
+            "an unknown service name in a known namespace",
+            json!({ "NamespaceName": "missing-ns", "ServiceName": "no-such-svc" }),
+            None,
         ),
         (
             "the service id instead of its name",
             json!({ "NamespaceName": "missing-ns", "ServiceName": service_id }),
-            400,
-            "ServiceNotFound",
+            None,
         ),
         (
             // A namespace exists under this name, but the service belongs to another.
             "a service name from a different namespace",
             json!({ "NamespaceName": "missing-ns", "ServiceName": "elsewhere-svc" }),
-            400,
-            "ServiceNotFound",
+            None,
         ),
     ];
 
-    for (case, body, expected_status, expected_code) in cases {
-        let (status, code) = failure(&router, "DiscoverInstancesRevision", body).await;
-        assert_eq!(
-            (status, code.as_str()),
-            (expected_status, expected_code),
-            "case {case}: expected ({expected_status}, {expected_code}), got ({status}, {code})"
-        );
+    for (case, body, expected_code) in refused {
+        match expected_code {
+            Some(expected_code) => {
+                let (status, code) =
+                    failure(&router, "DiscoverInstancesRevision", body.clone()).await;
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, expected_code),
+                    "case {case}: expected (400, {expected_code}), got ({status}, {code})"
+                );
+            }
+            None => {
+                let answered = ok(&router, "DiscoverInstancesRevision", body.clone()).await;
+                assert_eq!(
+                    answered["InstancesRevision"].as_i64(),
+                    Some(0),
+                    "case {case}: expected the zero revision of an empty instance set, got \
+                     {answered}"
+                );
+            }
+        }
     }
+
+    // The service that IS registered still reports its own revision, so the zero above is
+    // the empty set's and not a revision this read stopped computing.
+    assert_eq!(
+        revision(&router, "missing-ns", "missing-svc").await,
+        1,
+        "the resolvable service reports the revision its one register owes"
+    );
 }

@@ -240,7 +240,8 @@ async fn a_reference_naming_no_service_answers_service_not_found() {
 }
 
 /// Once a service is deleted, every call that would read or mutate it is rejected for the
-/// resource that no longer exists — including discovery, which resolves it by name.
+/// resource that no longer exists — while discovery, which resolves it by NAME, answers the
+/// lookup it is: an empty instance list for a name the namespace no longer holds.
 #[tokio::test]
 async fn mutating_a_deleted_service_is_rejected() {
     let router = emulator();
@@ -284,11 +285,6 @@ async fn mutating_a_deleted_service_is_rejected() {
             json!({ "ServiceId": service_id, "InstanceId": "i-0" }),
             "InstanceNotFound",
         ),
-        (
-            "DiscoverInstances",
-            json!({ "NamespaceName": "gone-ns", "ServiceName": "gone-svc" }),
-            "ServiceNotFound",
-        ),
     ];
     for (operation, body, expected_code) in rejected {
         let (status, code) = failure(&router, operation, body).await;
@@ -298,4 +294,18 @@ async fn mutating_a_deleted_service_is_rejected() {
             "case {operation:?}: a deleted service cannot be read or mutated"
         );
     }
+
+    // Discovery resolves the service by NAME inside a namespace that still exists, so the
+    // name the delete freed answers with no instances rather than with a refusal.
+    let discovered = ok(
+        &router,
+        "DiscoverInstances",
+        json!({ "NamespaceName": "gone-ns", "ServiceName": "gone-svc" }),
+    )
+    .await;
+    assert_eq!(
+        (&discovered["Instances"], &discovered["InstancesRevision"]),
+        (&json!([]), &json!(0)),
+        "a deleted service's name is discovered as nothing registered, got {discovered}"
+    );
 }

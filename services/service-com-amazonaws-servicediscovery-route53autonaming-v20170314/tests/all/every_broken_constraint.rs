@@ -50,9 +50,12 @@ const HTTP_NAME_MAX: usize = 1024;
 
 /// The `@pattern` the model declares on `ServiceName` (`CreateService$Name`), which bounds
 /// the name's own length with a look-ahead and declares no `@length` beside it:
-/// `smithy_query(query="shape", shape="ServiceName")`.
+/// `smithy_query(query="shape", shape="ServiceName")`. A clause quotes the expression this
+/// service PUBLISHES for that shape, which is the model's text without the whole-value
+/// `^`…`$` pair the model wrapped it in — the expression inside it anchors its own branches
+/// already (`src/service/published_patterns.rs` states the rule).
 const SERVICE_NAME_PATTERN: &str =
-    r"^((?=^.{1,127}$)^([a-zA-Z0-9_][a-zA-Z0-9-_]{0,61}[a-zA-Z0-9_]|[a-zA-Z0-9])(\.([a-zA-Z0-9_][a-zA-Z0-9-_]{0,61}[a-zA-Z0-9_]|[a-zA-Z0-9]))*$)|(^\.$)$";
+    r"((?=^.{1,127}$)^([a-zA-Z0-9_][a-zA-Z0-9-_]{0,61}[a-zA-Z0-9_]|[a-zA-Z0-9])(\.([a-zA-Z0-9_][a-zA-Z0-9-_]{0,61}[a-zA-Z0-9_]|[a-zA-Z0-9]))*$)|(^\.$)";
 
 /// The `@length` maximum of `NamespaceNamePublic` (`CreatePublicDnsNamespace$Name`), whose
 /// expression the boundary validator DOES compile: `smithy_query(query="shape",
