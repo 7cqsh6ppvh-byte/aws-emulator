@@ -42,6 +42,13 @@ use super::workflow_execution_lifecycle::{
 #[path = "respond_decision_task_completed/a_failed_decision_in_the_same_list.rs"]
 mod a_failed_decision_in_the_same_list;
 
+/// The decisions a decider's own IAM policies do not allow, which this operation records as
+/// each decision's `*Failed` event with `cause=OPERATION_NOT_PERMITTED` instead of applying
+/// — a module of THIS suite for the same reason the one above is: it drives this operation's
+/// decision list through the same harness and the same seeding helpers.
+#[path = "respond_decision_task_completed/unpermitted_decisions.rs"]
+mod unpermitted_decisions;
+
 /// The workflow type every run in this suite is started with.
 const WORKFLOW_TYPE: (&str, &str) = ("decider-wf", "1.0");
 

@@ -347,6 +347,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now();
         let region = crate::state::request_region(ctx);
+        // Who the decisions below are authorized as: "if an IAM policy grants permission to
+        // use RespondDecisionTaskCompleted, it can express permissions for the list of
+        // decisions in the decisions parameter", so each decision is judged against this one
+        // principal's own policies — resolved once for the whole call, before the store is
+        // locked.
+        let decider = crate::service::authorization::caller(&*self.engine, ctx);
         let mut guard = state.lock();
 
         // `taskToken` is "the opaque string used as a handle on the task" and is derived
@@ -387,6 +393,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
         let (domain_name, started_event_id) = (handle.domain.clone(), handle.started_event_id);
+        // The resource every decision of this completion is authorized against: "use a
+        // Resource element with the domain name to limit the action to only specified
+        // domains" (each decision attributes' own Access Control doc), and the domain is the
+        // one the task this token addresses lives in.
+        let decision_resource = crate::state::domain_arn(&region, &domain_name);
 
         // The service's own sweeps, materialised before the token is honoured: a run the
         // clock closed, and a decision task the clock timed out, were over at their own
@@ -487,6 +498,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // taken without it is refused the same way.
             let unseen_events = unhandled_before_completion
                 || execution.failed_decision_since(completed_event_id);
+            // Each decision carries a pseudo-action of its own, authorized "as if [it] were
+            // [an] actual API call" against the domain this run lives in: a decision the
+            // decider's policies do not allow is NOT applied, and records the `*Failed`
+            // event whose modelled cause says it lacked the permission.
+            if !crate::service::authorization::permits_decision(
+                &decider,
+                &decision_resource,
+                decision,
+            ) {
+                if let Some(attributes) =
+                    operation_not_permitted_event(decision, completed_event_id)
+                {
+                    record(domain, &key, now, attributes);
+                    continue;
+                }
+            }
             apply_decision(
                 domain,
                 &key,
@@ -749,6 +776,161 @@ fn requested_task_list(task_list: &Option<TaskList>) -> Option<String> {
         .as_ref()
         .map(|task_list| task_list.name.clone())
         .filter(|name| !name.is_empty())
+}
+
+/// The cause every decision's `*Failed` event carries when the decider's own policies did
+/// not allow that decision's pseudo-action: "If `cause` is set to
+/// `OPERATION_NOT_PERMITTED`, the decision failed because it lacked sufficient permissions"
+/// (each `*FailedCause`'s own doc). It is the ONLY value
+/// [`crate::ops::types::RECORD_MARKER_FAILED_CAUSE_VALUES`] holds, and one of every other
+/// decision's `*_FAILED_CAUSE_VALUES`.
+const CAUSE_OPERATION_NOT_PERMITTED: &str = "OPERATION_NOT_PERMITTED";
+
+/// The `*Failed` event an UNPERMITTED decision records instead of what it asked for, with
+/// the cause that says the decider lacked the permission — and `None` for a decision the
+/// model declares no such cause for, which is `ScheduleLambdaFunction`
+/// (`smithy_query(query="shape",shape="ScheduleLambdaFunctionFailedCause")` holds no
+/// `OPERATION_NOT_PERMITTED`: a Lambda task's permission is the `lambdaRole`'s own, reported
+/// through `StartLambdaFunctionFailed`), and for a decision carrying no attributes at all,
+/// which this operation refuses as a bad request before anything is recorded
+/// ([`validate_decision`]).
+fn operation_not_permitted_event(
+    decision: &Decision,
+    completed_event_id: i64,
+) -> Option<EventAttributes> {
+    let cause = || CAUSE_OPERATION_NOT_PERMITTED.to_string();
+    match decision.decision_type.as_str() {
+        "ScheduleActivityTask" => decision
+            .schedule_activity_task_decision_attributes
+            .as_ref()
+            .map(|attributes| {
+                EventAttributes::ScheduleActivityTaskFailed(
+                    ScheduleActivityTaskFailedEventAttributes {
+                        activity_type: attributes.activity_type.clone(),
+                        activity_id: attributes.activity_id.clone(),
+                        cause: cause(),
+                        decision_task_completed_event_id: completed_event_id,
+                    },
+                )
+            }),
+        "RequestCancelActivityTask" => decision
+            .request_cancel_activity_task_decision_attributes
+            .as_ref()
+            .map(|attributes| {
+                EventAttributes::RequestCancelActivityTaskFailed(
+                    RequestCancelActivityTaskFailedEventAttributes {
+                        activity_id: attributes.activity_id.clone(),
+                        cause: cause(),
+                        decision_task_completed_event_id: completed_event_id,
+                    },
+                )
+            }),
+        "CompleteWorkflowExecution" => Some(EventAttributes::CompleteWorkflowExecutionFailed(
+            CompleteWorkflowExecutionFailedEventAttributes {
+                cause: cause(),
+                decision_task_completed_event_id: completed_event_id,
+            },
+        )),
+        "FailWorkflowExecution" => Some(EventAttributes::FailWorkflowExecutionFailed(
+            FailWorkflowExecutionFailedEventAttributes {
+                cause: cause(),
+                decision_task_completed_event_id: completed_event_id,
+            },
+        )),
+        "CancelWorkflowExecution" => Some(EventAttributes::CancelWorkflowExecutionFailed(
+            CancelWorkflowExecutionFailedEventAttributes {
+                cause: cause(),
+                decision_task_completed_event_id: completed_event_id,
+            },
+        )),
+        "ContinueAsNewWorkflowExecution" => Some(
+            EventAttributes::ContinueAsNewWorkflowExecutionFailed(
+                ContinueAsNewWorkflowExecutionFailedEventAttributes {
+                    cause: cause(),
+                    decision_task_completed_event_id: completed_event_id,
+                },
+            ),
+        ),
+        "RecordMarker" => decision
+            .record_marker_decision_attributes
+            .as_ref()
+            .map(|attributes| {
+                EventAttributes::RecordMarkerFailed(RecordMarkerFailedEventAttributes {
+                    marker_name: attributes.marker_name.clone(),
+                    cause: cause(),
+                    decision_task_completed_event_id: completed_event_id,
+                })
+            }),
+        "StartTimer" => decision
+            .start_timer_decision_attributes
+            .as_ref()
+            .map(|attributes| {
+                EventAttributes::StartTimerFailed(StartTimerFailedEventAttributes {
+                    timer_id: attributes.timer_id.clone(),
+                    cause: cause(),
+                    decision_task_completed_event_id: completed_event_id,
+                })
+            }),
+        "CancelTimer" => decision
+            .cancel_timer_decision_attributes
+            .as_ref()
+            .map(|attributes| {
+                EventAttributes::CancelTimerFailed(CancelTimerFailedEventAttributes {
+                    timer_id: attributes.timer_id.clone(),
+                    cause: cause(),
+                    decision_task_completed_event_id: completed_event_id,
+                })
+            }),
+        // A decision that was never applied initiated nothing, so the failure names no
+        // initiating event: `initiatedEventId`'s own modelled default of 0, the same value
+        // this operation records for every other cause no initiated event exists for.
+        "SignalExternalWorkflowExecution" => decision
+            .signal_external_workflow_execution_decision_attributes
+            .as_ref()
+            .map(|attributes| {
+                EventAttributes::SignalExternalWorkflowExecutionFailed(
+                    SignalExternalWorkflowExecutionFailedEventAttributes {
+                        workflow_id: attributes.workflow_id.clone(),
+                        run_id: crate::state::non_empty(&attributes.run_id),
+                        cause: cause(),
+                        initiated_event_id: 0,
+                        decision_task_completed_event_id: completed_event_id,
+                        control: attributes.control.clone(),
+                    },
+                )
+            }),
+        "RequestCancelExternalWorkflowExecution" => decision
+            .request_cancel_external_workflow_execution_decision_attributes
+            .as_ref()
+            .map(|attributes| {
+                EventAttributes::RequestCancelExternalWorkflowExecutionFailed(
+                    RequestCancelExternalWorkflowExecutionFailedEventAttributes {
+                        workflow_id: attributes.workflow_id.clone(),
+                        run_id: crate::state::non_empty(&attributes.run_id),
+                        cause: cause(),
+                        initiated_event_id: 0,
+                        decision_task_completed_event_id: completed_event_id,
+                        control: attributes.control.clone(),
+                    },
+                )
+            }),
+        "StartChildWorkflowExecution" => decision
+            .start_child_workflow_execution_decision_attributes
+            .as_ref()
+            .map(|attributes| {
+                EventAttributes::StartChildWorkflowExecutionFailed(
+                    StartChildWorkflowExecutionFailedEventAttributes {
+                        workflow_type: attributes.workflow_type.clone(),
+                        cause: cause(),
+                        workflow_id: attributes.workflow_id.clone(),
+                        initiated_event_id: 0,
+                        decision_task_completed_event_id: completed_event_id,
+                        control: attributes.control.clone(),
+                    },
+                )
+            }),
+        _ => None,
+    }
 }
 
 /// Apply ONE decision of a completed decision task to the run `key` names.

@@ -37,7 +37,7 @@ use crate::ops::types::{
     HistoryEvent, LambdaFunctionCompletedEventAttributes, LambdaFunctionFailedEventAttributes,
     LambdaFunctionScheduledEventAttributes, LambdaFunctionStartedEventAttributes,
     LambdaFunctionTimedOutEventAttributes, MarkerRecordedEventAttributes,
-    RequestCancelActivityTaskFailedEventAttributes,
+    RecordMarkerFailedEventAttributes, RequestCancelActivityTaskFailedEventAttributes,
     RequestCancelExternalWorkflowExecutionFailedEventAttributes,
     RequestCancelExternalWorkflowExecutionInitiatedEventAttributes, ResourceTag,
     ScheduleActivityTaskFailedEventAttributes, ScheduleLambdaFunctionFailedEventAttributes,
@@ -570,6 +570,7 @@ pub enum EventAttributes {
     ActivityTaskFailed(ActivityTaskFailedEventAttributes),
     RequestCancelActivityTaskFailed(RequestCancelActivityTaskFailedEventAttributes),
     MarkerRecorded(MarkerRecordedEventAttributes),
+    RecordMarkerFailed(RecordMarkerFailedEventAttributes),
     TimerStarted(TimerStartedEventAttributes),
     TimerFired(TimerFiredEventAttributes),
     TimerCanceled(TimerCanceledEventAttributes),
@@ -677,6 +678,7 @@ impl EventAttributes {
             Self::ActivityTaskFailed(_) => "ActivityTaskFailed",
             Self::RequestCancelActivityTaskFailed(_) => "RequestCancelActivityTaskFailed",
             Self::MarkerRecorded(_) => "MarkerRecorded",
+            Self::RecordMarkerFailed(_) => "RecordMarkerFailed",
             Self::TimerStarted(_) => "TimerStarted",
             Self::TimerFired(_) => "TimerFired",
             Self::TimerCanceled(_) => "TimerCanceled",
@@ -827,6 +829,7 @@ impl EventAttributes {
             // the run went into flight for it.
             Self::ScheduleActivityTaskFailed(_)
             | Self::RequestCancelActivityTaskFailed(_)
+            | Self::RecordMarkerFailed(_)
             | Self::StartTimerFailed(_)
             | Self::CancelTimerFailed(_)
             | Self::CompleteWorkflowExecutionFailed(_)
@@ -969,6 +972,9 @@ impl HistoryEventRecord {
             }
             EventAttributes::MarkerRecorded(attributes) => {
                 event.marker_recorded_event_attributes = Some(attributes.clone());
+            }
+            EventAttributes::RecordMarkerFailed(attributes) => {
+                event.record_marker_failed_event_attributes = Some(attributes.clone());
             }
             EventAttributes::TimerStarted(attributes) => {
                 event.timer_started_event_attributes = Some(attributes.clone());

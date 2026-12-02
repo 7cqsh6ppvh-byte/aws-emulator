@@ -44,6 +44,44 @@ const TARGET_PREFIX: &str = "SimpleWorkflowService";
 /// service mints for these requests carries it.
 pub(crate) const REGION: &str = "us-east-1";
 
+/// The access-key id every call below is signed with unless a suite names another: neither
+/// IAM nor STS holds a record for it, so it resolves to the account's own published
+/// credential, which holds no IAM policies — the position AWS account root credentials are
+/// in.
+pub(crate) const DEFAULT_ACCESS_KEY: &str = "AKIDEXAMPLE";
+
+/// Percent-encode one `application/x-www-form-urlencoded` component, leaving only RFC 3986's
+/// unreserved characters literal — so a policy document's braces and quotes survive the trip
+/// to IAM in [`Emulator::query`].
+pub(crate) fn form_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(char::from(byte));
+            }
+            other => encoded.push_str(&format!("%{other:02X}")),
+        }
+    }
+    encoded
+}
+
+/// The text of the first `<name>…</name>` element of an `awsQuery` answer, which is how a
+/// suite reads back what IAM or STS minted for it.
+pub(crate) fn xml_element(body: &str, name: &str) -> String {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = body
+        .find(&open)
+        .unwrap_or_else(|| panic!("no <{name}> element in {body}"))
+        + open.len();
+    let end = body[start..]
+        .find(&close)
+        .unwrap_or_else(|| panic!("no </{name}> element in {body}"))
+        + start;
+    body[start..end].to_string()
+}
+
 /// The account segment every emulated ARN carries.
 pub(crate) const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
@@ -64,11 +102,45 @@ impl Emulator {
         Self { router }
     }
 
+    /// The same emulator with the IAM and STS services mounted BESIDE this one on the one
+    /// shared engine, as `core/router/src/lib.rs` mounts them.
+    ///
+    /// For a suite whose rule is decided from the CALLER's own IAM policies: the principals
+    /// and their documents are then made with those services' own operations
+    /// ([`Self::query`]), so what this service decides on is what they wrote.
+    pub(crate) fn with_identity_services() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(
+            service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(engine),
+        );
+        Self { router }
+    }
+
     /// Call one operation and return `(status, body)`. The `Authorization` header's
     /// credential scope is what routes the request to this service.
     pub(crate) async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
+        self.call_as(DEFAULT_ACCESS_KEY, operation, body).await
+    }
+
+    /// The same call signed with `access_key_id`, which is where this service reads WHO the
+    /// caller is from: an id neither IAM nor STS holds a record for is the account's own
+    /// published credential.
+    pub(crate) async fn call_as(
+        &self,
+        access_key_id: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
         let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/swf/aws4_request, \
+            "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/swf/aws4_request, \
              SignedHeaders=host;x-amz-target, Signature=0123456789abcdef"
         );
         let request = http::Request::builder()
@@ -96,6 +168,47 @@ impl Emulator {
             })
         };
         (status, parsed)
+    }
+
+    /// One `awsQuery` call to IAM or STS, signed as the account itself, which must succeed:
+    /// these are a suite's setup legs, and the answer is the response's XML text.
+    ///
+    /// Only reachable on an emulator built with [`Self::with_identity_services`]; on one
+    /// without them the request reaches no service and the assertion below fails loudly.
+    pub(crate) async fn query(
+        &self,
+        signing_name: &str,
+        version: &str,
+        action: &str,
+        params: &[(&str, String)],
+    ) -> String {
+        let mut body = format!("Action={action}&Version={version}");
+        for (name, value) in params {
+            body.push('&');
+            body.push_str(name);
+            body.push('=');
+            body.push_str(&form_encode(value));
+        }
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={DEFAULT_ACCESS_KEY}/20260101/{REGION}/\
+             {signing_name}/aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
+        );
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("{signing_name}.amazonaws.com"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("authorization", authorization)
+            .body(Bytes::from(body))
+            .expect("a well-formed awsQuery request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).to_string();
+        assert_eq!(
+            status, 200,
+            "case {action:?}: the setup call must succeed, got {status} with {text}"
+        );
+        text
     }
 
     /// Call one operation, requiring a 200, and return the body.
