@@ -783,6 +783,20 @@ pub(super) fn request_document_unusable(member: &str, value: &Value) -> String {
 /// waits before continuing" — a whole number of them, and never a negative one.
 pub(super) const WHOLE_SECONDS: &str = "a non-negative whole number of seconds";
 
+/// The largest a WINDOW the Amazon States Language documents as a whole number of
+/// seconds carries: the seconds a `Task`'s work has to finish in (`TimeoutSeconds`), the
+/// seconds it has to beat between heartbeats (`HeartbeatSeconds`), and the seconds an
+/// execution of the state machine has to run in — the language's published maximum for
+/// each of them.
+///
+/// A figure above it is no window the service can be asked for, so it is out of range
+/// wherever it is read: refused where a definition STATES it
+/// ([`diagnose`]), and the failure of the state that READ it where a
+/// `*Path` form of the member resolved it as the state ran
+/// ([`Interpreter::task_seconds`]) — never a run left waiting for a window nothing could
+/// close.
+pub const MAX_WINDOW_SECONDS: u64 = 99_999_999;
+
 /// What a `Task` state's `TimeoutSeconds` and `HeartbeatSeconds` must carry: each is
 /// documented as "a positive integer" of seconds.
 pub(super) const POSITIVE_SECONDS: &str = "a positive whole number of seconds";
@@ -2152,10 +2166,6 @@ struct Unit {
     /// so a failure that stops these units judges only the Map Runs THEY started and
     /// leaves the ones recorded before they began alone.
     map_runs_from: usize,
-    /// The event this unit records when the state's failure stopped it, for a kind of
-    /// unit the language records one for: a `Map` iteration is aborted in its own
-    /// right, while a `Parallel` branch is reported through the states it was in.
-    aborted: Option<Step>,
 }
 
 /// The suffix of the event type every state records when it is ENTERED, and the one it

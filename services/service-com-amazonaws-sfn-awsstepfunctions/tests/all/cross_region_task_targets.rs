@@ -352,14 +352,15 @@ impl Family {
         }
     }
 
-    /// The error a `Task` of this family reports for a refusal Amazon SQS answered: that
-    /// service's base SDK exception, named as the client this family is served by names
-    /// the service — the earlier client's own name through an optimized `Resource`, and
-    /// the current AWS SDK's name through the AWS SDK family.
+    /// The error a `Task` of this family reports for a refusal Amazon SQS answered: the
+    /// BASE exception of the client this family is served by, named as that client names
+    /// the service — the earlier client's own class through an optimized `Resource`, and
+    /// the current AWS SDK's through the AWS SDK family, which is its name for the
+    /// service closed by the suffix every exception class carries.
     pub(crate) fn refusal_error(self) -> &'static str {
         match self {
             Self::Optimized => "SQS.AmazonSQSException",
-            Self::AwsSdk => "Sqs.AmazonSQSException",
+            Self::AwsSdk => "Sqs.SqsException",
         }
     }
 }

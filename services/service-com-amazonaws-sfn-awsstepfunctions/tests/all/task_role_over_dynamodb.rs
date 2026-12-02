@@ -71,9 +71,10 @@ const PAST_THE_TABLE_TRANSITION: Duration =
 /// the OPTIMIZED integration family writes for the service.
 const REFUSAL_ERROR: &str = "DynamoDB.AmazonDynamoDBException";
 
-/// The same refusal of a call named through the AWS SDK integration family, which names
-/// the service as the AWS SDK does.
-const SDK_REFUSAL_ERROR: &str = "DynamoDb.AmazonDynamoDBException";
+/// The same refusal of a call named through the AWS SDK integration family, which is
+/// served by the CURRENT SDK: it names the service as that SDK does, and its base
+/// exception is that name closed by the suffix every exception class carries.
+const SDK_REFUSAL_ERROR: &str = "DynamoDb.DynamoDbException";
 
 /// The code the refused answer came back under, as the cause reports it.
 const REFUSAL_CODE: &str = "AccessDeniedException";

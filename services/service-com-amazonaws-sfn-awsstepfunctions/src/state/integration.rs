@@ -572,7 +572,8 @@ impl Api {
     }
 
     /// The exception class this service's SDK raises for the error shape `shape` an
-    /// answer named, which is the error half of a failed task's error name.
+    /// answer named, which is the error half of a failed task's error name, as the
+    /// client serving `family` names it.
     ///
     /// A shape of the service's own model is deserialized into that shape's own class,
     /// whose name is the shape name with the `Exception` suffix the SDKs give it — a
@@ -583,19 +584,19 @@ impl Api {
     /// ([`COMMON_WIRE_CODES`]). An answer that names its class by a LEGACY QUERY CODE
     /// names the shape that service's model binds the code to, which is the shape its
     /// own client resolves the answer to ([`Wire::Query`]).
-    fn exception_of(&self, shape: &str) -> String {
+    fn exception_of(&self, family: Family, shape: &str) -> String {
         // A service whose model declares no error shape at all has no class for any code
         // it answers, so its client resolves every refusal to the base exception
         // ([`Api::models_errors`]).
         if !self.models_errors {
-            return self.sdk_exception.to_string();
+            return self.base_exception(family).to_string();
         }
         let namespace = shape.rsplit_once('#').map(|(namespace, _)| namespace);
         let named = bare_name(shape);
         if namespace.is_some_and(|namespace| FRAMEWORK_NAMESPACES.contains(&namespace))
             || COMMON_WIRE_CODES.contains(&named)
         {
-            return self.sdk_exception.to_string();
+            return self.base_exception(family).to_string();
         }
         let named = self.shape_of_query_code(named);
         match named.ends_with(EXCEPTION_SUFFIX) {
@@ -623,14 +624,47 @@ impl Api {
     /// the error shape `shape`: this service as Step Functions names it in a task
     /// error of `family`, and the SDK exception that shape is deserialized into.
     pub fn task_error(&self, family: Family, shape: &str) -> String {
-        format!("{}.{}", self.named_by(family), self.exception_of(shape))
+        format!(
+            "{}.{}",
+            self.named_by(family),
+            self.exception_of(family, shape)
+        )
     }
 
     /// The error name a `Task` state reports when this service refuses a call with an
     /// error none of its own shapes declares: this service as Step Functions names it
-    /// in a task error of `family`, and its base SDK exception.
+    /// in a task error of `family`, and the base exception of the client that family is
+    /// served by.
     pub fn base_error(&self, family: Family) -> String {
-        format!("{}.{}", self.named_by(family), self.sdk_exception)
+        format!("{}.{}", self.named_by(family), self.base_exception(family))
+    }
+
+    /// The error name a `Task` state reports for the access-denied error the invoked
+    /// OPERATION models, whose class `exception` already is ([`Denied::exception`]).
+    ///
+    /// The class is the model's own rather than one read off an answer's code, so it is
+    /// named as it stands: nothing about it is resolved a second time.
+    pub fn modeled_error(&self, family: Family, exception: &str) -> String {
+        format!("{}.{exception}", self.named_by(family))
+    }
+
+    /// The BASE exception class of the client the integration family `family` is served
+    /// by, which is the class that client resolves an answer no error shape of this
+    /// service's model names into.
+    ///
+    /// The two families are served by two generations of client ([`SdkClient`]), and
+    /// each generation names that class its own way: an OPTIMIZED integration is made
+    /// with the client Step Functions' own integration with the service carries, whose
+    /// class is stated per entry ([`Api::sdk_exception`]), while the AWS SDK family IS
+    /// the current AWS SDK, whose base exception for a service is the name that SDK
+    /// gives the service followed by the suffix every exception class carries
+    /// ([`Api::sdk_error_prefix`], [`EXCEPTION_SUFFIX`]) — `Sfn` therefore raising
+    /// `SfnException`.
+    fn base_exception(&self, family: Family) -> String {
+        match family {
+            Family::Optimized => self.sdk_exception.to_string(),
+            Family::AwsSdk => format!("{}{EXCEPTION_SUFFIX}", self.sdk_error_prefix),
+        }
     }
 
     /// The service half of a failed task's error name, which is the name the SDK that
@@ -1667,6 +1701,13 @@ impl Call {
     #[must_use]
     pub fn task_error(&self, shape: &str) -> String {
         self.api.task_error(self.family, shape)
+    }
+
+    /// The error name a failed `Task` reports for the access-denied error the invoked
+    /// OPERATION models ([`Api::modeled_error`]).
+    #[must_use]
+    pub fn modeled_error(&self, exception: &str) -> String {
+        self.api.modeled_error(self.family, exception)
     }
 
     /// The error name a failed `Task` reports when the invoked service refuses the call
@@ -4364,7 +4405,19 @@ fn answer_of(
     }
     let (error, cause) = match shape {
         Some(shape) => (
-            api.task_error(family, &shape),
+            // A refusal of an UNAUTHORIZED call is answered BEFORE the invoked
+            // operation is reached, by the authorization layer in front of the service
+            // and under the class AWS names that refusal by for every service
+            // ([`COMMON_ACCESS_DENIED_CODE`]): it names no error shape of that
+            // operation's model, so the service's client resolves it to the base
+            // exception — which is also how the gate standing in for the same answer
+            // reports it ([`super::task_authorization`]). An operation that MODELS an
+            // access-denied error of its own answers that error's own class, which the
+            // gate names from the model ([`Denied`]).
+            match bare_name(&shape) == COMMON_ACCESS_DENIED_CODE {
+                true => api.base_error(family),
+                false => api.task_error(family, &shape),
+            },
             // The code the exception reports is the one that service's own client
             // matches the class on: the legacy query code where the service names
             // one, and the error shape's name where it does not.

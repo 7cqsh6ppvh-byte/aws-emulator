@@ -79,7 +79,7 @@ use crate::backup_event_rule_target_runs_its_backup_task::{
 /// of an AWS Backup call under: the service as that SDK's client names it, and the base
 /// exception an answer no modelled error shape matches deserializes to — the tree's one
 /// reading of both, cited in the module docs.
-const REFUSAL_ERROR: &str = "Backup.AWSBackupException";
+const REFUSAL_ERROR: &str = "Backup.BackupException";
 
 /// Another action of the invoked service, published under the same prefix: a read of a job
 /// ("Actions defined by AWS Backup", IAM Service Authorization Reference), which grants

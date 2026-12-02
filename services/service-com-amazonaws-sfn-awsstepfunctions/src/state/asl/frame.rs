@@ -88,14 +88,10 @@ impl Interpreter<'_> {
             let context = with_retry_count(context, me.retry_count);
             let branch_input = match me.task_request(state, language, &effective, &context) {
                 Ok(value) => value,
-                Err(failure) => {
-                    me.push(super::super::EVENT_PARALLEL_STATE_FAILED, name, at);
-                    return (Err(failure), at);
-                }
+                Err(failure) => return (Err(failure), at),
             };
             // Every attempt at this state starts its branches, so every attempt
-            // writes its own `ParallelStateStarted` and the event of the outcome
-            // those branches reached.
+            // writes its own `ParallelStateStarted`.
             me.push(super::super::EVENT_PARALLEL_STATE_STARTED, name, at);
             let (outcome, end) =
                 me.run_branches(&plan, name, &raw, &branch_input, at, resume.take());
@@ -105,14 +101,21 @@ impl Interpreter<'_> {
             if me.suspended_in_a_branch() {
                 return (outcome, end);
             }
-            let event = if outcome.is_ok() {
-                super::super::EVENT_PARALLEL_STATE_SUCCEEDED
-            } else {
-                super::super::EVENT_PARALLEL_STATE_FAILED
-            };
-            me.push(event, name, end);
+            // An attempt that SUCCEEDED is the state's outcome, so it records the event
+            // the state succeeded by. A FAILED attempt is not: a `Retry` re-runs every
+            // branch of the state, and the state fails once — after the last attempt —
+            // so no event is recorded here for a failure.
+            if outcome.is_ok() {
+                me.push(super::super::EVENT_PARALLEL_STATE_SUCCEEDED, name, end);
+            }
             (outcome, end)
         });
+        // The state has FAILED, which it records once: here, after the last attempt its
+        // `Retry` made. A state one of whose branches SUSPENDED has reached no outcome
+        // at all and records neither event.
+        if outcome.is_err() && !self.suspended_in_a_branch() {
+            self.push(super::super::EVENT_PARALLEL_STATE_FAILED, name, end);
+        }
         match outcome {
             // One of the branches is suspended at the work one of its own states handed
             // over — the job a run-a-job task started, or the task a worker or a token
@@ -242,7 +245,6 @@ impl Interpreter<'_> {
             units.push(Unit {
                 steps: (from..self.steps.len()).collect(),
                 map_runs_from,
-                aborted: None,
             });
             if branch.suspended {
                 // The branch is parked at a job: it has produced nothing yet, and the

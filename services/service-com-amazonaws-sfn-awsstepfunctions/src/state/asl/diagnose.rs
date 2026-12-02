@@ -981,6 +981,17 @@ const fn at_least(member: &'static str, minimum: f64, stated: &'static str) -> B
     }
 }
 
+/// A WINDOW the language documents as a whole number of seconds, bounded at both ends:
+/// the smallest window that admits any work ([`MIN_WINDOW_SECONDS`]) and the largest the
+/// language publishes for one ([`MAX_WINDOW_SECONDS`]).
+const fn window_seconds(member: &'static str) -> Bounded {
+    Bounded {
+        member,
+        minimum: Some((MIN_WINDOW_SECONDS, MIN_WINDOW_SECONDS_STATED)),
+        maximum: Some((MAX_WINDOW_SECONDS as f64, MAX_WINDOW_SECONDS_STATED)),
+    }
+}
+
 /// The figures a `Wait` state declares.
 ///
 /// "Seconds: A time, in seconds, to wait before beginning the state specified in the
@@ -995,18 +1006,11 @@ const WAIT_FIGURES: &[Bounded] = &[at_least("Seconds", 0.0, "0")];
 /// between heartbeats from the task, this state fails" — each a WINDOW the work has to
 /// finish something inside, which the language documents as a positive, non-zero number
 /// of seconds: a window of none at all admits no work, so the smallest either carries is
-/// [`MIN_WINDOW_SECONDS`].
+/// [`MIN_WINDOW_SECONDS`], and the largest is the one the language publishes for a window
+/// ([`MAX_WINDOW_SECONDS`]).
 const TASK_FIGURES: &[Bounded] = &[
-    at_least(
-        "TimeoutSeconds",
-        MIN_WINDOW_SECONDS,
-        MIN_WINDOW_SECONDS_STATED,
-    ),
-    at_least(
-        "HeartbeatSeconds",
-        MIN_WINDOW_SECONDS,
-        MIN_WINDOW_SECONDS_STATED,
-    ),
+    window_seconds("TimeoutSeconds"),
+    window_seconds("HeartbeatSeconds"),
 ];
 
 /// The smallest a WINDOW the language documents as a positive, non-zero number of
@@ -1024,6 +1028,10 @@ const MIN_WINDOW_SECONDS: f64 = 1.0;
 /// ([`minimum_value_message`]): a window is a whole number of seconds, so its bound is
 /// stated as the count it is.
 const MIN_WINDOW_SECONDS_STATED: &str = "1";
+
+/// The LARGEST such a window carries, as the language writes it
+/// ([`MAX_WINDOW_SECONDS`], which the run-time read of the same members is held to).
+const MAX_WINDOW_SECONDS_STATED: &str = "99999999";
 
 /// The figures a `Map` state declares.
 ///
@@ -1049,12 +1057,8 @@ const MAP_FIGURES: &[Bounded] = &[
 
 /// The figures a state machine OBJECT declares: "TimeoutSeconds: the maximum number of
 /// seconds an execution of the state machine can run", a WINDOW for the same reason a
-/// `Task`'s two are, and bounded below at [`MIN_WINDOW_SECONDS`] like them.
-const MACHINE_FIGURES: &[Bounded] = &[at_least(
-    "TimeoutSeconds",
-    MIN_WINDOW_SECONDS,
-    MIN_WINDOW_SECONDS_STATED,
-)];
+/// `Task`'s two are, and bounded at both ends like them.
+const MACHINE_FIGURES: &[Bounded] = &[window_seconds("TimeoutSeconds")];
 
 /// The figures one `Retry` retrier declares.
 ///

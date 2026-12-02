@@ -20,6 +20,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use super::*;
+mod map_state;
 
 /// What an `Assign` block would leave behind: the scope it would install, and what the
 /// state carrying it reports as having assigned.
@@ -1429,6 +1430,21 @@ impl Interpreter<'_> {
             ))
             .at(at));
         }
+        // Which ATTEMPT at this state this entry is on: the attempts the task this walk
+        // is CONTINUING from reports as spent between its retriers, and none for the
+        // entry that schedules the state's first attempt. It is what the state's own
+        // members read through `$$.State.RetryCount`, so the context every member below
+        // is evaluated against carries it — exactly as the context of an attempt a walk
+        // performs itself does ([`Interpreter::with_retries`]).
+        let spent: Vec<u64> = self
+            .callback_reply
+            .as_ref()
+            .filter(|reply| reply.state_name == name)
+            .map(|reply| reply.retries_taken.clone())
+            .unwrap_or_default();
+        let attempts = spent.iter().copied().fold(0, u64::saturating_add);
+        let entered = with_retry_count(context, attempts);
+        let context = &entered;
         // Both bounds are read from the state's effective INPUT, which is what their
         // `*Path` forms are reference paths into — not from the `Parameters` document
         // built below.
@@ -1495,6 +1511,12 @@ impl Interpreter<'_> {
             Some(reply) if reply.state_name == name => self.callback_reply.take(),
             _ => None,
         };
+        // What this state's retriers have already spent on the task that was answered,
+        // which is what decides whether one of them has an attempt left for it.
+        let spent: Vec<u64> = closed
+            .as_ref()
+            .map(|reply| reply.retries_taken.clone())
+            .unwrap_or_default();
         let answered = succeeded
             .map(|reply| (Ok(reply.result), false))
             .or_else(|| {
@@ -1516,9 +1538,10 @@ impl Interpreter<'_> {
             let result = match outcome {
                 Ok(result) => result,
                 // The failure is the `Task` state's own, so the state answers for it
-                // exactly as it answers for a failed integration call: the FIRST catcher
-                // of its `Catch` that names the error takes the execution on at its
-                // `Next` with the error output, and with none the failure is the
+                // exactly as it answers for a failed integration call: a retrier of its
+                // `Retry` that names the error makes the next attempt, else the FIRST
+                // catcher of its `Catch` that names it takes the execution on at its
+                // `Next` with the error output, and with neither the failure is the
                 // execution's ([`Interpreter::catch_or_fail`]).
                 Err(failure) => {
                     self.push_detailed(
@@ -1530,6 +1553,76 @@ impl Interpreter<'_> {
                             failure.cause.clone(),
                         ),
                     );
+                    // "Retry […] an array of objects, called retriers": the first one
+                    // that names the error and has an attempt left decides, and the
+                    // interval it declares is how long after this closure the next
+                    // attempt is scheduled for. That attempt is THIS state run again, so
+                    // its own members are evaluated AGAIN — against the context of the
+                    // attempt being made, which is what `$$.State.RetryCount` reports —
+                    // and the task it schedules carries the document that evaluation
+                    // built: an attempt-dependent payload therefore differs between
+                    // attempts, exactly as it does for an attempt a walk performs itself.
+                    if let Some((retrier, delay)) = retrier_for(state, &failure, &spent) {
+                        let next = at.saturating_add(delay);
+                        let mut taken = spent;
+                        if taken.len() <= retrier {
+                            taken.resize(retrier + 1, 0);
+                        }
+                        if let Some(slot) = taken.get_mut(retrier) {
+                            *slot = slot.saturating_add(1);
+                        }
+                        let making = with_retry_count(context, attempts.saturating_add(1));
+                        let attempt = self
+                            .task_seconds(state, language, "TimeoutSeconds", &effective, &making)
+                            .and_then(|timeout| {
+                                let heartbeat = self.task_seconds(
+                                    state,
+                                    language,
+                                    "HeartbeatSeconds",
+                                    &effective,
+                                    &making,
+                                )?;
+                                let input =
+                                    self.task_request(state, language, &effective, &making)?;
+                                Ok((timeout, heartbeat, input))
+                            });
+                        let (timeout_seconds, heartbeat_seconds, input) = match attempt {
+                            Ok(read) => read,
+                            // A member the attempt could not read is the failure of the
+                            // state that was reading it, which its own `Catch` answers
+                            // for exactly as it answers for one the first attempt could
+                            // not read.
+                            Err(failure) => {
+                                return self.caught_field_failure(
+                                    name, state, language, raw, &effective, failure, context, at,
+                                )
+                            }
+                        };
+                        self.push(super::super::EVENT_ACTIVITY_SCHEDULED, name, next);
+                        self.waiting = Some(ScheduledActivity {
+                            activity_arn: Some(resource.to_string()),
+                            token: None,
+                            state_name: name.to_string(),
+                            input: self.echo(&input),
+                            raw_input: raw.clone(),
+                            at: next,
+                            timeout_seconds,
+                            heartbeat_seconds,
+                            // The budget is the STATE's: this attempt carries what every
+                            // attempt before it spent, so the retrier runs out rather
+                            // than restarting at each answer.
+                            retries_taken: taken,
+                            // The concurrent states this task is nested inside are
+                            // contributed by the states that enclose it, as the walk
+                            // leaves each of them ([`Interpreter::run_branches`]).
+                            frames: Vec::new(),
+                        });
+                        return Ok(StateStep {
+                            value: input,
+                            at: next,
+                            next: Next::Suspended,
+                        });
+                    }
                     return self.catch_or_fail(
                         (name, "TaskStateExited"),
                         state,
@@ -1581,7 +1674,9 @@ impl Interpreter<'_> {
     /// member or from the `<member>Path` reference path into the state's input.
     ///
     /// Both are "a positive integer" of seconds, so a value that is not one is a
-    /// defect in the definition rather than a bound to be guessed at. It is reported
+    /// defect in the definition rather than a bound to be guessed at, and so is one
+    /// above the largest window the language documents ([`MAX_WINDOW_SECONDS`]). It is
+    /// reported
     /// under the member the DEFINITION wrote — `HeartbeatSecondsPath` where the
     /// definition carries that — because the two forms are alternatives and naming the
     /// one it does not carry points a reader at the wrong field.
@@ -1619,15 +1714,27 @@ impl Interpreter<'_> {
             }
             (None, None) => return Ok(None),
         };
-        match declared.as_ref().and_then(Value::as_u64) {
-            Some(seconds) if seconds > 0 => Ok(Some(seconds)),
+        let value = declared.unwrap_or(Value::Null);
+        match value.as_u64() {
+            Some(seconds) if (1..=MAX_WINDOW_SECONDS).contains(&seconds) => Ok(Some(seconds)),
+            // Every other value is one the member cannot be READ as the bounded whole
+            // number of seconds it holds: a value of another JSON type, one carrying a
+            // fraction, one the member does not allow (zero, a negative one), and one
+            // ABOVE the largest window the language documents ([`MAX_WINDOW_SECONDS`]),
+            // which is no span this service could ever close — so a state that resolved
+            // one fails for it rather than waiting at a window nothing closes.
+            //
+            // Which diagnosis says so follows from WHERE the value came from: one a
+            // REFERENCE PATH resolved is reported as the parse failure of the member the
+            // definition wrote, naming the path and the value that path selected — the
+            // service's own wording for a value that member's long cannot be read from
+            // ([`parameter_not_a_long`]) — while a figure the definition STATED is
+            // reported as the value the member cannot take.
             _ => {
-                let value = declared.unwrap_or(Value::Null);
-                // A whole number the member cannot take — zero, a negative one — WAS
-                // read as the integer the member holds, so what is reported is the
-                // value the member does not allow; every other value could not be read
-                // as that integer at all.
-                match reference.filter(|_| !is_whole_number(&value)) {
+                let above = value
+                    .as_u64()
+                    .is_some_and(|seconds| seconds > MAX_WINDOW_SECONDS);
+                match reference.filter(|_| !is_whole_number(&value) || above) {
                     Some(path) => Err(runtime(parameter_not_a_long(&wrote, &path, &value))),
                     None => Err(self.invalid_field_value(
                         language,
@@ -3365,396 +3472,6 @@ impl Interpreter<'_> {
     // Map
     // -----------------------------------------------------------------------
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn map_state(
-        &mut self,
-        name: &str,
-        state: &Map<String, Value>,
-        language: &'static str,
-        raw: Value,
-        effective: Value,
-        context: &Value,
-        at: Duration,
-    ) -> Result<StateStep, Fault> {
-        self.push_entered("MapStateEntered", name, at, &raw);
-        // A `Map` state inside the turn of another `Map`'s item records a Map Run of its
-        // own, reads the dataset its `ItemReader` names and runs items of its own, so
-        // from here that turn may no longer hand a call over and be put down: what this
-        // state has already done would be undone with it
-        // ([`Interpreter::perform_call`]). The ITEMS of this state are a turn each, and
-        // each of those sets its own ([`super::map_items`]).
-        self.probing = None;
-        let (processor, distributed) = map_processor(name, state).map_err(|failure| failure.at(at))?;
-        // "ExecutionType — the execution type [...] its child workflow executions run
-        // as": the children of a Distributed Map run as the type that member names, and
-        // as the type of the state machine the processor is written in where it names
-        // none — the same resolution `DescribeStateMachine` reports for the labeled
-        // state machine ARN of this `Map` state. It is what the resource type of each
-        // child's own ARN is ([`super::super::child_execution_arn`]). The two values the
-        // language defines are matched exactly, which is all a definition can carry: a
-        // value outside them is refused when the definition is created
-        // ([`super::diagnose`]).
-        let express_children = processor
-            .get("ProcessorConfig")
-            .and_then(|config| config.get("ExecutionType"))
-            .and_then(Value::as_str)
-            .map_or(self.express, |named| {
-                named == super::super::STATE_MACHINE_TYPE_EXPRESS
-            });
-        let (processor_states, processor_start) =
-            states_of(processor, &format!("the 'ItemProcessor' of state '{name}'"))
-                .map_err(|failure| failure.at(at))?;
-        // "A user-defined or an auto-generated string that identifies a Map state":
-        // the field the Map Run's own ARN carries, the field the ARN of the CHILD state
-        // machine the Map Run runs carries, and the field the ARN of every child
-        // execution it starts carries too — so one reading
-        // ([`super::super::map_run_identity::map_state_label`]) serves them all.
-        let label = super::super::map_run_identity::map_state_label(
-            &self.machine_name,
-            name,
-            state.get("Label").and_then(Value::as_str),
-        );
-        // Which DISTRIBUTED Map state of this walk this one is, in ENTRY order: the Map
-        // Run it starts is recorded once its items are done, and the list it goes in is
-        // read in this order rather than that one. An inline `Map` starts no Map Run, so
-        // it takes no place in that list and is not counted here.
-        let entered = self.map_runs_entered;
-        // And WHICH entry into a state of this label it is, which is what the Map Run
-        // the attempt being continued already started is matched by: a Distributed Map
-        // nested inside another is entered once per outer item, and each of those
-        // entries is a Map Run of its own.
-        let occurrence = self
-            .map_runs_entered_by_label
-            .get(&label)
-            .copied()
-            .unwrap_or(0);
-        if distributed {
-            self.map_runs_entered = self.map_runs_entered.saturating_add(1);
-            self.map_runs_entered_by_label
-                .insert(label.clone(), occurrence.saturating_add(1));
-        }
-        // "ItemBatcher — specifies how to batch the items": a state that declares one
-        // hands each iteration a BATCH of its items rather than one item, and the
-        // `ItemSelector` is applied to each item on the way into its batch.
-        let batcher = state.get("ItemBatcher");
-        let concurrency = self
-            .map_concurrency(state, language, &effective, context)
-            .map_err(|failure| failure.at(at))?;
-        let tolerated_count = self
-            .number_member(
-                state,
-                language,
-                "ToleratedFailureCount",
-                &effective,
-                context,
-                0.0,
-            )
-            .map_err(|failure| failure.at(at))? as u64;
-        let tolerated_percentage = self
-            .number_member(
-                state,
-                language,
-                "ToleratedFailurePercentage",
-                &effective,
-                context,
-                0.0,
-            )
-            .map_err(|failure| failure.at(at))?;
-
-        // A Distributed Map "starts a Map Run", a resource of its own, so the Map Run
-        // this state runs as is resolved AS THE STATE IS ENTERED: its items' own
-        // results are written under its id ([`super::super::result_writer`]) and the
-        // state's output names its ARN, so neither can wait for the store to mint one.
-        // A walk CONTINUING an attempt is handed the Map Run that attempt already
-        // started ([`Tasks::map_run`]), which keeps the ARN a client is holding.
-        let resumed = match distributed {
-            true => self.tasks.map_run(occurrence, &label),
-            false => None,
-        };
-        let map_run_arn = match &resumed {
-            Some(resumed) => resumed.arn.clone(),
-            None => self.fresh_map_run_arn(&label),
-        };
-        // "ResultWriter — specifies the Amazon S3 location where Step Functions writes
-        // all child workflow execution results": the results it writes are a MAP RUN's,
-        // and an inline `Map` starts none — so a state that declares one without a
-        // DISTRIBUTED processor describes a dataset there is no run to write, and the
-        // state is not run for it rather than run as though the member were not there.
-        if !distributed && state.contains_key("ResultWriter") {
-            return Err(runtime(format!(
-                "the 'Map' state '{name}' carries a 'ResultWriter', which writes the results of a \
-                 Map Run, while its processor declares no 'DISTRIBUTED' mode and so starts no Map \
-                 Run, so nothing was run for it"
-            ))
-            .at(at));
-        }
-        // A DISTRIBUTED `Map` "starts a Map Run", a resource of its own, and the parent
-        // execution's history is where that run is named: its items run as CHILD
-        // workflow executions with histories of their own, so what the parent records
-        // about the fan-out is the RUN rather than the states inside it. ONE pair of
-        // events per Map Run — recorded here, where the run's ARN is resolved, and closed
-        // once the state has reached its outcome — because ONE Map Run is what the state
-        // starts however many attempts its `Retry` makes at it, which is also what the
-        // record this state stores reports ([`StartedMapRun`]). An inline `Map` starts no
-        // Map Run and writes neither event.
-        if distributed {
-            self.push_detailed(
-                super::super::EVENT_MAP_RUN_STARTED,
-                name,
-                at,
-                super::super::EventDetails {
-                    map_run_arn: Some(map_run_arn.clone()),
-                    ..super::super::EventDetails::default()
-                },
-            );
-        }
-        // "Step Functions starts a child workflow execution for each item": those
-        // executions are started BY the service, as the state machine's own execution
-        // role, so a role that may not start them is a Map Run that fails having
-        // started NONE of them. Asked before the state's items are read, because
-        // nothing of the run happens without that grant.
-        if distributed {
-            if let Some(failure) = self.child_start_denial() {
-                self.map_runs.push((
-                    entered,
-                    StartedMapRun {
-                        arn: map_run_arn.clone(),
-                        label: label.clone(),
-                        status: super::super::MAP_RUN_STATUS_FAILED,
-                        started_at: at,
-                        stopped_at: at,
-                        max_concurrency: super::super::reported_max_concurrency(
-                            i64::try_from(concurrency).unwrap_or(i64::MAX),
-                        ),
-                        tolerated_failure_count: i64::try_from(tolerated_count)
-                            .unwrap_or(i64::MAX),
-                        tolerated_failure_percentage: tolerated_percentage as f32,
-                        // Nothing was iterated and nothing was started: the run failed
-                        // before its first child, which is what makes a missing grant
-                        // tell apart from a granted one.
-                        total_items: 0,
-                        total_executions: 0,
-                        items: Vec::new(),
-                        children: Vec::new(),
-                    },
-                ));
-                self.closed_map_run(name, &map_run_arn, Some(&failure), at);
-                self.push(super::super::EVENT_MAP_STATE_FAILED, name, at);
-                return self.catch_or_fail(
-                    (name, "MapStateExited"),
-                    state,
-                    language,
-                    &raw,
-                    &effective,
-                    failure,
-                    context,
-                    at,
-                );
-            }
-        }
-
-        // The tally belongs to the LAST attempt: a retried `Map` state resets it, so
-        // what is reported is what the attempt the state ended on did.
-        let mut tally = MapTally::default();
-        // Where this state's results are written, for a Distributed Map that declares a
-        // `ResultWriter`: the destination is read, and the results written, by the
-        // attempt that produced them.
-        let writer = match distributed {
-            true => state.get("ResultWriter"),
-            false => None,
-        };
-        // What the attempt the state ended on WROTE: the document the state puts out
-        // for having written its results, which is not the results themselves.
-        let mut written: Option<Value> = None;
-        // How many items the attempt the state ended on iterated, which is what the Map
-        // Run reports: every attempt reads the state's item source again, so the figure
-        // belongs to the attempt rather than to the state.
-        let mut total_items = 0usize;
-        // And how many ITERATIONS it ran, which is one per child workflow execution: a
-        // state that batches its items runs one iteration per batch.
-        let mut total_executions = 0usize;
-        let (outcome, end) = self.with_retries(state, at, &mut |me, at| {
-            // Every attempt at this state reads its item source again — a `Retry`
-            // re-runs the state, and reading the dataset an `ItemReader` names is part
-            // of what the state DOES — so a read that failed is this attempt's failure
-            // and the next attempt reads it afresh.
-            let read = me
-                .map_items(name, state, language, &effective, context)
-                .and_then(|items| match batcher {
-                    None => Ok(items),
-                    Some(batcher) => me.batched_items(
-                        name, state, language, batcher, items, &effective, context,
-                    ),
-                });
-            let items = match read {
-                Ok(items) => items,
-                Err(failure) => return (Err(failure), at),
-            };
-            // Every attempt iterates those items, so every attempt writes its own
-            // `MapStateStarted` — carrying "the size of the array for Map state
-            // iterations" — and the event of the outcome those iterations reached.
-            me.push_detailed(
-                super::super::EVENT_MAP_STATE_STARTED,
-                name,
-                at,
-                super::super::EventDetails {
-                    length: Some(i32::try_from(items.len()).unwrap_or(i32::MAX)),
-                    ..super::super::EventDetails::default()
-                },
-            );
-            let plan = MapPlan {
-                items: &items,
-                name,
-                label: &label,
-                states: processor_states,
-                start_at: processor_start,
-                selector: match batcher {
-                    // A batched state's selector was spent on the items BEFORE they
-                    // were placed in their batches, so the batch an iteration is handed
-                    // is already the document it runs on.
-                    Some(_) => None,
-                    None => state.get("ItemSelector").or_else(|| state.get("Parameters")),
-                },
-                language,
-                distributed,
-                express_children,
-                batched: batcher.is_some(),
-                concurrency,
-                tolerated_count,
-                tolerated_percentage,
-                // What the attempt being CONTINUED already ran each item as, for a
-                // redrive: the items whose child execution succeeded are not run again.
-                resumed: resumed.as_ref().map(|resumed| resumed.items.as_slice()),
-            };
-            // "The total number of items processed" is a count of the state's ITEMS, which
-            // a batched state holds more of than it has iterations ([`item_total`]).
-            total_items = super::map_items::item_total(&plan);
-            total_executions = plan.items.len();
-            // This attempt's own members read `$$.State.RetryCount`, so they are
-            // evaluated with the context of the attempt they are on.
-            let context = with_retry_count(context, me.retry_count);
-            let (mut outcome, end) = me.run_map_items(&plan, &effective, &context, at, &mut tally);
-            // An iteration's offset into the run is this walk's LOGICAL clock, which the
-            // calls its states made do not advance — so an item whose work really took
-            // time finished at an instant later than its offset says. Each child
-            // execution's own offset is therefore raised to the span this walk has REALLY
-            // spent, read ONCE here, before anything reports a child: the records the
-            // store keeps and the results a `ResultWriter` writes are both derived from
-            // this offset ([`Interpreter::settle`]), so they cannot disagree, and neither
-            // reports a child as having stopped at an instant inside the work it did.
-            let spent = super::super::now()
-                .duration_since(me.start)
-                .unwrap_or_default();
-            for child in &mut tally.children {
-                child.finished_at = child.finished_at.max(spent);
-            }
-            // "ResultWriter — specifies the Amazon S3 location where Step Functions
-            // writes all child workflow execution results": writing them is part of
-            // what this ATTEMPT does, so it happens here — whichever status the items
-            // reached, because the results of a failed run are written too — and a
-            // write that could not be made is the attempt's own failure, which the
-            // state's `Retry` answers for exactly as it answers for its items'. A run
-            // that had already failed keeps its own failure, which happened first.
-            written = None;
-            if let Some(writer) = writer {
-                match me.write_results(
-                    name, language, writer, &map_run_arn, &tally, &effective, &context,
-                ) {
-                    Ok(document) => written = Some(document),
-                    Err(failure) => {
-                        if outcome.is_ok() {
-                            outcome = Err(failure);
-                        }
-                    }
-                }
-            }
-            // Every attempt records the event of the outcome it reached, which is the
-            // outcome of its items AND of the results it wrote for them.
-            let event = if outcome.is_ok() {
-                super::super::EVENT_MAP_STATE_SUCCEEDED
-            } else {
-                super::super::EVENT_MAP_STATE_FAILED
-            };
-            me.push(event, name, end);
-            (outcome, end)
-        });
-        // A Distributed Map "starts a Map Run", a resource of its own; an INLINE Map
-        // starts none, so only the distributed mode records one.
-        if distributed {
-            // The Map Run is CLOSED where the state it belongs to reached its outcome:
-            // that outcome is the run's own, so the event reports the status the run
-            // ended at and the failure a run that failed ended with, exactly as the
-            // record `DescribeMapRun` answers from reports them.
-            self.closed_map_run(name, &map_run_arn, outcome.as_ref().err(), end);
-            // Held in the order the iterations FINISHED, which is the order the Map
-            // Run counts them in: items of one batch run at once, so the one that
-            // finished first is not always the one that started first.
-            let mut finished_items = std::mem::take(&mut tally.items);
-            finished_items.sort_by_key(|item| item.finished_at);
-            // Where this state's Map Run belongs in the walk's list is decided by the
-            // position its state holds among the Map states ENTERED, never by a
-            // position in the list captured before the items ran: the same list is
-            // pruned WHILE they run, by the failure of a nested `Parallel` or `Map`
-            // ([`Interpreter::abort_units`]), so a position taken at entry no longer
-            // names the same place.
-            self.map_runs.push((
-                entered,
-                StartedMapRun {
-                    arn: map_run_arn,
-                    label: label.clone(),
-                    status: if outcome.is_ok() {
-                        super::super::MAP_RUN_STATUS_SUCCEEDED
-                    } else {
-                        super::super::MAP_RUN_STATUS_FAILED
-                    },
-                    started_at: at,
-                    stopped_at: end,
-                    max_concurrency: super::super::reported_max_concurrency(
-                        i64::try_from(concurrency).unwrap_or(i64::MAX),
-                    ),
-                    tolerated_failure_count: i64::try_from(tolerated_count).unwrap_or(i64::MAX),
-                    tolerated_failure_percentage: tolerated_percentage as f32,
-                    total_items: i64::try_from(total_items).unwrap_or(i64::MAX),
-                    total_executions: i64::try_from(total_executions).unwrap_or(i64::MAX),
-                    items: finished_items,
-                    // One child execution per item of the attempt the state ended
-                    // on, which is what `ListExecutions` reports for this Map Run.
-                    children: std::mem::take(&mut tally.children),
-                },
-            ));
-        }
-        match outcome {
-            Ok(results) => {
-                // What the state produced: where its results were WRITTEN for a run
-                // that declared a `ResultWriter`, and the results themselves for every
-                // other one. The state's own result-side data flow is applied to
-                // whichever document that is.
-                let produced = written.unwrap_or(results);
-                let value = self
-                    .produced(state, language, &raw, &effective, Some(produced), context, true)
-                    .map_err(|failure| failure.at(end))?;
-                self.push_exited("MapStateExited", name, end, &value);
-                Ok(StateStep {
-                    value,
-                    at: end,
-                    next: self
-                        .next_of(state)
-                        .map_err(|failure| failure.at(end))?,
-                })
-            }
-            Err(failure) => self.catch_or_fail(
-                (name, "MapStateExited"),
-                state,
-                language,
-                &raw,
-                &effective,
-                failure,
-                context,
-                end,
-            ),
-        }
-    }
-
     /// The event the MAP RUN `map_run_arn` ENDS on, for the `Map` state `name` that
     /// started it: the status the run reached, and "the error code of the Map Run
     /// failure" beside the explanation of it for a run that FAILED (`failed`; `None` for
@@ -4223,88 +3940,85 @@ impl Interpreter<'_> {
     /// `when` it failed.
     ///
     /// A state whose concurrent work has already failed does not go on running the
-    /// rest of it: each unit is cut back to the events that were due at or before that
-    /// instant, the state it was in when the failure reached it records that type's own
-    /// aborted event, and the unit itself records the one its kind has. `units` holds
-    /// WHERE each unit's own events sit in this walk's list, in the order that unit
-    /// recorded them — one run of the list for a `Parallel` branch, which is walked to
-    /// its end in one go, and several for a `Map` iteration, whose events are
-    /// interleaved with its siblings' by the clock ([`super::map_items`]).
+    /// rest of it: each unit keeps only the events that were due at or before that
+    /// instant, and what it was still DOING there records the aborted event of its own
+    /// kind — the state it was inside, and the `Map` iteration it was inside
+    /// ([`Open`]). `units` holds WHERE each unit's own events sit in this walk's list,
+    /// in the order that unit recorded them.
+    ///
+    /// Each event is judged BY ITS OWN INSTANT rather than by its place in the list,
+    /// because a unit's events are not always in clock order: a `Parallel` branch that
+    /// runs a `Map` state records the `Map`'s iterations interleaved with each other by
+    /// the clock ([`super::map_items`]), so an event of one iteration can sit in the
+    /// list after a later event of its sibling. What a unit was still doing is read off
+    /// the events it KEEPS, which is what makes one pass answer for a branch and for
+    /// every concurrent unit nested inside it.
     ///
     /// Every unit is judged against the list as it STANDS and the one cut is applied in
     /// a single pass, so no unit's positions move while another's are still being read.
     pub(super) fn abort_units(&mut self, when: Duration, units: &[Unit]) {
-        // Which events of the list no unit keeps, and where the events of a unit's own
-        // stop go: at the first event of its own it does not keep, which is where the
-        // work it was still doing was cut off.
+        // Which events of the list no unit keeps, and the events of the units' own
+        // stops, which go AFTER everything the walk has recorded: the work was stopped
+        // BECAUSE one unit failed, so what the service cancelled is recorded after the
+        // failure that cancelled it.
         let mut dropped: BTreeSet<usize> = BTreeSet::new();
-        let mut stopped_at: BTreeMap<usize, Vec<Step>> = BTreeMap::new();
+        let mut stopped: Vec<Step> = Vec::new();
         for unit in units {
-            let kept_until = unit
-                .steps
-                .iter()
-                .position(|index| {
-                    self.steps
-                        .get(*index)
-                        .is_some_and(|step| step.after > when)
-                });
-            let Some(kept_until) = kept_until else {
-                continue;
+            let due_by = |index: &usize| {
+                self.steps
+                    .get(*index)
+                    .is_some_and(|step| step.after <= when)
             };
-            // The states this unit was still inside when the failure reached it: each
-            // one entered and not yet left, innermost last.
-            let mut open: Vec<(&'static str, Option<String>)> = Vec::new();
-            for step in unit
+            let kept: Vec<usize> = unit.steps.iter().copied().filter(due_by).collect();
+            let cut: Vec<usize> = unit
                 .steps
-                .get(..kept_until)
-                .unwrap_or_default()
                 .iter()
-                .filter_map(|index| self.steps.get(*index))
-            {
+                .copied()
+                .filter(|index| !due_by(index))
+                .collect();
+            if cut.is_empty() {
+                continue;
+            }
+            // What this unit was still doing when the failure reached it: each state it
+            // had entered and not yet left, and each `Map` iteration it had started and
+            // not yet ended, innermost last.
+            let mut open: Vec<Open> = Vec::new();
+            for step in kept.iter().filter_map(|index| self.steps.get(*index)) {
                 if let Some(entered) = step.event_type.strip_suffix(STATE_ENTERED) {
-                    open.push((entered, step.state_name.clone()));
+                    open.push(Open::State {
+                        state_type: entered,
+                        state_name: step.state_name.clone(),
+                    });
                 } else if let Some(left) = step.event_type.strip_suffix(STATE_EXITED) {
-                    if let Some(index) = open.iter().rposition(|(name, _)| *name == left) {
+                    if let Some(index) = open.iter().rposition(|held| held.is_state(left)) {
+                        open.remove(index);
+                    }
+                } else if step.event_type == super::super::EVENT_MAP_ITERATION_STARTED {
+                    open.push(Open::Iteration {
+                        state_name: step.state_name.clone(),
+                        details: Box::new(step.details.clone()),
+                    });
+                } else if MAP_ITERATION_CLOSURES.contains(&step.event_type) {
+                    if let Some(index) = open
+                        .iter()
+                        .position(|held| held.is_iteration(step.state_name.as_deref()))
+                    {
                         open.remove(index);
                     }
                 }
             }
-            let mut stopped: Vec<Step> = Vec::new();
-            for (entered, state_name) in open.iter().rev() {
-                if let Some(event_type) = aborted_event(entered) {
-                    stopped.push(Step {
-                        event_type,
-                        state_name: state_name.clone(),
-                        after: when,
-                        terminal: false,
-                        details: super::super::EventDetails::default(),
-                    });
-                }
-            }
-            if let Some(aborted) = &unit.aborted {
-                let mut aborted = aborted.clone();
-                aborted.after = when;
-                stopped.push(aborted);
-            }
-            let cut = unit.steps.get(kept_until..).unwrap_or_default();
-            if let Some(first) = cut.first() {
-                stopped_at.insert(*first, stopped);
-            }
-            dropped.extend(cut.iter().copied());
+            stopped.extend(open.iter().rev().filter_map(|held| held.aborted(when)));
+            dropped.extend(cut);
         }
         if !dropped.is_empty() {
             self.steps = std::mem::take(&mut self.steps)
                 .into_iter()
                 .enumerate()
-                .flat_map(|(index, step)| {
-                    let mut here = stopped_at.remove(&index).unwrap_or_default();
-                    if !dropped.contains(&index) {
-                        here.push(step);
-                    }
-                    here
-                })
+                .filter(|(index, _)| !dropped.contains(index))
+                .map(|(_, step)| step)
                 .collect();
         }
+        self.steps.append(&mut stopped);
         // A Map Run one of THESE units only started after the state had already failed
         // never started: the state it belongs to was not entered. The list also holds
         // the Map Runs of work that finished before these units began — an earlier
@@ -4705,6 +4419,128 @@ impl Interpreter<'_> {
     }
 }
 
+/// Which retrier of `state` answers for `failure`, given `taken` — how many attempts
+/// each retrier of that state has already spent — and how long after the failure the
+/// attempt it owes is due.
+///
+/// The ONE rule every retry of this service is decided by, over a state object the walk
+/// is holding: the retriers are scanned in the order the array declares them, the first
+/// one that names the failure decides ([`Failure::matched_by`]), and it makes at most
+/// its own `MaxAttempts` attempts. It is the same scan the walk's own retry loop makes
+/// ([`Interpreter::retry_loop`]) and the same one the store asks about a task nobody is
+/// walking yet ([`activity_retry_any`]), so no two halves of a state's error handling
+/// answer differently.
+///
+/// `None` when the state declares no `Retry`, when no retrier names the failure, or when
+/// the one that does has spent its attempts: the failure is then the state's own.
+fn retrier_for(
+    state: &Map<String, Value>,
+    failure: &Failure,
+    taken: &[u64],
+) -> Option<(usize, Duration)> {
+    let retriers = state.get("Retry").and_then(Value::as_array)?;
+    for (index, retrier) in retriers.iter().enumerate() {
+        let Some(retrier) = retrier.as_object() else {
+            continue;
+        };
+        if !failure.matched_by(retrier) {
+            continue;
+        }
+        let max_attempts = retrier
+            .get("MaxAttempts")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_RETRY_MAX_ATTEMPTS);
+        let spent = taken.get(index).copied().unwrap_or(0);
+        if spent >= max_attempts {
+            return None;
+        }
+        // The figure is already finite and inside [`MAX_WAIT_SECONDS`], whatever a
+        // definition writes in the retrier's own members; the conversion is nevertheless
+        // written so it CANNOT panic, exactly as the walk's own retry loop converts it.
+        return Some((
+            index,
+            Duration::try_from_secs_f64(retry_delay_seconds(retrier, spent))
+                .unwrap_or(Duration::ZERO),
+        ));
+    }
+    None
+}
+
+/// What a concurrent unit was still DOING when the failure of a sibling reached it,
+/// which is what records an aborted event of its own ([`Interpreter::abort_units`]): a
+/// state it had entered and not left, or one `Map` iteration it had started and not
+/// ended.
+///
+/// The two are held in one list so that what the failure caught in flight is reported
+/// INNERMOST FIRST, whichever kind each level is: a `Wait` inside an iteration of a
+/// `Map` is aborted before the iteration, and the iteration before the `Map` state that
+/// started it.
+enum Open {
+    /// A state of this unit, by the `Type` its entered event names ([`aborted_event`]).
+    State {
+        state_type: &'static str,
+        state_name: Option<String>,
+    },
+    /// One iteration of a `Map` state this unit ran, which the language reports as
+    /// aborted in its own right — carrying the same detail its started event did, which
+    /// is what names the item it was handed. The detail is held BEHIND a pointer,
+    /// because it is far larger than the other variant's fields and every open state is
+    /// held in the same list.
+    Iteration {
+        state_name: Option<String>,
+        details: Box<super::super::EventDetails>,
+    },
+}
+
+impl Open {
+    /// Whether this is a state of the type `state_type`, which is what its own exited
+    /// event closes.
+    fn is_state(&self, state_type: &str) -> bool {
+        matches!(self, Self::State { state_type: held, .. } if *held == state_type)
+    }
+
+    /// Whether this is an iteration of the `Map` state `state_name`, which is what one
+    /// of that state's own iteration closures closes.
+    fn is_iteration(&self, state_name: Option<&str>) -> bool {
+        matches!(self, Self::Iteration { state_name: held, .. } if held.as_deref() == state_name)
+    }
+
+    /// The event this records for having been stopped at `when`, where the service
+    /// models one for it ([`aborted_event`]).
+    fn aborted(&self, when: Duration) -> Option<Step> {
+        match self {
+            Self::State {
+                state_type,
+                state_name,
+            } => Some(Step {
+                event_type: aborted_event(state_type)?,
+                state_name: state_name.clone(),
+                after: when,
+                terminal: false,
+                details: super::super::EventDetails::default(),
+            }),
+            Self::Iteration {
+                state_name,
+                details,
+            } => Some(Step {
+                event_type: super::super::EVENT_MAP_ITERATION_ABORTED,
+                state_name: state_name.clone(),
+                after: when,
+                terminal: false,
+                details: (**details).clone(),
+            }),
+        }
+    }
+}
+
+/// The events that END one iteration of a `Map` state, which is what closes an
+/// [`Open::Iteration`]: the three outcomes the language records for one.
+const MAP_ITERATION_CLOSURES: &[&str] = &[
+    super::super::EVENT_MAP_ITERATION_SUCCEEDED,
+    super::super::EVENT_MAP_ITERATION_FAILED,
+    super::super::EVENT_MAP_ITERATION_ABORTED,
+];
+
 /// The largest whole number ONE PAST the 64-bit integer a `MaxConcurrency` the
 /// DEFINITION states is read as, which is what bounds that reading ([`stated_bound`]).
 ///
@@ -4842,4 +4678,3 @@ fn choice_condition_field(index: usize) -> String {
 fn choice_rule_field(index: usize, member: &str) -> String {
     super::super::jsonata::member_field(&format!("Choices[{index}]"), member)
 }
-

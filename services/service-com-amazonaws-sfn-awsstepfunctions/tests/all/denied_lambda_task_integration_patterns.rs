@@ -85,6 +85,19 @@ const UNRELATED_ACTION: &str = "logs:PutLogEvents";
 /// exception, which is what a refusal `Invoke` models no error for arrives under.
 const REFUSED_ERROR: &str = "Lambda.AWSLambdaException";
 
+/// The same refusal as the AWS SDK integration family reports it: that family is served
+/// by the CURRENT SDK, whose base exception for a service is that SDK's own name for it
+/// closed by the suffix every exception class carries.
+const SDK_REFUSED_ERROR: &str = "Lambda.LambdaException";
+
+/// The error a refused invocation named through `form` reaches the state as.
+fn refused_error(form: Form) -> &'static str {
+    match form {
+        Form::AwsSdk => SDK_REFUSED_ERROR,
+        _ => REFUSED_ERROR,
+    }
+}
+
 /// The fixed text of the sentence that refusal carries.
 const REFUSED_TEXT: &str = "not authorized to perform: lambda:InvokeFunction";
 
@@ -457,7 +470,7 @@ async fn the_execution_roles_decision_is_taken_before_the_call_whatever_pattern_
                 settled.get("status").and_then(Value::as_str),
                 settled.get("error").and_then(Value::as_str),
             ),
-            (Some("FAILED"), Some(REFUSED_ERROR)),
+            (Some("FAILED"), Some(refused_error(row.form))),
             "case {case:?}: expected the refusal to end the execution, got {settled}"
         );
         let cause = string(&settled, "cause");

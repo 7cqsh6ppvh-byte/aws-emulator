@@ -85,6 +85,11 @@ const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 /// the AWS SDK family alike.
 const LAMBDA_BASE_EXCEPTION: &str = "Lambda.AWSLambdaException";
 
+/// The same base exception as the AWS SDK integration family reports it: that family is
+/// served by the CURRENT SDK, whose base exception for a service is that SDK's own name
+/// for it closed by the suffix every exception class carries.
+const LAMBDA_SDK_BASE_EXCEPTION: &str = "Lambda.LambdaException";
+
 /// The name the client the OPTIMIZED Lambda integration is served through gives the service,
 /// and the name the current AWS SDK's own client gives it — for the AWS SDK family and for
 /// the legacy form whose `Resource` is the function's own ARN.
@@ -237,7 +242,7 @@ async fn a_refused_task_reports_the_invoked_services_own_answer() {
             case: "the same invocation through the AWS SDK integration",
             resource: "arn:aws:states:::aws-sdk:lambda:invoke".to_string(),
             parameters: json!({ "FunctionName": denied_function.clone(), "Payload": {} }),
-            error: LAMBDA_BASE_EXCEPTION,
+            error: LAMBDA_SDK_BASE_EXCEPTION,
             client: LAMBDA_SDK_CLIENT,
             code: REFUSAL_CODE,
             status: FORBIDDEN,

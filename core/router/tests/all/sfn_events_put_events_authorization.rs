@@ -61,6 +61,11 @@ const SUCCEEDED: &str = "SUCCEEDED";
 /// answer.
 const REFUSAL_ERROR: &str = "EventBridge.AmazonEventBridgeException";
 
+/// The same refusal as the AWS SDK integration family reports it: that family is served
+/// by the CURRENT SDK, whose base exception for a service is that SDK's own name for it
+/// closed by the suffix every exception class carries.
+const SDK_REFUSAL_ERROR: &str = "EventBridge.EventBridgeException";
+
 /// The names the client each integration family is served by gives the service in the
 /// metadata of a relayed exception: the earlier generation of client an optimized `Resource`
 /// is served through carries its own name, and the current AWS SDK names the service as that
@@ -418,7 +423,10 @@ async fn a_publication_the_execution_role_is_not_granted_is_not_made() {
         );
         assert_eq!(
             described.get("error").and_then(Value::as_str),
-            Some(REFUSAL_ERROR),
+            Some(match row.resource.contains(":aws-sdk:") {
+                true => SDK_REFUSAL_ERROR,
+                false => REFUSAL_ERROR,
+            }),
             "case {case:?}: expected {REFUSAL_ERROR:?}, got {described}"
         );
         let details = task_failure(&router, &execution_arn, case).await;

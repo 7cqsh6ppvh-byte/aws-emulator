@@ -536,7 +536,7 @@ pub fn role_gate<Eng: Send + Sync + 'static>(
                 return Some(Failed {
                     error: targets.denied.map_or_else(
                         || call.base_error(),
-                        |denied| call.task_error(denied.exception),
+                        |denied| call.modeled_error(denied.exception),
                     ),
                     cause: refused,
                 });

@@ -1915,17 +1915,6 @@ impl EventDetails {
                 .sum::<usize>()
     }
 
-    /// The detail an activity task's event carries, from the task itself.
-    fn of_scheduled_task(task: &ActivityTask) -> Self {
-        Self {
-            resource: task.activity_arn.clone(),
-            input: Some(task.input.clone()),
-            timeout_seconds: task.timeout_seconds,
-            heartbeat_seconds: task.heartbeat_seconds,
-            ..Self::default()
-        }
-    }
-
     /// The detail a failure's event carries.
     fn of_failure(error: Option<String>, cause: Option<String>) -> Self {
         Self {

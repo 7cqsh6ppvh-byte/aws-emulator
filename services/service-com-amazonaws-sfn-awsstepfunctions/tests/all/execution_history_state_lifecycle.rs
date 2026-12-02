@@ -11,10 +11,11 @@
 //! is inside it:
 //!
 //! 1. every attempt at a state whose work is a state machine of its own writes that
-//!    state type's own `<Type>StateStarted` and the event of the outcome the attempt
-//!    reached (`<Type>StateSucceeded` or `<Type>StateFailed`), between the state's
-//!    `<Type>StateEntered` and `<Type>StateExited` — so a retried state is started
-//!    once per attempt and each attempt's outcome is pairable with its start;
+//!    state type's own `<Type>StateStarted`, and the attempt that SUCCEEDED writes the
+//!    event of that outcome (`<Type>StateSucceeded`), between the state's
+//!    `<Type>StateEntered` and `<Type>StateExited` — so a retried state is started once
+//!    per attempt, while the state's own FAILURE (`<Type>StateFailed`) is recorded once,
+//!    after the last attempt its `Retry` made;
 //! 2. each unit of a state's CONCURRENT work writes its own start and outcome: one
 //!    `MapIterationStarted` and one `MapIterationSucceeded`/`MapIterationFailed` per
 //!    item, carrying the state's name and "the index of the array belonging to the Map
@@ -179,8 +180,9 @@ fn failing(error: &'static str) -> Value {
 // Rules 1 and 2: a compound state's own lifecycle, and its iterations'
 // ---------------------------------------------------------------------------
 
-/// Every attempt at a `Parallel` or a `Map` state writes its own start and the event of
-/// the outcome it reached, and every iteration of a `Map` writes its own pair.
+/// Every attempt at a `Parallel` or a `Map` state writes its own start, the attempt that
+/// succeeded writes that outcome, the STATE's own failure is written once after its last
+/// attempt, and every iteration of a `Map` writes its own pair.
 ///
 /// The rows differ along what the rule generalises over: the state TYPE (`Parallel` and
 /// inline `Map`), the OUTCOME (every unit succeeded, one of them failed), the number of
@@ -244,7 +246,8 @@ async fn every_attempt_at_a_compound_state_records_its_own_start_and_outcome() {
             counts: &[
                 ("ParallelStateEntered", 1),
                 ("ParallelStateStarted", 3),
-                ("ParallelStateFailed", 3),
+                // The STATE failed once, after the last attempt its `Retry` made.
+                ("ParallelStateFailed", 1),
                 ("ParallelStateSucceeded", 0),
                 ("ParallelStateExited", 1),
                 ("ExecutionSucceeded", 1),
@@ -266,7 +269,7 @@ async fn every_attempt_at_a_compound_state_records_its_own_start_and_outcome() {
             owed: Duration::ZERO,
             counts: &[
                 ("ParallelStateStarted", 2),
-                ("ParallelStateFailed", 2),
+                ("ParallelStateFailed", 1),
                 ("ExecutionFailed", 1),
             ],
         },

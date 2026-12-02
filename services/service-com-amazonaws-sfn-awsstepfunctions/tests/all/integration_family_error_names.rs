@@ -114,10 +114,14 @@ struct Pair {
     /// the same service.
     resources: (&'static str, &'static str),
     parameters: Value,
-    /// The service half each family writes, and the exception half both share.
+    /// The service half each family writes, and the exception half each of them does:
+    /// the class a MODELLED shape resolves to is the same either way, while a refusal no
+    /// shape of that model declares carries the BASE exception of the client the family
+    /// is served by, which the two clients name differently.
     optimized_service: &'static str,
     sdk_service: &'static str,
     exception: &'static str,
+    sdk_exception: &'static str,
     /// A fragment of the invoked service's own answer the cause carries, which is the
     /// same answer whichever family named the call.
     carries: String,
@@ -145,6 +149,7 @@ async fn pairs(emulator: &Emulator) -> Vec<Pair> {
             optimized_service: "DynamoDB",
             sdk_service: "DynamoDb",
             exception: "ResourceNotFoundException",
+            sdk_exception: "ResourceNotFoundException",
             // The sentence DynamoDB answers for a table it does not hold, which is the
             // service's own answer whichever family named the call.
             carries: "Requested resource not found".to_string(),
@@ -162,6 +167,7 @@ async fn pairs(emulator: &Emulator) -> Vec<Pair> {
             optimized_service: "SQS",
             sdk_service: "Sqs",
             exception: "QueueDoesNotExistException",
+            sdk_exception: "QueueDoesNotExistException",
             // The one sentence Amazon SQS answers for a queue that is not there.
             carries: "The specified queue does not exist.".to_string(),
         },
@@ -180,6 +186,10 @@ async fn pairs(emulator: &Emulator) -> Vec<Pair> {
             optimized_service: "SQS",
             sdk_service: "Sqs",
             exception: "AmazonSQSException",
+            // The AWS SDK family is served by the CURRENT SDK, whose base exception for
+            // a service is that SDK's own name for it closed by the suffix every
+            // exception class carries.
+            sdk_exception: "SqsException",
             carries: "MessageGroupId".to_string(),
         },
         Pair {
@@ -195,6 +205,7 @@ async fn pairs(emulator: &Emulator) -> Vec<Pair> {
             optimized_service: "StepFunctions",
             sdk_service: "Sfn",
             exception: "StateMachineDoesNotExistException",
+            sdk_exception: "StateMachineDoesNotExistException",
             // This service's own sentence for a state machine it does not hold.
             carries: "State Machine Does Not Exist".to_string(),
         },
@@ -215,6 +226,7 @@ async fn each_integration_family_names_the_service_as_its_own_sdk_does() {
             optimized_service,
             sdk_service,
             exception,
+            sdk_exception,
             carries,
         } = pair;
         // The two names are different strings: a pair whose two halves agreed would
@@ -223,9 +235,21 @@ async fn each_integration_family_names_the_service_as_its_own_sdk_does() {
             optimized_service, sdk_service,
             "case {case:?}: the two families name this service differently"
         );
-        for (family, machine, resource, service) in [
-            ("the optimized integration", machines.0, resources.0, optimized_service),
-            ("the AWS SDK integration", machines.1, resources.1, sdk_service),
+        for (family, machine, resource, service, exception) in [
+            (
+                "the optimized integration",
+                machines.0,
+                resources.0,
+                optimized_service,
+                exception,
+            ),
+            (
+                "the AWS SDK integration",
+                machines.1,
+                resources.1,
+                sdk_service,
+                sdk_exception,
+            ),
         ] {
             let case = format!("{case} through {family}");
             let expected = format!("{service}.{exception}");

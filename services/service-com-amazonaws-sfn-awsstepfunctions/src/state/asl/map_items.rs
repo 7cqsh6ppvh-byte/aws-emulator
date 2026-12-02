@@ -774,20 +774,6 @@ impl Interpreter<'_> {
         tallied.units.push(Unit {
             steps: (from..self.steps.len()).collect(),
             map_runs_from: self.map_runs.len(),
-            // Only an iteration the enclosing execution's history steps through has an
-            // event of its own to be cut off at.
-            aborted: history.as_ref().map_or_else(
-                || {
-                    Some(Step {
-                        event_type: super::super::EVENT_MAP_ITERATION_ABORTED,
-                        state_name: Some(plan.name.to_string()),
-                        after: Duration::ZERO,
-                        terminal: false,
-                        details: iteration_details(index),
-                    })
-                },
-                |_| None,
-            ),
         });
         Ok(Started::Running(Box::new(Iteration {
             index,

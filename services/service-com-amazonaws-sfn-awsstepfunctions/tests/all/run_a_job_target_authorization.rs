@@ -136,7 +136,9 @@ async fn a_started_jobs_call_is_judged_on_the_resource_the_job_belongs_to() {
             parameters: json!({ "QueryString": "SELECT 1", "WorkGroup": "analytics" }),
             action: "athena:StartQueryExecution",
             resource_arn: work_group_arn,
-            refusal_error: "Athena.AmazonAthenaException",
+            // The family is served by the CURRENT SDK, whose base exception for a service
+            // is that SDK's own name for it closed by the exception suffix.
+            refusal_error: "Athena.AthenaException",
             // That family names the service as the AWS SDK does.
             service: "Athena",
         },
@@ -166,7 +168,7 @@ async fn a_started_jobs_call_is_judged_on_the_resource_the_job_belongs_to() {
             parameters: json!({ "JobName": "nightly" }),
             action: "glue:StartJobRun",
             resource_arn: job_arn,
-            refusal_error: "Glue.AWSGlueException",
+            refusal_error: "Glue.GlueException",
             service: "Glue",
         },
     ];

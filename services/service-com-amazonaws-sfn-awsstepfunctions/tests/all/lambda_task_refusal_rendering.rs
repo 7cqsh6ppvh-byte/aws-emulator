@@ -136,7 +136,9 @@ async fn a_refusal_is_rendered_by_the_client_its_integration_is_served_through()
             case: "the same invocation through the AWS SDK integration family",
             resource: "arn:aws:states:::aws-sdk:lambda:invoke".to_string(),
             parameters: json!({ "FunctionName": function_arn.clone(), "Payload": {} }),
-            error: "Lambda.AWSLambdaException",
+            // The family is served by the CURRENT SDK, whose base exception for a
+            // service is that SDK's own name for it closed by the exception suffix.
+            error: "Lambda.LambdaException",
             metadata: current_sdk_metadata("Lambda", FORBIDDEN),
         },
         Row {

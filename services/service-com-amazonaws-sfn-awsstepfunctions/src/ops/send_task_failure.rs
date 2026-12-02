@@ -351,30 +351,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if activity_arn.is_some() {
                 // The state that scheduled the task answers for the error first: a
                 // `Retry` whose retrier names it, with attempts left, closes THIS
-                // attempt and queues the next one, so the execution is still running
-                // and this reply resolved the token it carried. A worker that reported
-                // no `error` names none, which only a retrier on the `States.ALL`
-                // wildcard answers for.
+                // attempt and the state's NEXT attempt schedules a task of its own, and
+                // a `Catch` whose catcher names it carries the execution on at that
+                // catcher's `Next`. Both are a WALK of the definition — an attempt is
+                // the state being run again, so the task it schedules carries the
+                // document that run's own `Parameters` built — so such a reply is
+                // CONTINUED below, exactly as a callback task's is. A worker that
+                // reported no `error` names none, which only a retrier or a catcher on
+                // the `States.ALL` wildcard answers for.
                 let reported = input.error.clone().unwrap_or_default();
-                // "A more detailed explanation of the cause of the failure": the
-                // closed attempt's own event carries it beside the error, so a history
-                // read after the retry reports the whole of what the worker said.
-                if store.retry_failed_activity_task(
-                    &input.task_token,
-                    &reported,
-                    input.cause.as_deref(),
-                    now,
-                ) {
-                    return Ok(SendTaskFailureOutput {});
-                }
-
-                // A `Catch` whose catcher names the error carries the execution on at
-                // that catcher's `Next`, which is a WALK of the definition: such a reply
-                // is CONTINUED below, exactly as a callback task's is. With no retrier and
-                // no catcher for it, nothing is interpreted — the failure the worker
-                // reported is the execution's, and what is recorded is the two events that
-                // failure writes and the outcome the clock then owes.
-                if !store.task_state_catches(&input.task_token, &reported) {
+                // With no retrier and no catcher for it, nothing is interpreted — the
+                // failure the worker reported is the execution's, and what is recorded is
+                // the two events that failure writes and the outcome the clock then owes.
+                if !store.task_state_answers(&input.task_token, &reported) {
                     let planned = crate::state::plan_task_failure(
                         &state_name,
                         now,

@@ -586,7 +586,7 @@ async fn an_integration_call_the_role_is_not_granted_is_not_made() {
             code: SQS_REFUSAL_CODE,
             // That family names the service as the AWS SDK does.
             service: "Sqs",
-            refusal_error: "Sqs.AmazonSQSException",
+            refusal_error: "Sqs.SqsException",
         },
         Row {
             case: "an invocation, the function named by its ARN",
@@ -606,7 +606,9 @@ async fn an_integration_call_the_role_is_not_granted_is_not_made() {
             action: "lambda:InvokeFunction",
             code: REFUSAL_CODE,
             service: "Lambda",
-            refusal_error: "Lambda.AWSLambdaException",
+            // The family is served by the CURRENT SDK, whose base exception for a
+            // service is that SDK's own name for it closed by the exception suffix.
+            refusal_error: "Lambda.LambdaException",
         },
         Row {
             // A bare function name names the same function, so it is the same access

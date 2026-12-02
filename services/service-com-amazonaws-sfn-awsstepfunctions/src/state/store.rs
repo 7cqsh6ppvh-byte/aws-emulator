@@ -739,31 +739,13 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         // "If the task runs longer than the specified seconds, this state fails with a
         // States.Timeout error name": the state's own `Retry` answers for that error
         // before the execution does, and the attempt it schedules is a task a worker
-        // polls for exactly as this one was. A HEARTBEAT window that lapsed answers to
-        // the second name the language states for it as well
-        // ([`asl::task_closure_errors`]).
-        let heartbeat = self
-            .activity_tasks
-            .get(token)
-            .is_some_and(ActivityTask::closed_by_heartbeat);
-        if self.retry_activity_task(
-            token,
-            asl::task_closure_errors(heartbeat),
-            // A bound that ran out is reported by its ERROR NAME alone: nobody
-            // answered it, so there is no diagnostic text to carry
-            // ([`Self::fail_timed_out_task`]).
-            None,
-            EVENT_ACTIVITY_TIMED_OUT,
-            due,
-        ) {
-            return;
-        }
-        // The `Catch` that carries an execution past the closure is a WALK of the
-        // definition, which no settle can run: the task is left for
-        // [`super::callback_timeout`] to claim and continue, which is where the state's
-        // own error handling is applied. Past the span that continuation is allowed,
-        // nothing continued it, and the bound the clock reached is the execution's failure
-        // after all.
+        // polls for exactly as this one was — scheduled by the WALK that re-enters the
+        // state ([`Self::awaits_timeout_continuation`]), which is also what the `Catch`
+        // that carries an execution past the closure needs. No settle can run a walk, so
+        // the task is left for [`super::callback_timeout`] to claim and continue, which
+        // is where the state's own error handling is applied. Past the span that
+        // continuation is allowed, nothing continued it, and the bound the clock reached
+        // is the execution's failure after all.
         if self.awaits_timeout_continuation(token, due, now) {
             return;
         }
@@ -778,17 +760,14 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
     /// timed-out task waits to be continued in, measured from the instant `due` its bound
     /// ran out.
     ///
-    /// What needs a walk differs by kind of task, and the answer is the same whoever asks
-    /// — the settle, or the clock that claims one of these ([`Self::claim_timed_out_task`])
-    /// — so neither can skip what the other would have applied:
-    ///
-    /// * an ACTIVITY's next attempt is a task THIS STORE queues
-    ///   ([`Self::retry_activity_task`]), so a closure a retrier of its state answers for
-    ///   is not the continuation's at all; only a `Catch` carrying the execution on at a
-    ///   catcher's `Next` is;
-    /// * a CALLBACK task's next attempt has to MAKE the state's integration call again,
-    ///   which only a walk can do, so both halves of the state's answer are the
-    ///   continuation's.
+    /// What needs a walk is the same for either kind of task, and the answer is the same
+    /// whoever asks — the settle, or the clock that claims one of these
+    /// ([`Self::claim_timed_out_task`]) — so neither can skip what the other would have
+    /// applied: BOTH halves of a state's own answer are the continuation's. A `Retry`
+    /// whose retrier names the closure makes the state's NEXT attempt, and an attempt is
+    /// the state being RUN again — its own members evaluated again, the task it schedules
+    /// carrying the document that run built — which only a walk can do, exactly as a
+    /// CALLBACK task's next attempt has to make the state's integration call again.
     fn awaits_timeout_continuation(
         &self,
         token: &str,
@@ -809,10 +788,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             asl::activity_retry_any(&definition, &task.state_name, errors, &task.retries_taken)
                 .is_some();
         let caught = asl::path_catches_error(&definition, &task.state_name, &task.frames, errors);
-        match task.activity_arn.is_some() {
-            true => !retried && caught,
-            false => retried || caught,
-        }
+        retried || caught
     }
 
     /// CLAIM the task whose bound the clock has made due and whose state answers that
@@ -948,160 +924,30 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         self.observe_execution_settled(&execution_arn);
     }
 
-    /// Re-schedule the task `token` names for its next attempt, when the state that
-    /// scheduled it declares a `Retry` that answers for `error`, and report whether it
-    /// did.
-    ///
-    /// "Retry […] an array of objects, called retriers": the first retrier whose
-    /// `ErrorEquals` names the error decides, it makes at most its own `MaxAttempts`
-    /// attempts, and the next one is due `IntervalSeconds` scaled by `BackoffRate`
-    /// once per attempt already taken, capped by `MaxDelaySeconds` and — under a
-    /// `JitterStrategy` of `FULL` — drawn uniformly from zero up to that capped
-    /// figure, after the
-    /// failure ([`asl::activity_retry`]).
-    ///
-    /// The attempt that failed is CLOSED: its token answers nothing afterwards, so the
-    /// worker that held it cannot report on the attempt that replaces it. An identical
-    /// task is queued in its place, available once the retrier's interval has passed
-    /// and carrying one more spent attempt of that retrier, and the execution's history
-    /// records both the failure and the scheduling of the next attempt. The execution
-    /// stays `RUNNING`, because the state has not failed yet.
-    fn retry_activity_task(
-        &mut self,
-        token: &str,
-        errors: &[&str],
-        cause: Option<&str>,
-        failure_event: &str,
-        at: SystemTime,
-    ) -> bool {
-        let Some(task) = self.activity_tasks.get(token).cloned() else {
-            return false;
-        };
-        // A CALLBACK task's next attempt is not a record this store can queue: the
-        // attempt that replaces it has to MAKE the integration call again, carrying a
-        // token of its own, and only the request a walk runs inside can make one. So
-        // the retriers of such a state are answered by the walk that continues the
-        // execution ([`asl::Interpreter::task_state`]) and never here, and a bound
-        // the clock closed is the state's failure.
-        if task.activity_arn.is_none() {
-            return false;
-        }
-        let Some(definition) = self.definition_of_execution(&task.execution_arn) else {
-            return false;
-        };
-        let Some((retrier, delay)) =
-            asl::activity_retry_any(&definition, &task.state_name, errors, &task.retries_taken)
-        else {
-            return false;
-        };
-        // A task whose execution is no longer running is retried by nobody: it was
-        // stopped, or an earlier bound of the execution already failed it.
-        let Some(execution) = self
-            .executions
-            .get(&task.execution_arn)
-            .filter(|execution| !execution.is_terminal())
-            .cloned()
-        else {
-            return false;
-        };
-        let available_at = after(at, delay);
-        let mut queued = task.clone();
-        queued.token = task_token(
-            &self.fresh_uuid(),
-            task.activity_arn.as_deref().unwrap_or_default(),
-        );
-        queued.worker_name = None;
-        queued.started_at = None;
-        queued.heartbeat_at = None;
-        queued.available_at = available_at;
-        if queued.retries_taken.len() <= retrier {
-            queued.retries_taken.resize(retrier + 1, 0);
-        }
-        if let Some(spent) = queued.retries_taken.get_mut(retrier) {
-            *spent = spent.saturating_add(1);
-        }
-        let mut candidate = execution.clone();
-        // The failure happened when the bound was reached; the next attempt is
-        // scheduled when its interval has passed, which is also when a poll may first
-        // claim it.
-        candidate.push_state_event(
-            failure_event,
-            &task.state_name,
-            at,
-            // The attempt is recorded as having failed under the name the failure is
-            // REPORTED by, which is the first of the names it answers to, and with the
-            // diagnostic text whoever reported it reported beside that name: the event
-            // of a CLOSED attempt carries the whole of what closed it, exactly as the
-            // event of a closure no retrier answered for does
-            // ([`crate::state::plan_task_failure`]).
-            EventDetails::of_failure(
-                errors.first().map(|error| (*error).to_string()),
-                cause.map(str::to_string),
-            ),
-        );
-        candidate.push_state_event(
-            EVENT_ACTIVITY_SCHEDULED,
-            &queued.state_name,
-            available_at,
-            EventDetails::of_scheduled_task(&queued),
-        );
-        let before = execution.retained_bytes;
-        let after_bytes = candidate.measure();
-        // What the retry adds is the two events and whatever the next attempt's record
-        // holds beyond the one it replaces, which is admitted against the store's
-        // ceiling exactly as the first attempt was: a retry the store has no room for
-        // leaves the failure to the execution rather than growing past the ceiling.
-        let grows = (after_bytes + queued.measure())
-            .saturating_sub(before + task.retained_bytes);
-        if grows > 0 && !self.has_room_for(grows) {
-            return false;
-        }
-        candidate.retained_bytes = after_bytes;
-        self.retained_bytes = self
-            .retained_bytes
-            .saturating_add(after_bytes)
-            .saturating_sub(before);
-        self.executions
-            .insert(task.execution_arn.clone(), candidate);
-        self.discard_activity_task(token);
-        self.store_activity_task(queued);
-        true
-    }
-
-    /// Re-schedule the task `token` names after the worker holding it reported it
-    /// FAILED with `error`, and report whether it was retried.
-    ///
-    /// The error a worker reports is what the scheduling state's `Retry` is matched
-    /// against, exactly as the `States.Timeout` the clock reports is: a task the state
-    /// retries is queued for its next attempt and the execution stays `RUNNING`, and
-    /// one it does not leaves the reply to the state's `Catch`, or to failing the
-    /// execution.
-    pub fn retry_failed_activity_task(
-        &mut self,
-        token: &str,
-        error: &str,
-        cause: Option<&str>,
-        at: SystemTime,
-    ) -> bool {
-        self.retry_activity_task(token, &[error], cause, EVENT_ACTIVITY_FAILED, at)
-    }
-
     /// Whether the state the task `token` names belongs to — or any concurrent state it is
-    /// nested inside — CATCHES the failure `error`, the `Retry` above having been offered it
-    /// first, so the reply CONTINUES the execution at that catcher instead of failing it
-    /// ([`asl::path_catches_error`]).
+    /// nested inside — ANSWERS the failure `error` itself, so the reply CONTINUES the
+    /// execution rather than failing it ([`asl::state_answers_error`],
+    /// [`asl::path_catches_error`]).
+    ///
+    /// BOTH halves of that answer are the continuation's: a `Retry` whose retrier names
+    /// the error makes the state's NEXT attempt, and an attempt is the state being run
+    /// again — so the task that attempt schedules carries the document that run's own
+    /// `Parameters` built, which only a walk can build
+    /// ([`asl::Interpreter::activity_task_state`]). A `Catch` whose catcher names it
+    /// carries the execution on at that catcher's `Next`, which is a walk too.
     ///
     /// `false` for a token this store holds no task under, and for one whose execution
     /// runs a definition this store can no longer read.
     #[must_use]
-    pub fn task_state_catches(&self, token: &str, error: &str) -> bool {
+    pub fn task_state_answers(&self, token: &str, error: &str) -> bool {
         let Some(task) = self.activity_tasks.get(token) else {
             return false;
         };
         let Some(definition) = self.definition_of_execution(&task.execution_arn) else {
             return false;
         };
-        asl::path_catches_error(&definition, &task.state_name, &task.frames, &[error])
+        asl::state_answers_error(&definition, &task.state_name, &[error], &task.retries_taken)
+            || asl::path_catches_error(&definition, &task.state_name, &task.frames, &[error])
     }
 
     // -----------------------------------------------------------------------

@@ -90,9 +90,10 @@ const KEY: &str = "pk";
 /// OPTIMIZED integration family writes for the service.
 const REFUSAL_ERROR: &str = "DynamoDB.AmazonDynamoDBException";
 
-/// The same refusal of a call named through the AWS SDK integration family, which names
-/// the service as the AWS SDK does.
-const SDK_REFUSAL_ERROR: &str = "DynamoDb.AmazonDynamoDBException";
+/// The same refusal of a call named through the AWS SDK integration family, which is
+/// served by the CURRENT SDK: it names the service as that SDK does, and its base
+/// exception is that name closed by the suffix every exception class carries.
+const SDK_REFUSAL_ERROR: &str = "DynamoDb.DynamoDbException";
 
 /// The sentence an access-denied answer carries, which is what makes the cause a
 /// DENIAL rather than any other refusal: IAM words it over the principal, the action and

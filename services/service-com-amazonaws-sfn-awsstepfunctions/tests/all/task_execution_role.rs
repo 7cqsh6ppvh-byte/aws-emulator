@@ -61,9 +61,10 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// reported under, under the name the OPTIMIZED family writes for this service.
 const REFUSAL_ERROR: &str = "StepFunctions.AWSStepFunctionsException";
 
-/// The same refusal of a call named through the AWS SDK integration family, which names
-/// the service as the AWS SDK does.
-const SDK_REFUSAL_ERROR: &str = "Sfn.AWSStepFunctionsException";
+/// The same refusal of a call named through the AWS SDK integration family, which is
+/// served by the CURRENT SDK: it names the service as that SDK does, and its base
+/// exception is that name closed by the suffix every exception class carries.
+const SDK_REFUSAL_ERROR: &str = "Sfn.SfnException";
 
 /// The code the answer to an unauthorized call names its class by, where the invoked
 /// operation models no error of its own for one.

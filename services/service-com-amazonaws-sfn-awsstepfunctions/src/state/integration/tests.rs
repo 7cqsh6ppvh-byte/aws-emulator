@@ -388,19 +388,29 @@ fn both_names_of_every_called_service_are_the_same_letters() {
                 "case {case:?}: a service name must be one unseparated label, got {named:?}"
             );
         }
-        // The exception half is the answer's own error class, so it is the same through
-        // either family: only the service half may differ. A service whose model declares
-        // no error SHAPE has no class for any code it answers, so every refusal of it is
-        // the base exception its client raises ([`Api::models_errors`]).
+        // The exception half of a MODELLED shape's class is the answer's own error class,
+        // so it is the same through either family: only the service half may differ. A
+        // service whose model declares no error SHAPE has no class for any code it
+        // answers, so every refusal of it is the BASE exception its client raises
+        // ([`Api::models_errors`]) — and that base class is the serving client's own,
+        // which the two families do not share: the optimized family's is the class Step
+        // Functions' own integration client carries ([`Api::sdk_exception`]) and the AWS
+        // SDK family's is the current SDK's, which is its name for the service closed by
+        // the suffix every exception class carries.
         let shape = "ResourceNotFoundException";
-        let exception = match api.models_errors {
-            true => shape,
-            false => api.sdk_exception,
-        };
-        for (family, expected) in [
-            (Family::Optimized, api.error_prefix),
-            (Family::AwsSdk, api.sdk_error_prefix),
-        ] {
+        let bases = [
+            (Family::Optimized, api.error_prefix, api.sdk_exception.to_string()),
+            (
+                Family::AwsSdk,
+                api.sdk_error_prefix,
+                format!("{}Exception", api.sdk_error_prefix),
+            ),
+        ];
+        for (family, expected, base) in bases {
+            let exception = match api.models_errors {
+                true => shape.to_string(),
+                false => base.clone(),
+            };
             assert_eq!(
                 api.task_error(family, shape),
                 format!("{expected}.{exception}"),
@@ -408,8 +418,15 @@ fn both_names_of_every_called_service_are_the_same_letters() {
             );
             assert_eq!(
                 api.base_error(family),
-                format!("{expected}.{}", api.sdk_exception),
+                format!("{expected}.{base}"),
                 "case {case:?}: expected {family:?} to name the service {expected:?}"
+            );
+            // The class a MODELLED access-denied error is reported under is the model's
+            // own, which is named as it stands rather than resolved a second time.
+            assert_eq!(
+                api.modeled_error(family, COMMON_ACCESS_DENIED_CODE),
+                format!("{expected}.{COMMON_ACCESS_DENIED_CODE}"),
+                "case {case:?}: expected {family:?} to name the modelled class as it stands"
             );
         }
     }
@@ -425,7 +442,7 @@ fn an_answer_is_the_result_or_the_error_the_service_named() {
         .find(|api| api.namespace == "dynamodb")
         .expect("DynamoDB is a service a task calls");
     // (case, status, the error-type header, the body, the expected answer)
-    let rows: [AnswerRow; 11] = [
+    let rows: [AnswerRow; 12] = [
         (
             "a response document is the state's result",
             200,
@@ -510,6 +527,18 @@ fn an_answer_is_the_result_or_the_error_the_service_named() {
             None,
             r#"{"__type":"com.amazon.coral.service#MissingRequiredParameterException",
                     "message":"The request must contain the parameter TableName."}"#,
+            Err("DynamoDB.AmazonDynamoDBException"),
+        ),
+        (
+            // The refusal of an UNAUTHORIZED call, which the authorization layer in
+            // front of the service answers before the operation is reached: it names
+            // no error shape of that operation, so the base exception carries it as
+            // every other answer naming none does.
+            "the refusal of an unauthorized call",
+            400,
+            Some(COMMON_ACCESS_DENIED_CODE),
+            r#"{"message":"User: arn:aws:sts::000000000000:assumed-role/r/s is not authorized to \
+                    perform: dynamodb:PutItem"}"#,
             Err("DynamoDB.AmazonDynamoDBException"),
         ),
     ];

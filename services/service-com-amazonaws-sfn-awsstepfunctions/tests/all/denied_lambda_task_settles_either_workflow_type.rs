@@ -59,6 +59,19 @@ const UNRELATED_ACTION: &str = "logs:PutLogEvents";
 /// com-amazonaws-lambda-awsgirapiservice.json")`). Both families name the service `Lambda`.
 const REFUSED_ERROR: &str = "Lambda.AWSLambdaException";
 
+/// The same refusal as the AWS SDK integration family reports it: that family is served
+/// by the CURRENT SDK, whose base exception for a service is that SDK's own name for it
+/// closed by the suffix every exception class carries.
+const SDK_REFUSED_ERROR: &str = "Lambda.LambdaException";
+
+/// The error a refused invocation named through `named` reaches the state as.
+fn refused_error(named: Named) -> &'static str {
+    match named {
+        Named::AwsSdk => SDK_REFUSED_ERROR,
+        _ => REFUSED_ERROR,
+    }
+}
+
 /// The name the client each form is served by gives Lambda in the metadata of a refusal:
 /// the earlier generation of client serves the OPTIMIZED integration token and names the
 /// service as that client is named, while the function's own ARN and the AWS SDK family are
@@ -307,9 +320,10 @@ async fn a_denied_invocation_settles_a_standard_execution_and_is_reported_by_des
         let expected = expected_cause(&session, row.named, &function, &row.documents.because());
         assert_eq!(
             (status, error, cause.as_str()),
-            (Some(FAILED), Some(REFUSED_ERROR), expected.as_str()),
-            "case {case:?}: expected {FAILED}/{REFUSED_ERROR} with {expected:?}, got \
-             {described:?}"
+            (Some(FAILED), Some(refused_error(row.named)), expected.as_str()),
+            "case {case:?}: expected {FAILED}/{} with {expected:?}, got \
+             {described:?}",
+            refused_error(row.named)
         );
 
         // The read only REPORTS: a client that looks again at the settled run is answered
@@ -323,7 +337,7 @@ async fn a_denied_invocation_settles_a_standard_execution_and_is_reported_by_des
         let (status, error, cause) = reported(&again);
         assert_eq!(
             (status, error, cause.as_str()),
-            (Some(FAILED), Some(REFUSED_ERROR), expected.as_str()),
+            (Some(FAILED), Some(refused_error(row.named)), expected.as_str()),
             "case {case:?}: a second read must report the settled run unchanged, got {again:?}"
         );
     }
@@ -369,9 +383,10 @@ async fn a_denied_invocation_is_answered_by_a_synchronous_express_run() {
         let expected = expected_cause(&session, row.named, &function, &row.documents.because());
         assert_eq!(
             (status, error, cause.as_str()),
-            (Some(FAILED), Some(REFUSED_ERROR), expected.as_str()),
-            "case {case:?}: expected the synchronous answer to carry {FAILED}/{REFUSED_ERROR} \
-             with {expected:?}, got {answered:?}"
+            (Some(FAILED), Some(refused_error(row.named)), expected.as_str()),
+            "case {case:?}: expected the synchronous answer to carry {FAILED}/{} \
+             with {expected:?}, got {answered:?}",
+            refused_error(row.named)
         );
     }
 }

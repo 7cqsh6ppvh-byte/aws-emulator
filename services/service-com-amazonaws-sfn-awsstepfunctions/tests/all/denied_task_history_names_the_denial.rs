@@ -292,7 +292,9 @@ fn rows(function_arn: &str) -> Vec<Row> {
             parameters: json!({ "FunctionName": function_arn, "Payload": {} }),
             action: INVOKE_ACTION,
             target: function_arn.to_string(),
-            error: "Lambda.AWSLambdaException",
+            // The family is served by the CURRENT SDK, whose base exception for a
+            // service is that SDK's own name for it closed by the exception suffix.
+            error: "Lambda.LambdaException",
             sdk_client: "Lambda",
             // The code this answer named the class by is the same one; what differs is
             // that the client serving this family writes no field for it.

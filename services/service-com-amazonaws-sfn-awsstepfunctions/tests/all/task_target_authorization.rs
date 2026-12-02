@@ -146,7 +146,7 @@ async fn an_integration_call_is_judged_by_its_own_action_and_addressed_resource(
             action: "sqs:sendmessage",
             resource_arn: queue_arn,
             // That family names the service as the AWS SDK does.
-            refusal_error: "Sqs.AmazonSQSException",
+            refusal_error: "Sqs.SqsException",
             refusal_code: SQS_REFUSAL_CODE,
             service: "Sqs",
             status: FORBIDDEN,
@@ -197,7 +197,9 @@ async fn an_integration_call_is_judged_by_its_own_action_and_addressed_resource(
             parameters: json!({ "FunctionName": function_arn.clone(), "Payload": {} }),
             action: "lambda:InvokeFunction",
             resource_arn: function_arn.clone(),
-            refusal_error: "Lambda.AWSLambdaException",
+            // The family is served by the CURRENT SDK, whose base exception for a
+            // service is that SDK's own name for it closed by the exception suffix.
+            refusal_error: "Lambda.LambdaException",
             refusal_code: ACCESS_DENIED_CODE,
             // That family names the service as the AWS SDK does.
             service: "Lambda",
@@ -242,7 +244,7 @@ async fn an_integration_call_is_judged_by_its_own_action_and_addressed_resource(
             }),
             action: "backup:StartBackupJob",
             resource_arn: vault_arn,
-            refusal_error: "Backup.AWSBackupException",
+            refusal_error: "Backup.BackupException",
             refusal_code: ACCESS_DENIED_CODE,
             // AWS Backup's front door answers an unauthorized call as a client error,
             // and that family names the service as the AWS SDK does.

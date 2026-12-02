@@ -789,7 +789,7 @@ type TimeoutRow = (
 async fn a_timeout_is_read_as_the_positive_whole_seconds_it_bounds_the_call_with() {
     // (case, the TimeoutSeconds member, its TimeoutSecondsPath form, the input, the
     //  key the call writes when it is made at all)
-    let rows: [TimeoutRow; 5] = [
+    let rows: [TimeoutRow; 4] = [
         (
             "a figure the in-process call is far inside",
             Some(json!(60)),
@@ -805,14 +805,12 @@ async fn a_timeout_is_read_as_the_positive_whole_seconds_it_bounds_the_call_with
             Some("t-2"),
         ),
         (
-            "a figure past every whole number of seconds a clock carries",
-            Some(json!(1e20)),
-            None,
-            json!({}),
-            None,
-        ),
-        (
-            "that figure reached through TimeoutSecondsPath",
+            // A figure the DEFINITION states past the largest window the language
+            // documents is refused where it is submitted
+            // (`tests/all/retried_state_outcomes_and_window_bounds.rs`), so the figure
+            // that reaches a state at all is one a `*Path` form resolved.
+            "a figure past every whole number of seconds a clock carries, through \
+             TimeoutSecondsPath",
             None,
             Some("$.allowed"),
             json!({ "allowed": 1e20 }),

@@ -101,6 +101,19 @@ fn other_function(function_arn: &str) -> String {
 /// client carries a class for the code such an answer names).
 const REFUSED_ERROR: &str = "Lambda.AWSLambdaException";
 
+/// The same refusal as the AWS SDK integration family reports it: that family is served
+/// by the CURRENT SDK, whose base exception for a service is that SDK's own name for it
+/// closed by the suffix every exception class carries.
+const SDK_REFUSED_ERROR: &str = "Lambda.LambdaException";
+
+/// The error a refused invocation named through `form` reaches the state as.
+fn refused_error(form: Form) -> &'static str {
+    match form {
+        Form::AwsSdk => SDK_REFUSED_ERROR,
+        _ => REFUSED_ERROR,
+    }
+}
+
 /// The fixed text of the sentence that refusal carries, which is what makes the cause a
 /// DENIAL rather than any other refusal.
 const REFUSED_TEXT: &str = "not authorized to perform: lambda:InvokeFunction";
@@ -483,7 +496,8 @@ async fn a_denied_invocation_settles_the_execution_and_the_history_reports_the_r
         let described_error = string(&settled, "error");
         let described_cause = string(&settled, "cause");
         assert_eq!(
-            described_error, REFUSED_ERROR,
+            described_error,
+            refused_error(row.form),
             "case {case:?}: expected the invoked service's own refusal, got {settled}"
         );
         let principal = session_principal(&role, &described_cause);
@@ -514,7 +528,8 @@ async fn a_denied_invocation_settles_the_execution_and_the_history_reports_the_r
         let failed = only(case, &events, row.failure_event());
         let (attempt_error, attempt_cause) = verdict(case, &failed, row.failure_details());
         assert_eq!(
-            attempt_error, REFUSED_ERROR,
+            attempt_error,
+            refused_error(row.form),
             "case {case:?}: expected the attempt's details to name the refusal, got {failed}"
         );
         for fragment in [
