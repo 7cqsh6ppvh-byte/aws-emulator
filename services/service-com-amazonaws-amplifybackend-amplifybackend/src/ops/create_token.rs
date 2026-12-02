@@ -220,9 +220,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The response reports the STORED record, so it cannot differ from what
-        // `GetToken` answers for the same session id. The session id carries the store's
-        // random text (so it cannot be guessed) and this store's sequence number (so it
-        // cannot repeat) — see `mint_session_id`.
+        // `GetToken` answers for the same session id. The session id is an opaque unique
+        // id derived from the store's minted material (so it cannot be guessed) and this
+        // store's sequence number (so it cannot repeat) — see `mint_session_id`.
         let session_id = store.mint_session_id(&minted_credential_id);
         let token = store.store_challenge_token(crate::state::ChallengeToken::new(
             &input.app_id,

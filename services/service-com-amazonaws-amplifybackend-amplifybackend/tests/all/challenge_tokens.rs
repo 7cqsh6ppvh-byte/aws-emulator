@@ -22,7 +22,7 @@
 //!
 //! * the READ path reports no lifetime — `GetToken` answers `Ttl` as the empty string
 //!   whatever lifetime the token it reports carries, while the MINT (`CreateToken`)
-//!   reports the lifetime it granted;
+//!   reports the instant the code it granted expires;
 //! * `DeleteToken` validates app identity ONLY, so it is idempotent over session ids: a
 //!   session this app holds no live token for is `IsSuccess: true`, not a refusal;
 //! * a `GetToken` whose session does not resolve — never minted, deleted, expired, or
@@ -31,14 +31,14 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_amplifybackend_amplifybackend::state::{
-    ChallengeToken, ComAmazonawsAmplifybackendAmplifybackendState, CHALLENGE_CODE_CHARS,
-    CHALLENGE_TOKEN_TTL, ERROR_MESSAGE_PREFIX, LIMIT_TYPE_CHALLENGE_TOKENS,
-    MAX_CHALLENGE_TOKENS_PER_APP, MAX_IDENTIFIER_CHARS, READ_PATH_TTL,
+    ChallengeToken, ComAmazonawsAmplifybackendAmplifybackendState, CHALLENGE_TOKEN_TTL,
+    ERROR_MESSAGE_PREFIX, LIMIT_TYPE_CHALLENGE_TOKENS, MAX_CHALLENGE_TOKENS_PER_APP,
+    MAX_IDENTIFIER_CHARS, READ_PATH_TTL,
 };
 use service_com_amazonaws_amplifybackend_amplifybackend::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -157,10 +157,55 @@ async fn register_app(
     );
 }
 
-/// The `Ttl` the MINT reports: [`CHALLENGE_TOKEN_TTL`] in whole seconds, as a string.
-/// The read path reports [`READ_PATH_TTL`] instead.
-fn expected_ttl() -> String {
-    CHALLENGE_TOKEN_TTL.as_secs().to_string()
+/// `at` in whole seconds since the epoch — the rendering this service reports an instant
+/// in through `Ttl`.
+fn epoch_seconds(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// Whether `value` is the hyphenated uuid TEXT this service mints an opaque identifier as.
+///
+/// The `uuid` crate's own parser decides what is well formed, and comparing the value with
+/// that parse's canonical rendering is what pins the hyphenated `8-4-4-4-12` layout rather
+/// than one of the other forms the parser also accepts.
+fn is_minted_uuid(value: &str) -> bool {
+    uuid::Uuid::try_parse(value).is_ok_and(|parsed| parsed.hyphenated().to_string() == value)
+}
+
+/// Assert the two members `CreateToken` MINTS: a `SessionId` and a `ChallengeCode`, each an
+/// opaque service-minted identifier in the uuid form this service reports one in, and the
+/// two never the same text.
+fn assert_minted_identifiers(case: &str, body: &Value) {
+    for member in ["sessionId", "challengeCode"] {
+        let value = field(body, member);
+        assert!(
+            is_minted_uuid(value),
+            "case {case:?}: {member} is an opaque minted id in uuid form, got {value:?}"
+        );
+    }
+    assert_ne!(
+        field(body, "sessionId"),
+        field(body, "challengeCode"),
+        "case {case:?}: the session id addresses the token and the code signs in with it, so one mint cannot report the same text as both, got {body}"
+    );
+}
+
+/// Assert the `Ttl` the MINT reports: the INSTANT the minted code expires, in whole
+/// seconds since the epoch, which the mint places [`CHALLENGE_TOKEN_TTL`] after the call.
+///
+/// `window` is (just before, just after) the call that minted it, so the bound holds
+/// however long the call took: the mint instant lies inside it by construction.
+fn assert_minted_ttl(case: &str, body: &Value, window: (SystemTime, SystemTime)) {
+    let reported = field(body, "ttl");
+    let instant: u64 = reported.parse().unwrap_or_else(|_| {
+        panic!("case {case:?}: ttl is a decimal count of seconds, got {reported:?}")
+    });
+    let earliest = epoch_seconds(window.0 + CHALLENGE_TOKEN_TTL);
+    let latest = epoch_seconds(window.1 + CHALLENGE_TOKEN_TTL);
+    assert!(
+        (earliest..=latest).contains(&instant),
+        "case {case:?}: ttl is the expiry instant, expected {earliest}..={latest}, got {instant}"
+    );
 }
 
 /// Seed one challenge token straight into the shared store, with a lifetime and an age of
@@ -300,7 +345,9 @@ async fn a_challenge_token_round_trips_and_is_reclaimed_by_delete() {
 
         let mut minted = Vec::new();
         for index in 0..tokens {
+            let before = SystemTime::now();
             let (status, body) = create_token(&router, &app_id).await;
+            let after = SystemTime::now();
             assert_eq!(
                 status, 200,
                 "case {name:?} token {index}: CreateToken expected 200, got {status} {body}"
@@ -310,21 +357,8 @@ async fn a_challenge_token_round_trips_and_is_reclaimed_by_delete() {
                 app_id,
                 "case {name:?} token {index}: the response echoes the app id, got {body}"
             );
-            assert_eq!(
-                field(&body, "challengeCode").chars().count(),
-                CHALLENGE_CODE_CHARS,
-                "case {name:?} token {index}: a challenge code is {CHALLENGE_CODE_CHARS} characters, got {body}"
-            );
-            assert_eq!(
-                field(&body, "ttl"),
-                expected_ttl(),
-                "case {name:?} token {index}: expected ttl {:?}, got {body}",
-                expected_ttl()
-            );
-            assert!(
-                !field(&body, "sessionId").is_empty(),
-                "case {name:?} token {index}: CreateToken reports a session id, got {body}"
-            );
+            assert_minted_identifiers(&format!("{name} token {index}"), &body);
+            assert_minted_ttl(&format!("{name} token {index}"), &body, (before, after));
             minted.push(Minted {
                 session_id: field(&body, "sessionId").to_string(),
                 challenge_code: field(&body, "challengeCode").to_string(),
@@ -398,8 +432,13 @@ async fn a_challenge_token_round_trips_and_is_reclaimed_by_delete() {
     }
 }
 
-/// Session ids are unique across every token the service mints — within one app and
-/// across apps — and each one resolves to its own challenge code.
+/// Session ids are unique across every token the service mints — within one app, across
+/// apps and across stores — each is an opaque minted id in this service's uuid form, and
+/// each one resolves to its own challenge code.
+///
+/// The second store is what pins the ids to the MINT rather than to a position: two stores
+/// mint their first token under the same app id, and the two ids differ, which a session id
+/// spelling out a per-store counter could not do.
 #[tokio::test]
 async fn every_minted_session_id_is_unique() {
     let (router, engine) = router_with_engine();
@@ -416,6 +455,7 @@ async fn every_minted_session_id_is_unique() {
                 status, 200,
                 "case {app_id:?} token {index}: CreateToken expected 200, got {status} {body}"
             );
+            assert_minted_identifiers(&format!("{app_id} token {index}"), &body);
             all.push((
                 app_id.to_string(),
                 field(&body, "sessionId").to_string(),
@@ -444,6 +484,22 @@ async fn every_minted_session_id_is_unique() {
             "case ({app_id:?}, {session_id:?}): each session resolves to its own code, got {body}"
         );
     }
+
+    // A SECOND store, mounted from its own engine: its first mint under the same app id
+    // addresses its own token, so it must not repeat the first store's first id.
+    let (second_router, second_engine) = router_with_engine();
+    register_app(&second_router, &second_engine, apps[0]).await;
+    let (status, body) = create_token(&second_router, apps[0]).await;
+    assert_eq!(
+        status, 200,
+        "case a second store's first mint: CreateToken expected 200, got {status} {body}"
+    );
+    assert_minted_identifiers("a second store's first mint", &body);
+    let elsewhere = field(&body, "sessionId").to_string();
+    assert!(
+        !session_ids.contains(elsewhere.as_str()),
+        "case a second store's first mint: a session id is the mint's, not a position's, got {elsewhere:?} which the first store also minted"
+    );
 }
 
 /// A token is addressed by (app id, session id): a session minted under one app does not
@@ -618,10 +674,10 @@ async fn the_token_store_is_bounded() {
 }
 
 /// One row of the read-path `Ttl` table: a token placed in the store with a LIFETIME and
-/// an AGE of its own, so a read that echoed any stored lifetime would show it.
+/// an AGE of its own, so a read that echoed any stored expiry would show it.
 struct TtlCase {
     name: &'static str,
-    /// `expires_at - created_at` — the span the MINT reports as `Ttl`.
+    /// `expires_at - created_at` — the span whose END the MINT reports as `Ttl`.
     lifetime: Duration,
     /// How long ago the token was minted, so the rows differ in how much of the lifetime
     /// is left when the read happens.
@@ -631,7 +687,7 @@ struct TtlCase {
 
 /// The read path reports NO lifetime: `GetToken` answers `Ttl` as the empty string
 /// whatever lifetime the token it reports carries and however late it is read, while
-/// `CreateToken` — the call that grants the lifetime — reports it.
+/// `CreateToken` — the call that grants the lifetime — reports the instant it runs out.
 ///
 /// The rows differ along what the rule generalises over: the token's lifetime (this
 /// service's own, a much longer one, a much shorter one), how far into that lifetime the
@@ -644,18 +700,16 @@ async fn the_read_path_reports_no_ttl() {
     let app_id = "dreadpathttl01";
     register_app(&router, &engine, app_id).await;
 
-    // The MINT half of the rule: `CreateToken` reports the lifetime it granted.
+    // The MINT half of the rule: `CreateToken` reports the instant the code it granted
+    // expires.
+    let before = SystemTime::now();
     let (status, body) = create_token(&router, app_id).await;
+    let after = SystemTime::now();
     assert_eq!(
         status, 200,
         "case the mint: CreateToken expected 200, got {status} {body}"
     );
-    assert_eq!(
-        field(&body, "ttl"),
-        expected_ttl(),
-        "case the mint: CreateToken reports the lifetime it granted ({:?}), got {body}",
-        expected_ttl()
-    );
+    assert_minted_ttl("the mint", &body, (before, after));
     let minted_session = field(&body, "sessionId").to_string();
     let (status, body) = get_token(&router, app_id, &minted_session).await;
     assert_eq!(
@@ -698,12 +752,12 @@ async fn the_read_path_reports_no_ttl() {
     for (index, case) in rows.iter().enumerate() {
         let session_id = format!("ttlcase-{index}-{:08x}", case.lifetime.as_secs());
         let stored = seed_token(&engine, app_id, &session_id, case.lifetime, case.age);
-        // The stored record DOES carry a lifetime: the read declines to report it, it is
+        // The stored record DOES carry an expiry: the read declines to report it, it is
         // not missing from the store.
         assert_eq!(
             stored.ttl(),
-            case.lifetime.as_secs().to_string(),
-            "case {:?}: the seeded token carries its own lifetime, got {:?}",
+            epoch_seconds(stored.expires_at).to_string(),
+            "case {:?}: the seeded token carries its own expiry instant, got {:?}",
             case.name,
             stored.ttl()
         );
@@ -755,7 +809,7 @@ fn unheld_session_ids() -> Vec<(&'static str, String)> {
             "9f8e7d6c-5b4a-3928-1716-050403020100".to_string(),
         ),
         (
-            "a session id in the form this emulator's own mint produces",
+            "an id with a visible counter, which no mint produces",
             "emulatorabcdefghijkl-0000000000000009".to_string(),
         ),
         ("a single character", "x".to_string()),

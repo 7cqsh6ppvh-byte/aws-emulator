@@ -663,8 +663,9 @@ pub fn format_time(at: SystemTime) -> String {
 // [`BackendApp`], which only exists for an app `CreateBackend` was called for.
 // ---------------------------------------------------------------------------
 
-/// How long a challenge code minted by `CreateToken` stays usable, and the value
-/// `CreateToken` reports as `Ttl` (the READ path reports none — see [`READ_PATH_TTL`]).
+/// How long a challenge code minted by `CreateToken` stays usable. The instant it runs
+/// out — `created_at + CHALLENGE_TOKEN_TTL` — is what `CreateToken` reports as `Ttl` (the
+/// READ path reports none — see [`READ_PATH_TTL`]).
 ///
 /// CHOSEN, not documented: AWS publishes no lifetime for an Amplify Admin UI challenge
 /// code. The span is short, the way a one-time sign-in code's is, and long enough that a
@@ -672,11 +673,37 @@ pub fn format_time(at: SystemTime) -> String {
 /// it.
 pub const CHALLENGE_TOKEN_TTL: Duration = Duration::from_secs(300);
 
-/// How many characters of store-minted secret material a challenge code carries.
+/// The domain label folded into the digest a `ChallengeCode` is rendered from, so the code
+/// and the `SessionId` minted in the same call cannot come out as the same text even
+/// though both are derived from that call's store-minted material.
+const CHALLENGE_CODE_DOMAIN: &str = "amplify-admin-ui-challenge-code";
+
+/// The domain label folded into the digest a `SessionId` is rendered from. See
+/// [`CHALLENGE_CODE_DOMAIN`].
+const SESSION_ID_DOMAIN: &str = "amplify-admin-ui-challenge-session";
+
+/// 16 opaque bytes of `parts`, rendered as the text of a UUID: the form this service hands
+/// an opaque, service-minted identifier back in (a `SessionId`, a `ChallengeCode`).
 ///
-/// CHOSEN: AWS publishes no length for the code. 20 characters of the credential store's
-/// 64-symbol alphabet is ~120 bits, so a code cannot be guessed inside its lifetime.
-pub const CHALLENGE_CODE_CHARS: usize = 20;
+/// The bytes are the leading half of the SHA-256 digest of the parts, each terminated so
+/// no two different part lists hash alike. The UNPREDICTABILITY is whatever the parts
+/// carry — every caller here folds in material the emulator's credential store minted, the
+/// one component that generates it — and the digest only reduces that material to the 16
+/// bytes the layout takes. The layout itself is the shared one
+/// ([`service_common::uuid_from_random_bytes`]), so this crate spells out no uuid bit masks
+/// and no group boundaries of its own.
+fn opaque_uuid(parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update(part.as_bytes());
+        digest.update(b"\0");
+    }
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest.finalize()[..16]);
+    ::service_common::uuid_from_random_bytes(bytes)
+}
 
 /// The `Ttl` a challenge-token READ reports: the empty string.
 ///
@@ -732,25 +759,26 @@ impl ChallengeToken {
         now < self.expires_at
     }
 
-    /// The `Ttl` member AS THE MINT REPORTS IT: this code's LIFETIME — the whole seconds
-    /// between the instant it was minted and the instant it expires — as a decimal
-    /// string. `CreateToken` is the only caller: the READ path reports no lifetime at all
-    /// ([`READ_PATH_TTL`]).
+    /// The `Ttl` member AS THE MINT REPORTS IT: the EXPIRY INSTANT of this code — whole
+    /// seconds since the epoch — as a decimal string. `CreateToken` is the only caller:
+    /// the READ path reports nothing here at all ([`READ_PATH_TTL`]).
     ///
-    /// A lifetime, not a countdown. The model does NOT fix this: it documents the member
-    /// only as "The expiry time for the one-time generated token code" and gives it no
-    /// format, no pattern and no units, so the member's NAME — `Ttl`, a time to live — is
-    /// the ground for reporting a span in seconds, and this emulator's choice is recorded
-    /// here rather than claimed from the model. The value is read from the token's own two
-    /// instants, so every mint of one token carries the same value. What this service
-    /// enforces is the EXPIRY INSTANT
-    /// ([`Self::expires_at`], applied by
-    /// [`ComAmazonawsAmplifybackendAmplifybackendState::expire_challenge_tokens`]) —
-    /// `created_at + ttl`.
+    /// An instant, not a span: the model documents the member as "The expiry time for the
+    /// one-time generated token code", so what it states is WHEN the code stops being
+    /// usable, which is exactly the instant this service enforces ([`Self::expires_at`],
+    /// applied by
+    /// [`ComAmazonawsAmplifybackendAmplifybackendState::expire_challenge_tokens`]). The
+    /// value is read from the stored record, so every report of one token carries the same
+    /// value, and a client that compares it against its own clock gets the token's real
+    /// deadline rather than a span it would have to add to a mint time it was never told.
+    ///
+    /// Epoch seconds rather than RFC-3339: the member is a bare `__string` with no
+    /// `timestampFormat` and no pattern, and the recorded value is a bare numeric
+    /// deadline, which is the one rendering a client can read without being told a format.
     pub fn ttl(&self) -> String {
         self.expires_at
-            .duration_since(self.created_at)
-            .unwrap_or(CHALLENGE_TOKEN_TTL)
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
             .as_secs()
             .to_string()
     }
@@ -764,6 +792,10 @@ impl ChallengeToken {
 /// store. It authenticates to the Admin UI and NOT to this emulator, so the credential is
 /// removed from the store again straight away: the caller gets the code, the emulator
 /// keeps no credential it would accept as SigV4, and nothing accumulates per call.
+///
+/// The code itself is handed back in the form this service reports an opaque minted value
+/// in — the text of a UUID ([`opaque_uuid`]) — over the store-minted secret: the
+/// unpredictability is the store's, the FORM is this service's.
 ///
 /// The second half is the credential's own ID — the store-generated, NON-secret part of a
 /// minted credential. It is what
@@ -781,7 +813,7 @@ pub fn mint_challenge_token(
     let minted = store.create(&::emulator_server::aws_credentials::AWS_SESSION);
     let challenge_code: Option<String> = minted
         .secret(::emulator_server::aws_credentials::SESSION_TOKEN)
-        .map(|secret| secret.chars().take(CHALLENGE_CODE_CHARS).collect());
+        .map(|secret| opaque_uuid(&[CHALLENGE_CODE_DOMAIN, secret]));
     // Reclaimed on EVERY path, before the `?` below: the code is not a credential of this
     // emulator (see above), so a mint that yielded no secret must not leave one behind
     // either.
@@ -877,21 +909,28 @@ impl ComAmazonawsAmplifybackendAmplifybackendState {
         mint_job_id(now, &mut self.next_app_wide_job_seq)
     }
 
-    /// Mint a `SessionId` for a challenge token: the store-minted random text from
-    /// [`mint_challenge_token`], lower-cased, plus this store's own sequence number.
+    /// Mint a `SessionId` for a challenge token: an OPAQUE unique id in the form this
+    /// service reports one in — the text of a UUID ([`opaque_uuid`]) — over the
+    /// store-minted material from [`mint_challenge_token`] and this store's own sequence
+    /// number.
     ///
-    /// Both halves are needed. The random half is what makes a session id UNGUESSABLE,
-    /// which matters because `GetToken` resolves a challenge code by `(AppId, SessionId)`.
-    /// The sequence half makes uniqueness EXACT rather than probabilistic: the credential
+    /// Both inputs are needed, and neither can be read back out of the id. The
+    /// store-minted half is what makes a session id UNGUESSABLE, which matters because
+    /// `GetToken` resolves a challenge code by `(AppId, SessionId)`. The sequence makes two
+    /// mints distinct even if the credential store repeated the material they carry: the
     /// store only avoids ids it currently holds, and `mint_challenge_token` releases the
-    /// credential as soon as it has the code, so the random text alone could repeat.
+    /// credential as soon as it has the code. Both go through the digest, so neither the
+    /// credential id nor the sequence is legible in the id a caller receives — a session id
+    /// that spelled out a per-process counter would repeat across restarts and address
+    /// another token.
     pub fn mint_session_id(&mut self, minted_credential_id: &str) -> String {
         let sequence = self.next_challenge_session_seq;
         self.next_challenge_session_seq = sequence.saturating_add(1);
-        format!(
-            "{}-{sequence:016x}",
-            minted_credential_id.to_ascii_lowercase()
-        )
+        opaque_uuid(&[
+            SESSION_ID_DOMAIN,
+            minted_credential_id,
+            &sequence.to_string(),
+        ])
     }
 
     /// Materialise the expiry the clock has ALREADY made due: forget every challenge

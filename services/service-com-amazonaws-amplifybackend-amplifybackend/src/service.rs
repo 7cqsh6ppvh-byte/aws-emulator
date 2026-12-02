@@ -36,10 +36,10 @@
 //!   rendering. Return `Some(resp)` to reword it if desired.
 //! - `override_protocol` — the codec the dispatch sequence reads and answers one
 //!   request with. THIS service overrides it: the generated `restJson1` protocol
-//!   wrapped in AmplifyBackend's own error envelope (see
-//!   [`AmplifyBackendProtocol`]), which is where the `code` member, the
-//!   charset-qualified media type and the `ETag` on an error response come from.
-//!   Everything a request reads and every success it writes is the generated
+//!   wrapped in AmplifyBackend's own response envelope (see
+//!   [`AmplifyBackendProtocol`]), which is where the `code` member on an error body,
+//!   the charset-qualified media type and the `ETag` on every response come from.
+//!   Everything a request reads and every DOCUMENT it writes is the generated
 //!   protocol's, unchanged.
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
@@ -62,6 +62,10 @@ use std::sync::Arc;
 /// Recorded behaviour, not modelled: the service states the JSON media type WITH its
 /// charset parameter, which is what a client matching on the exact header value sees.
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+
+/// The bare JSON media type the generated codec writes, which this service re-states with
+/// its charset parameter ([`JSON_CONTENT_TYPE`]).
+const JSON_MEDIA_TYPE: &str = "application/json";
 
 /// The `code` member every AmplifyBackend error body carries beside `message`.
 ///
@@ -122,21 +126,22 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
-/// This service's `restJson1` codec: the generated one for everything a request reads or
-/// a success writes, plus AmplifyBackend's own ERROR envelope.
+/// This service's `restJson1` codec: the generated one for everything a request reads and
+/// for every DOCUMENT it answers with, plus AmplifyBackend's own response envelope.
 ///
-/// AmplifyBackend answers an error with more than the modelled shape: the body carries a
-/// `code` beside `message`, the response declares `application/json; charset=utf-8`, and
-/// it carries an `ETag` validator for the body. None of that is in the model — the model
-/// states only the error shapes' members — so it cannot come from the generated codec,
-/// and it is a SERVICE-wide property of the error channel rather than something each
-/// handler could restate. Wrapping the one protocol the dispatch sequence uses is
-/// therefore where it belongs: every modelled error of every operation leaves through
-/// [`ServerProtocol::serialize_error`] here, so no operation can answer in a different
+/// AmplifyBackend answers with more than the modelled shape: every response declares
+/// `application/json; charset=utf-8` and carries an `ETag` validator for the body, and an
+/// error body carries a `code` beside `message`. None of that is in the model — the model
+/// states only the shapes' members, and binds no response member to a header — so it
+/// cannot come from the generated codec, and it is a SERVICE-wide property of the response
+/// channel rather than something each handler could restate. Wrapping the one protocol the
+/// dispatch sequence uses is therefore where it belongs: every success of every operation
+/// leaves through [`ServerProtocol::serialize_output`] here and every modelled error
+/// through [`ServerProtocol::serialize_error`], so no operation can answer in a different
 /// envelope.
 ///
-/// Everything else — `routing_key`, `deserialize_input`, `serialize_output` and the
-/// event-stream path — is the generated protocol's, untouched.
+/// Everything else — `routing_key`, `deserialize_input` and the event-stream path — is the
+/// generated protocol's, untouched.
 struct AmplifyBackendProtocol<Eng: Send + Sync + 'static> {
     entry: Arc<crate::ServiceDefinition<Eng>>,
 }
@@ -174,8 +179,7 @@ impl<'a> SerializableStruct for WithErrorCode<'a> {
     }
 }
 
-/// The `ETag` validator this service puts on an error response, derived from the response
-/// BYTES.
+/// The `ETag` validator this service puts on a response, derived from the response BYTES.
 ///
 /// Recorded behaviour is that the header is PRESENT; its recorded value is
 /// environment-specific, so what matters is that it is a function of the body alone — the
@@ -184,18 +188,43 @@ impl<'a> SerializableStruct for WithErrorCode<'a> {
 /// one is: it identifies the payload, not a byte-exact representation.
 ///
 /// The length prefix is the body's length in hex, and the digest is a truncated SHA-256
-/// of the body — 128 bits, so two distinct error bodies cannot be given one tag. The
-/// recorded tag's length radix and digest construction are not constrained by anything
-/// the recording states (its value is environment-specific), so both are this emulator's
+/// of the body — 128 bits, so two distinct bodies cannot be given one tag. The recorded
+/// tag's length radix and digest construction are not constrained by anything the
+/// recording states (its value is environment-specific), so both are this emulator's
 /// choice; what the recording fixes is that the header is there and that its value is a
 /// function of the body.
-///
-/// The envelope is applied on the ERROR path only: every recorded cluster is an error
-/// response, and the corpus says nothing about a success's media type or validator, so a
-/// 200 keeps the generated protocol's headers.
 fn entity_tag(body: &[u8]) -> String {
     let digest = Sha256::digest(body);
     format!("W/\"{:x}-{}\"", body.len(), hex::encode(&digest[..16]))
+}
+
+/// This service's response envelope, over whatever the generated codec produced: the JSON
+/// media type stated WITH its charset, and an `ETag` validator over the body.
+///
+/// Applied to every response this service renders — each operation's success and every
+/// modelled error alike — because it is a property of the CHANNEL rather than of one
+/// payload: the envelope is not in the model (no response member of this service is
+/// `httpHeader`-bound), and recorded AmplifyBackend responses carry both headers whatever
+/// the operation and whatever the status.
+///
+/// Only the JSON media type is re-stated, so a response the codec gave another media type
+/// keeps it: the charset is a parameter of THIS media type, not a blanket rewrite of the
+/// header. The tag is written only when the serialized body is in memory — which it is
+/// here, the codec having just produced the bytes — and a header the HTTP layer rejected
+/// is OMITTED rather than failing the response: on the error path, replacing a modelled
+/// failure with a transport failure would lose the error the caller has to read.
+/// (`try_insert` for the same reason as `insert_error_response_headers` in the framework's
+/// error path.)
+fn apply_response_envelope(response: &mut RtResponse) {
+    if response.headers().get("content-type") == Some(JSON_MEDIA_TYPE) {
+        response
+            .headers_mut()
+            .insert("content-type", JSON_CONTENT_TYPE);
+    }
+    if let Some(body) = response.body().bytes() {
+        let tag = entity_tag(body);
+        let _ = response.headers_mut().try_insert("etag", tag);
+    }
 }
 
 impl<Eng: Send + Sync + 'static> ServerProtocol for AmplifyBackendProtocol<Eng> {
@@ -218,6 +247,8 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for AmplifyBackendProtocol<Eng> 
         self.inner().deserialize_input(request, input_schema)
     }
 
+    /// The operation's output, in this service's own envelope: the charset-qualified media
+    /// type and an `ETag` over the body. The DOCUMENT is the generated codec's, unchanged.
     fn serialize_output(
         &self,
         output: &dyn SerializableStruct,
@@ -225,8 +256,11 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for AmplifyBackendProtocol<Eng> 
         operation_name: &str,
         success_status: u16,
     ) -> Result<RtResponse, ProtocolError> {
-        self.inner()
-            .serialize_output(output, output_schema, operation_name, success_status)
+        let mut response =
+            self.inner()
+                .serialize_output(output, output_schema, operation_name, success_status)?;
+        apply_response_envelope(&mut response);
+        Ok(response)
     }
 
     /// The modelled error, in this service's own envelope: the `code` member beside
@@ -247,17 +281,7 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for AmplifyBackendProtocol<Eng> 
             error_code,
             http_status,
         )?;
-        response.headers_mut().insert("content-type", JSON_CONTENT_TYPE);
-        // Derived from the serialized body, so it is set only when that body is in
-        // memory — which it always is here, the codec having just produced the bytes. A
-        // header the HTTP layer rejected is OMITTED rather than failing the response: on
-        // the error path, replacing a modelled failure with a transport failure would
-        // lose the error the caller has to read. (`try_insert` for the same reason as
-        // `insert_error_response_headers` in the framework's error path.)
-        if let Some(body) = response.body().bytes() {
-            let tag = entity_tag(body);
-            let _ = response.headers_mut().try_insert("etag", tag);
-        }
+        apply_response_envelope(&mut response);
         Ok(response)
     }
 
@@ -363,13 +387,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_protocol(&self) -> Option<&dyn ServerHttpProtocol> {
-        // The generated `restJson1` codec, wrapped in this service's own ERROR
-        // envelope: AmplifyBackend answers an error with a `code` member beside
-        // `message`, `content-type: application/json; charset=utf-8` and an `ETag` over
-        // the body, none of which the model states. Held in a field (built once in
-        // `new`), as this seam requires — never constructed per request. Everything a
-        // request READS and every success it writes is the generated protocol's,
-        // unchanged.
+        // The generated `restJson1` codec, wrapped in this service's own RESPONSE
+        // envelope: AmplifyBackend answers every response with
+        // `content-type: application/json; charset=utf-8` and an `ETag` over the body,
+        // and an error with a `code` member beside `message`, none of which the model
+        // states. Held in a field (built once in `new`), as this seam requires — never
+        // constructed per request. Everything a request READS and every document it
+        // writes is the generated protocol's, unchanged.
         Some(&self.protocol)
     }
 }

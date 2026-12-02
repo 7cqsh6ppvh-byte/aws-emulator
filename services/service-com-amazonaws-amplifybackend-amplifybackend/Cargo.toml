@@ -33,9 +33,15 @@ service-com-amazonaws-amplify-amplify = { workspace = true }
 # holds, which S3 owns, so it is read from S3's own state in the shared engine rather
 # than kept a second time here.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
-# `sha2` derives the `ETag` validator this service puts on an error response from the
-# response bytes themselves (see `service.rs`).
+# `sha2` derives the `ETag` validator this service puts on every response from the
+# response bytes themselves (see `service.rs`), and reduces the credential store's minted
+# material to the 16 bytes a minted `SessionId` / `ChallengeCode` is laid out from (see
+# `state::opaque_uuid`).
 sha2 = { workspace = true }
+# `uuid_from_random_bytes`: the shared rendering of 16 opaque bytes as the hyphenated uuid
+# text an opaque minted identifier of this service is reported in, so this crate spells out
+# no uuid bit masks or group boundaries of its own.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -44,6 +50,10 @@ emulator-core-build-support = { workspace = true }
 # `time` is for the integration tests' `tokio::time::sleep`, which waits out a job's
 # completion delay without parking the test runtime's worker.
 tokio = { workspace = true, features = ["time"] }
+# The suites' one READER of a uuid: what counts as the well-formed uuid text this service
+# mints a `SessionId` and a `ChallengeCode` as is decided by the same crate that writes it,
+# not by a pattern hand-written in a test.
+uuid = "1"
 
 [lints]
 workspace = true
