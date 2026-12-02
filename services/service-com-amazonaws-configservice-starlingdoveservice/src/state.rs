@@ -1529,16 +1529,17 @@ impl RemediationConfigurationEntry {
             target_type: self.target_type.clone(),
             target_id: self.target_id.clone(),
             target_version: self.target_version.clone(),
-            parameters: if self.parameters.is_empty() {
-                None
-            } else {
-                Some(
-                    self.parameters
-                        .iter()
-                        .map(|(name, value)| (name.clone(), value.clone()))
-                        .collect(),
-                )
-            },
+            // "An object of the RemediationParameterValue": the member carries the
+            // parameters the configuration was stored with, so a read always reports
+            // it — as an EMPTY map for a configuration stored with none, which is what
+            // lets a caller iterate the parameters of every configuration it reads
+            // rather than branch on a member that is not there.
+            parameters: Some(
+                self.parameters
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            ),
             resource_type: self.resource_type.clone(),
             automatic: self.automatic,
             execution_controls: self.execution_controls.clone(),
@@ -3281,11 +3282,17 @@ pub fn remediation_configuration_arn(region: &str, config_rule_name: &str, id: &
     )
 }
 
-/// The id Config assigns a remediation configuration created in this emulator:
-/// sixteen opaque base-36 characters, drawn the same way a configuration recorder id
-/// is (see [`mint_recorder_id`]).
+/// The id Config assigns a remediation configuration created in this emulator: one
+/// uuid, written in the canonical hyphenated form every uuid this crate reports takes
+/// ([`uuid_id`]).
+///
+/// RECORDED behaviour: the last segment of a remediation-configuration ARN
+/// ([`remediation_configuration_arn`]) is a uuid — 8-4-4-4-12 lowercase hexadecimal
+/// groups — rather than the unbroken run of base-36 characters this service's own
+/// assigned ids ([`opaque_id`]) are written as, so a client that parses the ARN's
+/// resource id as a uuid can.
 pub fn mint_remediation_configuration_id() -> String {
-    opaque_id(RECORDER_ID_CHARS)
+    uuid_id()
 }
 
 /// Whether `parameter` carries a value at all: a static value with at least one

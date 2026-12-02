@@ -34,7 +34,7 @@ use ::aws_sdk_ssm::error::ProvideErrorMetadata as _;
 use super::remediation_target::ssm_client;
 use super::{
     service_state, ComAmazonawsConfigserviceStarlingdoveserviceState, ComplianceChange,
-    RemediationConfigurationEntry, RemediationExecutionEntry, RemediationExecutionKey,
+    RemediationConfigurationEntry, RemediationExecutionEntry, RemediationExecutionKey, Scope,
     COMPLIANCE_TYPE_NON_COMPLIANT, REMEDIATION_EXECUTION_STATE_FAILED,
     REMEDIATION_EXECUTION_STATE_IN_PROGRESS, REMEDIATION_EXECUTION_STATE_QUEUED,
     REMEDIATION_EXECUTION_STATE_SUCCEEDED,
@@ -159,6 +159,49 @@ impl RemediationAction {
     }
 }
 
+/// Whether the remediation configuration `remediation`, attached to a Config rule
+/// scoped by `scope`, applies to resources of type `resource_type`.
+///
+/// A remediation configuration remediates the resources its own scope admits: the ONE
+/// type it names (`RemediationConfiguration$ResourceType`, "the type of a resource")
+/// when it names one, and otherwise the types the remediated rule's own scope admits
+/// (`Scope$ComplianceResourceTypes`, "the resource types of only those Amazon Web
+/// Services resources that you want to trigger an evaluation for the rule"), since
+/// what a remediation acts on is what that rule evaluates. A configuration that names
+/// no type under a rule that narrows no type applies to every resource type, so
+/// nothing is refused for a configuration whose reach is unstated.
+///
+/// Only the TYPE dimension of the rule's scope is read here: the id and tag dimensions
+/// narrow WHICH resources of a type the rule evaluates — the recording pass's own
+/// scope reading covers all three — which is a question about one resource rather than
+/// about the types a configuration can be applied to at all.
+pub fn remediation_applies_to_resource_type(
+    remediation: &RemediationConfigurationEntry,
+    scope: Option<&Scope>,
+    resource_type: &str,
+) -> bool {
+    let resource_type = resource_type.trim();
+    if let Some(remediated) = remediation
+        .resource_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|named| !named.is_empty())
+    {
+        return remediated == resource_type;
+    }
+    scope
+        .and_then(|scope| scope.compliance_resource_types.as_deref())
+        .map(|types| {
+            types
+                .iter()
+                .map(|scoped| scoped.trim())
+                .filter(|scoped| !scoped.is_empty())
+                .collect::<Vec<&str>>()
+        })
+        .filter(|types| !types.is_empty())
+        .is_none_or(|types| types.contains(&resource_type))
+}
+
 /// The remediation parameters of `remediation`, each resolved to the one value the
 /// document runs with for the resource `resource_id`.
 ///
@@ -239,6 +282,15 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             };
             for result in rule.evaluation_results.values() {
                 if result.compliance_type != COMPLIANCE_TYPE_NON_COMPLIANT {
+                    continue;
+                }
+                // A configuration remediates only the resource types it applies to,
+                // whether the remediation was asked for or is this standing one.
+                if !remediation_applies_to_resource_type(
+                    remediation,
+                    rule.scope.as_ref(),
+                    &result.resource_type,
+                ) {
                     continue;
                 }
                 let key = (

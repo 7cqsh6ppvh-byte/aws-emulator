@@ -17,8 +17,11 @@
 //!
 //! A rule with no remediation configuration attached — including a rule this account
 //! does not hold — is refused with `NoSuchRemediationConfigurationException` ("You
-//! specified an Config rule without a remediation configuration"), which is the one
-//! refusal this operation makes for that precondition. A resource key the request
+//! specified an Config rule without a remediation configuration"), and so is a request
+//! naming a resource type that rule's configuration does not apply to
+//! ([`crate::state::remediation_applies_to_resource_type`]): those are the two
+//! preconditions this operation refuses, because in neither is there a configuration to
+//! run. A resource key the request
 //! carries that cannot be remediated is reported back in `FailedItems` with the
 //! `FailureMessage` saying why, which is what that member is for ("For example, the
 //! resource is already compliant"): what there is to remediate is what the rule's own
@@ -237,6 +240,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let remediation = remediation.clone();
             let target = remediation.target_id.clone();
 
+            // A remediation configuration remediates only the resource types it applies
+            // to, and a request naming any type it does not apply to has no
+            // configuration to run for that type: the WHOLE request is refused as
+            // exactly that, because what is refused is the request's reach rather than
+            // one of its resources (a resource that cannot be remediated for any other
+            // reason comes back in `FailedItems` instead). The refusal names the
+            // resource types the request asked about, in the order it named them and
+            // each one once however many keys carry it.
+            let scope = store
+                .config_rules
+                .get(&input.config_rule_name)
+                .and_then(|rule| rule.scope.clone());
+            let mut requested_types: Vec<&str> = Vec::new();
+            let mut applies_to_every_type = true;
+            for key in &input.resource_keys {
+                let resource_type = key.resource_type.trim();
+                if !requested_types.contains(&resource_type) {
+                    requested_types.push(resource_type);
+                }
+                applies_to_every_type &= crate::state::remediation_applies_to_resource_type(
+                    &remediation,
+                    scope.as_ref(),
+                    resource_type,
+                );
+            }
+            if !applies_to_every_type {
+                let message = no_applicable_remediation_message(&requested_types);
+                return Err(
+                    StartRemediationExecutionErrorModeled::NoSuchRemediationConfigurationException(
+                        NoSuchRemediationConfigurationException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
             // What there is to remediate is what the rule's own evaluation FINDS: the
             // resources it holds a NON_COMPLIANT evaluation result for. Read before the
             // executions are written, so the decision is about the state this call
@@ -342,6 +382,21 @@ fn no_remediation_configuration_message(config_rule_name: &str) -> String {
     format!(
         "There is no applicable RemediationConfiguration setup for AWS Config rule \
          {config_rule_name}"
+    )
+}
+
+/// How Config words `NoSuchRemediationConfigurationException` for a request whose
+/// resource types the rule's remediation configuration does not all apply to.
+///
+/// RECORDED behaviour: the sentence states that no remediation configuration applies
+/// and lists the resource types the REQUEST asked about, bracketed and
+/// comma-separated — every type it named, not only the ones nothing applies to — and
+/// those types are the one part of it taken from the request, so the precondition reads
+/// the same whichever rule the caller named.
+fn no_applicable_remediation_message(resource_types: &[&str]) -> String {
+    format!(
+        "There is no applicable RemediationConfiguration for resource type(s) [{}]",
+        resource_types.join(", ")
     )
 }
 
