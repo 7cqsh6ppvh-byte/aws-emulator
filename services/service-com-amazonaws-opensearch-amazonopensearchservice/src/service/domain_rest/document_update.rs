@@ -197,6 +197,12 @@ fn update(
         Err(refusal) => return refusal.response(),
     };
     let index_name = index_name.as_str();
+    // What the update asks about the visibility of the write it makes, read before anything
+    // is applied ([`super::refreshing::asked`]).
+    let asked_refresh = match super::refreshing::asked(request) {
+        Ok(asked) => asked,
+        Err(refusal) => return *refusal,
+    };
     let body = match request.json() {
         Ok(body) => body.unwrap_or(Value::Null),
         Err(refusal) => return *refusal,
@@ -264,6 +270,9 @@ fn update(
     // same cluster rules a written one is.
     match ingest::index_into(domain, &write) {
         Ok(indexed) => {
+            // An update that asked for a refresh publishes the index it landed in before it
+            // answers, as a document write asking for one does.
+            super::refreshing::publish(domain, &indexed.index_name, asked_refresh);
             let Some(written) = written_document(domain, &indexed) else {
                 return unreadable_write(&indexed).response();
             };

@@ -23,12 +23,13 @@
 //! for it would stay empty for the load the index's threshold was set for. The duration one
 //! record states is that ITEM's own write, since each item is a write of its own.
 
+use std::collections::BTreeSet;
 use std::time::{Instant, SystemTime};
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 use serde_json::{json, Map, Value};
 
-use crate::state::{fgac, ingest, Domain};
+use crate::state::{self, fgac, ingest, Domain};
 
 use super::{
     apply_pipeline, document_update, error, guarded, ok, record_written, wrong_method,
@@ -107,12 +108,31 @@ fn bulk(
     };
     // The pipeline the whole request names, which an action's own `pipeline` overrides.
     let pipeline = request.parameter("pipeline");
+    // What the whole request asks about the visibility of the writes it makes, read before
+    // any of them is applied: a value that is no value for the parameter refuses the
+    // request rather than being disregarded ([`super::refreshing::asked`]).
+    let asked_refresh = match super::refreshing::asked(request) {
+        Ok(asked) => asked,
+        Err(refusal) => return *refusal,
+    };
     let mut items: Vec<Value> = Vec::new();
     let mut errors = false;
+    // The indexes this stream wrote into, which are the ones a refresh it asked for
+    // publishes — a bulk request's `refresh` is of the shards its own actions touched.
+    let mut written: BTreeSet<String> = BTreeSet::new();
     for action in actions {
+        written.insert(action.index_name.clone());
         let item = apply(domain, request, &action, pipeline.as_deref(), now);
         errors = errors || item.failed;
         items.push(item_map(action.kind, item.reported));
+    }
+    for index_name in &written {
+        // An action addressed to an ALIAS wrote the index that alias names, so the refresh
+        // is applied through the same resolution the write went through.
+        let resolved = domain
+            .write_index(index_name)
+            .unwrap_or_else(|_| index_name.clone());
+        super::refreshing::publish(domain, &resolved, asked_refresh);
     }
     let took = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     ok(&json!({ "took": took, "errors": errors, "items": items }))
@@ -460,6 +480,13 @@ fn with_status(mut reported: Value, status: u16) -> Value {
 /// A `delete` item: the document the action addresses removed from the index, which takes
 /// a sequence number of its own as every write does.
 fn delete(domain: &mut Domain, action: &Action, index_name: &str) -> Item {
+    // A delete is a write, so the index's own blocks are consulted for it — at the level a
+    // delete is ([`state::index_blocks`]).
+    if let Some(refusal) =
+        super::block_refusal(domain, index_name, state::index_blocks::Level::Delete)
+    {
+        return failure(action, index_name, &refusal);
+    }
     if let Some(refusal) = write_conflict(
         domain,
         index_name,

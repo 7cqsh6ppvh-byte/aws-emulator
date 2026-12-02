@@ -677,6 +677,13 @@ async fn a_cluster_setting_is_written_by_its_name_and_read_back_from_its_scope()
     }
 }
 
+/// The name of one PROBE setting the settings bound below is driven with: a property of a
+/// family the managed access layer admits as a whole, so a loop can name as many of them as
+/// that bound needs (`state::MANAGED_CLUSTER_SETTING_FAMILIES`).
+fn probe_setting(index: usize) -> String {
+    format!("plugins.probe_{index}")
+}
+
 /// RULE: a bound this cluster declares REFUSES the request that would cross it, rather than
 /// taking the request and dropping what does not fit — a setting a caller wrote and the
 /// cluster discarded would be indistinguishable from one it holds, and a simulate answer is
@@ -687,12 +694,15 @@ async fn a_bound_this_cluster_declares_refuses_rather_than_dropping_what_crosses
     let domain = "bounds-target";
     given_domain(&emulator, domain, None).await;
 
-    // One update past the settings quota is refused WHOLE: nothing it named is stored.
+    // One update past the settings quota is refused WHOLE: nothing it named is stored. The
+    // probe names sit in a property FAMILY the managed access layer admits
+    // (`state::MANAGED_CLUSTER_SETTING_FAMILIES`), so what refuses the update is the bound
+    // and not the access layer's own list of properties.
     let quota = service_com_amazonaws_opensearch_amazonopensearchservice::state::
         CLUSTER_SETTING_QUOTA;
     let mut too_many = serde_json::Map::new();
     for index in 0..=quota {
-        too_many.insert(format!("cluster.probe_{index}"), json!("1"));
+        too_many.insert(probe_setting(index), json!("1"));
     }
     let refused = rest_prefixed(
         &emulator,
@@ -720,7 +730,7 @@ async fn a_bound_this_cluster_declares_refuses_rather_than_dropping_what_crosses
     // One setting fewer is taken, so the refusal is the bound and not the route.
     let mut just_enough = serde_json::Map::new();
     for index in 0..quota {
-        just_enough.insert(format!("cluster.probe_{index}"), json!("1"));
+        just_enough.insert(probe_setting(index), json!("1"));
     }
     let taken = rest_prefixed(
         &emulator,

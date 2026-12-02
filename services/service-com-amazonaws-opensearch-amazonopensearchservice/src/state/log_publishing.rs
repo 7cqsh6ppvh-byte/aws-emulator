@@ -70,7 +70,7 @@ use ::std::time::{Duration, SystemTime};
 
 use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
 
-use super::{epoch_millis, index_settings, logging_node_id, Domain};
+use super::{engine_duration, epoch_millis, index_settings, logging_node_id, setting_text, Domain};
 
 /// `LogType`'s `SEARCH_SLOW_LOGS` — the log of searches the cluster found slow.
 pub const LOG_TYPE_SEARCH_SLOW: &str = "SEARCH_SLOW_LOGS";
@@ -99,12 +99,13 @@ pub const INDEX_THRESHOLD_SETTING: &str = "indexing.slowlog.threshold.index";
 /// a record is stated at. A record is stated at the first of them the operation reached.
 const LEVELS: [&str; 4] = ["warn", "info", "debug", "trace"];
 
-/// The value an engine time-value setting carries when the level it belongs to is OFF,
-/// which is the engine's own default for every slow-log threshold: no operation is slow
-/// enough for a negative threshold, so a level set to it logs nothing.
-const DISABLED_THRESHOLD: &str = "-1";
-
 /// The logger the engine states a slow search under, per phase.
+///
+/// The value an engine time-value setting carries when the level it belongs to is OFF is the
+/// state layer's own ([`super::DISABLED_TIME_VALUE`]), since the same value turns off every
+/// setting the engine reads as a time value, and the reader of such a value
+/// ([`engine_duration`]) is what states no duration for it: no operation is slow enough for
+/// a negative threshold, so a level set to it logs nothing.
 const SEARCH_SLOWLOG_LOGGER: &str = "index.search.slowlog.query";
 
 /// The logger it states a slow fetch phase under ([`SEARCH_SLOWLOG_LOGGER`]).
@@ -437,69 +438,6 @@ fn slow_level(
             .and_then(engine_duration)
             .is_some_and(|threshold| took >= threshold)
     })
-}
-
-/// The text the settings `settings` state for the setting `name`, under the dotted name it
-/// has or under the sections that name expands to — the two spellings a caller may have
-/// written it in. A number or a boolean reads as the text it was written as, since every
-/// engine setting is a string.
-fn setting_text(
-    settings: &::serde_json::Map<String, ::serde_json::Value>,
-    name: &str,
-) -> Option<String> {
-    use ::serde_json::Value;
-
-    let mut at = settings.get(name);
-    if at.is_none() {
-        let mut node: Option<&Value> = None;
-        for segment in name.split('.') {
-            node = match node {
-                None => settings.get(segment),
-                Some(value) => value.get(segment),
-            };
-            node?;
-        }
-        at = node;
-    }
-    match at? {
-        Value::String(text) => Some(text.clone()),
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
-        value => Some(value.to_string()),
-    }
-}
-
-/// The duration an engine TIME VALUE states, or `None` for a value that states no duration
-/// at all — a negative one, which is how a slow-log level is turned off
-/// ([`DISABLED_THRESHOLD`]), and a value in no unit the engine takes.
-///
-/// The units are the engine's own time-value suffixes: `nanos`, `micros`, `ms`, `s`, `m`,
-/// `h` and `d`. A bare number is milliseconds, which is what the engine reads one as.
-fn engine_duration(value: &str) -> Option<Duration> {
-    let value = value.trim();
-    if value.starts_with('-') || value == DISABLED_THRESHOLD {
-        return None;
-    }
-    for (suffix, unit) in [
-        ("nanos", Duration::from_nanos(1)),
-        ("micros", Duration::from_micros(1)),
-        ("ms", Duration::from_millis(1)),
-        ("s", Duration::from_secs(1)),
-        ("m", Duration::from_secs(60)),
-        ("h", Duration::from_secs(60 * 60)),
-        ("d", Duration::from_secs(24 * 60 * 60)),
-    ] {
-        if let Some(count) = value.strip_suffix(suffix) {
-            return count.trim().parse::<u64>().ok().map(|count| {
-                // A value a caller wrote can name a duration no `Duration` holds, and
-                // multiplying past that ceiling PANICS — so the product is taken checked
-                // and a value beyond it reads as the longest duration there is, which no
-                // operation reaches either.
-                unit.checked_mul(u32::try_from(count).unwrap_or(u32::MAX))
-                    .unwrap_or(Duration::MAX)
-            });
-        }
-    }
-    value.parse::<u64>().ok().map(Duration::from_millis)
 }
 
 /// How long an operation took, as the engine's slow log states it: the duration itself and

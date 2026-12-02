@@ -113,6 +113,11 @@ pub struct Index {
     /// `if_seq_no`/`if_primary_term` to write only if the document has not moved since.
     /// Counted per index, which is the one shard this emulator keeps a document on.
     pub next_seq_no: u64,
+    /// When the clock owes this index the REFRESH that publishes the writes it is holding
+    /// to the view a search reads ([`index_refresh`]), at the pace its own
+    /// `index.refresh_interval` asks for; `None` where nothing is owed — an index holding
+    /// no unpublished write, and one whose settings disable refreshing altogether.
+    pub refresh_due: Option<SystemTime>,
 }
 
 impl Index {
@@ -914,6 +919,87 @@ pub fn index_setting_name(written: &str) -> &str {
         .strip_prefix(SETTINGS_INDEX_SECTION)
         .and_then(|rest| rest.strip_prefix('.'))
         .unwrap_or(written)
+}
+
+/// The TEXT the settings `settings` state for the setting `name` names, under the dotted
+/// name it has or under the sections that name expands to — the two spellings a caller may
+/// have written it in.
+///
+/// A number or a boolean reads as the text it was written as, since every engine setting is
+/// a string ("settings are returned as strings"), and a section or a list is no value for a
+/// setting at all.
+///
+/// The ONE reader of a stored setting by its name, for every reader of an index's settings:
+/// the slow-log thresholds, the refresh pacing and the index blocks all look a setting up
+/// this way, so none of them can disagree with the others about which spelling names it.
+pub fn setting_text(
+    settings: &::serde_json::Map<String, ::serde_json::Value>,
+    name: &str,
+) -> Option<String> {
+    use ::serde_json::Value;
+
+    let mut at = settings.get(name);
+    if at.is_none() {
+        let mut node: Option<&Value> = None;
+        for segment in name.split('.') {
+            node = match node {
+                None => settings.get(segment),
+                Some(value) => value.get(segment),
+            };
+            node?;
+        }
+        at = node;
+    }
+    match at? {
+        Value::String(text) => Some(text.clone()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+        value => Some(value.to_string()),
+    }
+}
+
+/// The value that TURNS OFF a setting the engine reads as a time value: a slow-log level
+/// states no threshold, and an index asks for no automatic refresh
+/// ([`index_refresh::REFRESH_DISABLED`]).
+pub const DISABLED_TIME_VALUE: &str = "-1";
+
+/// The duration an engine TIME VALUE states, or `None` for a value that states no duration
+/// at all — a NEGATIVE one, which is how such a setting is turned off
+/// ([`DISABLED_TIME_VALUE`]), and a value in no unit the engine takes.
+///
+/// The units are the engine's own time-value suffixes: `nanos`, `micros`, `ms`, `s`, `m`,
+/// `h` and `d`. A bare number is milliseconds, which is what the engine reads one as.
+///
+/// The ONE reader of an engine time value, so every setting written in that format — a
+/// slow-log threshold, an index's refresh interval — means the same thing to every reader
+/// of it.
+pub fn engine_duration(value: &str) -> Option<::std::time::Duration> {
+    use ::std::time::Duration;
+
+    let value = value.trim();
+    if value.starts_with('-') {
+        return None;
+    }
+    for (suffix, unit) in [
+        ("nanos", Duration::from_nanos(1)),
+        ("micros", Duration::from_micros(1)),
+        ("ms", Duration::from_millis(1)),
+        ("s", Duration::from_secs(1)),
+        ("m", Duration::from_secs(60)),
+        ("h", Duration::from_secs(60 * 60)),
+        ("d", Duration::from_secs(24 * 60 * 60)),
+    ] {
+        if let Some(count) = value.strip_suffix(suffix) {
+            return count.trim().parse::<u64>().ok().map(|count| {
+                // A value a caller wrote can name a duration no `Duration` holds, and
+                // multiplying past that ceiling PANICS — so the product is taken checked
+                // and a value beyond it reads as the longest duration there is, which no
+                // operation reaches either.
+                unit.checked_mul(u32::try_from(count).unwrap_or(u32::MAX))
+                    .unwrap_or(Duration::MAX)
+            });
+        }
+    }
+    value.parse::<u64>().ok().map(Duration::from_millis)
 }
 
 /// The `IndexSchema` section an index's analysis settings live in: the tokenizers,

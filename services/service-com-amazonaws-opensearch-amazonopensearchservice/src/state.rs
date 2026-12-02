@@ -225,6 +225,12 @@ mod analyzers;
 pub mod analysis;
 /// An index of a domain, the schema it carries and the settings around it.
 mod indexes;
+/// What a SEARCH of an index sees, and the refresh that publishes a write into it.
+pub mod index_refresh;
+/// The blocks an index's own settings put on it, and what each of them refuses.
+pub mod index_blocks;
+/// Which CLUSTER properties a managed domain lets a client write.
+mod managed_cluster_settings;
 /// The by-query writes a cluster runs in the background — the task a `_delete_by_query` a
 /// client offloaded leaves behind — and the report every by-query write is answered from.
 pub mod by_query_tasks;
@@ -263,6 +269,8 @@ pub use application_ui::*;
 pub use capabilities::*;
 pub use domains::*;
 pub use indexes::*;
+pub use index_refresh::*;
+pub use managed_cluster_settings::*;
 pub use index_schema::*;
 pub use instance_types::*;
 pub use package_catalog::*;

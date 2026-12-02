@@ -119,6 +119,15 @@ pub struct IndexedDocument {
     /// write. One run of a cluster takes every write in one term and nothing here
     /// re-elects a primary, so this stays at [`PRIMARY_TERM`].
     pub primary_term: u64,
+    /// The document as the index's SEARCHABLE view holds it — the version a refresh last
+    /// published ([`super::index_refresh`]) — and `None` for a document no refresh has
+    /// published at all, which no search of the index sees.
+    ///
+    /// Held beside the source rather than derived from it, because the two are different
+    /// readings of the document and a client can observe both at once: a write that is not
+    /// refreshed yet answers a read by id with the source it carried while a search of the
+    /// index still reports the version the last refresh published.
+    pub published: Option<::serde_json::Value>,
 }
 
 /// The `_primary_term` every write of this cluster is taken in.
@@ -309,6 +318,20 @@ pub(crate) fn index_into(
         });
     }
     let document = parse_document(write)?;
+    // The BLOCKS the index's own settings put on it: an index a client has write-blocked or
+    // made read-only takes no write, whichever path the write arrived on
+    // ([`super::index_blocks`]). Decided before the document is judged by the mappings,
+    // because the block is about the index and not about this document.
+    if let Some(block) = domain
+        .indexes
+        .get(write.index_name)
+        .and_then(|index| super::index_blocks::in_force(index, super::index_blocks::Level::Write))
+    {
+        return Err(WriteRefusal::Rejected {
+            error_type: super::index_blocks::CLUSTER_BLOCK_EXCEPTION,
+            message: super::index_blocks::blocked_by(write.index_name, block),
+        });
+    }
     // The mappings the document is judged by: an index the domain already holds judges it
     // by the ones that index carries, and an index this write would CREATE by the ones an
     // index template gives it — a template applies to an index as it is created, so a
@@ -701,6 +724,8 @@ fn index_for<'d>(
                 ::aws_smithy_types::Document::Object(::std::collections::HashMap::new())
             }),
             documents: ::std::collections::BTreeMap::new(),
+            // Nothing is owed a refresh on an index that holds no document yet.
+            refresh_due: None,
         }))
 }
 
@@ -730,6 +755,11 @@ fn parse_document(write: &DocumentWrite<'_>) -> Result<::serde_json::Value, Writ
 }
 
 /// Store the document, answering what it landed as.
+///
+/// The write goes into the index; whether a SEARCH of that index sees it is the refresh
+/// contract's ([`super::index_refresh`]): the document is held for the refresh the clock
+/// owes the index, and a document that is replacing one the searchable view already holds
+/// leaves that view reporting the version the last refresh published until the next one.
 fn store_document(
     index: &mut Index,
     write: &DocumentWrite<'_>,
@@ -741,7 +771,11 @@ fn store_document(
         // an index's document path does.
         _ => ::uuid::Uuid::new_v4().to_string(),
     };
-    let existing = index.documents.get(&id).map(|document| document.version);
+    let held = index.documents.get(&id);
+    let existing = held.map(|document| document.version);
+    // What the searchable view holds for this id, which this write does not change: only a
+    // refresh moves a write into that view.
+    let published = held.and_then(|document| document.published.clone());
     if existing.is_none() && index.documents.len() >= INDEX_DOCUMENT_QUOTA {
         return Err(WriteRefusal::Rejected {
             error_type: ILLEGAL_ARGUMENT_EXCEPTION,
@@ -764,8 +798,12 @@ fn store_document(
             version: existing.unwrap_or(0).saturating_add(1),
             seq_no,
             primary_term: PRIMARY_TERM,
+            published,
         },
     );
+    // The index is now holding a write the searchable view does not have, so the clock owes
+    // it the refresh that publishes it.
+    index.holds_unpublished_write(write.now);
     Ok(Indexed {
         index_name: index.index_name.clone(),
         document_id: id,

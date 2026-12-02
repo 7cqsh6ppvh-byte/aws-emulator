@@ -104,6 +104,18 @@ const MAX_RENAME_PATTERN_CHARS: usize = 256;
 /// service's other backtracking expression runs under, for the same reason.
 const RENAME_BACKTRACK_LIMIT: usize = 1_000_000;
 
+/// The longest `rename_replacement` a restore may carry, and the longest NAME the rename it
+/// asks for may come to.
+///
+/// What a rename produces is an INDEX NAME, and `IndexName` is `@length(min: 1, max: 255)`
+/// ([`state::is_index_name`]) — so a replacement longer than that, and a name longer than
+/// that, name no index this cluster could hold. Bounding both is also what keeps the work
+/// one restore costs bounded: the replacement is substituted once per match, and an
+/// expression matching the empty string matches once per character of the name, so without
+/// the bound on the NAME a short body could ask for a name far larger than the request that
+/// carried it.
+const MAX_INDEX_NAME_CHARS: usize = 255;
+
 /// `GET /_snapshot` — every repository this cluster has registered.
 pub(super) fn repositories_request(domain: &mut Domain, request: &Request<'_>) -> RtResponse {
     match request.method {
@@ -740,7 +752,10 @@ fn planned_restore(
             continue;
         };
         let target = match &renaming {
-            Some((pattern, replacement)) => pattern.replace_all(index, replacement).to_string(),
+            Some((pattern, replacement)) => match renamed_index(pattern, replacement, index) {
+                Ok(target) => target,
+                Err(refusal) => return *refusal,
+            },
             None => index.clone(),
         };
         // "cannot restore index […] because an open index with same name already exists in
@@ -784,9 +799,10 @@ fn planned_restore(
 /// The expression is REQUEST TEXT and the engine backtracks, so the work one restore can cost
 /// is bounded twice before anything is matched: the pattern itself is refused past
 /// [`MAX_RENAME_PATTERN_CHARS`], and the match runs under the same backtracking budget this
-/// service's other expression does
-/// ([`state::custom_endpoint`]) — a match that exhausts it renames nothing instead of spinning.
-/// What is matched is an index name the cluster holds, never the body.
+/// service's other expression does ([`state::custom_endpoint`]) — a match that exhausts it is
+/// REFUSED ([`renamed_index`], which takes every match through the fallible match API so the
+/// budget is observed rather than ending the thread serving the request). What is matched is
+/// an index name the cluster holds, never the body.
 #[allow(clippy::type_complexity)]
 fn renamed(body: &Value) -> Result<Option<(::fancy_regex::Regex, String)>, Box<RtResponse>> {
     let Some(pattern) = body.get("rename_pattern").and_then(Value::as_str) else {
@@ -797,6 +813,16 @@ fn renamed(body: &Value) -> Result<Option<(::fancy_regex::Regex, String)>, Box<R
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    if replacement.chars().count() > MAX_INDEX_NAME_CHARS {
+        return Err(Box::new(error(
+            400,
+            ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+            &format!(
+                "rename replacement is longer than the {MAX_INDEX_NAME_CHARS} characters an \
+                 index name may carry"
+            ),
+        )));
+    }
     if pattern.chars().count() > MAX_RENAME_PATTERN_CHARS {
         return Err(Box::new(error(
             400,
@@ -818,6 +844,85 @@ fn renamed(body: &Value) -> Result<Option<(::fancy_regex::Regex, String)>, Box<R
             &format!("rename pattern [{pattern}] is invalid: {failed}"),
         ))),
     }
+}
+
+/// The index a restore writes the snapshot's index `index` as: `replacement` substituted for
+/// every match of `pattern` in its name — the engine's own replace-all over the name, taken
+/// one FALLIBLE match at a time.
+///
+/// Fallible because the expression is the caller's: the infallible replace helpers have no
+/// error channel, so an expression that exhausts the backtracking budget
+/// ([`RENAME_BACKTRACK_LIMIT`]) would end the thread serving the request — with this
+/// service's store held — instead of answering. Here the budget is what it says it is: a
+/// match that spends it refuses the restore, as the bound on the pattern's own length does.
+///
+/// The walk visits at most one position per character of the name, because each step moves
+/// past the match it made and past the one character an EMPTY match stands before — and the
+/// name it builds is held to the length an index name may carry
+/// ([`MAX_INDEX_NAME_CHARS`]), checked AS it is built: the replacement is substituted once
+/// per match, so a name past that bound is refused rather than grown and then rejected.
+fn renamed_index(
+    pattern: &::fancy_regex::Regex,
+    replacement: &str,
+    index: &str,
+) -> Result<String, Box<RtResponse>> {
+    let too_long = || {
+        Box::new(error(
+            400,
+            ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+            &format!(
+                "renaming index [{index}] with pattern [{}] names an index longer than the \
+                 {MAX_INDEX_NAME_CHARS} characters an index name may carry",
+                pattern.as_str()
+            ),
+        ))
+    };
+    let mut renamed = String::new();
+    let mut at = 0_usize;
+    loop {
+        let captures = match pattern.captures_from_pos(index, at) {
+            Ok(Some(captures)) => captures,
+            // Nothing more of the name matches, so the rest of it is carried over below.
+            Ok(None) => break,
+            Err(failed) => {
+                return Err(Box::new(error(
+                    400,
+                    ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+                    &format!(
+                        "rename pattern [{}] could not be matched against index [{index}] \
+                         within the backtracking this cluster allows: {failed}",
+                        pattern.as_str()
+                    ),
+                )))
+            }
+        };
+        let Some(whole) = captures.get(0) else {
+            break;
+        };
+        renamed.push_str(index.get(at..whole.start()).unwrap_or_default());
+        captures.expand(replacement, &mut renamed);
+        if renamed.chars().count() > MAX_INDEX_NAME_CHARS {
+            return Err(too_long());
+        }
+        if whole.end() > whole.start() {
+            at = whole.end();
+            continue;
+        }
+        // An expression that matched the empty string made no progress of its own: the
+        // character it stood before is carried over and the walk resumes after it, which is
+        // how a replace-all steps over such a match.
+        let Some(next) = index.get(whole.end()..).and_then(|rest| rest.chars().next()) else {
+            at = index.len();
+            break;
+        };
+        renamed.push(next);
+        at = whole.end().saturating_add(next.len_utf8());
+    }
+    renamed.push_str(index.get(at..).unwrap_or_default());
+    if renamed.chars().count() > MAX_INDEX_NAME_CHARS {
+        return Err(too_long());
+    }
+    Ok(renamed)
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,6 +1167,9 @@ fn restore<Eng: Send + Sync + 'static>(
             // what a shard's copy holds, so a restored index carries none.
             aliases: BTreeMap::new(),
             next_seq_no: 0,
+            // The documents a restore writes are published below, so the index holds no
+            // unpublished write and the clock owes it no refresh.
+            refresh_due: None,
         };
         for (id, source) in documents {
             let seq_no = index.take_seq_no();
@@ -1069,13 +1177,17 @@ fn restore<Eng: Send + Sync + 'static>(
                 id.clone(),
                 ingest::IndexedDocument {
                     id,
-                    source,
+                    source: source.clone(),
                     indexed_at: now,
                     // The restored index is a new index holding the first revision of each
                     // document it was copied with, numbered by the restore that wrote it.
                     version: 1,
                     seq_no,
                     primary_term: ingest::PRIMARY_TERM,
+                    // A restored index is opened with its documents in place, so a search
+                    // of it reads every document the copy carried
+                    // ([`state::index_refresh`]).
+                    published: Some(source),
                 },
             );
         }

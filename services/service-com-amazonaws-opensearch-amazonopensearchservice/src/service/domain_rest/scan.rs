@@ -261,6 +261,11 @@ pub(super) struct Answering<'a> {
 /// document of the indexes its path names that the query it carries matches, in the order
 /// the request's `sort` puts them in, or in index then id order where it names none.
 ///
+/// The documents are the ones a SEARCH sees: the view each index's last refresh published
+/// ([`state::index_refresh`]), so a write an index is still holding is in no total and on no
+/// page — the near-real-time contract a search is answered under, where a read of that
+/// document by its id is realtime.
+///
 /// Three bounds, so one request's work is bounded whatever its path says: the number of
 /// comma-separated patterns it may name ([`MAX_NAMED_INDEX_PATTERNS`]); the resolved index
 /// set is DE-DUPLICATED, so repeating a pattern cannot multiply the scan or double-count a
@@ -361,6 +366,16 @@ pub(super) fn selected_documents(
         let Some(index) = domain.indexes.get(*name) else {
             continue;
         };
+        // An index a client has READ-blocked is read by no search: the block refuses the
+        // request rather than leaving its documents out of the answer
+        // ([`state::index_blocks`]).
+        if let Some(block) =
+            state::index_blocks::in_force(index, state::index_blocks::Level::Read)
+        {
+            return Err(Box::new(
+                super::Refusal::of_blocked(&index.index_name, block).response(),
+            ));
+        }
         let analysis = state::analysis::IndexAnalysis::of(&index.schema);
         // An order can only be taken on values the index holds per document, so a key
         // naming a field it holds none for is refused — per shard, as the engine refuses
@@ -408,14 +423,13 @@ pub(super) fn selected_documents(
             &budget,
             dls_selector(&visibility),
         )?;
-        for document in index.documents.values() {
-            let visible = (!visibility.fields.is_empty())
-                .then(|| visibility.visible(&document.source));
+        for (id, source) in index.searchable() {
+            let visible = (!visibility.fields.is_empty()).then(|| visibility.visible(source));
             scan.consider(
                 &select,
                 &index.index_name,
-                &document.id,
-                visible.as_ref().unwrap_or(&document.source),
+                id,
+                visible.as_ref().unwrap_or(source),
                 &reading,
             )?;
         }

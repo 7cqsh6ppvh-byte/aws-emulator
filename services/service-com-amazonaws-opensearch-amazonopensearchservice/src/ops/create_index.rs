@@ -377,6 +377,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // And no alias points at it until an alias action makes one.
                 aliases: ::std::collections::BTreeMap::new(),
                 next_seq_no: 0,
+                // A fresh index holds no unpublished write, so the clock owes it no
+                // refresh (`crate::state::index_refresh`).
+                refresh_due: None,
             },
         );
 

@@ -257,6 +257,10 @@ mod query_string;
 /// WHERE in a request body a member's value sits, which a parse failure names.
 mod body_position;
 
+/// The REFRESH a request asks for: the `refresh` parameter a write carries, and the
+/// `_refresh` API that publishes an index's writes to the view a search reads.
+mod refreshing;
+
 /// The most bytes one data-plane request body is read as JSON.
 ///
 /// The emulator's OWN bound, like [`crate::state::INDEX_QUOTA`]: every byte lives in this
@@ -529,10 +533,27 @@ fn presents_sigv4(authorization: Option<&str>, uri: &str) -> bool {
         value
             .get(..SIGV4_SCHEME.len())
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case(SIGV4_SCHEME))
-    }) || uri
-        .split(['?', '&'])
-        .any(|parameter| parameter.starts_with("X-Amz-Signature="))
+    }) || presents_presigned_signature(uri)
 }
+
+/// Whether the QUERY of `uri` carries a presigned URL's own signature: the
+/// `X-Amz-Signature` parameter, WITH a value.
+///
+/// Read off the parsed query rather than off the request target's text, because only the
+/// query names a parameter at all: a PATH that happens to carry the parameter's name
+/// presents no credential — the router, which parses the query, sees none in it either — and
+/// a parameter with no value presents none.
+fn presents_presigned_signature(uri: &str) -> bool {
+    parsed_uri(uri)
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(name, value)| name == PRESIGNED_SIGNATURE_PARAMETER && !value.is_empty())
+}
+
+/// The query parameter a presigned URL carries its signature in.
+const PRESIGNED_SIGNATURE_PARAMETER: &str = "X-Amz-Signature";
 
 /// The scheme an AWS API call's credential is presented under.
 const SIGV4_SCHEME: &str = "AWS4-HMAC-SHA256";
@@ -1277,15 +1298,18 @@ fn cross_cluster(
             .filter(|index| matched_index(named, &index.index_name))
         {
             names = true;
-            for document in index.documents.values() {
+            // The documents a search of the remote cluster sees are the ones ITS last
+            // refresh published, the same reading a local index is read under
+            // ([`state::index_refresh`]).
+            for (id, source) in index.searchable() {
                 if budget == 0 {
                     break;
                 }
                 budget -= 1;
                 hits.push((
                     format!("{alias}{REMOTE_CLUSTER_SEPARATOR}{}", index.index_name),
-                    document.id.clone(),
-                    document.source.clone(),
+                    id.to_string(),
+                    source.clone(),
                 ));
             }
         }
@@ -1593,6 +1617,13 @@ impl Request<'_> {
         )
     }
 
+    /// Whether the query string carries `name` with NO VALUE at all — the bare form a flag
+    /// parameter is sent in (`?refresh`), which names the parameter without writing a value
+    /// for it, and which the engine reads as the parameter's `true`.
+    fn bare_parameter(&self, name: &str) -> bool {
+        self.query.split('&').any(|pair| pair == name)
+    }
+
     /// The request body as the JSON object the handler expects, `None` for an empty body.
     ///
     /// The refusal is BOXED, as every fallible step of this module's reading is: a rendered
@@ -1889,12 +1920,7 @@ fn serve_resolved(
         }
         // A refresh with no index named is the whole cluster's, and this arm comes before
         // the single-segment one below so the reserved name is never read as an index.
-        ["_refresh"] => match request.method {
-            "GET" | "POST" => guarded(domain, request, fgac::ACTION_REFRESH, |domain| {
-                refresh(domain, request, None)
-            }),
-            _ => wrong_method(request, "GET, POST"),
-        },
+        ["_refresh"] => refreshing::refresh_request(domain, request, None),
         // A search or a count with no index named is the whole cluster's — the engine reads
         // every index it holds, which is what `_all` names — and both arms come before the
         // single-segment one below so neither reserved name is read as an index.
@@ -1954,12 +1980,9 @@ fn serve_resolved(
         [index, "_delete_by_query"] if !reserved(index) => {
             delete_by_query::delete_by_query_request(domain, request, index, files)
         }
-        [index, "_refresh"] if !reserved(index) => match request.method {
-            "GET" | "POST" => guarded(domain, request, fgac::ACTION_REFRESH, |domain| {
-                refresh(domain, request, Some(index))
-            }),
-            _ => wrong_method(request, "GET, POST"),
-        },
+        [index, "_refresh"] if !reserved(index) => {
+            refreshing::refresh_request(domain, request, Some(index))
+        }
         _ => no_handler(request),
     }
 }
@@ -2056,6 +2079,17 @@ impl Refusal {
         json!({ "type": self.error_type, "reason": self.reason })
     }
 
+    /// The refusal an index's own BLOCK answers an operation with: the engine's
+    /// `cluster_block_exception` at the block's own status, whose reason names the index and
+    /// the block that refused ([`state::index_blocks::blocked_by`]).
+    pub(super) fn of_blocked(index_name: &str, block: &state::index_blocks::IndexBlock) -> Self {
+        Self {
+            status: block.status,
+            error_type: state::index_blocks::CLUSTER_BLOCK_EXCEPTION.to_string(),
+            reason: state::index_blocks::blocked_by(index_name, block),
+        }
+    }
+
     /// A write this emulator's own bounds, or a member the request did not carry, refuses.
     pub(super) fn of_illegal_argument(reason: &str) -> Self {
         Self {
@@ -2110,6 +2144,11 @@ impl Refusal {
                     // An index the cluster does not hold is a missing resource, not a
                     // malformed request.
                     ingest::INDEX_NOT_FOUND_EXCEPTION => 404,
+                    // A block refuses at its OWN status, which the reason names
+                    // ([`state::index_blocks::status_of`]).
+                    state::index_blocks::CLUSTER_BLOCK_EXCEPTION => {
+                        state::index_blocks::status_of(message).unwrap_or(403)
+                    }
                     _ => 400,
                 },
                 error_type: (*error_type).to_string(),
@@ -2117,6 +2156,22 @@ impl Refusal {
             },
         }
     }
+}
+
+/// The refusal an index's own BLOCKS answer an operation at `level` with, or `None` where
+/// nothing the index carries refuses one.
+///
+/// The ONE place every route that reads or writes an index's documents consults those
+/// blocks, so a block a settings read reports in force is the one each of them refuses by
+/// ([`state::index_blocks`]).
+pub(super) fn block_refusal(
+    domain: &Domain,
+    index_name: &str,
+    level: state::index_blocks::Level,
+) -> Option<Refusal> {
+    let index = domain.indexes.get(index_name)?;
+    let block = state::index_blocks::in_force(index, level)?;
+    Some(Refusal::of_blocked(index_name, block))
 }
 
 /// The REVISION a conditional write is taken against: the `if_seq_no`/`if_primary_term`
@@ -2672,6 +2727,11 @@ fn flatten_settings(
 /// The bound is the same one, and on the NAME rather than on any nesting: a setting's name is
 /// as deep as its DOTS say, and [`state::INDEX_SCHEMA_MAX_DEPTH`] bounds it, so a name past
 /// it is refused rather than stored.
+///
+/// And the property itself has to be one a MANAGED domain lets a client set
+/// ([`state::admits_cluster_setting`]): the service owns the cluster's allocation, recovery
+/// and discovery, so a body naming a property outside the list it publishes is refused in
+/// the service's own envelope, before a node of the cluster sees it.
 fn written_settings(
     written: &Map<String, Value>,
     request: &Request<'_>,
@@ -2687,6 +2747,13 @@ fn written_settings(
                 ingest::ILLEGAL_ARGUMENT_EXCEPTION,
                 &format!("setting [{name}] nests deeper than a setting name may"),
             )));
+        }
+        // The ACCESS layer's own decision: a managed domain publishes the short list of
+        // cluster properties a client may set ([`state::admits_cluster_setting`]), and a
+        // body naming one outside it is a payload the service does not take — so nothing of
+        // the request reaches the cluster and nothing of it is stored.
+        if !state::admits_cluster_setting(name) {
+            return Err(Box::new(payload_not_allowed(request)));
         }
         match value {
             Value::Null => into.push((name.clone(), None)),
@@ -3150,6 +3217,9 @@ fn create_index(domain: &mut Domain, request: &Request<'_>, index_name: &str) ->
             // alias-actions API adds later does.
             aliases: aliases::declared(requested.get("aliases")),
             next_seq_no: 0,
+            // A created index holds no unpublished write, so the clock owes it no refresh
+            // ([`state::index_refresh`]).
+            refresh_due: None,
         },
     );
     // An index the cluster did not hold before is a change to the cluster's own state,
@@ -3231,6 +3301,18 @@ fn document_request(
             let index_name = read_index_name(domain, index_name, id)
                 .unwrap_or_else(|| index_name.to_string());
             let index_name = index_name.as_str();
+            let asked_refresh = match refreshing::asked(request) {
+                Ok(asked) => asked,
+                Err(refusal) => return *refusal,
+            };
+            // A delete is a write, so the BLOCKS the index carries are consulted for it as
+            // they are for every other write — at the level a delete is, which one block
+            // admits while refusing the writes beside it
+            // ([`state::index_blocks`]).
+            if let Some(refusal) = block_refusal(domain, index_name, state::index_blocks::Level::Delete)
+            {
+                return refusal.response();
+            }
             // A delete is a write like any other: it is held to the same conditional
             // compare-and-set, and it takes a sequence number of its own, which is what
             // lets a client tell a delete it made from one someone else made.
@@ -3252,6 +3334,9 @@ fn document_request(
                 .as_ref()
                 .map_or(1, |document| document.version.saturating_add(1));
             let seq_no = index.take_seq_no();
+            // A delete that asked for a refresh publishes the index it ran on, as a write
+            // asking for one does.
+            refreshing::publish(domain, index_name, asked_refresh);
             let result = if removed.is_some() {
                 "deleted"
             } else {
@@ -3295,6 +3380,11 @@ fn read_document(
     let Some(index) = domain.indexes.get(index_name) else {
         return index_not_found(index_name);
     };
+    // An index a client has READ-blocked answers no read of its documents, by id or by
+    // query ([`state::index_blocks`]).
+    if let Some(block) = state::index_blocks::in_force(index, state::index_blocks::Level::Read) {
+        return Refusal::of_blocked(index_name, block).response();
+    }
     let missing = || {
         rendered(
             404,
@@ -3436,6 +3526,13 @@ fn authorized_document_write(
         Err(refusal) => return refusal.response(),
     };
     let index_name = index_name.as_str();
+    // What the write asks be done about its own visibility to a search, read BEFORE the
+    // write is applied: a parameter that is no value for it refuses the write rather than
+    // being disregarded ([`refreshing::asked`]).
+    let asked_refresh = match refreshing::asked(request) {
+        Ok(asked) => asked,
+        Err(refusal) => return *refusal,
+    };
     // The two conditions a write is held to before anything is stored: the create-only
     // one `_create` asks for, and the compare-and-set a conditional write performs.
     if let Some(refusal) = write_conflict(
@@ -3479,6 +3576,9 @@ fn authorized_document_write(
     // addresses, and is not taken again here.
     match ingest::index_into(domain, &write) {
         Ok(indexed) => {
+            // A write that asked for a refresh publishes the index it landed in before it
+            // answers, so the document it reports written is searchable at once.
+            refreshing::publish(domain, &indexed.index_name, asked_refresh);
             let Some(written) = written_document(domain, &indexed) else {
                 return unreadable_write(&indexed).response();
             };
@@ -3642,53 +3742,6 @@ fn write_shards(domain: &Domain, index_name: &str) -> Value {
         "successful": assigned.saturating_add(1),
         "failed": 0,
     })
-}
-
-/// What a `_refresh` answers: the shards the refresh ran on, over the indexes it was asked
-/// about — every index the domain holds, or the ONE the path names.
-///
-/// A refresh "makes recent operations performed on one or more indices available for
-/// search": it flushes what is already written, so it changes nothing about a document and
-/// reports no document. Every write this emulator takes is visible to the next read the
-/// moment it lands, so what is left to answer is the shard summary, computed from each
-/// index's own settings and the nodes the domain has — the same arithmetic the cluster
-/// health and a write's `_shards` are computed with.
-fn refresh(domain: &Domain, request: &Request<'_>, index_name: Option<&str>) -> RtResponse {
-    let named: Vec<&state::Index> = match index_name {
-        None => domain.indexes.values().collect(),
-        Some(name) => {
-            let resolved = domain.resolved_indexes(name);
-            if resolved.is_empty() {
-                return index_not_found(name);
-            }
-            resolved
-                .iter()
-                .filter_map(|name| domain.indexes.get(name))
-                .collect()
-        }
-    };
-    let _ = request;
-    let nodes = data_nodes(domain);
-    let mut total = 0_i64;
-    let mut successful = 0_i64;
-    for index in named {
-        // Both come from the index's own settings, which a caller wrote, so both are
-        // clamped before they are multiplied out.
-        let shards = setting_number(&index.schema, NUMBER_OF_SHARDS)
-            .unwrap_or(1)
-            .clamp(1, MAX_SHARDS_PER_INDEX);
-        let copies = setting_number(&index.schema, NUMBER_OF_REPLICAS)
-            .unwrap_or(1)
-            .clamp(0, MAX_SHARDS_PER_INDEX);
-        // A replica copy needs a node other than the one holding its primary, so only the
-        // copies the cluster's other nodes can carry are refreshed.
-        let assigned = assigned_replicas(copies, nodes);
-        total = total.saturating_add(shards.saturating_mul(copies.saturating_add(1)));
-        successful = successful.saturating_add(shards.saturating_mul(assigned.saturating_add(1)));
-    }
-    ok(&json!({
-        "_shards": { "total": total, "successful": successful, "failed": 0 },
-    }))
 }
 
 /// The count a `_count` answers, over the documents the selected indexes hold.
@@ -3955,25 +4008,11 @@ fn iam_refused(refusal: &ingest::WriteRefusal) -> RtResponse {
 
 /// The answer a write refused by the one data-plane write path renders: the engine's own
 /// error type decides the status, since the refusal already carries which condition held.
+///
+/// ONE statement of that mapping ([`Refusal::of_write`]), so the answer to a single write
+/// and the error one bulk item carries cannot word or number the same condition differently.
 fn refused(refusal: &ingest::WriteRefusal) -> RtResponse {
-    match refusal {
-        ingest::WriteRefusal::Unavailable { message } => {
-            error(503, "cluster_block_exception", message)
-        }
-        ingest::WriteRefusal::Rejected {
-            error_type,
-            message,
-        } => {
-            let status = match *error_type {
-                ingest::SECURITY_EXCEPTION => 403,
-                // An index the cluster does not hold is a missing resource, not a malformed
-                // request, so it carries the status the engine answers a missing index with.
-                ingest::INDEX_NOT_FOUND_EXCEPTION => 404,
-                _ => 400,
-            };
-            error(status, error_type, message)
-        }
-    }
+    Refusal::of_write(refusal).response()
 }
 
 /// The refusal the engine answers a path it has no handler registered for.

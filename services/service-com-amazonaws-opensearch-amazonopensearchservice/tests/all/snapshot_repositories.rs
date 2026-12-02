@@ -687,6 +687,180 @@ async fn a_restore_reads_each_index_back_out_of_the_blobs_the_snapshot_wrote() {
     );
 }
 
+/// RULE: the rename a restore asks for is the engine's own replace-all of `rename_pattern`
+/// over each index name it reads, with `rename_replacement` substituted for EVERY match —
+/// and an expression this cluster cannot match within the backtracking it allows REFUSES the
+/// restore, rather than ending the request that carries it.
+///
+/// The rows span the forms the expression takes: a whole-name capture, an anchored prefix,
+/// several matches in one name, a group named rather than numbered, an expression that
+/// matches the EMPTY string at every position, and one whose backtracking is exponential in
+/// the name it is matched against.
+#[tokio::test]
+async fn a_restore_renames_every_match_and_refuses_a_pattern_past_the_backtracking() {
+    let emulator = Emulator::new();
+    let bucket = "renaming-bucket";
+    given_bucket(&emulator, bucket);
+    created_domain(&emulator, "renaming").await;
+    // The name every rename below is applied to, and a name of a single repeated character,
+    // which is what an exponential expression is matched against.
+    let documents = [("1", json!({ "title": "an order" }))];
+    given_index(&emulator, "renaming", "ord", &documents).await;
+    let repeated = "a".repeat(32);
+    given_index(&emulator, "renaming", &repeated, &documents).await;
+    let registered = register(
+        &emulator,
+        "renaming",
+        "repo",
+        s3_definition(bucket, Some("renames")),
+    )
+    .await;
+    assert_eq!(
+        registered.status, 200,
+        "case \"the registration\": expected 200, got {} with {:?}",
+        registered.status, registered.body
+    );
+    let taken = take(&emulator, "renaming", "repo", "named", None, true).await;
+    assert_eq!(
+        taken.status, 200,
+        "case \"the snapshot\": expected 200, got {} with {:?}",
+        taken.status, taken.body
+    );
+
+    // One row per form of the expression: the index it is matched against, the pattern and
+    // replacement, and the name the restore has to write — or no name at all for a row the
+    // cluster refuses.
+    let rows: Vec<(&str, &str, &str, &str, Option<&str>)> = vec![
+        ("a whole-name capture", "ord", "(.+)", "one-$1", Some("one-ord")),
+        ("an anchored prefix", "ord", "^or", "sales-", Some("sales-d")),
+        ("every match of one character", "ord", "r", "rr", Some("orrd")),
+        ("a group named rather than numbered", "ord", "(?<head>o)", "${head}${head}", Some("oord")),
+        // An empty match makes no progress of its own, so the replacement stands before
+        // every character of the name and once more at its end.
+        ("an expression matching the empty string", "ord", "", "x", Some("xoxrxdx")),
+    ];
+    for (case, index, pattern, replacement, target) in rows {
+        let restored = rest_prefixed(
+            &emulator,
+            "renaming",
+            "POST",
+            "/_snapshot/repo/named/_restore",
+            Some(json!({
+                "indices": index,
+                "rename_pattern": pattern,
+                "rename_replacement": replacement,
+            })),
+        )
+        .await;
+        let Some(target) = target else { continue };
+        assert_eq!(
+            restored.status, 200,
+            "case {case:?}: expected the renamed restore to be served, got {} with {:?}",
+            restored.status, restored.body
+        );
+        assert_eq!(
+            restored.body["snapshot"]["indices"][0].as_str(),
+            Some(target),
+            "case {case:?}: expected the restore to write {target:?}, got {:?}",
+            restored.body
+        );
+        let counted = rest_prefixed(
+            &emulator,
+            "renaming",
+            "GET",
+            &format!("/{target}/_count"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            counted.body["count"].as_i64(),
+            Some(documents.len() as i64),
+            "case {case:?}: expected the renamed index to hold the copied documents, got {:?}",
+            counted.body
+        );
+    }
+
+    // An expression whose backtracking is exponential in the name it is matched against is
+    // REFUSED: the budget the cluster allows is what decides it, and the request is answered
+    // rather than ended. The ambiguous alternation carries a BACKREFERENCE, which is what
+    // the backtracking engine itself has to match — an expression of only the linear
+    // constructs is matched without backtracking at all, however ambiguous it reads.
+    let refused = rest_prefixed(
+        &emulator,
+        "renaming",
+        "POST",
+        "/_snapshot/repo/named/_restore",
+        Some(json!({
+            "indices": repeated,
+            "rename_pattern": "(a+)+\\1b",
+            "rename_replacement": "copy",
+        })),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, error_type(&refused).as_str()),
+        (400, "illegal_argument_exception"),
+        "case \"an expression past the backtracking this cluster allows\": expected it to be \
+         refused, got {} with {:?}",
+        refused.status,
+        refused.body
+    );
+    assert!(
+        !refused.body["error"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty(),
+        "case \"an expression past the backtracking this cluster allows\": expected the \
+         refusal to say what it could not match, got {:?}",
+        refused.body
+    );
+
+    // And the names a rename may produce are bounded as the pattern is: a replacement longer
+    // than an index name may be, and a replacement that a match at every position would grow
+    // past that length, are both refused — the name a restore writes has to be a name an
+    // index can carry.
+    let long = "n".repeat(300);
+    for (case, pattern, replacement) in [
+        ("a replacement longer than an index name may be", "(.+)", long.as_str()),
+        // 32 characters of replacement at every position of a 32-character name.
+        (
+            "a replacement a match at every position grows past that length",
+            "",
+            "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+        ),
+    ] {
+        let refused = rest_prefixed(
+            &emulator,
+            "renaming",
+            "POST",
+            "/_snapshot/repo/named/_restore",
+            Some(json!({
+                "indices": repeated,
+                "rename_pattern": pattern,
+                "rename_replacement": replacement,
+            })),
+        )
+        .await;
+        assert_eq!(
+            (refused.status, error_type(&refused).as_str()),
+            (400, "illegal_argument_exception"),
+            "case {case:?}: expected the restore to be refused, got {} with {:?}",
+            refused.status,
+            refused.body
+        );
+    }
+
+    // And the cluster goes on serving: the refusal cost the request its answer and nothing
+    // else.
+    let served = rest_prefixed(&emulator, "renaming", "GET", "/ord/_count", None).await;
+    assert_eq!(
+        served.status, 200,
+        "case \"the request after the refusal\": expected the cluster to go on serving, got \
+         {} with {:?}",
+        served.status, served.body
+    );
+}
+
 /// RULE: a snapshot a client did not ask to wait for is accepted straight away and reports
 /// `SUCCESS` once the copy the clock owes falls due.
 #[tokio::test]

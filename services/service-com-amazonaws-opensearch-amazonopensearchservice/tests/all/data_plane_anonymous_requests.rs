@@ -191,7 +191,7 @@ async fn a_request_presenting_no_credential_is_decided_for_the_anonymous_princip
     // The rows span what the rule generalises over: what the domain's access policy says, the
     // method the request uses (so the action the refusal names is the request's own) and what
     // it asks the cluster for.
-    let rows: [Row; 7] = [
+    let rows: [Row; 9] = [
         Row {
             case: "the banner of a domain carrying no access policy",
             host: unpoliced.clone(),
@@ -249,6 +249,26 @@ async fn a_request_presenting_no_credential_is_decided_for_the_anonymous_princip
             path: format!("/{INDEX}/_search"),
             body: Some(json!({})),
             refused_action: None,
+        },
+        // A credential is PRESENTED in a header or in the query a presigned URL carries, and
+        // nowhere else: a request whose PATH carries the text of the signature parameter
+        // presents none, and neither does one whose query names that parameter with no value
+        // — both are the anonymous caller, which is what the refusal has to name.
+        Row {
+            case: "a request carrying the signature parameter's text in its path",
+            host: unpoliced.clone(),
+            method: "GET",
+            path: "/&X-Amz-Signature=smuggled".to_string(),
+            body: None,
+            refused_action: Some("es:ESHttpGet"),
+        },
+        Row {
+            case: "a request whose query names the signature parameter with no value",
+            host: unpoliced.clone(),
+            method: "GET",
+            path: "/?X-Amz-Signature=".to_string(),
+            body: None,
+            refused_action: Some("es:ESHttpGet"),
         },
     ];
     for Row {

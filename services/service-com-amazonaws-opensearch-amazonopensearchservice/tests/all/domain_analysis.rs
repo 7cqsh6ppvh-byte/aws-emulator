@@ -73,6 +73,7 @@ fn given_index(emulator: &Emulator, domain: &str, index: &str, schema: &Value) {
             documents: std::collections::BTreeMap::new(),
             aliases: std::collections::BTreeMap::new(),
             next_seq_no: 0,
+            refresh_due: None,
         },
     );
 }

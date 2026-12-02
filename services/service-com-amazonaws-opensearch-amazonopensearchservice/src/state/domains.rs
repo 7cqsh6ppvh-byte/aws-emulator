@@ -834,6 +834,13 @@ impl Domain {
         // removed here, so what a poll of its handle reports and what a count of the
         // index reports were decided at one instant.
         self.settle_by_query_tasks(now);
+        // And an index holding a write the view a search reads does not have yet is owed
+        // the REFRESH that publishes it, at the pace that index's own
+        // `index.refresh_interval` asks for ([`index_refresh`]) — so what a search of it
+        // reports is decided by the clock rather than by which call happened to look.
+        for index in self.indexes.values_mut() {
+            index.settle_refresh(now);
+        }
         // An engine version upgrade is owed its completion by the same clock, on the
         // span the call that started it recorded: once that has passed the domain runs
         // the version it was upgraded to, and the advanced options that upgrade carried

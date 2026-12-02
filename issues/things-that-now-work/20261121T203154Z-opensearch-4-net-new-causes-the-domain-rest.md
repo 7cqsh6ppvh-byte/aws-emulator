@@ -80,3 +80,22 @@ Expected: the check completes — StartDomainMaintenance(RESTART_SEARCH_PROCESS)
 4. Cause 3: PUT /<index>/_settings with {"index": {"blocks": {"write": true}}}, confirm via GET /<index>/_settings that it reads back true, then PUT /<index>/_doc/blocked. The emulator answers 201 created; AWS answers 403 with error.type cluster_block_exception (and a reason distinct from the index.blocks.read_only refusal, which the same check verifies is honoured). Clearing the setting must lift the refusal.
 5. Cause 4: replay opensearch.disabled-operation-gating-across-readonly-apis. It calls CreateDomain then polls DescribeDomain every 30 s until Created && !Processing && Endpoint, and after UpdateDomainConfig(ClusterConfig={InstanceCount: 3}) polls the same way again. Both first probes read the transient (Processing) value, costing 30 s each, so the check is killed at the 60 s cap before StartDomainMaintenance is reached. Confirm by observation rather than sleeping: issue the mutating call and re-read DescribeDomain in a tight loop — the terminal status appears only once the domain-work wall-clock span has elapsed, not on the next read (same cause as 20261121T121321Z-opensearch-wall-clock-transient-windows-cost-a-client.md).
 6. After the fix, re-replay exactly the five check ids in trace_ids.
+
+## Resolution
+Causes 1, 2 and 3 are implemented: the managed access layer now refuses a `_cluster/settings`
+property it does not publish (401 with its own bare `Message`, nothing stored), a write enters
+the view a `_search` reads only when a refresh publishes it (the write's own `refresh`, an
+explicit `_refresh`, or the pace `index.refresh_interval` asks for, which `-1` disables) while
+a read by id stays realtime, and an index's `index.blocks.*` settings are consulted on every
+document read, write and delete, refusing with the engine's `cluster_block_exception` at the
+block's own status and lifting when the setting is cleared.
+
+Cause 4 is DECLINED and its check still times out: it is the client's own wall-clock budget
+(two 30 s `DescribeDomain` poll intervals against a 60 s cap) rather than a wrong status, code
+or message, and the only way to spend no interval is a zero-length provisioning window — a
+create answering a domain that is already provisioned — which would make the modelled
+transient statuses (`Created`/`Processing`/`DomainProcessingStatus`) and the refusals a domain
+with work in flight answers unobservable to the caller's next call. Cause 3's check
+(`opensearch.managed-domain-strips-index-blocks-write-but-honours-read-only`) gets past the
+refusal it was filed for and now spends that same budget on its sustained-window poll. The
+transient-window family is tracked by its own reports.

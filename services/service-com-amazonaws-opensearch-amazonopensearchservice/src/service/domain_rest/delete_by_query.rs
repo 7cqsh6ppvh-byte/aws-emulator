@@ -78,6 +78,16 @@ fn delete_by_query(
             &format!("[{QUERY_MEMBER}] required property is missing"),
         );
     }
+    // The BLOCKS the named indexes carry: a by-query delete is a write, so an index that
+    // takes no write refuses the request before a document of it is selected
+    // ([`state::index_blocks`]).
+    for name in domain.resolved_indexes(index_name) {
+        if let Some(refusal) =
+            super::block_refusal(domain, &name, state::index_blocks::Level::Delete)
+        {
+            return refusal.response();
+        }
+    }
     // "max_docs — the maximum number of documents to delete", which a client sends as a
     // safety limit on a destructive delete: the documents past it are left, and the answer
     // reports what was really deleted.
