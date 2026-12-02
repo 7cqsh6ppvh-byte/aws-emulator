@@ -139,6 +139,38 @@ pub fn wait_for_token_validation() {
     std::thread::sleep(TOKEN_VALIDATION_DELAY + std::time::Duration::from_millis(100));
 }
 
+/// Read the registration `arn` back until the validation behind it has landed, and answer
+/// the reply that reported its terminal `SubscriptionProviderStatus`.
+///
+/// The emulator never sleeps for that transition — it records the instant it falls due and
+/// materializes it on the next call that reports a status — so a suite LOOKS AGAIN until the
+/// status is terminal instead of waiting a fixed time, under a deadline far above the span a
+/// registration owes. Held here because every suite whose rule is about where a registration
+/// LANDS needs exactly this wait.
+pub async fn terminal_provider_report(h: &Harness, arn: &str, case: &str) -> Reply {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let reply = get_provider(h, arn).await;
+        let status = member(&reply, case, "SubscriptionProviderStatus")
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: no SubscriptionProviderStatus in {:?}",
+                    reply.body
+                )
+            })
+            .to_string();
+        if status != PENDING {
+            return reply;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the registration still reports {PENDING}: the validation behind \
+             it never landed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// One emulator: the router that dispatches, plus the shared engine its service was
 /// built from (so a test can read or pre-fill the store the handlers use).
 pub struct Harness {

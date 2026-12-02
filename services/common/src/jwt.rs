@@ -228,20 +228,23 @@ impl CompactJws {
     ///
     /// The two claims RFC 7519 defines it by: `exp`, "the expiration time on or after which
     /// the JWT MUST NOT be accepted for processing" (§4.1.4), and `nbf`, "the time before
-    /// which the JWT MUST NOT be accepted for processing" (§4.1.5). `nbf` is optional, so a
-    /// token carrying none is valid from its issuance; whether a token carrying no `exp` is
-    /// acceptable is the CONSUMER's rule, so that case is reported
-    /// ([`WindowDefect::NoExpiry`]) rather than decided here.
+    /// which the JWT MUST NOT be accepted for processing" (§4.1.5). Each of them is optional
+    /// and each bounds the window on its OWN side, so each is read on its own: a token
+    /// carrying no `nbf` is valid from its issuance, and a token carrying no `exp` is still
+    /// before its `nbf` until that instant is reached.
+    ///
+    /// The MISSING `exp` is therefore reported ([`WindowDefect::NoExpiry`]) only once neither
+    /// claim puts `now` outside the window: whether a token naming no expiry is acceptable is
+    /// the CONSUMER's rule and is left to it, while an instant outside the window the token
+    /// DOES state is a defect of the token whatever that consumer's rule is.
     #[must_use]
     pub fn outside_window(&self, now: ::std::time::SystemTime) -> Option<WindowDefect> {
         let seconds = now
             .duration_since(::std::time::UNIX_EPOCH)
             .map(|since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
             .unwrap_or_default();
-        let Some(expiry) = self.numeric_date(EXPIRY_CLAIM) else {
-            return Some(WindowDefect::NoExpiry);
-        };
-        if seconds >= expiry {
+        let expiry = self.numeric_date(EXPIRY_CLAIM);
+        if expiry.is_some_and(|expiry| seconds >= expiry) {
             return Some(WindowDefect::Expired);
         }
         if self
@@ -249,6 +252,9 @@ impl CompactJws {
             .is_some_and(|starts| seconds < starts)
         {
             return Some(WindowDefect::NotYetValid);
+        }
+        if expiry.is_none() {
+            return Some(WindowDefect::NoExpiry);
         }
         None
     }
@@ -303,7 +309,8 @@ pub fn without_bearer_scheme(presented: &str) -> &str {
 /// so a service states its own refusal without holding a second copy of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowDefect {
-    /// The token names no expiry at all, so its window cannot be checked.
+    /// The token names no expiry at all, so the far side of its window cannot be checked;
+    /// whatever window it does state covers `now`.
     NoExpiry,
     /// `now` is at or after the token's `exp`.
     Expired,
@@ -949,6 +956,39 @@ mod tests {
                 Some(WindowDefect::NotYetValid),
             ),
             ("at its not-before", r#"{"exp":2000,"nbf":1500}"#, 1_500, None),
+            // Each claim bounds the window on its own side, so the missing expiry is reported
+            // only once the `nbf` the token DOES state is reached.
+            (
+                "before its not-before, naming no expiry",
+                r#"{"nbf":1500}"#,
+                1_499,
+                Some(WindowDefect::NotYetValid),
+            ),
+            (
+                "at its not-before, naming no expiry",
+                r#"{"nbf":1500}"#,
+                1_500,
+                Some(WindowDefect::NoExpiry),
+            ),
+            (
+                "past its not-before, naming no expiry",
+                r#"{"nbf":1500}"#,
+                9_000,
+                Some(WindowDefect::NoExpiry),
+            ),
+            (
+                "a not-before that is no NumericDate, naming no expiry",
+                r#"{"nbf":"tomorrow"}"#,
+                1,
+                Some(WindowDefect::NoExpiry),
+            ),
+            // An expiry already past is the defect reported, whatever the other side says.
+            (
+                "past its expiry and before its not-before",
+                r#"{"exp":2000,"nbf":3000}"#,
+                2_500,
+                Some(WindowDefect::Expired),
+            ),
         ];
         for (case, claims, seconds, expected) in window_rows {
             let actual = claiming(claims).outside_window(at(*seconds));

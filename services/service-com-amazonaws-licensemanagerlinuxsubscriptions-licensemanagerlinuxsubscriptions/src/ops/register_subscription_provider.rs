@@ -590,7 +590,10 @@ const OFFLINE_TOKEN_TYPE: &str = "Offline";
 ///   status which says the token was rejected, with the message the service has about it.
 ///
 /// A token naming NO expiry stays acceptable — the reader reports that case rather than
-/// deciding it, and an offline refresh token is issued to be held without one.
+/// deciding it, and an offline refresh token is issued to be held without one. That is the
+/// decision about its EXPIRY alone: the `nbf` the same token states is the window's other
+/// side, so a token not yet valid at the due instant is one the provider does not honour
+/// then whether or not it also names an expiry.
 fn offline_token_check(credential: &str, now: ::std::time::SystemTime) -> CredentialCheck {
     use ::service_common::jwt::WindowDefect;
 

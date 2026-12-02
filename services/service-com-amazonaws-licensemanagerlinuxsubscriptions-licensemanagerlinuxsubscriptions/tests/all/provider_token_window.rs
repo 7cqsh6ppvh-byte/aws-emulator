@@ -28,14 +28,14 @@
 //! Every call goes through the router's `dispatch`, with Secrets Manager mounted beside
 //! this service on one engine, so the secret a row stores is the secret the handler reads.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
 use crate::harness::{
-    create_secret, get_provider, harness_with_secrets_manager, is_iso8601_utc, jwt, list_providers,
-    listed, member, provider_arn, register, stored_provider_count, token_header, Harness, Reply,
-    ACTIVE, INVALID, PENDING, RED_HAT, TOKEN_REFUSAL_MESSAGE,
+    create_secret, harness_with_secrets_manager, is_iso8601_utc, jwt, list_providers, listed,
+    member, provider_arn, register, stored_provider_count, terminal_provider_report, token_header,
+    Reply, ACTIVE, INVALID, PENDING, RED_HAT, TOKEN_REFUSAL_MESSAGE,
 };
 
 /// The issuer an offline token names: the provider's single sign-on realm.
@@ -149,37 +149,6 @@ fn cases(now: i64) -> Vec<Case> {
     ]
 }
 
-/// Read the registration back until the validation behind it has landed, and answer the
-/// reply that reported its terminal status.
-///
-/// The emulator never sleeps for that transition — it records the instant it falls due and
-/// materializes it on the next call that reports a status — so the test LOOKS AGAIN until
-/// the status is terminal instead of waiting a fixed time, under a deadline far above the
-/// span a registration owes.
-async fn terminal_report(h: &Harness, arn: &str, case: &str) -> Reply {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let reply = get_provider(h, arn).await;
-        let status = member(&reply, case, "SubscriptionProviderStatus")
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: no SubscriptionProviderStatus in {:?}",
-                    reply.body
-                )
-            })
-            .to_string();
-        if status != PENDING {
-            return reply;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the registration still reports {PENDING}: the validation behind \
-             it never landed"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 /// The `SubscriptionProviderStatusMessage` a 200 body reports, or `None` when it carries
 /// none.
 fn status_message(reply: &Reply, case: &str) -> Option<String> {
@@ -258,7 +227,7 @@ async fn the_registered_tokens_own_window_decides_the_registration() {
                     reply.body
                 );
 
-                let settled = terminal_report(&h, &arn, label).await;
+                let settled = terminal_provider_report(&h, &arn, label).await;
                 assert_eq!(
                     member(&settled, label, "SubscriptionProviderStatus"),
                     Some(expected_status),
@@ -326,7 +295,7 @@ async fn a_rejected_registration_becomes_usable_when_pointed_at_a_live_token() {
         case,
     );
 
-    let settled = terminal_report(&h, &arn, case).await;
+    let settled = terminal_provider_report(&h, &arn, case).await;
     assert_eq!(
         member(&settled, case, "SubscriptionProviderStatus"),
         Some(INVALID),
@@ -372,7 +341,7 @@ async fn a_rejected_registration_becomes_usable_when_pointed_at_a_live_token() {
         again.body
     );
 
-    let revalidated = terminal_report(&h, &arn, case).await;
+    let revalidated = terminal_provider_report(&h, &arn, case).await;
     assert_eq!(
         member(&revalidated, case, "SubscriptionProviderStatus"),
         Some(ACTIVE),
