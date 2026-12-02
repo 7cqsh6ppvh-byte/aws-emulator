@@ -19,10 +19,12 @@
 //! Read the other way round, the `/<accountId>/<QueueName>` path is what names the queue:
 //! a value supplied for a `QueueUrl` is resolved by that pair and not by its authority
 //! ([`queue_address`]), so a client reaches its queue through whichever endpoint of this
-//! emulator it holds a url for. A value that carries no such pair is no address of this
-//! endpoint at all, which is a different fault from an address whose queue is absent, and
-//! the two are reported as the two different modelled errors every one of those operations
-//! declares ([`unresolved_queue_address`]).
+//! emulator it holds a url for. A value that carries a path but no such pair is no address
+//! of this endpoint at all, which is a different fault from an address whose queue is
+//! absent, and the two are reported as the two different modelled errors every one of those
+//! operations declares ([`unresolved_queue_address`]). A request that addressed NO queue —
+//! one supplying no value, or one naming an endpoint with no queue under it — named no
+//! queue at all, so it is answered for the absence it named and not for an address.
 //!
 //! # The region a url addresses
 //!
@@ -107,8 +109,12 @@ pub enum QueueAddress<'a> {
     /// A queue address of ANOTHER account: a well-formed address, naming a queue that is
     /// not this endpoint's to hold.
     OfAnotherAccount,
-    /// No queue address for this endpoint at all: the value carries no
-    /// `<accountId>/<QueueName>` pair and is not a bare queue name either, so there is no
+    /// NOTHING is addressed: the request supplied no value at all, or a value that names an
+    /// ENDPOINT and no queue under it. A `QueueUrl` is how a request addresses its queue,
+    /// so such a request named no queue rather than a bad one.
+    NoQueueAddressed,
+    /// No queue address for this endpoint at all: the value carries a path, and that path
+    /// is no `<accountId>/<QueueName>` pair and no bare queue name either, so there is no
     /// queue for it to name.
     NotForThisEndpoint,
 }
@@ -125,18 +131,23 @@ pub enum QueueAddress<'a> {
 /// queue of that name: RECORDED — a `GetQueueAttributes` whose `QueueUrl` is the queue's
 /// name alone is served that queue's attributes, not refused.
 ///
-/// Everything else carries no pair, so it addresses no queue of any account and is not an
-/// address this endpoint serves: a url whose path is empty (an endpoint root), a url whose
-/// path names only one segment (the segment before the name is then not an account id), and
-/// an empty value. A trailing `/` is not part of the name.
+/// A value that names an ENDPOINT and nothing under it, and a value carrying no text at
+/// all, address no queue at all ([`addresses_no_queue`]): a `QueueUrl` is how a request
+/// addresses its queue, so such a request named no queue rather than a bad one.
+///
+/// Everything else carries a path and no pair, so it addresses no queue of any account and
+/// is not an address this endpoint serves: a url whose path names only one segment (the
+/// segment before the name is then not an account id), one whose account segment is no
+/// account number, and one whose name segment is empty. A trailing `/` is not part of the
+/// name.
 pub fn queue_address(value: &str) -> QueueAddress<'_> {
     let trimmed = value.trim_end_matches('/');
+    if addresses_no_queue(trimmed) {
+        return QueueAddress::NoQueueAddressed;
+    }
     let Some((prefix, name)) = trimmed.rsplit_once('/') else {
-        // No separator at all: a bare `QueueName`, or nothing.
-        return match trimmed.is_empty() {
-            true => QueueAddress::NotForThisEndpoint,
-            false => QueueAddress::OfThisAccount(trimmed),
-        };
+        // No separator at all: a bare `QueueName`.
+        return QueueAddress::OfThisAccount(trimmed);
     };
     // `<...>/<accountId>/<QueueName>`, or `<accountId>/<QueueName>` with no endpoint
     // before it: the segment ahead of the name has to be an account id either way.
@@ -147,6 +158,22 @@ pub fn queue_address(value: &str) -> QueueAddress<'_> {
     match account == ::engine::emulator_account_id() {
         true => QueueAddress::OfThisAccount(name),
         false => QueueAddress::OfAnotherAccount,
+    }
+}
+
+/// Whether `value` — its trailing `/` already dropped — addresses no queue at all, as
+/// against addressing one this endpoint does not serve.
+///
+/// Two values name nothing: one the request did not supply (absent, or carrying no text),
+/// and one naming an ENDPOINT with no path under it, which is that endpoint's own root and
+/// so no queue of it. Either way the request addressed no queue, which is the absence
+/// [`unresolved_queue_address`] reports; a value carrying a path that is no queue path is a
+/// different fault, because what the caller has to fix is the path it did supply.
+fn addresses_no_queue(value: &str) -> bool {
+    match value.split_once("://") {
+        // `scheme://authority` with nothing under it: an endpoint, not a queue.
+        Some((_, after_scheme)) => !after_scheme.contains('/'),
+        None => value.is_empty(),
     }
 }
 
@@ -205,7 +232,8 @@ pub fn holding_region<Eng: Send + Sync + 'static>(
 pub enum UnresolvedQueueAddress {
     /// The value is no queue address of this endpoint ([`QueueAddress::NotForThisEndpoint`]).
     NotForThisEndpoint(InvalidAddress),
-    /// A well-formed address whose queue this region does not hold.
+    /// A well-formed address whose queue this region does not hold, or a request that
+    /// addressed no queue at all ([`QueueAddress::NoQueueAddressed`]).
     NoSuchQueue(QueueDoesNotExist),
 }
 
@@ -238,7 +266,11 @@ pub fn unresolved_queue_address(
         QueueAddress::NotForThisEndpoint => {
             UnresolvedQueueAddress::NotForThisEndpoint(invalid_queue_address(value))
         }
-        QueueAddress::OfThisAccount(_) | QueueAddress::OfAnotherAccount => {
+        // A request that addressed no queue named none, so what it asked about is a queue
+        // this endpoint does not have — not an address it cannot serve.
+        QueueAddress::NoQueueAddressed
+        | QueueAddress::OfThisAccount(_)
+        | QueueAddress::OfAnotherAccount => {
             UnresolvedQueueAddress::NoSuchQueue(super::queue_does_not_exist(parts))
         }
     }

@@ -33,13 +33,16 @@
 //! addresses the queue whose name is its last path segment, in the account the segment
 //! before it names — or in the caller's own account when it carries no path at all, so a
 //! bare `QueueName` is a queue address — and is refused `QueueDoesNotExist` only when the
-//! region the call was made in holds no such queue of this account. A value that carries no
-//! such pair is no address of this endpoint at all, and is refused `InvalidAddress`
-//! instead.** Those tables span the FORM of the address (the minted url, that url with a
-//! trailing slash, a url built against another endpoint, the path alone, the account and
-//! name alone, and the bare name; and, for the refusal, an endpoint root, a one-segment
-//! path, an empty value and a path whose name is empty), the queue NAME, the OPERATION the
-//! address is handed to, and the REGION the call is made in.
+//! region the call was made in holds no such queue of this account. A value that carries a
+//! path and no such pair is no address of this endpoint at all, and is refused
+//! `InvalidAddress` instead, while a request that addressed no queue at all — supplying no
+//! value, or naming an endpoint with nothing under it — named no queue and is refused
+//! `QueueDoesNotExist`.** Those tables span the FORM of the address (the minted url, that
+//! url with a trailing slash, a url built against another endpoint, the path alone, the
+//! account and name alone, and the bare name; and, for the refusals, a one-segment path, a
+//! path whose account segment is no account number, a path whose name is empty, an endpoint
+//! root and an empty value), the queue NAME, the OPERATION the address is handed to, and the
+//! REGION the call is made in.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sqs_amazonsqs::state::{
@@ -913,32 +916,22 @@ async fn an_address_resolves_in_the_region_the_call_was_made_in() {
     }
 }
 
-/// Every form of value that is NO queue address of this endpoint, with the ADDRESS the
-/// refusal of it must name: each carries no `/<accountId>/<QueueName>` pair and is not a
-/// bare queue name either, so there is no queue for it to name whatever this store holds.
+/// Every form of value that carries a path which is NO queue path of this endpoint, with
+/// the ADDRESS the refusal of it must name: each carries path segments that are no
+/// `/<accountId>/<QueueName>` pair and no bare queue name either, so there is no queue for
+/// it to name whatever this store holds.
 ///
-/// The rows span how a value can fail to be an address: an endpoint root (with and without
-/// its trailing slash), a path naming only one segment (the segment ahead of the name is
-/// then not an account id), a path whose account segment is not an account number, a path
-/// whose name is empty, a url on another scheme and endpoint, the root path, and an empty
-/// value. The address each is refused with is the ENDPOINT the value points at — RECORDED:
-/// a `QueueUrl` whose path names no queue is refused naming the url's endpoint, the path it
-/// carried dropped — and the value itself where it names no endpoint at all, which for the
-/// empty value leaves the sentence's fixed text with nothing between its two halves.
+/// The rows span how a path can fail to name a queue: a path naming only one segment (the
+/// segment ahead of the name is then not an account id), a path whose account segment is not
+/// an account number, a path whose name is empty, and a url on another scheme and endpoint.
+/// A value that carries no path at all names no queue rather than a bad one, and is a
+/// different refusal ([`addresses_no_queue_at_all`]). The address each is refused with is
+/// the ENDPOINT the value points at — RECORDED: a `QueueUrl` whose path names no queue is
+/// refused naming the url's endpoint, the path it carried dropped.
 fn addresses_no_endpoint_serves(held: &str) -> Vec<(&'static str, String, String)> {
     let endpoint = host_in(REGION);
     let root = format!("https://{endpoint}/");
     vec![
-        (
-            "an endpoint root with a trailing slash",
-            root.clone(),
-            root.clone(),
-        ),
-        (
-            "an endpoint root with no path at all",
-            format!("https://{endpoint}"),
-            root.clone(),
-        ),
         (
             "a url carrying a path prefix but no account segment",
             format!("https://{endpoint}/{held}"),
@@ -964,14 +957,55 @@ fn addresses_no_endpoint_serves(held: &str) -> Vec<(&'static str, String, String
             format!("http://127.0.0.1:40193/{held}"),
             "http://127.0.0.1:40193/".to_string(),
         ),
-        (
-            "an address that is a single slash",
-            "/".to_string(),
-            "/".to_string(),
-        ),
-        ("an empty address", String::new(), String::new()),
     ]
 }
+
+/// Every form of value that addresses NO QUEUE at all: one the request did not supply, and
+/// one naming an ENDPOINT with no path under it, which is that endpoint's own root.
+///
+/// The rows span both forms of each: an endpoint root with and without its trailing slash,
+/// the root path alone, and a value carrying no text.
+fn addresses_no_queue_at_all() -> Vec<(&'static str, String)> {
+    let endpoint = host_in(REGION);
+    vec![
+        (
+            "an endpoint root with a trailing slash",
+            format!("https://{endpoint}/"),
+        ),
+        (
+            "an endpoint root with no path at all",
+            format!("https://{endpoint}"),
+        ),
+        ("an address that is a single slash", "/".to_string()),
+        ("an empty address", String::new()),
+    ]
+}
+
+/// The request each operation of the addressing tables is driven with, carrying `address`
+/// where its `QueueUrl` goes and whatever else the call needs to be otherwise well formed.
+fn addressed_request(operation: &str, address: &str) -> Value {
+    match operation {
+        "GetQueueAttributes" => json!({"QueueUrl": address, "AttributeNames": ["All"]}),
+        "SetQueueAttributes" => {
+            json!({"QueueUrl": address, "Attributes": {"VisibilityTimeout": "10"}})
+        }
+        "SendMessage" => json!({"QueueUrl": address, "MessageBody": "hello"}),
+        "TagQueue" => json!({"QueueUrl": address, "Tags": {"form": "address"}}),
+        _ => json!({"QueueUrl": address}),
+    }
+}
+
+/// Every operation the addressing tables hand a value to.
+const ADDRESSED_OPERATIONS: &[&str] = &[
+    "GetQueueAttributes",
+    "ListQueueTags",
+    "SetQueueAttributes",
+    "SendMessage",
+    "ReceiveMessage",
+    "PurgeQueue",
+    "DeleteQueue",
+    "TagQueue",
+];
 
 /// A value supplied for a `QueueUrl` that is no address of this endpoint is refused as the
 /// ADDRESS fault it is — HTTP 404 `InvalidAddress`, reading "The address <endpoint> is not
@@ -992,27 +1026,8 @@ async fn a_value_that_is_no_address_of_this_endpoint_is_refused() {
     let held_url = create_ok_in(&router, REGION, held, &json!({})).await;
 
     for (case, address, named) in addresses_no_endpoint_serves(held) {
-        for operation in [
-            "GetQueueAttributes",
-            "ListQueueTags",
-            "SetQueueAttributes",
-            "SendMessage",
-            "ReceiveMessage",
-            "PurgeQueue",
-            "DeleteQueue",
-            "TagQueue",
-        ] {
-            let request = match operation {
-                "GetQueueAttributes" => {
-                    json!({"QueueUrl": &address, "AttributeNames": ["All"]})
-                }
-                "SetQueueAttributes" => {
-                    json!({"QueueUrl": &address, "Attributes": {"VisibilityTimeout": "10"}})
-                }
-                "SendMessage" => json!({"QueueUrl": &address, "MessageBody": "hello"}),
-                "TagQueue" => json!({"QueueUrl": &address, "Tags": {"form": "address"}}),
-                _ => json!({"QueueUrl": &address}),
-            };
+        for operation in ADDRESSED_OPERATIONS.iter().copied() {
+            let request = addressed_request(operation, &address);
             let (status, headers, parsed) = call_with_headers(&router, operation, &request).await;
             let expected_message = format!("The address {named} is not valid for this endpoint.");
             assert_eq!(
@@ -1069,6 +1084,122 @@ const INVALID_ADDRESS_SHAPE: &str = "com.amazonaws.sqs#InvalidAddress";
 /// for that shape (`InvalidAddress`), beside the fault side a refusal the caller caused is
 /// reported under.
 const INVALID_ADDRESS_QUERY_REPORT: &str = "InvalidAddress;Sender";
+
+/// The shape id a refusal of a request that addressed no queue names: the model's own
+/// `com.amazonaws.sqs#QueueDoesNotExist` (`smithy_query(query="operation",
+/// operation="GetQueueAttributes",
+/// model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`
+/// lists it with `httpError` 400).
+const QUEUE_DOES_NOT_EXIST_SHAPE: &str = "com.amazonaws.sqs#QueueDoesNotExist";
+
+/// The legacy query report that refusal travels under: the model's `awsQueryError.code` for
+/// that shape, beside the sender fault.
+const QUEUE_DOES_NOT_EXIST_QUERY_REPORT: &str = "AWS.SimpleQueueService.NonExistentQueue;Sender";
+
+/// A request that addressed NO queue is refused as the absence it named — HTTP 400
+/// `QueueDoesNotExist`, "The specified queue does not exist.", reported in the legacy query
+/// header as `AWS.SimpleQueueService.NonExistentQueue;Sender` — and never as an address
+/// fault.
+///
+/// The `QueueUrl` is how a request names the queue it is about, not an ordinary parameter:
+/// a request supplying no value for it, or one naming an endpoint with no queue under it,
+/// named no queue, so what it asked about is a queue this endpoint does not have. There is
+/// no path for the caller to repair, which is what the sibling
+/// [`a_value_that_is_no_address_of_this_endpoint_is_refused`] above refuses instead.
+///
+/// The table spans the form of the value (every row of [`addresses_no_queue_at_all`]) and
+/// the operation it is handed to.
+#[tokio::test]
+async fn a_request_that_addresses_no_queue_is_refused_as_the_absence_it_named() {
+    let router = emulator();
+    let held = "no-queue-addressed-held";
+    let held_url = create_ok_in(&router, REGION, held, &json!({})).await;
+
+    for (case, address) in addresses_no_queue_at_all() {
+        for operation in ADDRESSED_OPERATIONS.iter().copied() {
+            let request = addressed_request(operation, &address);
+            let (status, headers, parsed) = call_with_headers(&router, operation, &request).await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&parsed).as_str(),
+                    parsed.get("message").and_then(Value::as_str),
+                ),
+                (
+                    400,
+                    "QueueDoesNotExist",
+                    Some(QUEUE_DOES_NOT_EXIST_MESSAGE),
+                ),
+                "case {operation} on {case} ({address:?}): expected a 400 QueueDoesNotExist \
+                 reading {QUEUE_DOES_NOT_EXIST_MESSAGE:?}, got {status} with {parsed}"
+            );
+            assert_eq!(
+                error_shape(&parsed),
+                QUEUE_DOES_NOT_EXIST_SHAPE,
+                "case {operation} on {case} ({address:?}): expected the modelled shape, \
+                 got {parsed}"
+            );
+            assert_eq!(
+                headers
+                    .get(QUERY_ERROR_HEADER)
+                    .and_then(|value| value.to_str().ok()),
+                Some(QUEUE_DOES_NOT_EXIST_QUERY_REPORT),
+                "case {operation} on {case} ({address:?}): expected \
+                 {QUERY_ERROR_HEADER} {QUEUE_DOES_NOT_EXIST_QUERY_REPORT:?}, got {parsed}"
+            );
+        }
+    }
+
+    // A request carrying no `QueueUrl` MEMBER at all is the same absence, and is answered
+    // the same way rather than as a parameter the request left out.
+    let (status, headers, parsed) =
+        call_with_headers(&router, "ListQueueTags", &json!({})).await;
+    assert_eq!(
+        (
+            status,
+            error_code(&parsed).as_str(),
+            parsed.get("message").and_then(Value::as_str),
+        ),
+        (
+            400,
+            "QueueDoesNotExist",
+            Some(QUEUE_DOES_NOT_EXIST_MESSAGE),
+        ),
+        "case a request carrying no QueueUrl member: expected a 400 QueueDoesNotExist, got \
+         {status} with {parsed}"
+    );
+    assert_eq!(
+        (
+            error_shape(&parsed),
+            headers
+                .get(QUERY_ERROR_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string(),
+        ),
+        (
+            QUEUE_DOES_NOT_EXIST_SHAPE.to_string(),
+            QUEUE_DOES_NOT_EXIST_QUERY_REPORT.to_string(),
+        ),
+        "case a request carrying no QueueUrl member: expected the modelled shape and its \
+         legacy report, got {parsed}"
+    );
+
+    // The queue this account does hold still resolves, so every refusal above is about the
+    // queue the request named and not about the operation.
+    let reported = ok_in(
+        &router,
+        REGION,
+        "GetQueueAttributes",
+        json!({"QueueUrl": &held_url, "AttributeNames": ["QueueArn"]}),
+    )
+    .await;
+    assert_eq!(
+        reported["Attributes"]["QueueArn"].as_str(),
+        Some(expected_arn_in(REGION, held).as_str()),
+        "case the queue this account holds: expected its own ARN, got {reported}"
+    );
+}
 
 /// The addresses a PAGED listing is read through: the service's own regional endpoint host
 /// — a host of AWS's own, which a caller that resolves it is answered the service's

@@ -136,10 +136,17 @@ fn refusal(body: &Value) -> (String, String) {
     )
 }
 
-/// How AWS states that the value supplied is not a receipt handle at all: the class of
-/// fault, naming no value.
+/// How AWS states that the value supplied is not written as a receipt handle at all: the
+/// class of fault, naming no value.
 fn not_a_handle_message() -> String {
     "The input receipt handle is invalid.".to_string()
+}
+
+/// How AWS states the same fault for a value that IS written as a receipt handle — a token
+/// of the alphabet one is encoded in — and that no receive ever issued: the rejected handle
+/// is quoted, so a consumer holding several can tell which one was refused.
+fn unissued_handle_message(receipt_handle: &str) -> String {
+    format!("The input receipt handle {receipt_handle:?} is not a valid receipt handle.")
 }
 
 /// How AWS states that the handle names no message whose visibility there is to change.
@@ -205,11 +212,13 @@ enum Retired {
     AnotherQueue,
 }
 
-/// Which sentence the refusal must carry, for the three kinds of value a handle can be.
+/// Which sentence the refusal must carry, for the kinds of value a handle can be.
 #[derive(Debug, Clone, Copy)]
 enum Expected {
-    /// Not a receipt handle at all.
+    /// Not written as a receipt handle at all.
     NotAHandle,
+    /// Written as one, and issued by no receive.
+    UnissuedHandle,
     /// A handle, minted by another queue.
     AnotherQueuesHandle,
     /// This queue's handle, naming no message any more.
@@ -246,11 +255,11 @@ async fn a_handle_that_names_no_message_is_refused_by_what_the_value_is() {
             expected: Expected::NotAHandle,
         },
         RefusalRow {
-            case: "a single character",
+            case: "a single character, which is one of a token's own",
             retired: Retired::Never("x"),
             status: 404,
             code: "ReceiptHandleIsInvalid",
-            expected: Expected::NotAHandle,
+            expected: Expected::UnissuedHandle,
         },
         RefusalRow {
             case: "a value holding a character no opaque token does",
@@ -351,6 +360,7 @@ async fn a_handle_that_names_no_message_is_refused_by_what_the_value_is() {
         );
         let expected_message = match row.expected {
             Expected::NotAHandle => not_a_handle_message(),
+            Expected::UnissuedHandle => unissued_handle_message(&handle),
             Expected::AnotherQueuesHandle => no_longer_this_queues_message(&handle),
             Expected::NoSuchMessage => no_such_message_message(&handle),
         };

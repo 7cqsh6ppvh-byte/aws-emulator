@@ -49,6 +49,24 @@
 /// service's model, so no shape of that model classifies the failure.
 pub const SERIALIZATION_EXCEPTION_SHAPE_ID: &str = "com.amazon.coral.service#SerializationException";
 
+/// The LEGACY query code the same class is known by, which this `awsQueryCompatible`
+/// endpoint reports beside the shape id on every error it answers
+/// (`crate::service`'s report): a body the wire could not read is malformed input.
+///
+/// RECORDED: the refusal of a body this endpoint's JSON wire could not read carries
+/// `x-amzn-query-error: MalformedInput;Sender`. The code is this class's and not one of the
+/// model's for the same reason the shape id above is the request framework's: the body never
+/// reached this service's model, so no class of that model names the failure.
+pub const MALFORMED_INPUT: &str = "MalformedInput";
+
+/// The legacy query code of the class a rendered answer names in `__type`, for the one class
+/// this module words — and `None` for every other name, which the layers that word those
+/// classes answer for ([`crate::scaffolded::legacy_query_code_of_shape`] and the model
+/// itself).
+pub(super) fn legacy_query_code_of_shape(shape: &str) -> Option<&'static str> {
+    (shape == SERIALIZATION_EXCEPTION_SHAPE_ID).then_some(MALFORMED_INPUT)
+}
+
 /// The member that answer carries its sentence in.
 ///
 /// Spelled with a capital `M`, like the other classes this request framework raises

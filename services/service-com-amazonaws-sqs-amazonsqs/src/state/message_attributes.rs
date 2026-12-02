@@ -83,7 +83,9 @@ pub fn message_attribute_refusal(name: &str, value: &MessageAttributeValue) -> O
 /// `BinaryValue` ("for the Number data type, you must use StringValue"), so a value in
 /// the other field is not a value of the declared type at all;
 /// "Name, type, value and the message body must not be empty or null", so a value
-/// carrying no byte is no value either; and a `Number`'s value is a number.
+/// carrying no byte is no value either; a `Number`'s value is a number; and a value carried
+/// as TEXT holds only the characters this API admits, the same published set a message body
+/// is held to.
 pub(super) fn attribute_value_refusal(name: &str, parts: AttributeParts<'_>) -> Option<String> {
     if let Some(member) = parts.list_member {
         return Some(format!(
@@ -141,7 +143,32 @@ pub(super) fn attribute_value_refusal(name: &str, parts: AttributeParts<'_>) -> 
             return number_value_refusal(name, value);
         }
     }
+    // A value carried as TEXT travels in the response document the way the message body
+    // does, so it holds only the characters this API admits — the same published set a
+    // message body is held to ([`invalid_body_character`]). Bytes carried as `Binary` are
+    // not text and are not held to it.
+    if !binary {
+        if let Some(character) = parts.string_value.and_then(invalid_body_character) {
+            return Some(invalid_attribute_character_message(name, character));
+        }
+    }
     None
+}
+
+/// How a refusal states that a message attribute's text value holds `character`, which is
+/// outside the set this API admits: the attribute it was supplied for, the character as the
+/// code point the published set is written in, and that set.
+///
+/// RECORDED: a `SendMessage` whose `String` attribute value holds a control character is
+/// refused with this sentence. The attribute NAME and the code point are its variable parts
+/// — both of them what the caller has to act on — and the value itself is never echoed.
+pub fn invalid_attribute_character_message(name: &str, character: char) -> String {
+    format!(
+        "Message (user) attribute '{name}' value contains invalid binary character \
+         '#x{:X}'. You must use only the following supported characters: #x9 | #xA | #xD | \
+         [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].",
+        character as u32
+    )
 }
 
 /// Why Amazon SQS will not take `value` as a `Number` attribute's value, or `None`.

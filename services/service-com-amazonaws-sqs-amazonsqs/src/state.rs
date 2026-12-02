@@ -167,7 +167,7 @@ pub mod data_keys;
 pub use data_keys::{MessageDataKey, QueueDataKey};
 
 use crate::ops::types::{
-    InvalidAddress, InvalidAttributeName, InvalidAttributeValue, ListMessageMoveTasksResultEntry,
+    InvalidAttributeName, InvalidAttributeValue, ListMessageMoveTasksResultEntry,
     MessageAttributeValue, MessageSystemAttributeValue, QueueDoesNotExist, ReceiptHandleIsInvalid,
     ResourceNotFoundException, UnsupportedOperation,
     MESSAGE_SYSTEM_ATTRIBUTE_NAME_FOR_SENDS_VALUES, QUEUE_ATTRIBUTE_NAME_VALUES,
@@ -1612,9 +1612,12 @@ impl Queue {
     ///
     /// A retry works "if none of the messages have been modified (deleted or had their
     /// visibility changes)": a message the queue no longer holds was deleted, and one
-    /// whose receipt handle or invisible-until instant is no longer the one the receive
-    /// left had its visibility changed. An instant the CLOCK lapsed is not a
-    /// modification — nobody touched the message, so the retry still owes the same batch.
+    /// whose receipt handle names another message, or whose invisible-until instant is no
+    /// longer the one the receive left, had its visibility changed. An instant the CLOCK
+    /// lapsed is not a modification — nobody touched the message, so the retry still owes the
+    /// same batch, and neither is the LEASE that lapse ended on a FIFO queue
+    /// ([`end_handle_lease`](Self::end_handle_lease)): the handle still names the message it
+    /// was minted for, and the retry is what hands it back and hides the batch again.
     pub fn receive_attempt_was_modified(&self, attempt: &ReceiveAttempt) -> bool {
         attempt.delivered.iter().any(|delivered| {
             let held = self
@@ -1624,11 +1627,27 @@ impl Queue {
             let Some(message) = held else {
                 return true;
             };
-            self.handles.get(&delivered.receipt_handle) != Some(&delivered.message_id)
+            let names_the_message = self.handles.get(&delivered.receipt_handle)
+                == Some(&delivered.message_id)
+                || self.superseded_message_id(&delivered.receipt_handle)
+                    == Some(delivered.message_id.as_str());
+            !names_the_message
                 || message
                     .invisible_until
                     .is_some_and(|until| until != delivered.invisible_until)
         })
+    }
+
+    /// Give `receipt_handle` the lease on `message_id` again.
+    ///
+    /// The retry of a receive under a `ReceiveRequestAttemptId` hands "the same messages and
+    /// receipt handles" back and resets their visibility timeout, so the lease those handles
+    /// carry runs again from that retry — whether it had ended with the window
+    /// ([`end_handle_lease`](Self::end_handle_lease)) or was still running.
+    pub fn renew_handle_lease(&mut self, receipt_handle: &str, message_id: &str) {
+        self.superseded_handles
+            .retain(|(handle, _)| handle != receipt_handle);
+        self.record_receipt_handle(receipt_handle.to_string(), message_id);
     }
 
     /// Mint the next sequence number for this queue: a decimal integer inside 128 bits
@@ -1859,6 +1878,10 @@ impl Queue {
             self.handles.retain(|_, id| !expired.contains(id));
             self.forget_superseded_handles(&expired);
         }
+        // Only a FIFO queue ends a handle's lease with the window: read once, because the
+        // loop below borrows this queue's messages.
+        let fifo = self.is_fifo();
+        let mut released: Vec<String> = Vec::new();
         for message in &mut self.messages {
             if message.invisible_until.is_some_and(|until| now >= until) {
                 // The hold lapsed AT the instant it was set to, which is when the message
@@ -1866,7 +1889,20 @@ impl Queue {
                 // ([`StoredMessage::available_since`]).
                 message.visible_again_at = message.invisible_until;
                 message.invisible_until = None;
+                if fifo {
+                    released.push(message.message_id.clone());
+                }
             }
+        }
+        // On a FIFO queue the lease a receive handed over ends WITH the window it was handed
+        // under: the message has been released back to the queue for the next consumer of
+        // its group, so the handle that receive minted no longer acts on it and is
+        // [`Expired`](ReceiptHandleRefusal::Expired) \u2014 exactly as a later receive of the
+        // message makes it. A standard queue's handle keeps naming its message, which is why
+        // this is the FIFO queue's own rule
+        // ([`message_id_for_handle`](Self::message_id_for_handle)).
+        for message_id in released {
+            self.end_handle_lease(&message_id);
         }
         // A token suppresses a resend only "during the 5-minute deduplication
         // interval"; past it, "Amazon SQS can't detect duplicate messages".
@@ -1956,6 +1992,27 @@ impl Queue {
         self.handles.insert(receipt_handle, message_id.to_string());
     }
 
+    /// End the lease the live receipt handle of `message_id` carries: the handle stops
+    /// acting on the message and becomes one a later call is refused for as expired, while
+    /// the message itself stays in this queue.
+    ///
+    /// The one way a lease ends other than by being replaced: a FIFO queue's visibility
+    /// window lapsing ([`materialise_due`](Self::materialise_due)). It is recorded in the
+    /// same place a replaced handle is, so every caller that resolves a handle tells the two
+    /// apart the same way.
+    fn end_handle_lease(&mut self, message_id: &str) {
+        let leased: Vec<String> = self
+            .handles
+            .iter()
+            .filter(|(_, id)| id.as_str() == message_id)
+            .map(|(handle, _)| handle.clone())
+            .collect();
+        self.handles.retain(|_, id| id != message_id);
+        for handle in leased {
+            self.remember_superseded_handle(handle, message_id);
+        }
+    }
+
     /// Remember `receipt_handle` as one a later receive of `message_id` replaced, bounded
     /// by [`MAX_SUPERSEDED_HANDLES_PER_QUEUE`].
     fn remember_superseded_handle(&mut self, receipt_handle: String, message_id: &str) {
@@ -1985,9 +2042,10 @@ impl Queue {
             .map(|(_, message_id)| message_id.as_str())
     }
 
-    /// Whether `receipt_handle` is one this queue minted that a later receive superseded
-    /// and that no longer acts on its message: the handle's lease is over, the message is
-    /// not. Only a FIFO queue has such handles — see
+    /// Whether `receipt_handle` is one this queue minted whose LEASE has ended and that no
+    /// longer acts on its message: a later receive took the lease, or the visibility window
+    /// the handle was minted under lapsed. The handle's lease is over, the message is not.
+    /// Only a FIFO queue has such handles — see
     /// [`message_id_for_handle`](Self::message_id_for_handle).
     pub fn expired_handle(&self, receipt_handle: &str) -> bool {
         self.is_fifo() && self.superseded_message_id(receipt_handle).is_some()
@@ -2009,10 +2067,12 @@ impl Queue {
     ///
     /// A FIFO queue is the exception. There a message is "processed one at a time, in
     /// strict order", so the receive that takes a message takes the LEASE on it with it:
-    /// once a later receive has handed the message to a consumer, the handle the earlier
-    /// one minted no longer acts on it and is [`Expired`](ReceiptHandleRefusal::Expired) —
-    /// otherwise two consumers of one message group could both act on the one message
-    /// either of them is meant to be processing alone.
+    /// once that lease has ended — a later receive has handed the message to a consumer, or
+    /// the visibility window the handle was minted under has lapsed and released the message
+    /// back to the queue — the handle no longer acts on it and is
+    /// [`Expired`](ReceiptHandleRefusal::Expired) — otherwise two consumers of one message
+    /// group could both act on the one message either of them is meant to be processing
+    /// alone.
     ///
     /// A handle whose message has been deleted, purged or expired names nothing, and a
     /// value that is not formed as a handle at all names nothing either — which is the
@@ -2523,7 +2583,7 @@ impl ComAmazonawsSqsAmazonsqsState {
         receipt_handle: &'a str,
     ) -> ReceiptHandleOrigin<'a> {
         let Some(minted_by) = receipt_handle_incarnation(receipt_handle) else {
-            return ReceiptHandleOrigin::Unrecognised;
+            return ReceiptHandleOrigin::Unrecognised(receipt_handle);
         };
         if self
             .queue_by_url(region, queue_url)
@@ -2531,7 +2591,7 @@ impl ComAmazonawsSqsAmazonsqsState {
         {
             // The queue addressed is the one that minted it, so what the refusal is about
             // is the handle's MESSAGE rather than which queue it belongs to.
-            return ReceiptHandleOrigin::Unrecognised;
+            return ReceiptHandleOrigin::Unrecognised(receipt_handle);
         }
         if self
             .queues
@@ -3630,18 +3690,6 @@ pub fn queue_name_from_url(queue_url: &str) -> Option<&str> {
     }
 }
 
-/// The modelled refusal for a `SourceArn` or `DestinationArn` that is not an ARN naming
-/// a queue at all (`InvalidAddress`: "The specified ID is invalid.").
-///
-/// Only the member NAME reaches the payload, never the value it carried.
-pub fn invalid_address(member: &str) -> InvalidAddress {
-    InvalidAddress {
-        message: Some(format!(
-            "The address supplied for the {member} parameter is not a valid Amazon SQS queue ARN."
-        )),
-    }
-}
-
 /// The modelled refusal for a `SourceArn` or `DestinationArn` no queue of this account
 /// answers to, naming the member the caller has to fix.
 ///
@@ -3817,10 +3865,24 @@ pub fn purge_queue_in_progress_message(name: &str) -> String {
     )
 }
 
-/// What Amazon SQS answers for a value supplied where a receipt handle was expected that
-/// is not a receipt handle at all: ONE fixed sentence, with nothing of the request in it,
-/// so a client can match on it and no caller is handed its own value back.
+/// What Amazon SQS answers for a value supplied where a receipt handle was expected that is
+/// not written as a receipt handle at all: ONE fixed sentence, with nothing of the request
+/// in it, so a client can match on it and no caller is handed back a value this service
+/// could not read.
 pub const RECEIPT_HANDLE_IS_INVALID_MESSAGE: &str = "The input receipt handle is invalid.";
+
+/// How the same refusal is worded for a value that IS written as a receipt handle and names
+/// no receipt of this queue: the rejected handle is quoted, because a consumer presenting
+/// several handles (a delete loop, a hand-rolled batch) has nothing else to tell it WHICH
+/// one was refused.
+///
+/// RECORDED: a `DeleteMessage` carrying a well-formed handle no receive ever minted is
+/// refused with this sentence. The quoted handle is the only variable part, and it is echoed
+/// only once the value is known to be written as a handle ([`is_receipt_handle_token`]), so
+/// it is inside the bound a handle has.
+pub fn unissued_receipt_handle_message(receipt_handle: &str) -> String {
+    format!("The input receipt handle {receipt_handle:?} is not a valid receipt handle.")
+}
 
 /// How the same refusal is worded for a handle that IS a receipt handle, minted by
 /// another queue: the handle is named, because what the caller has to fix is which queue
@@ -3836,8 +3898,9 @@ pub fn receipt_handle_of_another_queue_message(receipt_handle: &str) -> String {
 pub enum ReceiptHandleOrigin<'a> {
     /// The queue addressed minted it, or no queue of this store did and it is not a
     /// receipt handle at all: either way the refusal is about the handle itself, so it
-    /// names the class of fault and no queue.
-    Unrecognised,
+    /// names the class of fault and no queue. It carries the value so the refusal can quote
+    /// the handle it rejected ([`unissued_receipt_handle_message`]).
+    Unrecognised(&'a str),
     /// Another queue that EXISTS minted it: it is a receipt handle, just not one of this
     /// queue's.
     AnotherQueue(&'a str),
@@ -3871,7 +3934,7 @@ pub fn unresolvable_receipt_handle(
         ReceiptHandleOrigin::PreviousIncarnation => {
             UnresolvableReceiptHandle::QueueIsGone(queue_does_not_exist(parts))
         }
-        ReceiptHandleOrigin::Unrecognised | ReceiptHandleOrigin::AnotherQueue(_) => {
+        ReceiptHandleOrigin::Unrecognised(_) | ReceiptHandleOrigin::AnotherQueue(_) => {
             UnresolvableReceiptHandle::HandleIsInvalid(receipt_handle_is_invalid(origin))
         }
     }
@@ -3912,7 +3975,15 @@ pub fn receipt_handle_is_invalid(origin: ReceiptHandleOrigin<'_>) -> ReceiptHand
             ReceiptHandleOrigin::AnotherQueue(receipt_handle) => {
                 receipt_handle_of_another_queue_message(receipt_handle)
             }
-            ReceiptHandleOrigin::Unrecognised | ReceiptHandleOrigin::PreviousIncarnation => {
+            // A value written as a handle is quoted back, so the caller can tell WHICH of
+            // the handles it holds was refused; one this service cannot read as a handle at
+            // all is answered the class alone and never echoed.
+            ReceiptHandleOrigin::Unrecognised(receipt_handle)
+                if is_receipt_handle_token(receipt_handle) =>
+            {
+                unissued_receipt_handle_message(receipt_handle)
+            }
+            ReceiptHandleOrigin::Unrecognised(_) | ReceiptHandleOrigin::PreviousIncarnation => {
                 RECEIPT_HANDLE_IS_INVALID_MESSAGE.to_string()
             }
         }),
@@ -3936,7 +4007,8 @@ pub enum ReceiptHandleRefusal {
     /// deleted, purged or expired, or the handle is one this queue never minted.
     NoSuchMessage,
     /// This queue minted it for a message it STILL holds, and the lease it carried has
-    /// moved on: a later receive of that message took it (FIFO only — see
+    /// ended: a later receive of that message took it, or the visibility window it was
+    /// minted under lapsed and released the message (FIFO only — see
     /// [`Queue::message_id_for_handle`]).
     Expired,
 }
@@ -3956,6 +4028,23 @@ pub fn is_receipt_handle(receipt_handle: &str) -> bool {
         && receipt_handle
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
+}
+
+/// Whether `receipt_handle` is WRITTEN as a receipt handle: a token of the alphabet a handle
+/// is encoded in ([`encoded_opaque_token`], whose codec is base64), no longer than a handle
+/// a consumer can have been handed.
+///
+/// It is the narrower reading [`is_receipt_handle`] does not make, and it decides one thing:
+/// whether a refusal QUOTES the rejected value. A value in that alphabet is a token the
+/// caller was plausibly handed, so naming it tells the caller which of the handles it holds
+/// was refused; a value holding a character no encoded token does was never such a token, so
+/// the refusal states the class alone ([`receipt_handle_is_invalid`]).
+pub fn is_receipt_handle_token(receipt_handle: &str) -> bool {
+    !receipt_handle.is_empty()
+        && receipt_handle.chars().count() <= MAX_RECEIPT_HANDLE_LENGTH
+        && receipt_handle
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
 }
 
 /// The queue INCARNATION a receipt handle this service minted names, or `None` for a value
@@ -4026,9 +4115,10 @@ pub fn no_message_for_receipt_handle_message(receipt_handle: &str) -> String {
     )
 }
 
-/// How a refusal states that the handle was valid and has been SUPERSEDED: the lease a
-/// receive handed over moved on with a later receive of the same message, so the caller
-/// has to act under the handle that receive minted rather than retry or re-address.
+/// How a refusal states that the handle was valid and its LEASE has ended: the lease a
+/// receive handed over moved on with a later receive of the same message, or ended with the
+/// visibility window it was handed under, so the caller has to act under the handle the next
+/// receive mints rather than retry or re-address.
 ///
 /// A parameter fault — the value supplied for `ReceiptHandle` is no longer one this queue
 /// acts on — so it is worded in the one template this service refuses a parameter value

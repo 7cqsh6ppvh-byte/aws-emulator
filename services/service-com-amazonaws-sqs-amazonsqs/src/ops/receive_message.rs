@@ -640,6 +640,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             &system_requested,
                             &attribute_requested,
                         ));
+                        // And it hands "the same messages and receipt handles" back, so the
+                        // lease each of those handles carries runs again from this retry —
+                        // including one a lapsed window had already ended on a FIFO queue.
+                        queue.renew_handle_lease(&handed.receipt_handle, &handed.message_id);
                     }
                     // What this retry left the batch at, so a further one still
                     // recognises it as unmodified. The window keeps running from the

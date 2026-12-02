@@ -188,6 +188,24 @@ pub fn message_move_task_not_found() -> ResourceNotFoundException {
 pub const SAME_SOURCE_AND_DESTINATION: &str =
     "Source queue arn and destination queue arn cannot be the same.";
 
+/// How a refusal states that the value supplied for `parameter` is not written as an ARN at
+/// all: the FORMAT an ARN has, so the caller can repair what it sent.
+///
+/// RECORDED: a `StartMessageMoveTask` whose `SourceArn` is not ARN-shaped is refused with
+/// this sentence. The angle-bracketed parts are Amazon SQS's own literal placeholders for
+/// the fields of an ARN and carry nothing of the request, so the only variable part is the
+/// PARAMETER the value was supplied for; the value itself is not echoed, because what the
+/// caller has to act on is the format it did not follow.
+///
+/// It is a fault in a parameter's VALUE and not an address fault: the value names no
+/// resource of any endpoint, so there is no address to re-point.
+pub fn arn_format_message(parameter: &str) -> String {
+    format!(
+        "You must use this format to specify the {parameter}: \
+         arn:<partition>:<service>:<region>:<account-id>:<resource-id>"
+    )
+}
+
 /// How a refusal states that a message movement task was asked to move the messages of one
 /// kind of queue onto the other kind.
 ///

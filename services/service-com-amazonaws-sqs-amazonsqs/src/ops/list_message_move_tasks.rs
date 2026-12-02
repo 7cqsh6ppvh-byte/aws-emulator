@@ -192,10 +192,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ARN is classified BEFORE the store is reached, as every operation taking one
-        // does: a value that names no queue in any account is not an address this service
-        // can resolve, which is what the modelled `InvalidAddress` ("The specified ID is
-        // invalid.") refuses, while a well-formed ARN of another account, another service
-        // or another region names a resource that simply does not exist here.
+        // does: a value that is not written as an ARN at all is a fault in that parameter's
+        // VALUE, refused with the format an ARN has (`sqs::arn_format_message`), while a
+        // well-formed ARN of another account, another service or another region names a
+        // resource that simply does not exist here.
         let source_name = match sqs::parse_queue_arn(&input.source_arn, &region) {
             sqs::QueueArn::OfThisRegion(name) => name.to_string(),
             sqs::QueueArn::OfAnotherRegion { .. } | sqs::QueueArn::Elsewhere => {
@@ -205,10 +205,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
             sqs::QueueArn::Malformed => {
-                return Err(ListMessageMoveTasksErrorModeled::InvalidAddress(
-                    sqs::invalid_address("SourceArn"),
-                )
-                .into())
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    sqs::arn_format_message("SourceArn"),
+                ))
             }
         };
 

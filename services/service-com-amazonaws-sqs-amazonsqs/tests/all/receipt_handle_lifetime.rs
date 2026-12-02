@@ -14,11 +14,15 @@
 //! a later receive names nothing, and is refused — is pinned by
 //! [`super::visibility_change`].
 //!
+//! A FIFO queue is the exception, and is not driven here: there the lease a receive hands
+//! over ends with the window it was handed under, so a lapsed handle acts on nothing —
+//! pinned by [`super::fifo_released_handles`].
+//!
 //! The tables span what the rule generalises over rather than one recorded request: the
-//! queue TYPE (standard and FIFO), the span each receive hides the message for, HOW MANY
-//! times that window has lapsed before the handle is used again, the span the call then
-//! asks for (the documented minimum, the queue's own, the documented maximum), and the
-//! OPERATION the handle is presented to (both visibility changes and both deletes).
+//! span each receive hides the message for, HOW MANY times that window has lapsed before
+//! the handle is used again, the span the call then asks for (the documented minimum, the
+//! queue's own, the documented maximum), and the OPERATION the handle is presented to (both
+//! visibility changes and both deletes).
 //!
 //! A visibility timeout is a documented duration measured in seconds at the shortest, so
 //! no row sleeps for one: they move the instant a stored message stays hidden until into
@@ -170,20 +174,6 @@ async fn a_lapsed_handle_still_names_its_message_for_a_visibility_change() {
             queue_timeout: 2,
             lapses: 3,
             requested: 600,
-        },
-        LapsedRow {
-            case: "a lapsed handle of a FIFO queue",
-            fifo: true,
-            queue_timeout: 30,
-            lapses: 1,
-            requested: 120,
-        },
-        LapsedRow {
-            case: "a lapsed handle of a FIFO queue, released again",
-            fifo: true,
-            queue_timeout: 5,
-            lapses: 2,
-            requested: MIN_TIMEOUT,
         },
     ];
 

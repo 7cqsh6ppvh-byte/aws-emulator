@@ -380,10 +380,23 @@ async fn a_handle_the_queue_never_minted_is_receipt_handle_is_invalid() {
         "case after the repeated deletes: the message must be gone"
     );
 
-    for handle in [
-        "garbage",
-        "00000000-0000-4000-8000-000000000000",
-        "AQEBzbVv…+not+base64/at+all==",
+    // A value this queue cannot resolve to a receipt it issued is refused as the handle it
+    // is: one WRITTEN as a handle — a token of the alphabet a handle is encoded in — is
+    // quoted back, so a consumer holding several can tell which one was refused, and one
+    // holding a character no such token does is answered the class alone and never echoed.
+    for (handle, expected) in [
+        (
+            "garbage",
+            "The input receipt handle \"garbage\" is not a valid receipt handle.".to_string(),
+        ),
+        (
+            "00000000-0000-4000-8000-000000000000",
+            "The input receipt handle is invalid.".to_string(),
+        ),
+        (
+            "AQEBzbVv…+not+base64/at+all==",
+            "The input receipt handle is invalid.".to_string(),
+        ),
     ] {
         let (status, answer) = sqs
             .call(
@@ -398,9 +411,8 @@ async fn a_handle_the_queue_never_minted_is_receipt_handle_is_invalid() {
         );
         assert_eq!(
             answer["message"].as_str(),
-            Some("The input receipt handle is invalid."),
-            "case handle {handle:?}: expected the fixed sentence, with nothing of the \
-             request in it, got {answer:?}"
+            Some(expected.as_str()),
+            "case handle {handle:?}: expected {expected:?}, got {answer:?}"
         );
     }
 

@@ -289,9 +289,9 @@ async fn a_listing_naming_no_queue_or_asking_outside_the_result_range_is_refused
     // (case, request, expected status, expected error code — empty for the rows that must
     // be accepted). "The default is 1 ... The upper limit is 10"
     // (ListMessageMoveTasksRequest$MaxResults), so 1 and 10 are the published bounds and
-    // 0, -1 and 11 are outside them. A value that names no queue in any account is not an
-    // address this service can resolve, which is what `InvalidAddress` refuses; a
-    // well-formed ARN of another account or service names a resource that does not exist
+    // 0, -1 and 11 are outside them. A value that is not written as an ARN at all is a fault
+    // in that parameter's VALUE, refused `InvalidParameterValue` with the format an ARN has;
+    // a well-formed ARN of another account or service names a resource that does not exist
     // here.
     let rows: &[(&str, Value, u16, &str)] = &[
         (
@@ -345,28 +345,28 @@ async fn a_listing_naming_no_queue_or_asking_outside_the_result_range_is_refused
         (
             "a SourceArn that is not an ARN at all",
             json!({"SourceArn": "refused-listing"}),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a SourceArn with a segment too few",
             json!({"SourceArn": format!("arn:aws:sqs:{}:refused-listing", account())}),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a SourceArn with an empty region segment",
             json!({"SourceArn": format!("arn:aws:sqs::{}:refused-listing", account())}),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a SourceArn whose queue name is longer than a queue name may be",
             json!({
                 "SourceArn": format!("arn:aws:sqs:us-east-1:{}:{}", account(), "q".repeat(81)),
             }),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
     ];
 

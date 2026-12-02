@@ -197,10 +197,10 @@ async fn a_start_naming_no_queue_or_a_rate_outside_its_range_is_refused() {
     send_all(&router, &dead_letter_url, &bodies).await;
     send_all(&router, &plain_url, &bodies).await;
 
-    // (case, request, expected status, expected error code). A value that names no queue
-    // in any account is not an address this service can resolve at all, which is what
-    // `InvalidAddress` ("The specified ID is invalid.") refuses; a well-formed ARN of
-    // another account or service names a resource that does not exist here. The rate rows
+    // (case, request, expected status, expected error code). A value that is not written as
+    // an ARN at all is a fault in that parameter's VALUE — refused `InvalidParameterValue`
+    // with the format an ARN has — while a well-formed ARN of another account or service
+    // names a resource that does not exist here. The rate rows
     // walk the member's own published bound: "the maximum value for messages per second is
     // 500" (StartMessageMoveTaskRequest$MaxNumberOfMessagesPerSecond).
     let rows: &[(&str, Value, u16, &str)] = &[
@@ -225,28 +225,28 @@ async fn a_start_naming_no_queue_or_a_rate_outside_its_range_is_refused() {
         (
             "a SourceArn that is not an ARN at all",
             json!({"SourceArn": "refused"}),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a SourceArn with a segment too few",
             json!({"SourceArn": format!("arn:aws:sqs:{}:refused", account())}),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a SourceArn with an empty region segment",
             json!({"SourceArn": format!("arn:aws:sqs::{}:refused", account())}),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a SourceArn whose queue name is longer than a queue name may be",
             json!({
                 "SourceArn": format!("arn:aws:sqs:us-east-1:{}:{}", account(), "q".repeat(81)),
             }),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a source queue no other queue drives messages to",
@@ -266,8 +266,8 @@ async fn a_start_naming_no_queue_or_a_rate_outside_its_range_is_refused() {
         (
             "a DestinationArn that is not an ARN at all",
             json!({"SourceArn": dead_letter_arn, "DestinationArn": "refused-source"}),
-            404,
-            "InvalidAddress",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a rate of zero, one below the smallest rate that moves anything",

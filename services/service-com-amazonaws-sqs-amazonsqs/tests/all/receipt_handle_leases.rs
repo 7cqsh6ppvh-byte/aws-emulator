@@ -105,10 +105,35 @@ impl Through {
 /// (`VisibilityTimeout: 0`) so the next receive can hand it over, and answer the receipt
 /// handle that receive minted.
 async fn receive_and_release(router: &MultiServiceRouter, case: &str, url: &str) -> String {
+    received_handle(router, case, url, 0).await
+}
+
+/// The same receive, HOLDING the message for a span long enough to outlast the rest of a
+/// row: the lease that receive hands over is still running, which is what makes the handle
+/// it minted the one that acts on the message.
+///
+/// Inside the documented range of `ReceiveMessageRequest$VisibilityTimeout` ("Values range:
+/// 0 to 43200").
+async fn receive_and_hold(router: &MultiServiceRouter, case: &str, url: &str) -> String {
+    received_handle(router, case, url, 600).await
+}
+
+/// Receive exactly one message from the queue at `url` under `visibility_timeout`, and
+/// answer the receipt handle that receive minted.
+async fn received_handle(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    visibility_timeout: i64,
+) -> String {
     let reply = ok(
         router,
         "ReceiveMessage",
-        json!({"QueueUrl": url, "MaxNumberOfMessages": 1, "VisibilityTimeout": 0}),
+        json!({
+            "QueueUrl": url,
+            "MaxNumberOfMessages": 1,
+            "VisibilityTimeout": visibility_timeout,
+        }),
     )
     .await;
     let delivered = messages(&reply);
@@ -277,7 +302,9 @@ async fn a_fifo_handle_whose_message_is_gone_is_not_refused_as_an_expired_lease(
     .await;
 
     let first = receive_and_release(&router, "the first receive", &url).await;
-    let second = receive_and_release(&router, "the second receive", &url).await;
+    // The receive that takes the lease and KEEPS it: its window is still running, so this
+    // is the handle that still acts on the message.
+    let second = receive_and_hold(&router, "the second receive", &url).await;
 
     // The live handle deletes the message, which is what makes the first handle name a
     // message that is gone rather than one another receive holds.

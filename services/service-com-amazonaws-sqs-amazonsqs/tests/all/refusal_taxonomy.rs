@@ -305,13 +305,17 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
             code: "MissingParameter",
             message: absent("ReceiptHandle"),
         },
+        // A request that supplies no `QueueUrl` named no queue rather than leaving out an
+        // ordinary parameter: the member is how a request ADDRESSES its queue, so the
+        // refusal is the one a url resolving no queue earns (`queue_does_not_exist.rs`
+        // spans that class).
         Row {
             case: "a delete whose QueueUrl carries no text",
             operation: "DeleteMessage",
             address: Address::None,
             request: json!({"QueueUrl": "", "ReceiptHandle": "anything"}),
-            code: "MissingParameter",
-            message: absent("QueueUrl"),
+            code: "QueueDoesNotExist",
+            message: "The specified queue does not exist.".to_string(),
         },
         Row {
             case: "a visibility change whose ReceiptHandle carries no text",

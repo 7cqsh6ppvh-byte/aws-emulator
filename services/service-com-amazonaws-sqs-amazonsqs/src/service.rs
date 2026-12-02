@@ -268,6 +268,16 @@ const FIRST_FAILURE_STATUS: u16 = 400;
 /// The lowest status whose fault is the service's own.
 const FIRST_SERVER_FAULT_STATUS: u16 = 500;
 
+/// The member every queue-addressed operation of this API names its queue with, as the
+/// model declares it.
+const QUEUE_URL_MEMBER: &str = "QueueUrl";
+
+/// The modelled class a request that addressed no queue is refused with ([`refusal_for`]):
+/// the error shape this service's model declares for that absence, whose qualified id and
+/// whose legacy query code are both read back off the model
+/// ([`naming_the_class_in_full`], [`modelled_query_error_code`]).
+const QUEUE_DOES_NOT_EXIST: &str = "QueueDoesNotExist";
+
 /// The modelled class this service words a refused attribute NAME with ([`refusal_for`]),
 /// whose legacy query code is that same name because the model defaults the shape's
 /// `awsQueryError` binding ([`modelled_query_error_code`]).
@@ -294,6 +304,7 @@ fn legacy_query_code(resp: &aws_smithy_runtime_api::http::Response) -> Option<&'
     let named = document.get(TYPE_MEMBER)?.as_str()?.trim();
     modelled_query_error_code(named.split('#').next_back().unwrap_or(named))
         .or_else(|| crate::scaffolded::legacy_query_code_of_shape(named))
+        .or_else(|| serialization_faults::legacy_query_code_of_shape(named))
 }
 
 /// The body member the JSON error renderers name the error shape in.
@@ -688,9 +699,18 @@ impl ErasedOperation for MediaTypeNotServed {
 /// The error Amazon SQS names for a value the boundary validator refused, or `None` to
 /// leave the framework's wording in place.
 ///
-/// Two cases, both model-driven rather than keyed to a member name:
+/// Three cases, all model-driven rather than keyed to a member name:
 ///
-/// * A member the operation REQUIRES and the request did not supply. Amazon SQS answers that
+/// * The member a request ADDRESSES its queue with, `QueueUrl`, carrying no value. That
+///   member is not an ordinary parameter — it is how the request names the queue it is
+///   about — so a request supplying none named no queue, and Amazon SQS answers for that
+///   absence: the modelled `QueueDoesNotExist` with the sentence this service words it in
+///   (`crate::state::QUEUE_DOES_NOT_EXIST_MESSAGE`), which is the same answer a value that
+///   resolves no queue earns (`crate::state::unresolved_queue_address`). Reporting an
+///   absent parameter instead would tell a client its request was malformed when the
+///   request was well formed and the queue simply was not named.
+/// * Any other member the operation REQUIRES and the request did not supply. Amazon SQS
+///   answers that
 ///   under the code its documentation carries for an absent parameter — `MissingParameter`,
 ///   named in the body by the shape id of the request-validation framework in front of it
 ///   ([`crate::scaffolded::MISSING_PARAMETER_SHAPE_ID`]) — with the one sentence this service
@@ -716,11 +736,19 @@ impl ErasedOperation for MediaTypeNotServed {
 /// that themselves, under this same class (`crate::state::absent_required_parameter`).
 fn refusal_for(violation: &Violation) -> Option<Refused> {
     if matches!(violation.kind, ViolationKind::MissingRequiredMember) {
+        let member = modelled_member_name(&violation.path);
+        // The member a request ADDRESSES its queue with is not an ordinary parameter: a
+        // request carrying no value for it named no queue, so it is answered for the queue it
+        // did not name ([`crate::state::queue_address`]) rather than for an absent parameter.
+        if member == QUEUE_URL_MEMBER {
+            return Some(Refused {
+                code: QUEUE_DOES_NOT_EXIST.to_string(),
+                message: crate::state::QUEUE_DOES_NOT_EXIST_MESSAGE.to_string(),
+            });
+        }
         return Some(Refused {
             code: crate::scaffolded::MISSING_PARAMETER_SHAPE_ID.to_string(),
-            message: crate::state::missing_parameter_message(&modelled_member_name(
-                &violation.path,
-            )),
+            message: crate::state::missing_parameter_message(&member),
         });
     }
     // The class this service words the refusal with; the legacy query code reported beside

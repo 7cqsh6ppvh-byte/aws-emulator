@@ -41,8 +41,15 @@ use super::support::{
 };
 
 /// The sentence Amazon SQS answers for a value supplied where a receipt handle was
-/// expected that is not a receipt handle at all: fixed text, naming no value.
+/// expected that is not written as a receipt handle at all: fixed text, naming no value.
 const NOT_A_RECEIPT_HANDLE: &str = "The input receipt handle is invalid.";
+
+/// The same refusal for a value that IS written as a receipt handle — a token of the
+/// alphabet one is encoded in — and that no receive ever issued: the rejected handle is
+/// quoted, which is the only thing telling a consumer holding several which one was refused.
+fn unissued_receipt_handle(receipt_handle: &str) -> String {
+    format!("The input receipt handle {receipt_handle:?} is not a valid receipt handle.")
+}
 
 /// The sentence a refusal of a queue that does not exist carries: one fixed text for that
 /// absence, whatever addressed the queue.
@@ -203,8 +210,10 @@ enum Minted {
 enum Expected {
     /// The handle resolves, so the call is served.
     Served,
-    /// Not a receipt handle at all.
+    /// Not written as a receipt handle at all.
     NotAHandle,
+    /// Written as one, and issued by no receive.
+    UnissuedHandle,
     /// A handle, minted by a queue that still exists.
     AnotherQueues,
     /// A handle of a queue that is gone.
@@ -220,6 +229,11 @@ fn as_refusal(expected: Expected, receipt_handle: &str) -> Option<(u16, &'static
             404,
             "ReceiptHandleIsInvalid",
             NOT_A_RECEIPT_HANDLE.to_string(),
+        )),
+        Expected::UnissuedHandle => Some((
+            404,
+            "ReceiptHandleIsInvalid",
+            unissued_receipt_handle(receipt_handle),
         )),
         Expected::AnotherQueues => Some((
             404,
@@ -346,9 +360,9 @@ async fn delete_message_answers_for_the_queue_the_handle_names() {
             Expected::QueueIsGone,
         ),
         (
-            "a value shorter than any handle",
+            "a value shorter than any handle, written in a token's own alphabet",
             Minted::Never("garbage"),
-            Expected::NotAHandle,
+            Expected::UnissuedHandle,
         ),
         (
             "one unminted token of a minted identifier's length",

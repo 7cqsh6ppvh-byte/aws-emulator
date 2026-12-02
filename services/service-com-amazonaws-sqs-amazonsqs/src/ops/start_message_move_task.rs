@@ -214,13 +214,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // Both ARNs are classified BEFORE the store is reached: a value that names no
-        // queue in any account is not an address this service can resolve, which is what
-        // the modelled `InvalidAddress` ("The specified ID is invalid.") refuses, while a
-        // well-formed ARN of another account, another service or ANOTHER REGION names a
-        // resource that simply does not exist here — a task moves messages between two
-        // queues of the region the call addressed, so an ARN of another region names no
-        // queue this call can reach.
+        // Both ARNs are classified BEFORE the store is reached: a value that is not written
+        // as an ARN at all is a fault in that parameter's VALUE, refused with the format an
+        // ARN has (`sqs::arn_format_message`), while a well-formed ARN of another account,
+        // another service or ANOTHER REGION names a resource that simply does not exist here
+        // — a task moves messages between two queues of the region the call addressed, so an
+        // ARN of another region names no queue this call can reach.
         let region = sqs::request_region(ctx.parts());
         let source_name = match sqs::parse_queue_arn(&input.source_arn, &region) {
             sqs::QueueArn::OfThisRegion(name) => name.to_string(),
@@ -231,10 +230,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
             sqs::QueueArn::Malformed => {
-                return Err(StartMessageMoveTaskErrorModeled::InvalidAddress(
-                    sqs::invalid_address("SourceArn"),
-                )
-                .into())
+                return Err(Scaffolded::invalid_parameter_value(
+                    sqs::arn_format_message("SourceArn"),
+                ))
             }
         };
         // "The ARN of the queue that receives the moved messages. ... If this field is
@@ -255,10 +253,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
             Some(sqs::QueueArn::Malformed) => {
-                return Err(StartMessageMoveTaskErrorModeled::InvalidAddress(
-                    sqs::invalid_address("DestinationArn"),
-                )
-                .into())
+                return Err(Scaffolded::invalid_parameter_value(
+                    sqs::arn_format_message("DestinationArn"),
+                ))
             }
             None => None,
         };
