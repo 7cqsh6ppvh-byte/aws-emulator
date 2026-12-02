@@ -792,6 +792,24 @@ const EXECUTION_PREVIEW_ID: &[Constraint] = &[
     Constraint::MinLength(36),
 ];
 
+/// `com.amazonaws.ssm#ParameterKeyId`: the expression the model declares for the key a
+/// `SecureString` is sealed under ([`PARAMETER_KEY_ID_PATTERN`]), then the band it declares
+/// beside it — the EXPRESSION FIRST, the ceiling before the floor, which is the order every
+/// other member of this service whose set carries both is stated in
+/// ([`INVENTORY_ITEM_TYPE_NAME`], [`PARAMETER_STRING_FILTER_KEY`],
+/// [`RESOURCE_DATA_SYNC_KMS_KEY_ARN`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `kms__ssm.put-parameter-key-id-outside-one-to-256-chars-rejected`): a `KeyId` that is
+/// EMPTY breaks the expression and the floor at once and is refused with TWO clauses about
+/// that one member, the expression first and the floor second. The model declares both
+/// halves, so the row only fixes the order they are stated in.
+const PARAMETER_KEY_ID: &[Constraint] = &[
+    Constraint::Pattern(PARAMETER_KEY_ID_PATTERN),
+    Constraint::MaxLength(256),
+    Constraint::MinLength(1),
+];
+
 /// Every SHAPE of this service whose stated constraint set is its own.
 const STATED_SHAPES: &[StatedShape] = &[
     StatedShape {
@@ -1009,6 +1027,19 @@ const STATED_SHAPES: &[StatedShape] = &[
         members: &[],
         operations: &[],
         constraints: INVENTORY_ITEM_TYPE_NAME,
+    },
+    StatedShape {
+        shapes: &["com.amazonaws.ssm#ParameterKeyId"],
+        declared: Declared {
+            pattern: Some(PARAMETER_KEY_ID_PATTERN),
+            min_length: Some(1),
+            max_length: Some(256),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[],
+        constraints: PARAMETER_KEY_ID,
     },
 ];
 
