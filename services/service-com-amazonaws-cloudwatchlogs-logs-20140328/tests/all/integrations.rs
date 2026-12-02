@@ -23,10 +23,11 @@
 //! every character class its `@pattern` admits, `retentionDays` at both bounds the SERVICE
 //! enforces (`1..3650`) and one past each, a KMS key named and not, an
 //! existing OpenSearch Service application named and not, dashboard viewer principals of
-//! zero, one and two ARNs and of both kinds the member documents, EVERY value of the
-//! model's `IntegrationStatus` enum as a `ListIntegrations` filter (source:
-//! `smithy_query(query="shape",shape="IntegrationStatus")`), and integrations whose creation
-//! order differs from their name order.
+//! zero, one and two ARNs and of both kinds the member documents, EVERY status this service
+//! publishes for `IntegrationStatus` as a `ListIntegrations` filter and statuses it does not
+//! publish (source: `crate::service::PUBLISHED_ENUM_SETS`, which is not the membership
+//! `smithy_query(query="shape",shape="IntegrationStatus")` declares), and integrations whose
+//! creation order differs from their name order.
 
 use serde_json::{json, Value};
 
@@ -63,12 +64,16 @@ const LIMIT_TEXT: &str = "Resource limit exceeded.";
 /// The code answered for a request whose parameters cannot hold together.
 const VALIDATION: &str = "ValidationException";
 
-/// Every value of the model's `IntegrationStatus` enum, in the order the model lists them.
-/// Source: `smithy_query(query="shape",shape="IntegrationStatus")`.
-const INTEGRATION_STATUSES: [&str; 3] = [
-    INTEGRATION_STATUS_PROVISIONING,
+/// Every status `ListIntegrations` ACCEPTS as a filter: the set this service publishes for
+/// `IntegrationStatus`, in the order it publishes it. It is not the model snapshot's
+/// membership (`smithy_query(query="shape",shape="IntegrationStatus")` declares
+/// `PROVISIONING`, `ACTIVE`, `FAILED`): the two setup statuses below are accepted and the
+/// snapshot's `FAILED` is not.
+const INTEGRATION_STATUSES: [&str; 4] = [
+    "CREATE_FAILED",
+    "ROLLBACK",
     INTEGRATION_STATUS_ACTIVE,
-    INTEGRATION_STATUS_FAILED,
+    INTEGRATION_STATUS_PROVISIONING,
 ];
 
 /// The IAM role `dataSourceRoleArn` names: "the ARN of an IAM role that CloudWatch Logs
@@ -725,7 +730,12 @@ async fn the_list_is_in_creation_order_and_every_filter_narrows_it() {
         ),
         (
             "a status nothing in this account is in",
-            json!({"integrationStatus": INTEGRATION_STATUS_FAILED}),
+            json!({"integrationStatus": "CREATE_FAILED"}),
+            Vec::new(),
+        ),
+        (
+            "another status nothing in this account is in",
+            json!({"integrationStatus": "ROLLBACK"}),
             Vec::new(),
         ),
         (
@@ -761,13 +771,34 @@ async fn the_list_is_in_creation_order_and_every_filter_narrows_it() {
         );
     }
 
-    // Every status the model declares is a filter the operation accepts, including the one
-    // no integration in this account is in.
+    // Every status the operation publishes is a filter it accepts, including the ones no
+    // integration in this account is in.
     for status in INTEGRATION_STATUSES {
         let page = logs.ok(LIST, &json!({"integrationStatus": status})).await;
         assert!(
             page.get("integrationSummaries").is_some(),
             "case {status:?}: a filtered list reports integrationSummaries, got {page}"
+        );
+    }
+
+    // A status the operation does NOT publish is refused, the snapshot's `FAILED` included:
+    // the set the clause lists is the set the filter admits.
+    for status in [INTEGRATION_STATUS_FAILED, "NOT_A_STATUS", "active"] {
+        let (code, message) = logs
+            .refusal(LIST, &json!({"integrationStatus": status}))
+            .await;
+        assert_eq!(
+            code, INVALID_PARAMETER,
+            "case {status:?}: expected {INVALID_PARAMETER}, got {code} {message:?}"
+        );
+        let expected = format!(
+            "1 validation error detected: Value at 'integrationStatus' failed to satisfy \
+             constraint: Member must satisfy enum value set: [{}]",
+            INTEGRATION_STATUSES.join(", ")
+        );
+        assert_eq!(
+            message, expected,
+            "case {status:?}: expected {expected:?}, got {message:?}"
         );
     }
 }

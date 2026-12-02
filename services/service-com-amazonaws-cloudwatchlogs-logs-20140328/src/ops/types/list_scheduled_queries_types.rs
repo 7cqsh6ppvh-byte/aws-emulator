@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#ListScheduledQueriesRequest")]
+// `scheduleType` is the member whose admissible set is WIDER than the snapshot's: the live
+// service accepts a third schedule type the model does not declare
+// (`crate::service::PUBLISHED_ENUM_SETS`). `skip_validation` drops only this member's
+// constraint traits, so the HANDLER judges it against the set this service publishes and
+// refuses a value outside it with this operation's own modelled `ValidationException`; every
+// other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#ListScheduledQueriesRequest",
+    skip_validation = ["scheduleType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListScheduledQueriesInput {
     pub max_results: Option<i32>,

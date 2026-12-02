@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#ListIntegrationsRequest")]
+// `integrationStatus` is the member whose admissible set is NOT the snapshot's: the live
+// service accepts a filter on the statuses a failed or rolled-back setup leaves an
+// integration in and accepts none on the snapshot's `FAILED`
+// (`crate::service::PUBLISHED_ENUM_SETS`). `skip_validation` drops only this member's
+// constraint traits, so the HANDLER judges it against the set this service publishes and
+// refuses a value outside it with this operation's own modelled `InvalidParameterException`;
+// every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#ListIntegrationsRequest",
+    skip_validation = ["integrationStatus"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListIntegrationsInput {
     pub integration_name_prefix: Option<String>,

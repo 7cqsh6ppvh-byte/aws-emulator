@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#UpdateLogAnomalyDetectorRequest")]
+// `evaluationFrequency` carries `skip_validation` for the reason given on
+// `CreateLogAnomalyDetectorInput`: the set the service accepts for it is narrower than the
+// snapshot's declaration, so the HANDLER judges it against the published set and refuses a
+// value outside it with this operation's own modelled `InvalidParameterException`; every
+// other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#UpdateLogAnomalyDetectorRequest",
+    skip_validation = ["evaluationFrequency"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateLogAnomalyDetectorInput {
     pub anomaly_detector_arn: String,

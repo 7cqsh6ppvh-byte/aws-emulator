@@ -53,10 +53,11 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// The code answered when the resource a request names is not there.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// Every value of the model's `EvaluationFrequency` enum, in the order the model lists them.
-/// Source: `smithy_query(query="shape",shape="EvaluationFrequency")`.
-const EVALUATION_FREQUENCIES: [&str; 6] = [
-    "ONE_MIN",
+/// Every frequency this service ACCEPTS for `evaluationFrequency`: the set it publishes for
+/// `EvaluationFrequency` (source: `crate::service::PUBLISHED_ENUM_SETS`), which is narrower
+/// than the model's declaration — `smithy_query(query="shape",shape="EvaluationFrequency")`
+/// also declares the one-minute value, which the service does not accept.
+const EVALUATION_FREQUENCIES: [&str; 5] = [
     "FIVE_MIN",
     "TEN_MIN",
     "FIFTEEN_MIN",

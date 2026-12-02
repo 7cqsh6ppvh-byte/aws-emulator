@@ -3,7 +3,9 @@
 //! @op ListIntegrations
 //! Implemented: reports the account's integrations in the order they were created, each in
 //! the status the CLOCK has made due, narrowed by the name prefix, type and status filters
-//! the request names. This is the ONLY file to touch for this operation.
+//! the request names. The status filter is admitted against the set this service publishes
+//! for `IntegrationStatus` (`crate::service::PUBLISHED_ENUM_SETS`), which is not the model
+//! snapshot's membership. This is the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`ListIntegrations::handle`] with real behaviour and
@@ -109,6 +111,9 @@ impl From<ListIntegrationsErrorModeled> for ListIntegrationsError {
     }
 }
 
+/// The position a clause about the status filter is stated at: the member's own spelling.
+const INTEGRATION_STATUS_MEMBER: &str = "integrationStatus";
+
 /// The `ListIntegrations` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -148,6 +153,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata, which this reporting operation needs none of.
         let _ = ctx;
+
+        // "To limit the results to integrations with a certain status, specify that status
+        // here": the statuses this service takes there are the ones it publishes for
+        // `IntegrationStatus`, which are not the ones the model snapshot declares — the
+        // setup statuses a failed or rolled-back integration carries are accepted and the
+        // snapshot's `FAILED` is not — so the member is judged here rather than at the
+        // boundary (`skip_validation` on `ListIntegrationsInput`), in the one sentence this
+        // service refuses an enumerated member with.
+        if let Some(message) = input.integration_status.as_deref().and_then(|status| {
+            crate::service::outside_published_enum_set(
+                INTEGRATION_STATUS_MEMBER,
+                status,
+                crate::ops::types::INTEGRATION_STATUS_VALUES,
+            )
+        }) {
+            return Err(ListIntegrationsErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListIntegrationsError::from(ListIntegrationsErrorModeled::ServiceUnavailableException(

@@ -7,9 +7,9 @@
 //! than one log group, something that is not a log group ARN, or a log group this account
 //! does not hold in this region — naming the identifier it could not find and the account
 //! that would own it. It also refuses a create that would grow the account's detector store
-//! past the emulator's own ceiling, and a `kmsKeyId` naming a key KMS reports as performing
-//! other cryptography than symmetric encryption
-//! ([`crate::state::kms_key_reference::key_usage_refusal_for`]). This is the ONLY file to
+//! past the emulator's own ceiling, a `evaluationFrequency` outside the set this service
+//! publishes for it, and a `kmsKeyId` that names no key KMS can find or one it reports
+//! unusable ([`crate::state::kms_key_reference::refusal_for`]). This is the ONLY file to
 //! touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
@@ -165,6 +165,10 @@ impl From<CreateLogAnomalyDetectorErrorModeled> for CreateLogAnomalyDetectorErro
     }
 }
 
+/// The position a clause about the evaluation frequency is stated at: the member's own
+/// spelling.
+const EVALUATION_FREQUENCY_MEMBER: &str = "evaluationFrequency";
+
 /// The `CreateLogAnomalyDetector` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -212,6 +216,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         };
+
+        // "How often the anomaly detector is to run and look for anomalies": the frequencies
+        // this service takes there are the ones it publishes for `EvaluationFrequency`,
+        // which are FEWER than the model snapshot declares, so the member is judged here
+        // rather than at the boundary (`skip_validation` on
+        // `CreateLogAnomalyDetectorInput`), in the one sentence this service refuses an
+        // enumerated member with. Judged first, as the boundary walk would have been: a
+        // value the service does not accept is refused before anything is looked up.
+        if let Some(message) = input.evaluation_frequency.as_deref().and_then(|frequency| {
+            crate::service::outside_published_enum_set(
+                EVALUATION_FREQUENCY_MEMBER,
+                frequency,
+                crate::ops::types::EVALUATION_FREQUENCY_VALUES,
+            )
+        }) {
+            return Err(invalid(message));
+        }
 
         // "An array containing the ARN of the log group that this anomaly detector will
         // watch": the list is required, so a request that lists NO ARN provided none of a
@@ -273,16 +294,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // "Optionally assigns a KMS key to secure this anomaly detector and its findings":
-        // what the key would do is seal the detector's data, which only a symmetric
-        // encryption key does — "CloudWatch Logs supports only symmetric KMS keys"
-        // (`AssociateKmsKey`) — so a key KMS reports as performing other cryptography is the
-        // VALUE of `kmsKeyId` being wrong, judged before anything is read or written
-        // ([`crate::state::kms_key_reference::key_usage_refusal_for`]).
+        // "Optionally assigns a KMS key to secure this anomaly detector and its findings",
+        // and "make sure the value provided is a valid KMS key ARN": the key is RESOLVED
+        // against KMS before anything is stored, so a `kmsKeyId` naming no key this endpoint
+        // can find is refused rather than stored as the key a detector's data is sealed under
+        // — the same gate the log-group create applies to its own `kmsKeyId`
+        // ([`crate::state::kms_key_reference::refusal_for`]), which also refuses a key KMS
+        // reports in a state it cannot encrypt in and one performing some other cryptography
+        // than symmetric encryption ("CloudWatch Logs supports only symmetric KMS keys").
+        // An answer that is not KMS reporting on the key establishes nothing and refuses
+        // nothing, as that module states.
         if let Some(kms_key_id) = input.kms_key_id.as_deref() {
             if let Some(message) =
-                crate::state::kms_key_reference::key_usage_refusal_for(ctx, &region, kms_key_id)
-                    .await
+                crate::state::kms_key_reference::refusal_for(ctx, &region, kms_key_id).await
             {
                 return Err(invalid(message));
             }

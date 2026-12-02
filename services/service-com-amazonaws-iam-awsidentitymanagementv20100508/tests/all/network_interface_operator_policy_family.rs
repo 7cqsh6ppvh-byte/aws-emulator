@@ -10,17 +10,16 @@
 //! the default, and `AttachRolePolicy` puts it on a role, which then reports it. The document
 //! that version carries is the grant itself, so it allows the interface calls the role is
 //! published to make — which is what the catalog has to be right about: a grant the catalog is
-//! missing is one no read can report and no role can be built to carry the permissions of, even
-//! though the attachment of its ARN is served.
+//! missing is one no read can report and no role can be built to carry the permissions of,
+//! because the attachment of its ARN is refused as an entity that does not exist.
 //!
-//! The same resolution decides what can be READ: a friendly name the catalog carries names ONE
-//! policy, so that name under any other published path, and a name the catalog carries no entry
-//! for, is a read this emulator answers as an entity that does not exist. The ATTACHMENT is
-//! decided one layer out, by the NAMESPACE: AWS publishes `arn:aws:iam::aws:policy/...`
-//! continually and the catalog this crate carries is a SAMPLE of it rather than its membership,
-//! so such an ARN names a policy AWS owns and the attach is served whatever the catalog holds —
-//! the one refusal left being the path AWS RESERVES for service-linked roles, whose policies may
-//! not be put on an identity at all (`unpublished_aws_managed_policy_arn.rs` spans that rule).
+//! The same resolution decides the negatives, for a read and for an attachment alike: a
+//! friendly name the catalog carries names ONE policy, so that name under any other published
+//! path, and a name the catalog carries no entry for, name no policy at all. Being short of
+//! AWS's full list is a gap in what this emulator knows AWS publishes, closed by ADDING the
+//! entry rather than by answering as though an unknown name were published
+//! (`state::ComAmazonawsIamAwsidentitymanagementv20100508State::managed_policy_exists`, and
+//! `tests/all/unpublished_aws_managed_policy_arn.rs`, which spans that rule).
 //!
 //! The table spans what the rule generalises over: the ROLE each grant is published for (the
 //! operator role of a Lambda network connector, a VPC-attached function's execution role, the
@@ -47,12 +46,6 @@ const ROLE_PATH: &str = "/";
 /// The paths AWS publishes managed policies under, as the catalog carries them. SOURCE: the
 /// `path` of the entries of `state::AWS_MANAGED_POLICIES`.
 const PUBLISHED_PATHS: &[&str] = &["/", "/service-role/", "/aws-service-role/", "/job-function/"];
-
-/// The one path among them whose policies may not be put on an identity at all: the path AWS
-/// reserves for the policies only a service-linked role carries. SOURCE: the `path` of the
-/// entries of `state::AWS_MANAGED_POLICIES` published there, and
-/// `state::is_service_linked_role_path`.
-const SERVICE_LINKED_ROLE_PATH: &str = "/aws-service-role/";
 
 /// The two interface calls a role that manages a caller's elastic network interfaces makes.
 ///
@@ -113,6 +106,13 @@ fn published_grants() -> Vec<PublishedGrant> {
             policy_name: "AWSLambdaMSKExecutionRole",
         },
     ]
+}
+
+/// IAM's `NoSuchEntityException` message for a policy ARN an attachment resolves nothing
+/// under: fixed text `Policy ` and ` does not exist or is not attachable.` around the ARN the
+/// request supplied.
+fn not_attachable(policy_arn: &str) -> String {
+    format!("Policy {policy_arn} does not exist or is not attachable.")
 }
 
 /// IAM's `NoSuchEntityException` message for a READ of a policy it holds nothing under.
@@ -317,11 +317,12 @@ async fn a_published_interface_grant_goes_onto_the_role_it_provisions() {
     }
 }
 
-/// RULE: the ARN a READ resolves is the published one and nothing looser — a grant's friendly
-/// name under any OTHER published path, and a name the catalog carries no entry for, have no
-/// metadata to report — while the ATTACH of such an ARN is still served, because AWS's
-/// namespace is AWS's to publish and the catalog is a sample of it. The one attach refused is
-/// an ARN under the path AWS reserves for service-linked roles.
+/// RULE: the resolution is the published ARN and nothing looser, for a READ and for an
+/// ATTACHMENT alike — a grant's friendly name under any OTHER published path, and a name the
+/// catalog carries no entry for, name no policy, so the read is answered as an entity that does
+/// not exist and the attachment is refused with the sentence an attachment states
+/// (`state::ComAmazonawsIamAwsidentitymanagementv20100508State::managed_policy_exists`, the ONE
+/// resolution every member taking a `PolicyArn` shares).
 #[tokio::test]
 async fn a_name_outside_its_published_arn_names_no_interface_grant() {
     let router = router();
@@ -353,10 +354,6 @@ async fn a_name_outside_its_published_arn_names_no_interface_grant() {
             grant.arn()[..grant.arn().len() - 1].to_string(),
         ));
 
-        // The ARNs the attachments below put on the role, in the order they were put
-        // there: every row but the one AWS reserves for a service-linked role.
-        let mut attached_by_the_rows: Vec<String> = Vec::new();
-
         for (case, arn) in unresolved {
             assert!(
                 state::aws_managed_policy(&arn).is_none(),
@@ -382,51 +379,39 @@ async fn a_name_outside_its_published_arn_names_no_interface_grant() {
                 element(&body, "Message")
             );
 
-            // The ATTACHMENT is decided by the namespace rather than by the catalog: an
-            // ARN of AWS's own namespace names a policy AWS owns whatever this emulator
-            // carries of that namespace, so the attach is served — the one refusal left
-            // being the path AWS RESERVES for service-linked roles, whose policies may not
-            // be put on an identity at all (`unpublished_aws_managed_policy_arn.rs` is the
-            // suite that spans that rule).
-            let reserved = arn.contains(SERVICE_LINKED_ROLE_PATH);
+            // The ATTACHMENT resolves the ARN the same way the read above does: a name the
+            // catalog publishes nothing under names no policy to put on an identity, so it is
+            // refused as an entity that does not exist, in the sentence an attachment states.
             let (status, body) = call(
                 &router,
                 "AttachRolePolicy",
                 &[("RoleName", role_name.as_str()), ("PolicyArn", arn.as_str())],
             )
             .await;
-            if reserved {
-                assert_eq!(
-                    status, 400,
-                    "case {case:?}: a policy of the path AWS reserves may not be put on an \
-                     identity, got {status}: {body}"
-                );
-                assert_eq!(
-                    error_code(&body),
-                    "PolicyNotAttachable",
-                    "case {case:?}: expected PolicyNotAttachable, got {:?}: {body}",
-                    error_code(&body)
-                );
-                continue;
-            }
             assert_eq!(
-                status, 200,
-                "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the \
-                 attach is served, got {status}: {body}"
+                status, 404,
+                "case {case:?}: an attachment of an unpublished ARN must answer 404, got \
+                 {status}: {body}"
             );
-            attached_by_the_rows.push(arn);
+            assert_eq!(
+                error_code(&body),
+                "NoSuchEntity",
+                "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
+                error_code(&body)
+            );
+            assert_eq!(
+                element(&body, "Message"),
+                not_attachable(&arn),
+                "case {case:?}: expected the attachment's own sentence, got {:?}",
+                element(&body, "Message")
+            );
         }
 
-        // What the served attachments recorded is what the role reports, and the refused
-        // one recorded nothing.
-        let mut attached = attached_arns(&router, &role_name).await;
-        attached.sort();
-        let mut expected = attached_by_the_rows.clone();
-        expected.sort();
-        assert_eq!(
-            attached, expected,
-            "case {:?}: the role must report exactly the attachments the served calls \
-             recorded, got {attached:?}",
+        // Every call above was refused, so the role carries nothing.
+        let attached = attached_arns(&router, &role_name).await;
+        assert!(
+            attached.is_empty(),
+            "case {:?}: a refused attach must record nothing on the role, got {attached:?}",
             grant.case()
         );
     }

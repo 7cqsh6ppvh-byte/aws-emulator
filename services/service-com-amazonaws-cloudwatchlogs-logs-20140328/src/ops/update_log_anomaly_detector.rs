@@ -139,6 +139,10 @@ impl From<UpdateLogAnomalyDetectorErrorModeled> for UpdateLogAnomalyDetectorErro
     }
 }
 
+/// The position a clause about the evaluation frequency is stated at: the member's own
+/// spelling.
+const EVALUATION_FREQUENCY_MEMBER: &str = "evaluationFrequency";
+
 /// The `UpdateLogAnomalyDetector` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -179,6 +183,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // metadata, which this operation needs none of: the ARN the request names identifies
         // the detector on its own, the Region and the account it was created in included.
         let _ = ctx;
+
+        // "How often the anomaly detector is to run and look for anomalies": the frequencies
+        // this service takes there are the ones it publishes for `EvaluationFrequency`, which
+        // are FEWER than the model snapshot declares, so the member is judged here rather
+        // than at the boundary (`skip_validation` on `UpdateLogAnomalyDetectorInput`), in the
+        // one sentence this service refuses an enumerated member with. Judged first, as the
+        // boundary walk would have been, so a frequency the service does not accept is
+        // refused before the store is touched.
+        if let Some(message) = input.evaluation_frequency.as_deref().and_then(|frequency| {
+            crate::service::outside_published_enum_set(
+                EVALUATION_FREQUENCY_MEMBER,
+                frequency,
+                crate::ops::types::EVALUATION_FREQUENCY_VALUES,
+            )
+        }) {
+            return Err(invalid_parameter(message));
+        }
 
         // The filter pattern limits "the anomaly detection model to examine only log events
         // that match the pattern you specify here", in the filter-pattern syntax every other

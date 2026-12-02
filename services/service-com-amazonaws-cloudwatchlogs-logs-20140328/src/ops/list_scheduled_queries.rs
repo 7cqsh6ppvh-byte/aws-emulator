@@ -124,6 +124,10 @@ impl From<ListScheduledQueriesErrorModeled> for ListScheduledQueriesError {
 /// another paginated operation is refused rather than misread.
 const CURSOR_KIND: &str = "ListScheduledQueries";
 
+/// The position a clause about the schedule-type filter is stated at: the member's own
+/// spelling.
+const SCHEDULE_TYPE_MEMBER: &str = "scheduleType";
+
 /// Where the next page resumes: the name of the last query returned, plus the filters of the
 /// enumeration it belongs to. A continuation that changes a filter is refused, because the
 /// token is only a position within one filtered enumeration.
@@ -232,6 +236,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             )
         };
+
+        // "Filter scheduled queries by schedule type": the types this service takes there
+        // are the ones it publishes for `ScheduleType`, which are WIDER than the model
+        // snapshot's declaration, so the member is judged here rather than at the boundary
+        // (`skip_validation` on `ListScheduledQueriesInput`), in the one sentence this
+        // service refuses an enumerated member with. Judged before the page token, because a
+        // request the service does not accept names no position to resume from.
+        if let Some(message) = input.schedule_type.as_deref().and_then(|schedule_type| {
+            crate::service::outside_published_enum_set(
+                SCHEDULE_TYPE_MEMBER,
+                schedule_type,
+                crate::ops::types::SCHEDULE_TYPE_VALUES,
+            )
+        }) {
+            return Err(invalid(&message));
+        }
 
         let cursor = match input.next_token.as_deref() {
             Some(token) => {

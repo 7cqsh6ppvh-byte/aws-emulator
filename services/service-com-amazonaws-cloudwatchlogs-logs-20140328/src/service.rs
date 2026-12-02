@@ -114,6 +114,17 @@
 //! handler-side refusal in `crate::state` lists for a policy-document attribute
 //! ([`enum_value_set`]).
 //!
+//! That published set is also the set the service ADMITS: the values it lists are the values
+//! the request validator accepts, so a member is admitted exactly when its value is one of
+//! them and refused with the clause above when it is not. The model a crate is generated
+//! from is a SNAPSHOT, so for three enums that set is not the snapshot's membership — the
+//! live `IntegrationStatus` and `ScheduleType` accept values the snapshot does not declare
+//! and `EvaluationFrequency` accepts fewer than it declares — and a member targeting one of
+//! those is judged by its own handler through [`outside_published_enum_set`], the member
+//! carrying `skip_validation` in `src/ops/types/` so the boundary walk does not judge it by
+//! the snapshot. Both halves read the one table, so the set a refusal states and the set it
+//! admits cannot drift apart.
+//!
 //! A `@pattern` is stated as AWS publishes the expression for that shape — the model's
 //! expression, except for the shapes whose published form drops its `^`…`$` anchors
 //! ([`PUBLISHED_PATTERNS`]); the reasoning for that one is on [`requirement`], which is
@@ -621,8 +632,7 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
         // stated as the one set and order this service states that enum's values in (the
         // enum value set rule above).
         ViolationKind::EnumValue(allowed) => {
-            let values = enum_value_set(allowed.iter().map(String::as_str));
-            format!("Member must satisfy enum value set: [{}]", values.join(", "))
+            enum_value_set_requirement(allowed.iter().map(String::as_str))
         }
         ViolationKind::UniqueItems => "Member must have unique values".to_string(),
         _ => return None,
@@ -675,17 +685,24 @@ fn published_pattern(pattern: &str) -> &str {
         .map_or(pattern, |(_declared, published)| *published)
 }
 
-/// The admissible set this service STATES for an enum, for every enum AWS publishes a set
-/// of its own for — one that is not the ascending order of the model's values, which is
-/// [`enum_value_set`]'s default.
+/// The admissible set this service STATES for an enum — and ADMITS for it — for every enum
+/// AWS publishes a set of its own for: one that is not the ascending order of the model's
+/// values, which is [`enum_value_set`]'s default.
 ///
 /// One entry per enum, as `(the values the model declares for it, the set AWS publishes, in
 /// AWS's own order)`. The KEY is the model's value set, taken from the generated
 /// `crate::ops::types::<ENUM>_VALUES` constant rather than written out, so an entry holds
 /// for every member of every operation that targets the enum and nothing here can drift
-/// from the model. The published list is that set reordered, except for the one enum AWS
-/// publishes a NARROWER set than the model declares (`EvaluationFrequency`, below) —
-/// `a_published_set_is_the_models_set_restated` pins both halves.
+/// from the model. For most entries the published list is that set reordered.
+///
+/// For THREE enums it is not the same membership, because the model this crate is generated
+/// from is a snapshot and the live service's validator has moved past it: `IntegrationStatus`
+/// and `ScheduleType` accept values the snapshot does not declare (and the first accepts
+/// neither of two the snapshot does), while `EvaluationFrequency` accepts fewer than it
+/// declares. The published list is what the service ADMITS as well as what it states, so a
+/// member targeting one of those three is judged against this table by its own handler
+/// ([`outside_published_enum_set`]) rather than against the snapshot at the boundary —
+/// `a_published_set_is_the_set_the_service_accepts` pins every half.
 ///
 /// The published order is not derivable from the model: it is the order each enum's own
 /// validator states its values in, which for most of these is neither the declaration
@@ -767,14 +784,31 @@ const PUBLISHED_ENUM_SETS: &[(&[&str], &[&str])] = &[
     ),
     // How often an anomaly detector runs (`smithy_query(query="shape",
     // shape="EvaluationFrequency")`), reached by `evaluationFrequency` of the
-    // anomaly-detector create and update. The ONE enum whose published set is NARROWER than
-    // the model's declaration: AWS states five frequencies and not the one-minute value the
-    // model still declares. WHICH values this service ADMITS is not decided here — this
-    // table words the set, the modelled walk admits the model's — so an entry that drops a
-    // value changes the sentence alone.
+    // anomaly-detector create and update. The published set is NARROWER than the model's
+    // declaration: AWS states five frequencies and accepts no other, while the snapshot
+    // still declares the one-minute value, so a create or update naming it is refused
+    // (`crate::ops::create_log_anomaly_detector`, `crate::ops::update_log_anomaly_detector`).
     (
         crate::ops::types::EVALUATION_FREQUENCY_VALUES,
         &["FIVE_MIN", "FIFTEEN_MIN", "TEN_MIN", "THIRTY_MIN", "ONE_HOUR"],
+    ),
+    // The status of an integration with another service (`smithy_query(query="shape",
+    // shape="IntegrationStatus")`), reached by `ListIntegrations$integrationStatus`. The
+    // published set holds the two statuses a failed or rolled-back setup leaves an
+    // integration in, which the snapshot does not declare, and holds neither the snapshot's
+    // `FAILED`: so the listing admits a filter on `CREATE_FAILED` or `ROLLBACK` and refuses
+    // one on `FAILED` (`crate::ops::list_integrations`).
+    (
+        crate::ops::types::INTEGRATION_STATUS_VALUES,
+        &["CREATE_FAILED", "ROLLBACK", "ACTIVE", "PROVISIONING"],
+    ),
+    // How a scheduled query is scheduled (`smithy_query(query="shape",
+    // shape="ScheduleType")`), reached by `ListScheduledQueries$scheduleType`. The published
+    // set holds a third schedule type the snapshot does not declare, so the listing admits a
+    // filter on `SCHEDULED` as well (`crate::ops::list_scheduled_queries`).
+    (
+        crate::ops::types::SCHEDULE_TYPE_VALUES,
+        &["SCHEDULED", "AWS_MANAGED", "CUSTOMER_MANAGED"],
     ),
 ];
 
@@ -813,6 +847,47 @@ pub(crate) fn enum_value_set<'a>(declared: impl IntoIterator<Item = &'a str>) ->
     }
     values.sort_unstable();
     values
+}
+
+/// The requirement a value outside an enumerated member's admissible set failed: WHICH
+/// values are admissible, stated as the one set and order this service lists that enum's
+/// values in ([`enum_value_set`]).
+///
+/// The one place this service words that requirement, so the clause the BOUNDARY walk's
+/// refusal carries ([`requirement`]) and the one a HANDLER words for a member that walk no
+/// longer judges ([`outside_published_enum_set`]) state the same sentence.
+pub(crate) fn enum_value_set_requirement<'a>(
+    declared: impl IntoIterator<Item = &'a str>,
+) -> String {
+    format!(
+        "Member must satisfy enum value set: [{}]",
+        enum_value_set(declared).join(", ")
+    )
+}
+
+/// The whole refusal message for the `value` a request carried at `member`, when the set
+/// this service publishes for the enum that member targets does not hold it — and `None`
+/// for a value it holds, which is a value the service ADMITS.
+///
+/// `declared` is that enum's generated value set (`crate::ops::types::<ENUM>_VALUES`), which
+/// is the key [`PUBLISHED_ENUM_SETS`] is read by, so the values admitted here are exactly the
+/// values the refusal lists. A handler calls this for a member whose published set is not the
+/// snapshot's membership (the member carries `skip_validation`, so the boundary walk judges it
+/// by nothing): the message is built from the same requirement, clause and envelope a refusal
+/// the walk raised carries, so one rejected enumerated value reads alike whichever of the two
+/// refused the request.
+pub(crate) fn outside_published_enum_set(
+    member: &str,
+    value: &str,
+    declared: &'static [&'static str],
+) -> Option<String> {
+    if enum_value_set(declared.iter().copied()).contains(&value) {
+        return None;
+    }
+    Some(one_violation_message(
+        member,
+        &enum_value_set_requirement(declared.iter().copied()),
+    ))
 }
 
 /// The COLLECTIONS one request submitted, keyed by the member path a clause about one is
@@ -1358,7 +1433,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     use super::{
-        constraint_clause, constraint_envelope, enum_value_set, published_enum_order,
+        clause_at, constraint_clause, constraint_envelope, enum_value_set,
+        enum_value_set_requirement, outside_published_enum_set, published_enum_order,
         published_pattern, refusal_code, refusal_wording, served_refusal_message,
         served_refusal_wording, SubmittedCollections, ADDRESSED_DELIVERY_RESOURCES,
         BLANK_RESOURCE_ID_MESSAGE, INVALID_PARAMETER_EXCEPTION, NO_REFUSAL_ERROR_OPERATIONS,
@@ -1680,13 +1756,15 @@ mod tests {
         );
     }
 
-    /// Every published set is the set the model declares, restated — reordered, and for the
-    /// one enum AWS publishes a narrower set for, with a declared value dropped and nothing
-    /// added — and it is the set the values are stated as whatever order they reach the
-    /// renderer in, while an enum with nothing published for it is stated in the ascending
-    /// order of its values.
+    /// Every published set is a set of distinct values this service accepts for its enum —
+    /// the model's set restated for most of them, and for the three the snapshot has drifted
+    /// from, values it does not declare or fewer than it declares — and it is the set the
+    /// values are stated as whatever order they reach the renderer in, while an enum with
+    /// nothing published for it is stated in the ascending order of its values. Every value
+    /// a set lists is admitted by [`outside_published_enum_set`] and every other value
+    /// refused by it, in the one sentence a clause states.
     #[test]
-    fn a_published_set_is_the_models_set_restated() {
+    fn a_published_set_is_the_set_the_service_accepts() {
         let as_set = |values: &[&'static str]| {
             let mut sorted = values.to_vec();
             sorted.sort_unstable();
@@ -1694,10 +1772,8 @@ mod tests {
         };
         for (declared, published) in PUBLISHED_ENUM_SETS {
             assert!(
-                !published.is_empty()
-                    && published.iter().all(|value| declared.contains(value))
-                    && as_set(published).windows(2).all(|pair| pair[0] < pair[1]),
-                "case {published:?}: a published set names declared values, each once"
+                !published.is_empty() && as_set(published).windows(2).all(|pair| pair[0] < pair[1]),
+                "case {published:?}: a published set names distinct values"
             );
             // Whichever order the values arrive in — the published one, its reverse, or the
             // model's whole declaration — the set is stated the published way.
@@ -1708,6 +1784,29 @@ mod tests {
                     stated,
                     published.to_vec(),
                     "case {arrival:?}: expected the published set {published:?}, got {stated:?}"
+                );
+            }
+            // The set a clause states is the set the service admits: every value it lists is
+            // admitted, and a declared value it does not list is refused like any other.
+            let requirement = enum_value_set_requirement(declared.iter().copied());
+            for value in published.iter() {
+                let refused = outside_published_enum_set("member", value, declared);
+                assert_eq!(
+                    refused, None,
+                    "case {value:?}: a published value is admitted, got {refused:?}"
+                );
+            }
+            for value in declared
+                .iter()
+                .filter(|value| !published.contains(value))
+                .chain(std::iter::once(&"NOT_A_VALUE_OF_THIS_ENUM"))
+            {
+                let refused = outside_published_enum_set("member", value, declared);
+                let expected = format!("1 validation error detected: {}", clause_at("member", &requirement));
+                assert_eq!(
+                    refused.as_deref(),
+                    Some(expected.as_str()),
+                    "case {value:?}: expected {expected:?}, got {refused:?}"
                 );
             }
         }

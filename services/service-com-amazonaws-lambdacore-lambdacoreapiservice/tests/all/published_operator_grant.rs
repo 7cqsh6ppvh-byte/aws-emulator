@@ -10,9 +10,9 @@
 //! `ec2:DeleteNetworkInterface`, the actions `OperatorRole` is documented to need) is accepted
 //! and the connector reads back, while a role carrying a published grant that allows other
 //! actions is refused with the modelled `InvalidParameterValueException`. An ARN in that
-//! namespace naming no policy the catalog publishes still names a policy AWS owns, so IAM
-//! serves its attachment — but no document of it can be read, so it carries no grant an
-//! operator role could be built from.
+//! namespace naming no policy the catalog publishes names nothing at all: no document of it can
+//! be read and its attachment is refused as an entity that does not exist, so no operator role
+//! can be built to carry the grant it names.
 //!
 //! The rows span what the rule generalises over: WHICH policy AWS publishes (five grants
 //! published for five different roles, so the rule is not a fact about the one this suite was
@@ -82,12 +82,17 @@ const ROWS: &[Published] = &[
 
 /// Two ARNs in AWS's namespace the catalog publishes NO policy under: the operator grant's
 /// name under the other published path, and its name without the suffix AWS publishes it with.
-/// Each names a policy AWS owns — that namespace is AWS's to publish and the catalog is a
-/// sample of it — so each attaches; neither carries a document this emulator can read.
+/// Neither names a policy, so neither can be read and neither can be put on a role.
 const UNPUBLISHED: &[&str] = &[
     "arn:aws:iam::aws:policy/service-role/AWSLambdaNetworkConnectorOperatorPolicy",
     "arn:aws:iam::aws:policy/AWSLambdaNetworkConnectorOperator",
 ];
+
+/// The `NoSuchEntityException` sentence IAM refuses an attachment of an ARN it resolves nothing
+/// under with.
+fn not_attachable(policy_arn: &str) -> String {
+    format!("Policy {policy_arn} does not exist or is not attachable.")
+}
 
 /// Attach the published policy `policy_arn` to the role `role_name` through IAM itself,
 /// asserting the attachment succeeded: a grant a client cannot attach is a role it cannot
@@ -223,14 +228,12 @@ async fn a_published_grant_on_the_operator_role_decides_the_create() {
     }
 }
 
-/// RULE: an ARN in AWS's own managed-policy namespace names a policy AWS owns whatever this
-/// emulator's catalog of that namespace carries, so IAM SERVES its attachment and the role
-/// reports it; what the catalog decides is only what can be READ of such a policy, so an ARN it
-/// publishes nothing under carries no document a grant could be read out of — which is why a
-/// usable operator role is built from a grant the catalog publishes (the rows above) rather
-/// than from one of these.
+/// RULE: an ARN in AWS's namespace the catalog publishes no policy under names nothing — for a
+/// READ and for an ATTACHMENT alike — so no document of it can be read, the attachment that
+/// would put it on an operator role is refused as an entity that does not exist, and the role
+/// keeps carrying nothing.
 #[tokio::test]
-async fn an_unpublished_arn_carries_no_grant_for_an_operator_role() {
+async fn an_unpublished_arn_cannot_be_put_on_an_operator_role() {
     let wired = Wired::new();
     let role_name = "published-grant-unresolved";
     wired
@@ -238,22 +241,7 @@ async fn an_unpublished_arn_carries_no_grant_for_an_operator_role() {
         .await;
 
     for policy_arn in UNPUBLISHED {
-        wired
-            .iam
-            .attach_role_policy()
-            .role_name(role_name)
-            .policy_arn(*policy_arn)
-            .send()
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "case {policy_arn:?}: an ARN of AWS's namespace names a policy AWS owns, so \
-                     the attachment is served, got {error:?}"
-                )
-            });
-
-        // And no document of it can be read, which is what the catalog decides: the grant
-        // this attachment puts on the role is one this emulator holds nothing for.
+        // No document of it can be read, which is what the catalog decides.
         let error = wired
             .iam
             .get_policy()
@@ -276,6 +264,38 @@ async fn an_unpublished_arn_carries_no_grant_for_an_operator_role() {
             "case {policy_arn:?}: expected NoSuchEntity from the read, got {code:?} with \
              {error:?}"
         );
+
+        // And the attachment resolves the ARN the same way, so no role can be built to carry
+        // the grant such an ARN names.
+        let error = wired
+            .iam
+            .attach_role_policy()
+            .role_name(role_name)
+            .policy_arn(*policy_arn)
+            .send()
+            .await
+            .err()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {policy_arn:?}: an ARN AWS publishes no policy under must not attach"
+                )
+            });
+        let service_error = error.as_service_error();
+        let code = service_error
+            .and_then(::aws_sdk_iam::error::ProvideErrorMetadata::code)
+            .unwrap_or_default();
+        assert_eq!(
+            code, "NoSuchEntity",
+            "case {policy_arn:?}: expected NoSuchEntity, got {code:?} with {error:?}"
+        );
+        let message = service_error
+            .and_then(::aws_sdk_iam::error::ProvideErrorMetadata::message)
+            .unwrap_or_default();
+        assert_eq!(
+            message,
+            not_attachable(policy_arn),
+            "case {policy_arn:?}: expected the attachment's own sentence, got {message:?}"
+        );
     }
 
     let attached = wired
@@ -289,13 +309,8 @@ async fn an_unpublished_arn_carries_no_grant_for_an_operator_role() {
         .iter()
         .filter_map(|policy| policy.policy_arn().map(str::to_string))
         .collect::<Vec<String>>();
-    let mut reported = attached.clone();
-    reported.sort();
-    let mut expected: Vec<String> = UNPUBLISHED.iter().map(|arn| (*arn).to_string()).collect();
-    expected.sort();
-    assert_eq!(
-        reported, expected,
-        "every attachment above was served, so the role must report each of them, got \
-         {attached:?}"
+    assert!(
+        attached.is_empty(),
+        "every attachment above was refused, so the role must carry nothing, got {attached:?}"
     );
 }

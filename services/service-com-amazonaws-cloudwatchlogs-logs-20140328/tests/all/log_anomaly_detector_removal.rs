@@ -131,10 +131,13 @@ fn seeds() -> Vec<Seed> {
             )
         },
         Seed {
-            evaluation_frequency: Some("ONE_MIN"),
+            evaluation_frequency: Some("FIVE_MIN"),
             kms_key_id: Some(KMS_KEY),
             aged: true,
-            ..Seed::bare("a KMS key and the shortest evaluation frequency", GROUPS[1])
+            ..Seed::bare(
+                "a KMS key and the shortest evaluation frequency the service accepts",
+                GROUPS[1],
+            )
         },
         Seed {
             // `AnomalyVisibilityTime` is `@range(min: 7, max: 90)`: this row sits on the
