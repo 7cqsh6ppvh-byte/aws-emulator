@@ -243,6 +243,13 @@ const RECIPIENT_HEADERS: [&str; 3] = ["To", "Cc", "Bcc"];
 /// the send log keeps to identify it.
 const SUBJECT_HEADER: &str = "Subject";
 
+/// The header line a raw message NAMES ITS CONFIGURATION SET on, which is how a
+/// message that was already assembled selects one: a raw send carries the set
+/// either in the request's `ConfigurationSetName` or in this header of the message
+/// itself, exactly as it carries the sending-authorization ARNs either in the
+/// `SourceArn`/`FromArn`/`ReturnPathArn` parameters or in their own X-headers.
+const CONFIGURATION_SET_HEADER: &str = "X-SES-CONFIGURATION-SET";
+
 /// Refuse the message, as `MessageRejected` (HTTP 400): "Indicates that the
 /// action failed, and the message could not be sent."
 fn rejected(message: String) -> SendRawEmailError {
@@ -269,6 +276,28 @@ fn has_header_body_separator(data: &[u8]) -> bool {
 /// address list at all, which makes the whole message rejected.
 fn header_addresses(value: &str) -> Option<Vec<String>> {
     crate::state::header_addresses(value)
+}
+
+/// The configuration set a raw send is made through: the request's
+/// `ConfigurationSetName` when it names one, and otherwise the set the message's own
+/// `X-SES-CONFIGURATION-SET` header names ([`CONFIGURATION_SET_HEADER`]).
+///
+/// The PARAMETER wins over the header, which is the precedence this operation
+/// documents for every value a raw send may state twice ("If you use both the FromArn
+/// parameter and the corresponding X-header, Amazon SES uses the value of the FromArn
+/// parameter"). A header that states no name at all — one the message does not carry,
+/// and one left empty once the spaces a header's value may be written with are off it
+/// — names no set, so such a message is sent through none and no set gates it.
+fn selected_configuration_set(
+    member: Option<&str>,
+    headers: &[::mailparse::MailHeader<'_>],
+) -> Option<String> {
+    if let Some(named) = member {
+        return Some(named.to_string());
+    }
+    ::mailparse::MailHeaderMap::get_first_value(headers, CONFIGURATION_SET_HEADER)
+        .map(|named| named.trim().to_string())
+        .filter(|named| !named.is_empty())
 }
 
 /// How deeply the parsed message NESTS: 0 for a single part, and one more for
@@ -423,6 +452,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let headers = message.headers.as_slice();
 
+        // The configuration set this message is sent through, which a raw send may
+        // name in the request OR in the message itself: resolved here, off the
+        // header block that was just read, so the set-level gates below weigh the
+        // set the message actually selected and the send log records it.
+        let configuration_set_name =
+            selected_configuration_set(input.configuration_set_name.as_deref(), headers);
+
         // The sender: "If you do not provide a value for this parameter, you must
         // specify a 'From' address in the raw text of the message. (You can also
         // specify both.)" — so `Source` wins when the request carries one, and the
@@ -558,7 +594,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        if let Some(configuration_set_name) = input.configuration_set_name.as_deref() {
+        if let Some(configuration_set_name) = configuration_set_name.as_deref() {
             let Some(configuration_set) = state.configuration_sets.get(configuration_set_name)
             else {
                 return Err(
@@ -641,7 +677,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // serves the stored text back, so a 10 MB body is not kept whole.
             subject: crate::state::logged_text(subject.as_deref()),
             body: crate::state::logged_text(body.as_deref()),
-            configuration_set: input.configuration_set_name.clone(),
+            configuration_set: configuration_set_name,
             tags: input
                 .tags
                 .as_deref()

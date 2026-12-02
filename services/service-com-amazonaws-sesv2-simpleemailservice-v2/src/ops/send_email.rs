@@ -312,6 +312,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — and ahead of resolving any resource the content names.
         let carried = request_content(form, &input.content)?;
 
+        // The configuration set this message is sent through, which a message the caller
+        // composed itself may name in the request OR in the document: resolved here, off
+        // the request alone, so the set-level gates below weigh the set the message
+        // actually selected and the log records it as the send's set.
+        let configuration_set_name = selected_configuration_set(&input);
+
         // The sending identity. SES takes it from the request's `FromEmailAddress`,
         // or, for a raw message, from the MIME `From` header.
         let Some(from) = input.from_email_address.clone() else {
@@ -427,7 +433,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // naming the set has no ability to send, whatever the account-wide switch
         // says. Both switches are read before the message is minted, so a send
         // refused for either appends nothing to the log and mints no `MessageId`.
-        if let Some(set_name) = input.configuration_set_name.as_deref() {
+        if let Some(set_name) = configuration_set_name.as_deref() {
             let Some(configuration_set) = store.configuration_sets.get(set_name) else {
                 return Err(SendEmailErrorModeled::NotFoundException(NotFoundException {
                     message: Some(crate::state::configuration_set_not_found(set_name)),
@@ -554,7 +560,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             body_html: parts.html.as_deref().map(
                 crate::state::ComAmazonawsSesv2SimpleemailserviceV2State::retained_body,
             ),
-            configuration_set_name: input.configuration_set_name,
+            configuration_set_name,
             // The tenant this message was sent through, resolved above: what the surfaces
             // that report or filter a message by its tenant read.
             tenant_name: input.tenant_name,
@@ -914,6 +920,50 @@ fn content_attachments(content: &EmailContent) -> &[Attachment] {
                 .and_then(|template| template.attachments.as_deref())
         })
         .unwrap_or_default()
+}
+
+/// The header line a message the caller composed itself NAMES ITS CONFIGURATION SET on,
+/// which is how an already-assembled MIME document selects one: such a send carries the set
+/// either in the request's `ConfigurationSetName` or in this header of the document.
+const CONFIGURATION_SET_HEADER: &str = "X-SES-CONFIGURATION-SET";
+
+/// The configuration set this send is made through: `ConfigurationSetName` when the request
+/// names one, and otherwise — for content the caller composed as a MIME document — the set
+/// that document's own `X-SES-CONFIGURATION-SET` header names
+/// ([`CONFIGURATION_SET_HEADER`]).
+///
+/// The MEMBER wins over the header, the precedence Amazon SES states for every value a raw
+/// send may state twice. A document whose header states no name at all — one it does not
+/// carry, and one left empty once the spaces a header's value may be written with are off it
+/// — names no set, and neither does content carried in any other form: SES assembles those
+/// documents itself, so there is no caller-written header block to read a set out of.
+///
+/// The document's header block alone is read, with the crate this project reads an RFC 5322
+/// / MIME message with, and only over the LEADING
+/// [`crate::state::MAX_SCANNED_HEADER_BLOCK_BYTES`] of the document: the document is
+/// caller-sized, so the scan is given a fixed prefix of whole lines and what it costs is
+/// independent of how large a document the request carried.
+fn selected_configuration_set(input: &SendEmailInput) -> Option<String> {
+    if let Some(named) = input.configuration_set_name.as_deref() {
+        return Some(named.to_string());
+    }
+    let raw = input.content.raw.as_ref()?;
+    let data = raw.data.as_slice();
+    // The prefix the header block is read out of: the whole document while it is within the
+    // ceiling, and otherwise the ceiling's worth of COMPLETE lines, so the scan never reads a
+    // header line it was handed half of. A ceiling's worth that holds no line ending at all is
+    // no header block: one line longer than the ceiling names no configuration set.
+    let block = match data.get(..crate::state::MAX_SCANNED_HEADER_BLOCK_BYTES) {
+        None => data,
+        Some(prefix) => {
+            let last_line_end = prefix.iter().rposition(|byte| *byte == b'\n')?;
+            prefix.get(..=last_line_end)?
+        }
+    };
+    let (headers, _body_at) = ::mailparse::parse_headers(block).ok()?;
+    ::mailparse::MailHeaderMap::get_first_value(headers.as_slice(), CONFIGURATION_SET_HEADER)
+        .map(|named| named.trim().to_string())
+        .filter(|named| !named.is_empty())
 }
 
 /// What the REQUEST alone settles about the message, before any state of the account is

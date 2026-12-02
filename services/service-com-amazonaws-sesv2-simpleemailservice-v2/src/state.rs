@@ -382,6 +382,16 @@ pub const MAX_SENT_MESSAGES: usize = 1_000;
 /// length bound), so the retained log is bounded by entries times this.
 pub const MAX_STORED_BODY_CHARS: usize = 8 * 1024;
 
+/// Bytes of a raw MIME document's LEADING header block a read of that document scans.
+///
+/// Also CHOSEN, and for the same reason: a document a send carries as its raw content is
+/// caller-sized and has no modelled length bound, so a read that wants a header out of it is
+/// given a fixed prefix of the document rather than the whole of it — what the scan costs,
+/// and the header list it builds, are then bounded by this instead of by the request. It is
+/// far above the header block of a message a client composes: RFC 5322 bounds a single header
+/// line at 998 octets, so this admits scores of them at their full length.
+pub const MAX_SCANNED_HEADER_BLOCK_BYTES: usize = 64 * 1024;
+
 /// Contact lists the account may hold.
 ///
 /// A CHOSEN bound, not an AWS one: a contact list is created by a request, so a
