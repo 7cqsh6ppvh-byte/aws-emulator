@@ -7,16 +7,16 @@
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a value no position of this
-//! enumeration can be read out of locates nothing, and this read, which refuses no token,
-//! DISREGARDS it: the request is answered the FIRST page of its selection, the very page it is
-//! answered with no token at all. The alarm KIND is no part
+//! enumeration can be read out of has no remainder to serve, and this read, which refuses no
+//! token, answers it the END of the enumeration: every reported list present and EMPTY with no
+//! token. The alarm KIND is no part
 //! of that decision:
 //! one enumeration carries the alarms of every type the request asked for
 //! (`DescribeAlarmsInput$AlarmTypes`), so one page is cut out of it and one position is resumed
 //! from however the three reported lists divide it up.
 //!
-//! What a client gets from it: a paginator that passes a stale or foreign token through still
-//! reads the selection it asked for, instead of being told it holds nothing.
+//! What a client gets from it: a paginator that passes a stale or foreign token through is told the
+//! walk is over, instead of being handed the alarms it already processed.
 //!
 //! The rows span what the rule generalises over: which alarm TYPES the request selects (the
 //! default, each type on its own, two together, all three, and all three narrowed by a name prefix
@@ -105,9 +105,17 @@ fn unreadable_tokens(minted: &str) -> Vec<(String, String)> {
 }
 
 /// The page a selection's FIRST position delivers — what a client is answered with no token at
-/// all, and so what a token this listing can place nowhere is answered too.
+/// all, and so what the EMPTY member is answered too.
 fn the_first_page(described: &Value) -> (Vec<(&'static str, Vec<String>)>, Option<String>) {
     page(described)
+}
+
+/// The page the END of a selection delivers: every reported list present and empty, with no token.
+fn the_terminal_page() -> (Vec<(&'static str, Vec<String>)>, Option<String>) {
+    (
+        KINDS.iter().map(|kind| (kind.member(), Vec::new())).collect(),
+        None,
+    )
 }
 
 /// Two alarms of each kind, every one of them with its actions off so no reading of the listing
@@ -137,7 +145,7 @@ fn request(types: Option<&[&str]>, max_records: Option<i64>, extra: &Value) -> V
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_is_disregarded_for_every_alarm_type() {
+async fn a_next_token_this_listing_cannot_read_ends_the_walk_for_every_alarm_type() {
     let router = build_router();
     given_alarms_of_every_kind(&router).await;
 
@@ -218,6 +226,7 @@ async fn a_next_token_this_listing_cannot_read_is_disregarded_for_every_alarm_ty
 
             for (form, token) in &tokens {
                 let case = format!("{selection} in pages of {max_records:?} resumed with {form}");
+                let terminal = the_terminal_page();
                 let answered = ok(
                     &router,
                     "DescribeAlarms",
@@ -226,11 +235,11 @@ async fn a_next_token_this_listing_cannot_read_is_disregarded_for_every_alarm_ty
                 .await;
                 assert_eq!(
                     page(&answered),
-                    expected,
-                    "case {case:?}: expected the first page of that selection {expected:?}, \
+                    terminal,
+                    "case {case:?}: expected the terminal page of that selection {terminal:?}, \
                      got {answered}"
                 );
-                for (member, _) in &expected.0 {
+                for (member, _) in &terminal.0 {
                     assert!(
                         answered.get(member).and_then(Value::as_array).is_some(),
                         "case {case:?}: expected {member} present, got {answered}"
@@ -246,7 +255,7 @@ async fn a_next_token_this_listing_cannot_read_is_disregarded_for_every_alarm_ty
                 .await;
                 assert_eq!(
                     page(&again),
-                    expected,
+                    terminal,
                     "case {case:?}: expected the same page twice, got {again}"
                 );
             }
@@ -265,9 +274,9 @@ async fn a_next_token_this_listing_cannot_read_is_disregarded_for_every_alarm_ty
 #[tokio::test]
 async fn a_cursor_this_listing_minted_resumes_across_the_alarm_types_it_reports() {
     // The other half of the rule: a token that IS readable names a position, so a walk over a
-    // selection holding all three kinds advances through it rather than restarting — which is what
-    // makes the first page above an answer to the UNREADABLE value and not to every token. Rows
-    // differ along the page size the walk uses.
+    // selection holding all three kinds advances through it rather than ending early — which is
+    // what makes the terminal page above an answer to the UNREADABLE value and not to every
+    // token. Rows differ along the page size the walk uses.
     let router = build_router();
     given_alarms_of_every_kind(&router).await;
     let types = ["MetricAlarm", "CompositeAlarm", "LogAlarm"];

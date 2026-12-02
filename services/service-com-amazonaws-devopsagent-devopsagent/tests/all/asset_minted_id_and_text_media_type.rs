@@ -302,9 +302,9 @@ async fn a_created_asset_carries_the_planes_prefixed_opaque_identifier() {
     }
 }
 
-/// The media type the `.json` extension identifies, as the extension-to-media-type table
-/// this plane reads a path through carries it (IANA `application/json`). Written out here
-/// rather than read off the service.
+/// A media type a caller may declare for a file of its own, which is never one this plane
+/// maintains for a stored file (IANA `application/json`). Written out here rather than
+/// read off the service.
 const MEDIA_TYPE_JSON: &str = "application/json";
 
 /// One stored file whose reported media type is asserted: how it was written, and the
@@ -319,11 +319,10 @@ struct MediaRow {
     media_type: &'static str,
 }
 
-/// RULE 2: the media type a stored asset file reports is the one its PATH identifies —
-/// the media type of the extension it is stored under — whatever the stored bytes parse
-/// as, with the form it was stored in (text is markdown, bytes are an opaque stream)
-/// answering for a path whose extension identifies no media type, and a media type the
-/// caller described is kept.
+/// RULE 2: the media type a stored asset file reports is the FORM it was stored in — text
+/// is the markdown this plane's assets are authored in, bytes are an opaque stream —
+/// whatever the stored bytes parse as and whatever the file is named, and a media type the
+/// caller described is kept instead.
 #[tokio::test]
 async fn a_stored_files_media_type_is_not_parsed_out_of_its_content() {
     // The rows differ along what the rule generalises over: the body variant the file
@@ -343,14 +342,14 @@ async fn a_stored_files_media_type_is_not_parsed_out_of_its_content() {
             path: "config.json",
             body: json!({"text": "{\"replicas\": 3}"}),
             described: None,
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaRow {
             case: "text that is a JSON array",
             path: "rows.json",
             body: json!({"text": "[1, 2, 3]"}),
             described: None,
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaRow {
             case: "text that is a bare JSON scalar, at a name with no extension",
@@ -378,14 +377,14 @@ async fn a_stored_files_media_type_is_not_parsed_out_of_its_content() {
             path: "packed/manifest.json",
             body: json!({"bytes": aws_smithy_types::base64::encode(b"{\"packed\": true}")}),
             described: None,
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         MediaRow {
             case: "bytes that parse as nothing, at a markdown name",
             path: "binary.md",
             body: json!({"bytes": "AAECAw=="}),
             described: None,
-            media_type: MEDIA_TYPE_MARKDOWN,
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         MediaRow {
             case: "bytes at a name with no extension",
@@ -398,8 +397,8 @@ async fn a_stored_files_media_type_is_not_parsed_out_of_its_content() {
             case: "text that is a JSON object, described as something else",
             path: "described.json",
             body: json!({"text": "{\"described\": true}"}),
-            described: Some(json!({"mimeType": "text/plain", "reviewed": true})),
-            media_type: "text/plain",
+            described: Some(json!({"mimeType": MEDIA_TYPE_JSON, "reviewed": true})),
+            media_type: MEDIA_TYPE_JSON,
         },
     ];
 

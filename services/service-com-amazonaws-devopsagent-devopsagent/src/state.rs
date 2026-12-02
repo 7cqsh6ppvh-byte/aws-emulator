@@ -1604,10 +1604,7 @@ impl AssetFileRecord {
     fn metadata_to_api(&self) -> Option<::aws_smithy_types::Document> {
         Some(metadata_with_maintained(
             self.metadata.as_ref(),
-            &[(
-                METADATA_MIME_TYPE_FIELD,
-                file_media_type(&self.path, &self.body).as_str(),
-            )],
+            &[(METADATA_MIME_TYPE_FIELD, file_media_type(&self.body))],
         ))
     }
 
@@ -1780,23 +1777,22 @@ pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
 /// The media type of one stored file's content.
 ///
-/// A file's media type is the one its PATH identifies — the media type the file's
-/// extension names, read through the tree's ONE reading of that question
-/// ([`::service_common::web_media_type::media_type_named_by_path`]). The bytes are never
-/// parsed to type the file, so content that reads as some other format — a text file
-/// holding a JSON document — does not change the type reported for it.
+/// A file's media type follows the FORM it was stored in: text is the markdown this
+/// service's assets are authored in, and bytes are an opaque stream, because nothing
+/// else about them says what they are. Neither the NAME the file is stored under nor the
+/// syntax its bytes happen to parse as types it — a text file named for a data format,
+/// and a text file holding a JSON document, are both still the authored text they were
+/// stored as.
 ///
-/// A path whose extension names no media type falls back to the FORM the file was stored
-/// in: text is the markdown this service's assets are authored in, and bytes are an opaque
-/// stream, because nothing else about them says what they are. A caller that describes a
-/// media type of its own keeps it ([`metadata_with_maintained`]).
-pub fn file_media_type(path: &str, body: &AssetFileBody) -> String {
-    if let Some(identified) = ::service_common::web_media_type::media_type_named_by_path(path) {
-        return identified;
-    }
+/// This is only what the service maintains for a file nobody declared a type for: a
+/// media type the caller wrote into the file's own metadata document, on the create or on
+/// a later update, is the file's declared type and is reported instead
+/// ([`metadata_with_maintained`]).
+#[must_use]
+pub fn file_media_type(body: &AssetFileBody) -> &'static str {
     match body {
-        AssetFileBody::Text(_) => MEDIA_TYPE_MARKDOWN.to_string(),
-        AssetFileBody::Bytes(_) => MEDIA_TYPE_OCTET_STREAM.to_string(),
+        AssetFileBody::Text(_) => MEDIA_TYPE_MARKDOWN,
+        AssetFileBody::Bytes(_) => MEDIA_TYPE_OCTET_STREAM,
     }
 }
 

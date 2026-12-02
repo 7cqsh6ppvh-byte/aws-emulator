@@ -246,8 +246,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every listing of this service that SERVES such a token shares
         // ([`crate::state::ResumedAt`]). This read refuses no token: a cursor it minted names the
         // alarm the page resumes at, and a value it can read no cursor out of names no position
-        // of this enumeration at all and is DISREGARDED, so the request is answered the FIRST
-        // page of the selection its other filters name — exactly as the ABSENCE of the member is.
+        // this enumeration still holds alarms from, so the request is answered the END of the
+        // enumeration — the three alarm lists present and EMPTY with no token — rather than the
+        // first page, which would hand the walk alarms it already took.
         let start_at = crate::state::ResumedAt::of(input.next_token.as_deref());
 
         // One page size for every path below, so paging behaves the same whichever filter
