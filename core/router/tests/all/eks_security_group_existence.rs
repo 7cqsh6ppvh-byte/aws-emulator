@@ -596,12 +596,13 @@ fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
                 "case {case:?}: must be served, got {accepted:?}"
             );
             // What says the update was TAKEN is the update the call reported, read back as
-            // the cluster's own, and the configuration the cluster then carries — not the
-            // transient `UPDATING` status: a reporting call of this service answers from
-            // the SETTLED record (it waits out the move its clock already owes and
-            // materialises it, see the EKS crate's request pipeline), so a read made after
-            // an accepted update observes that update's completion rather than its
-            // progress.
+            // the cluster's own, and the configuration the cluster carries ONCE THE UPDATE
+            // HAS COMPLETED: "Cluster updates are asynchronous... During an update, the
+            // cluster status moves to UPDATING... When the update is complete... the cluster
+            // status moves to Active" (`UpdateClusterConfig`), so a read of the CLUSTER
+            // reports that transient status rather than hiding it, and the configuration
+            // the completion writes is observed by looking again until the move the clock
+            // owes it has been materialised — never by waiting a fixed span for it.
             let update_id = accepted.body["update"]["id"]
                 .as_str()
                 .unwrap_or_default()
