@@ -135,6 +135,12 @@ prost = "0.14"
 # (`state::metric_math::groups_a_metrics_insights_query`).
 sqlparser = "0.59"
 
+# `flate2`: `PutMetricData` declares request compression (`@requestCompression`, gzip) and
+# documents it ("You can send a payload compressed by gzip"), so the query front door undoes
+# that coding before the form body is read (`service::compressed_request`) with the maintained
+# pure-Rust inflater rather than a second one written here.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
 # `minicbor`: the error envelope of the `rpcv2Cbor` route reads an ANSWERED CBOR map back
 # whatever members it carries (`service::cbor_error_envelope`), which the schema-driven codec
 # cannot do — it reads a body against a shape it knows. This is the maintained CBOR codec that
@@ -150,6 +156,13 @@ emulator-core-build-support = { workspace = true }
 # One integration-test target rooted at `tests/all/main.rs`: `automod` declares one module per
 # `tests/all/<name>.rs`, so a new suite is a new file and nothing else.
 automod = { workspace = true }
+# The calendar the time-function suite states its expectations in: `MINUTE`/`HOUR`/`DATE`/
+# `MONTH`/`YEAR` answer a datapoint's UTC field, so the suite reads that field of the instant it
+# published with the maintained date library rather than with a second calendar written there.
+chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
+# The query front door undoes a client's `Content-Encoding: gzip`, so the suite that drives a
+# compressed publish COMPRESSES its form body with the same maintained coder.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The OpenTelemetry protocol's own message definitions, used ONLY by the unit test that decodes
 # an exported `opentelemetry1.0` record with them: that is what holds the records this crate
 # renders (`state::metric_stream_export::open_telemetry`) to the published field numbers and wire

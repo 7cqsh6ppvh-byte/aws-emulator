@@ -85,6 +85,7 @@ pub mod authentication_refusal;
 pub mod authorization;
 pub mod cbor_error_envelope;
 pub mod cbor_request_types;
+pub mod compressed_request;
 pub mod decimal_floats;
 pub mod published_pattern;
 pub mod query_compatible_errors;
@@ -93,6 +94,7 @@ pub mod submitted_collection_refusal;
 
 use authorization::AuthorizedByIam;
 use cbor_error_envelope::TheCborErrorEnvelope;
+use compressed_request::ServedFromTheInflatedBody;
 use decimal_floats::RenderingFloatsForTheWire;
 use query_compatible_errors::{
     QueryCompatibleErrors, MISSING_PARAMETER, PARAMETER_VALUE, VALIDATION,
@@ -228,10 +230,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             "PutMetricData",
             served(
                 &engine,
-                ReportingDroppedEntities::new(JudgingTheValuesThisServiceEnforces::new(
-                    crate::ops::put_metric_data::PutMetricData::new(Arc::clone(&engine)),
-                    parameter_fault_for,
-                )),
+                RefusingAnOversizedPayload::new(
+                    ReportingDroppedEntities::new(JudgingTheValuesThisServiceEnforces::new(
+                        crate::ops::put_metric_data::PutMetricData::new(Arc::clone(&engine)),
+                        parameter_fault_for,
+                    )),
+                    crate::ops::put_metric_data::MAX_REQUEST_BYTES,
+                ),
             ),
         );
         // `GetMetricStatistics` validates the SAME enumerated types as the retrieving read and
@@ -493,8 +498,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
-/// `operation` served the way EVERY operation of this service is: decided against the
-/// calling principal's own IAM policies before anything is read or written
+/// `operation` served the way EVERY operation of this service is: from the request's body as
+/// the client COMPOSED it, with a compression the client applied to it undone
+/// ([`compressed_request`]), decided against the calling principal's own IAM policies before
+/// anything is read or written
 /// ([`authorization`]), counted into the usage telemetry this service publishes about its own
 /// API ([`Metering`]), naming the class of whatever failure it answers in full
 /// ([`QueryCompatibleErrors`] on the two text wires, [`TheCborErrorEnvelope`] on the CBOR one,
@@ -504,7 +511,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 ///
 /// All of them are owed by every answer, whichever layer built it, so the chain is stated here
 /// once rather than at each of the operations whose answer this file owns a part of. The
-/// authorization decision sits OUTSIDE the metering, because a call refused before it is
+/// inflating sits OUTSIDE every other layer, because the operation a request names is read out
+/// of its body on the query wire: the authorization decision, the metering and the routing all
+/// ask the protocol for that name, so they have to be handed the body the client composed. The
+/// authorization decision sits outside the metering, because a call refused before it is
 /// dispatched is not a call this service served; it sits INSIDE the request-id writer, so its
 /// refusal names the request it answered like every other failure. The CBOR envelope sits
 /// outside the class naming of the text wires, because each reads only the answers written in
@@ -517,16 +527,20 @@ fn the_way_every_operation_is_served<Eng: Send + Sync + 'static, O: ErasedOperat
         Arc::clone(&engine),
         ServingTheDatapointsTheClockOwes::new(Arc::clone(&engine), operation),
     )));
-    ReportingTheRequestId::new(AuthorizedByIam::new(engine, metered))
+    ServedFromTheInflatedBody::new(ReportingTheRequestId::new(AuthorizedByIam::new(
+        engine, metered,
+    )))
 }
 
 /// The chain [`the_way_every_operation_is_served`] builds, named so the field holding it and
 /// that function cannot state it differently.
-type TheWayEveryOperationIsServed<Eng, O> = ReportingTheRequestId<
-    AuthorizedByIam<
-        Eng,
-        TheCborErrorEnvelope<
-            QueryCompatibleErrors<Metering<Eng, ServingTheDatapointsTheClockOwes<Eng, O>>>,
+type TheWayEveryOperationIsServed<Eng, O> = ServedFromTheInflatedBody<
+    ReportingTheRequestId<
+        AuthorizedByIam<
+            Eng,
+            TheCborErrorEnvelope<
+                QueryCompatibleErrors<Metering<Eng, ServingTheDatapointsTheClockOwes<Eng, O>>>,
+            >,
         >,
     >,
 >;
@@ -2117,8 +2131,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The key is read through the protocol THIS REQUEST is served in ([`request_protocol`]),
         // which for a query-protocol call is the `Action` field of its form body: a request in
-        // one of this service's protocols is served by the same wrappers as one in another.
-        let key = self.entry.wire_protocol(req).protocol().routing_key(req).ok()?;
+        // one of this service's protocols is served by the same wrappers as one in another. A
+        // client may have COMPRESSED that body ([`compressed_request`]), and the operation it
+        // names is the one the body it composed names, so the key is read from the inflated
+        // body — the same body the operation is then served from.
+        let inflated = compressed_request::inflated(req);
+        let addressed = inflated.as_ref().unwrap_or(req);
+        let key = self
+            .entry
+            .wire_protocol(addressed)
+            .protocol()
+            .routing_key(addressed)
+            .ok()?
+            .to_string();
+        let key = key.as_str();
         // The CBOR route addresses the SERVICE in the path beside the operation, and the
         // framework's routing key is the operation step alone: a call addressed to another
         // Smithy service names no operation of THIS one, so it is declined here — the only

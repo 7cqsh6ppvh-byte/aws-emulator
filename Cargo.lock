@@ -13186,6 +13186,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "cron",
+ "flate2",
  "font8x8",
  "hex",
  "http",

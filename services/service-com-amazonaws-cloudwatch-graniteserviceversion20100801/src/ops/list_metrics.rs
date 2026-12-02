@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut keys: Vec<(String, &crate::state::MetricKey)> = store
             .metrics
             .iter()
-            .filter(|(key, data)| {
+            .filter(|(key, _)| {
                 if input
                     .namespace
                     .as_deref()
@@ -227,9 +227,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return false;
                 }
                 if input.recently_active.is_some() {
-                    return data
-                        .iter()
-                        .any(|datum| now - datum.timestamp_secs <= RECENTLY_ACTIVE_WINDOW_SECS);
+                    // "To filter the results to show only metrics that have had data points
+                    // PUBLISHED in the past three hours" (`ListMetricsInput$RecentlyActive`) —
+                    // the filter is on the instant the publish happened, which is what the
+                    // store records for each series ([`crate::state::last_published_at`]), not
+                    // on what its datapoints are stamped with: a metric filling in back-dated
+                    // history is one that is being published right now, so a caller
+                    // discovering live metrics sees it.
+                    return store
+                        .last_published_at(key)
+                        .is_some_and(|published| now - published <= RECENTLY_ACTIVE_WINDOW_SECS);
                 }
                 true
             })

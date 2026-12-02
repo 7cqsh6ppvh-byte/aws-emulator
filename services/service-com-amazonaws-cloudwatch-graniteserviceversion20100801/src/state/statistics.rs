@@ -355,16 +355,31 @@ pub(super) fn percentile_of(values: &[(f64, f64)], percentile: f64, total: f64) 
     values.last().map(|(value, _)| *value)
 }
 
+/// The published values of a span with the number of observations each stands for, ascending
+/// by value — the window's own distribution — when a statistic computed over that distribution
+/// is available for the span AT ALL.
+///
+/// `None` for the two spans that define no such statistic:
+///
+/// * one holding a datapoint whose individual values were never published, because an opaque
+///   aggregate defines no distribution ([`distribution`]);
+/// * one holding a NEGATIVE value: "Percentile statistics are not available for metrics when
+///   any of the metric values are negative numbers." (`GetMetricStatistics`) — every statistic
+///   outside the folded five is a place in, or a trimming of, that same distribution (a
+///   percentile, a trimmed or Winsorized mean, a trimmed count or sum, a percentile rank, the
+///   interquartile mean), so the rule is the distribution's and not one statistic's: a signed
+///   series yields NONE of them.
+pub(super) fn available_distribution(data: &[&StoredDatum]) -> Option<Vec<(f64, f64)>> {
+    let values = distribution(data)?;
+    (!values.iter().any(|(value, _)| *value < 0.0)).then_some(values)
+}
+
 /// The `percentile`-th percentile of a span's published values, by nearest rank.
 ///
-/// `None` when the span holds a datapoint whose individual values were never published, or
-/// any negative value: "Percentile statistics are not available for metrics when any of the
-/// metric values are negative numbers." (`GetMetricStatistics`)
+/// `None` when the span defines no statistic over its distribution at all
+/// ([`available_distribution`]).
 pub fn weighted_percentile(data: &[&StoredDatum], percentile: f64) -> Option<f64> {
-    let values = distribution(data)?;
-    if values.iter().any(|(value, _)| *value < 0.0) {
-        return None;
-    }
+    let values = available_distribution(data)?;
     let total: f64 = values.iter().map(|(_, weight)| weight).sum();
     if total <= 0.0 {
         return None;
@@ -386,7 +401,7 @@ pub fn statistic_value(data: &[&StoredDatum], statistic: &str) -> Option<f64> {
     if let Some(percentile) = parse_percentile(statistic) {
         return weighted_percentile(data, percentile);
     }
-    bounded_statistic(statistic)?.of(&distribution(data)?)
+    bounded_statistic(statistic)?.of(&available_distribution(data)?)
 }
 
 /// One EXTENDED statistic of a span by the name a request gives it: a `pNN` percentile or one

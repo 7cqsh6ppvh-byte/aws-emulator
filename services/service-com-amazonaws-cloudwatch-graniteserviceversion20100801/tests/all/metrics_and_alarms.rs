@@ -910,7 +910,7 @@ fn published_metrics(listed: &Value) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn recently_active_lists_only_series_with_fresh_datapoints() {
+async fn recently_active_lists_what_was_published_inside_the_window() {
     let router = build_router();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -936,7 +936,7 @@ async fn recently_active_lists_only_series_with_fresh_datapoints() {
         &json!({"Namespace": "MyApp", "RecentlyActive": "PT3H"}),
     )
     .await;
-    let names: Vec<&str> = listed
+    let mut names: Vec<&str> = listed
         .get("Metrics")
         .and_then(Value::as_array)
         .map(|metrics| {
@@ -946,11 +946,17 @@ async fn recently_active_lists_only_series_with_fresh_datapoints() {
                 .collect()
         })
         .unwrap_or_default();
+    names.sort_unstable();
+    // "metrics that have had data points PUBLISHED in the past three hours"
+    // (`ListMetricsInput$RecentlyActive`): both of these were published moments ago, in one
+    // call, so both are recently active however their datapoints are stamped. The window
+    // measured from the publication is covered on its own in
+    // `recently_active_publication.rs`.
     assert_eq!(
         names,
-        vec!["Fresh"],
-        "RecentlyActive=PT3H must list only series with datapoints in the past three hours, \
-         got {listed}"
+        vec!["Fresh", "Stale"],
+        "RecentlyActive=PT3H must list every series published inside the past three hours, \
+         whatever its datapoints are stamped with, got {listed}"
     );
 }
 

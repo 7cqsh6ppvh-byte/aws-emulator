@@ -720,6 +720,17 @@ const FORBIDDEN_DIMENSION_NAME_PREFIX: &str = ":";
 /// stamps that are as much as two weeks before the current date" (`PutMetricData`).
 const INGEST_WINDOW_BEHIND_SECS: f64 = 14.0 * 24.0 * 60.0 * 60.0;
 
+/// The most bytes of REQUEST one publish may carry: 5 MiB, which is what CloudWatch is
+/// recorded accepting to the byte and refusing one byte past
+/// ("Request size <size> exceeded 5242880 bytes", HTTP 413 `RequestEntityTooLarge`).
+///
+/// It is a bound on the request itself rather than on any member's value, so it is judged
+/// where the request's body is still the body the client sent, ahead of this handler
+/// (`crate::service`'s payload guard, the same one that judges the widget renderer's own
+/// published limit) — and nothing of a refused request is ingested, because the refusal
+/// happens before anything reads it.
+pub const MAX_REQUEST_BYTES: usize = 5 * 1024 * 1024;
+
 /// How far AHEAD of the current instant a datum's time stamp may be: "and as much as 2 hours
 /// after the current day and time" (`PutMetricData`).
 const INGEST_WINDOW_AHEAD_SECS: f64 = 2.0 * 60.0 * 60.0;

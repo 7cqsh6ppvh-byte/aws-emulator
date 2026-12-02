@@ -668,7 +668,7 @@ pub struct StoreSeriesSource<'a> {
 
 impl SeriesSource for StoreSeriesSource<'_> {
     fn search(&self, query: &str, stat: &str, period: f64) -> Result<SearchResult, MathError> {
-        let parsed = super::metric_math::parse_search_query(query)?;
+        let parsed = super::metric_search::parse_search_query(query)?;
         if !super::is_cloudwatch_statistic(stat) {
             return Err(MathError {
                 message: format!("{stat} is not a supported statistic"),

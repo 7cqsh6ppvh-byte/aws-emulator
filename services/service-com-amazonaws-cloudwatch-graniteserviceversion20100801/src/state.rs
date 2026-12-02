@@ -128,6 +128,10 @@ pub use resource_insight_rules::*;
 /// evaluated over the series this store holds.
 pub mod metric_math;
 
+/// The SEARCH expression a `SEARCH` call of that language carries: its own boolean grammar,
+/// and what makes one series of this store a match for it.
+pub mod metric_search;
+
 /// The CloudWatch Metrics Insights query a `MetricDataQuery$Expression` may carry instead,
 /// evaluated over the series this store holds.
 pub mod metrics_insights;
@@ -2313,6 +2317,17 @@ pub struct ComAmazonawsCloudwatchGraniteserviceversion20100801State {
     /// Every time series any `PutMetricData` call has created, with its datapoints in
     /// ingest order.
     pub metrics: HashMap<MetricKey, Vec<StoredDatum>>,
+    /// When each series last had datapoints PUBLISHED into it, as epoch seconds.
+    ///
+    /// The instant the publish HAPPENED, which is not the instant its datapoints are stamped
+    /// with: a publisher may stamp a datapoint up to two weeks back (`PutMetricData`'s ingest
+    /// window), and a metric filling in back-dated history is being published now. That is the
+    /// fact metric DISCOVERY filters on — "To filter the results to show only metrics that have
+    /// had data points published in the past three hours, specify this parameter with a value
+    /// of PT3H." (`ListMetricsInput$RecentlyActive`) — so it is recorded where datapoints enter
+    /// the store ([`Self::append_datapoints`]) rather than derived from the datapoints
+    /// themselves, which cannot tell a back-dated publish from an old one.
+    pub metric_publications: HashMap<MetricKey, f64>,
     /// Metric alarms by alarm name.
     pub alarms: HashMap<String, StoredAlarm>,
     /// Composite alarms by alarm name.
@@ -3875,12 +3890,19 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
     /// `Err(())` when the store already holds [`MAX_SERIES`] series and `key` names a new
     /// one; the caller turns that into its own modelled limit error. The series is trimmed
     /// to [`MAX_DATAPOINTS_PER_SERIES`], oldest first.
+    ///
+    /// A call that carries datapoints is a PUBLICATION of them, so it is what stamps the
+    /// series' publication instant ([`Self::metric_publications`]): the one seam datapoints
+    /// enter this store through is the one place that instant can be recorded, whatever the
+    /// datapoints are stamped with. A call carrying none creates the series without publishing
+    /// a datapoint into it, and stamps nothing.
     pub fn append_datapoints(
         &mut self,
         key: MetricKey,
         data: Vec<StoredDatum>,
     ) -> Result<(), AtCapacity> {
         let at_capacity = self.metrics.len() >= MAX_SERIES;
+        let published = (!data.is_empty()).then(|| key.clone());
         let series = match self.metrics.entry(key) {
             std::collections::hash_map::Entry::Occupied(series) => series.into_mut(),
             std::collections::hash_map::Entry::Vacant(slot) => {
@@ -3894,7 +3916,19 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
         if series.len() > MAX_DATAPOINTS_PER_SERIES {
             series.drain(..series.len() - MAX_DATAPOINTS_PER_SERIES);
         }
+        if let Some(published) = published {
+            self.metric_publications.insert(published, now_secs());
+        }
         Ok(())
+    }
+
+    /// When the series `key` names last had datapoints published into it, or `None` for one
+    /// nothing has published into.
+    ///
+    /// The one reader of [`Self::metric_publications`], so metric discovery and the ingest that
+    /// records the instant cannot disagree about what "published" means.
+    pub fn last_published_at(&self, key: &MetricKey) -> Option<f64> {
+        self.metric_publications.get(key).copied()
     }
 
     /// Store one count this SERVICE publishes about ITSELF into the series `key` names:

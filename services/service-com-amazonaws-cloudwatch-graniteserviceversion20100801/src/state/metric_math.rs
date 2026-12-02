@@ -90,7 +90,11 @@ pub struct MathError {
 
 impl MathError {
     /// An error carrying `message`.
-    fn new(message: impl Into<String>) -> Self {
+    ///
+    /// `pub(super)` because the SEARCH expression a `SEARCH` call carries is read by the
+    /// module that owns that grammar ([`super::metric_search`]), and a query that is not one is
+    /// refused in the same words as any other part of an expression that cannot be read.
+    pub(super) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }
@@ -306,11 +310,15 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "AVG",
     "CEIL",
     "DATAPOINT_COUNT",
+    "DATE",
+    "DAY",
     "DIFF",
     "DIFF_TIME",
+    "EPOCH",
     "FILL",
     "FIRST",
     "FLOOR",
+    "HOUR",
     "IF",
     "INTEGRAL",
     "LAST",
@@ -320,6 +328,8 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "METRIC_COUNT",
     "METRICS",
     "MIN",
+    "MINUTE",
+    "MONTH",
     "PERIOD",
     "RATE",
     "REMOVE_EMPTY",
@@ -331,7 +341,12 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "STDDEV",
     "SUM",
     "TIME_SERIES",
+    "YEAR",
 ];
+
+/// The functions whose value at each point is a field of that point's own TIME STAMP, read in
+/// UTC, by the name an expression calls each under ([`TimeField::named`]).
+const TIME_FUNCTIONS: &[&str] = &["MINUTE", "HOUR", "DAY", "DATE", "MONTH", "YEAR", "EPOCH"];
 
 /// The functions whose value is an ARRAY of time series whatever they are given: a search and
 /// `METRICS()` return every series they matched, and an anomaly band returns its two bounds.
@@ -341,7 +356,8 @@ const ARRAY_FUNCTIONS: &[&str] = &["SEARCH", "METRICS", "ANOMALY_DETECTION_BAND"
 /// cut or transform what they are given without changing how many series it is.
 const ARRAY_PRESERVING_FUNCTIONS: &[&str] = &[
     "SORT", "SLICE", "FILL", "ABS", "CEIL", "FLOOR", "LOG", "LOG10", "SQRT", "RATE", "DIFF",
-    "DIFF_TIME", "RUNNING_SUM", "INTEGRAL",
+    "DIFF_TIME", "RUNNING_SUM", "INTEGRAL", "MINUTE", "HOUR", "DAY", "DATE", "MONTH", "YEAR",
+    "EPOCH",
 ];
 
 /// Whether `expression` CALLS `function`, at any depth.
@@ -1278,6 +1294,14 @@ impl<'a> Evaluation<'a> {
                     }
                 }))
             }
+            // The time functions read each point's own time stamp rather than its value, so
+            // the series they answer with is the argument's time stamps carrying the field the
+            // call names ([`TimeField`]).
+            called if TIME_FUNCTIONS.contains(&called) => {
+                let field = TimeField::named(called)
+                    .ok_or_else(|| MathError::new(unknown_function(name)))?;
+                self.time_function(&upper, field, values)
+            }
             "DATAPOINT_COUNT" => self.datapoint_count(&upper, values),
             "PERIOD" => {
                 let value = one_argument(&upper, values)?;
@@ -1541,6 +1565,55 @@ impl<'a> Evaluation<'a> {
     ) -> Result<MathValue, MathError> {
         let value = one_argument(name, values)?;
         self.map_points(value, transform)
+    }
+
+    /// A time function: the value at each point is a field of that point's own time stamp.
+    fn time_function(
+        &mut self,
+        name: &str,
+        field: TimeField,
+        values: Vec<MathValue>,
+    ) -> Result<MathValue, MathError> {
+        match one_argument(name, values)? {
+            MathValue::Series(series) => Ok(MathValue::Series(self.stamped_series(field, series))),
+            MathValue::Array(many) => Ok(MathValue::Array(
+                many.into_iter()
+                    .map(|series| self.stamped_series(field, series))
+                    .collect(),
+            )),
+            MathValue::Scalar(_) => Err(wrong_operand(name)),
+        }
+    }
+
+    /// One series under a time function: the same time stamps, each point's value replaced by
+    /// the field of its own time stamp.
+    ///
+    /// A series reached once the budget is SPENT is not walked and not allocated for, as every
+    /// other walk over a series' points states ([`Self::transform_series`]).
+    fn stamped_series(&mut self, field: TimeField, series: MathSeries) -> MathSeries {
+        if self.exhausted() {
+            return MathSeries {
+                label: series.label,
+                points: Vec::new(),
+                metric: None,
+            };
+        }
+        let mut points = Vec::with_capacity(series.points.len());
+        for (timestamp, _) in series.points {
+            if !self.charge(1) {
+                break;
+            }
+            match field.of(timestamp) {
+                Some(value) => points.push((timestamp, value)),
+                None => self.dropped += 1,
+            }
+        }
+        MathSeries {
+            label: series.label,
+            points,
+            // A series of time fields is a new series, not the metric's own.
+            metric: None,
+        }
     }
 
     /// A function whose value at a point depends on the point before it.
@@ -2149,243 +2222,76 @@ impl Aggregator {
     }
 }
 
-/// A search query as the store matches series against it.
+/// What a TIME function reads out of one datapoint's own time stamp.
 ///
-/// "`SEARCH('{Namespace, DimensionName1, DimensionName2} MetricName=\"name\"', 'Stat',
-/// period)`" — the optional `{…}` schema fixes the namespace and the EXACT set of dimension
-/// names a matching series carries; each remaining term narrows the match further, and the
-/// terms are combined by the `AND`, `OR` and `NOT` the search syntax carries ("You can use
-/// AND, OR and NOT", Metric Math Syntax and Functions).
-#[derive(Debug, Clone, Default)]
-pub struct SearchQuery {
-    /// The namespace a matching series is published under, when the query's schema fixes one.
-    namespace: Option<String>,
-    /// The exact set of dimension names a matching series carries, when the query gives a
-    /// schema.
-    dimension_names: Option<Vec<String>>,
-    /// The term groups: a series matches when EVERY term of ANY group holds for it, which is
-    /// the `OR` of the `AND`s the query spells out.
-    groups: Vec<Vec<SearchTerm>>,
+/// The fields are UTC's: a datapoint's time stamp is an instant, and the calendar field an
+/// expression asks for is that instant's field in the one time zone CloudWatch states metric
+/// time stamps in — so a business-hours mask or a day-of-month roll-up written over these
+/// functions reads the same number wherever the caller is. `EPOCH` is the instant itself, in
+/// seconds.
+#[derive(Debug, Clone, Copy)]
+enum TimeField {
+    /// The minute of the hour, `0..=59`.
+    Minute,
+    /// The hour of the day, `0..=23`.
+    Hour,
+    /// The day of the week, Monday first, `1..=7`.
+    DayOfWeek,
+    /// The day of the month, `1..=31`.
+    DayOfMonth,
+    /// The month of the year, `1..=12`.
+    Month,
+    /// The year, in full.
+    Year,
+    /// The seconds since the epoch.
+    Epoch,
 }
 
-impl SearchQuery {
-    /// Whether the series this names is one the query matches.
+impl TimeField {
+    /// The field the function `name` reads, for the names [`TIME_FUNCTIONS`] carries.
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "MINUTE" => Some(Self::Minute),
+            "HOUR" => Some(Self::Hour),
+            "DAY" => Some(Self::DayOfWeek),
+            "DATE" => Some(Self::DayOfMonth),
+            "MONTH" => Some(Self::Month),
+            "YEAR" => Some(Self::Year),
+            "EPOCH" => Some(Self::Epoch),
+            _ => None,
+        }
+    }
+
+    /// This field of the instant `timestamp` names, or `None` for a time stamp that names no
+    /// instant at all — which is a point the function has no value at.
     ///
-    /// A schema fixes the namespace and the exact set of dimension NAMES; every other term
-    /// narrows the match without fixing the rest of the series' identity, which is what makes
-    /// a query naming one dimension match a series carrying more.
-    pub fn matches(
-        &self,
-        namespace: &str,
-        metric_name: &str,
-        dimensions: &BTreeMap<String, String>,
-    ) -> bool {
-        if self
-            .namespace
-            .as_ref()
-            .is_some_and(|wanted| wanted != namespace)
-        {
-            return false;
+    /// The calendar arithmetic is the maintained date library's
+    /// (`chrono::DateTime::<Utc>::from_timestamp`), so a leap year, a month's length and the
+    /// weekday a date falls on are not computed here.
+    fn of(self, timestamp: f64) -> Option<f64> {
+        use ::chrono::{Datelike, Timelike};
+
+        if !timestamp.is_finite() {
+            return None;
         }
-        if let Some(names) = self.dimension_names.as_ref() {
-            if dimensions.len() != names.len()
-                || !names.iter().all(|name| dimensions.contains_key(name))
-            {
-                return false;
-            }
+        // A datapoint's time stamp is a second of the clock whatever sub-second part it
+        // carries, so the field is read off the second it falls in.
+        #[allow(clippy::cast_possible_truncation)]
+        let seconds = timestamp.floor() as i64;
+        #[allow(clippy::cast_precision_loss)]
+        if matches!(self, Self::Epoch) {
+            return Some(seconds as f64);
         }
-        if self.groups.is_empty() {
-            return true;
-        }
-        self.groups.iter().any(|group| {
-            group
-                .iter()
-                .all(|term| term.holds(namespace, metric_name, dimensions))
+        let at = ::chrono::DateTime::from_timestamp(seconds, 0)?;
+        #[allow(clippy::cast_precision_loss)]
+        Some(match self {
+            Self::Minute => f64::from(at.minute()),
+            Self::Hour => f64::from(at.hour()),
+            Self::DayOfWeek => f64::from(at.weekday().number_from_monday()),
+            Self::DayOfMonth => f64::from(at.day()),
+            Self::Month => f64::from(at.month()),
+            Self::Year => f64::from(at.year()),
+            Self::Epoch => seconds as f64,
         })
-    }
-}
-
-/// One term of a search query, and whether it is negated.
-#[derive(Debug, Clone)]
-struct SearchTerm {
-    /// Whether the query asked for the series the matcher does NOT match.
-    negated: bool,
-    /// What the term matches against.
-    matcher: Matcher,
-}
-
-impl SearchTerm {
-    /// Whether this term holds for the series it names.
-    fn holds(
-        &self,
-        namespace: &str,
-        metric_name: &str,
-        dimensions: &BTreeMap<String, String>,
-    ) -> bool {
-        let matched = match &self.matcher {
-            Matcher::MetricName(term) => term.matches(metric_name),
-            Matcher::Namespace(term) => term.matches(namespace),
-            Matcher::Dimension(name, term) => dimensions
-                .get(name)
-                .is_some_and(|value| term.matches(value)),
-            Matcher::Anywhere(term) => {
-                term.matches(metric_name)
-                    || term.matches(namespace)
-                    || dimensions
-                        .iter()
-                        .any(|(name, value)| term.matches(name) || term.matches(value))
-            }
-        };
-        matched != self.negated
-    }
-}
-
-/// What one search term matches against.
-#[derive(Debug, Clone)]
-enum Matcher {
-    /// The series' metric name.
-    MetricName(Term),
-    /// The series' namespace.
-    Namespace(Term),
-    /// The value of one of the series' dimensions, by the dimension's name.
-    Dimension(String, Term),
-    /// Anywhere in the series' identity: its metric name, its namespace, or one of its
-    /// dimension names or values.
-    Anywhere(Term),
-}
-
-/// One term's text: a quoted value matches exactly, an unquoted one matches any value that
-/// contains it, without regard to case.
-#[derive(Debug, Clone)]
-struct Term {
-    /// The text the term carries.
-    text: String,
-    /// Whether the term was quoted, and so matches exactly.
-    exact: bool,
-}
-
-impl Term {
-    /// Whether `candidate` matches this term.
-    fn matches(&self, candidate: &str) -> bool {
-        if self.exact {
-            candidate == self.text
-        } else {
-            candidate
-                .to_ascii_lowercase()
-                .contains(&self.text.to_ascii_lowercase())
-        }
-    }
-}
-
-/// Parse a `SEARCH` query, or say why it is not one.
-pub fn parse_search_query(query: &str) -> Result<SearchQuery, MathError> {
-    let mut parsed = SearchQuery::default();
-    let rest = match query.trim().strip_prefix('{') {
-        None => query.trim(),
-        Some(schema) => {
-            let Some((schema, rest)) = schema.split_once('}') else {
-                return Err(MathError::new(
-                    "the search expression's schema is not closed",
-                ));
-            };
-            let mut parts = schema.split(',').map(str::trim).filter(|part| !part.is_empty());
-            let Some(namespace) = parts.next() else {
-                return Err(MathError::new(
-                    "the search expression's schema names a namespace",
-                ));
-            };
-            parsed.namespace = Some(unquote(namespace).text);
-            parsed.dimension_names =
-                Some(parts.map(|name| unquote(name).text).collect::<Vec<String>>());
-            rest.trim()
-        }
-    };
-
-    // The terms of one group are ANDed, `OR` opens the next group, and `NOT` negates the term
-    // after it. A query that spells out no term at all matches every series of its schema.
-    let mut groups: Vec<Vec<SearchTerm>> = Vec::new();
-    let mut group: Vec<SearchTerm> = Vec::new();
-    let mut negated = false;
-    for term in search_terms(rest) {
-        match term.to_ascii_uppercase().as_str() {
-            "AND" => continue,
-            "OR" => {
-                groups.push(std::mem::take(&mut group));
-                continue;
-            }
-            "NOT" => {
-                negated = true;
-                continue;
-            }
-            _ => {}
-        }
-        let matcher = match term.split_once('=') {
-            Some((key, value)) => {
-                let value = unquote(value.trim());
-                match key.trim() {
-                    "MetricName" => Matcher::MetricName(value),
-                    "Namespace" => Matcher::Namespace(value),
-                    "" => return Err(MathError::new("a search term names what it matches")),
-                    dimension => Matcher::Dimension(dimension.to_string(), value),
-                }
-            }
-            None => Matcher::Anywhere(unquote(term.trim())),
-        };
-        group.push(SearchTerm { negated, matcher });
-        negated = false;
-    }
-    groups.push(group);
-    parsed.groups = groups.into_iter().filter(|group| !group.is_empty()).collect();
-    Ok(parsed)
-}
-
-/// The terms of a search query: whitespace-separated, except inside a quoted value.
-///
-/// One pass over the query's bytes, so reading a long query costs its length rather than its
-/// square.
-fn search_terms(query: &str) -> Vec<&str> {
-    let mut terms: Vec<&str> = Vec::new();
-    let mut start = 0usize;
-    let mut quote: Option<char> = None;
-    for (offset, current) in query.char_indices() {
-        match quote {
-            Some(open) if current == open => quote = None,
-            Some(_) => {}
-            None if current == '\'' || current == '"' => quote = Some(current),
-            None if current.is_whitespace() => {
-                if offset > start {
-                    terms.push(query.get(start..offset).unwrap_or_default());
-                }
-                start = offset + current.len_utf8();
-            }
-            None => {}
-        }
-    }
-    if start < query.len() {
-        terms.push(query.get(start..).unwrap_or_default());
-    }
-    terms
-        .into_iter()
-        .map(str::trim)
-        .filter(|term| !term.is_empty())
-        .collect()
-}
-
-/// One term's text, and whether it was quoted.
-fn unquote(text: &str) -> Term {
-    for quote in ['\'', '"'] {
-        if let Some(inner) = text
-            .strip_prefix(quote)
-            .and_then(|rest| rest.strip_suffix(quote))
-        {
-            return Term {
-                text: inner.to_string(),
-                exact: true,
-            };
-        }
-    }
-    Term {
-        text: text.to_string(),
-        exact: false,
     }
 }
