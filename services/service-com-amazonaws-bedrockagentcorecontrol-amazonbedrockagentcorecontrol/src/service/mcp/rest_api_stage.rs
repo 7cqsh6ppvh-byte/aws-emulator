@@ -58,21 +58,18 @@
 //! authorizes `execute-api:Invoke` for the principal the request's credential speaks for",
 //! so which methods a gateway may reach is decided by the role the gateway was created with
 //! — and that decision belongs to the endpoint that serves the stage, not to this module:
-//! the request presents a session of the gateway's role ([`role_session`]), and the stage's
-//! own answer, refusal included, is what the tool reports. The session is minted by the
-//! token service's own mint, lives for the one call and is forgotten on every path out of
-//! it, so no credential outlives the call it was minted for.
+//! the request presents a session of the gateway's role, and the stage's own answer, refusal
+//! included, is what the tool reports — through the one in-process caller every call a
+//! gateway makes on a target's behalf goes out by ([`super::role_signed_call`]), which mints
+//! that session and forgets it again.
 //!
-//! The request goes over the in-process transport
-//! ([`::smithy_server_runtime::EmbeddedEmulator::http_connector`]) to this emulator's own
-//! endpoint, carrying the api in the path as every reader of this emulator addresses a
-//! deployed stage: no socket is opened and no name is resolved.
+//! The request goes over the in-process transport to this emulator's own endpoint, carrying
+//! the api in the path as every reader of this emulator addresses a deployed stage: no
+//! socket is opened and no name is resolved.
 
 use ::std::collections::BTreeMap;
-use ::std::time::{Duration, SystemTime};
 
 use ::serde_json::{json, Map, Value};
-use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::smithy_server_runtime::OperationContext;
 
 use crate::ops::types::{ApiGatewayTargetConfiguration, ApiGatewayToolFilter};
@@ -92,17 +89,9 @@ const EXECUTE_API_SIGNING_NAME: &str = "execute-api";
 /// those stages reads, and the one every reader of this emulator announces a stage at.
 const LOCAL_INVOKE_PREFIX: &str = "_aws/execute-api";
 
-/// The header a temporary credential's session token travels in.
-const SESSION_TOKEN_FIELD: &str = "x-amz-security-token";
-
 /// The content type a tool call sends a request body under, which is what decides WHICH of
 /// the method's integration request templates renders the call.
 const REQUEST_CONTENT_TYPE: &str = "application/json";
-
-/// How long ONE request at a stage is waited for. The transport is in-process, so a stage
-/// this emulator serves answers within it many times over; the bound is what keeps a tool
-/// call from hanging on a transport that never completes.
-const STAGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many pages of an api's resources one projection reads. A page is asked for at
 /// [`RESOURCES_PER_PAGE`], so this covers an api far larger than the quota on resources per
@@ -112,20 +101,6 @@ const MAX_RESOURCE_PAGES: usize = 20;
 /// How many resources one page of the api's resources asks for: `GetResources`' own
 /// documented maximum for `limit` ("the maximum value is 500").
 const RESOURCES_PER_PAGE: i32 = 500;
-
-/// How long the session one tool call is made with lasts. `sts:AssumeRole` documents 3600
-/// seconds as the default duration of a role session ("`DurationSeconds` … Default: 3600
-/// seconds"); one call is served well inside it.
-const SESSION_SECONDS: i32 = 3600;
-
-/// The range `Role$MaxSessionDuration` may carry: "Minimum value of 3600. Maximum value of
-/// 43200" (`UpdateRole`). A stored value outside it is not a maximum AWS could have
-/// recorded, so it caps nothing and the default duration stands.
-const MAX_SESSION_DURATION_RANGE: ::std::ops::RangeInclusive<i32> = 3600..=43_200;
-
-/// The name of the session a gateway opens of its role to reach a target: what the
-/// principal of such a call is named by, which is what a refusal of it blames.
-const ROLE_SESSION_NAME: &str = "BedrockAgentCoreGateway";
 
 /// The prefix of a method request parameter mapping expression: a key "matching the pattern
 /// of method.request.{location}.{name}" (`Method$requestParameters`).
@@ -331,16 +306,10 @@ pub(super) struct StageCall {
     body: Vec<u8>,
 }
 
-/// What one call at a stage came to.
-#[derive(Debug)]
-pub(super) enum StageAnswer {
-    /// The stage ANSWERED, with the status and the body it answered — whether it served the
-    /// call or refused it.
-    Answered { status: u16, body: Vec<u8> },
-    /// NOTHING answered: the request reached no endpoint, was not answered within the time
-    /// one call is given, or could not be made at all.
-    Unreached(String),
-}
+/// What one call at a stage came to: the answer EVERY call a gateway makes on a target's
+/// behalf is reported as, because the credential, the signing and the transport are the one
+/// in-process caller's ([`super::role_signed_call`]).
+pub(super) use super::role_signed_call::Answer as StageAnswer;
 
 /// The tools the target `target_name` contributes, for a target configured over a REST API
 /// stage.
@@ -405,8 +374,6 @@ pub(super) async fn invoke<Eng: Send + Sync + 'static>(
     role_arn: &str,
     call: &StageCall,
 ) -> StageAnswer {
-    use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
-
     // The api and the stage are INTERPOLATED into the path the request is made at, so each
     // has to name ONE segment of it: a value that would climb out of the plane this call
     // addresses, or end the path rather than continue it, addresses no stage of this
@@ -428,104 +395,25 @@ pub(super) async fn invoke<Eng: Send + Sync + 'static>(
     if !call.body.is_empty() {
         builder = builder.header(::http::header::CONTENT_TYPE, REQUEST_CONTENT_TYPE);
     }
-    // The session of the gateway's role this one call is made with, where one can be
-    // minted: the stage resolves the principal it speaks for and its own authorization
-    // decides the call.
-    let session = role_session(engine, ctx, role_arn);
-    if let Some(session) = &session {
-        builder = builder.header(SESSION_TOKEN_FIELD, &session.session_token);
-    }
-    let mut request = match builder.body(call.body.clone()) {
+    let request = match builder.body(call.body.clone()) {
         Ok(request) => request,
         Err(error) => {
-            forget_session(engine, ctx, session.as_ref());
-            return StageAnswer::Unreached(format!("the call does not render a request ({error})"));
+            return StageAnswer::Unreached(format!("the call does not render a request ({error})"))
         }
     };
-    // Signed under the name the invoke endpoint is reached by: a stage whose method is
-    // authorized by IAM serves no unsigned request.
-    let signed = match &session {
-        Some(session) => {
-            ::service_common::in_process_sigv4::sign_in_process_request_as(
-                &mut request,
-                EXECUTE_API_SIGNING_NAME,
-                region,
-                &session.access_key_id,
-                &session.secret_access_key,
-            )
-            .await
-        }
-        // Nothing can be shown about the role, so the call carries the credential the
-        // framework hands this emulator's handlers, which is what every other in-process
-        // call between two of its services presents.
-        None => {
-            ::service_common::in_process_sigv4::sign_callback_request(
-                &mut request,
-                EXECUTE_API_SIGNING_NAME,
-                region,
-                ctx.callback(),
-            )
-            .await
-        }
-    };
-    let answer = match signed {
-        Err(error) => StageAnswer::Unreached(format!("the call could not be signed ({error})")),
-        Ok(()) => {
-            let (parts, payload) = request.into_parts();
-            let request = ::http::Request::from_parts(
-                parts,
-                ::aws_smithy_types::body::SdkBody::from(::bytes::Bytes::from(payload)),
-            );
-            match ::aws_smithy_runtime_api::http::Request::try_from(request) {
-                Err(error) => {
-                    StageAnswer::Unreached(format!("the invoke url is not a request ({error})"))
-                }
-                Ok(request) => {
-                    let dialled =
-                        ::tokio::time::timeout(STAGE_TIMEOUT, ctx.callback().http_connector().call(request));
-                    answered(dialled.await)
-                }
-            }
-        }
-    };
-    // The session was minted for THIS call: it is forgotten on every path out of it, so a
-    // credential nothing presents any more is valid nowhere.
-    forget_session(engine, ctx, session.as_ref());
-    answer
-}
-
-/// What the transport came back with, classified.
-fn answered(
-    dialled: Result<
-        Result<::aws_smithy_runtime_api::http::Response, ::aws_smithy_runtime_api::client::result::ConnectorError>,
-        ::tokio::time::error::Elapsed,
-    >,
-) -> StageAnswer {
-    let Ok(dialled) = dialled else {
-        return StageAnswer::Unreached(format!(
-            "the stage did not answer within {} seconds",
-            STAGE_TIMEOUT.as_secs()
-        ));
-    };
-    let answer = match dialled {
-        Ok(answer) => answer,
-        Err(error) => {
-            return StageAnswer::Unreached(format!(
-                "the stage could not be reached ({})",
-                ::aws_smithy_types::error::display::DisplayErrorContext(&error)
-            ))
-        }
-    };
-    let status = answer.status().as_u16();
-    let body = answer.into_body().bytes().map(<[u8]>::to_vec).unwrap_or_default();
-    // A refusal the TRANSPORT itself made is not an answer from the stage: this emulator
-    // serves nothing at that invoke url.
-    if ::service_common::in_process_refusal::is_transport_refusal(&body) {
-        return StageAnswer::Unreached(
-            "no endpoint answered: this emulator serves nothing at that invoke url".to_string(),
-        );
-    }
-    StageAnswer::Answered { status, body }
+    // Made as a session of the gateway's role and signed under the name the invoke endpoint
+    // is reached by — a stage whose method is authorized by IAM serves no unsigned request —
+    // through the one in-process caller every target shape's call goes out by.
+    super::role_signed_call::send(
+        engine,
+        ctx,
+        EXECUTE_API_SIGNING_NAME,
+        region,
+        role_arn,
+        request,
+        super::role_signed_call::CALL_TIMEOUT,
+    )
+    .await
 }
 
 /// WHERE one call goes: this emulator's own endpoint, the reserved prefix the data plane
@@ -581,12 +469,18 @@ fn encoded(value: &str, set: &'static ::percent_encoding::AsciiSet) -> String {
 /// An expression the call carried no value for is left as the path the api declares, so the
 /// stage resolves the request against its own resources rather than against a segment this
 /// module invented.
+///
+/// Each filled value is ONE SEGMENT of the request's path and never a place in it
+/// ([`filled_segment`]): a value that would name the place it is in, or the one above it,
+/// travels as the literal value the call carried instead of as a segment the URL resolves
+/// away — so no argument can walk the request out of the plane the call addresses, which is
+/// the rule the api id and the stage are held to by [`names_a_segment`].
 fn filled_path(resource_path: &str, values: &BTreeMap<&str, String>) -> String {
     let filled: Vec<String> = resource_path
         .split('/')
         .map(|segment| match template_parameter(segment) {
             Some(name) => match values.get(name) {
-                Some(value) => encoded(value, PATH_VALUE),
+                Some(value) => filled_segment(value),
                 None => segment.to_string(),
             },
             None => segment.to_string(),
@@ -594,6 +488,25 @@ fn filled_path(resource_path: &str, values: &BTreeMap<&str, String>) -> String {
         .collect();
     filled.join("/")
 }
+
+/// One call-supplied value as the ONE segment it fills: percent-encoded under [`PATH_VALUE`],
+/// which leaves it unable to end the segment or the path, and then — for a value made only of
+/// the dots a RELATIVE segment is written with — with those dots escaped too, so what arrives
+/// is that value and not a step to another place in the path.
+///
+/// RFC 3986 resolves `.` and `..` away before a request is served, so a value spelled either
+/// way would otherwise address a path the target does not name; escaped, it is the segment the
+/// call asked for, and every other value is untouched.
+fn filled_segment(value: &str) -> String {
+    let encoded = encoded(value, PATH_VALUE);
+    match !encoded.is_empty() && encoded.bytes().all(|byte| byte == b'.') {
+        true => encoded.replace('.', ESCAPED_DOT),
+        false => encoded,
+    }
+}
+
+/// The percent-encoding of the dot a relative path segment is written with.
+const ESCAPED_DOT: &str = "%2E";
 
 /// The parameter one path segment declares, for a segment that is a path template
 /// expression: `{petId}` declares `petId`, and the greedy `{proxy+}` declares `proxy`.
@@ -836,110 +749,6 @@ fn apigateway_client(
     ::aws_sdk_apigateway::Client::from_conf(config)
 }
 
-/// The credential ONE call of a target is made with: a session of the gateway's role.
-///
-/// `None` where nothing can be shown about that role — this emulator holds no IAM record of
-/// it, there is no token service to mint a session with, or the mint is refused — which
-/// leaves the call signed with the credential the framework hands this emulator's handlers.
-/// Refusing a call on a role this emulator knows nothing about would deny calls AWS permits.
-///
-/// Nothing here constructs an access key id, a secret or a session token, and none of them is
-/// ever reported to a caller, written to a file or logged.
-fn role_session<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    ctx: &OperationContext<'_>,
-    role_arn: &str,
-) -> Option<RoleSession> {
-    let parsed = ::service_common::arn::parse(role_arn)?;
-    let account = parsed.account.to_string();
-    let (role_arn, role_id, max_session_duration) = {
-        let iam = ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::service_state(
-            engine,
-        )?;
-        let held = iam.lock();
-        let role = held.roles.values().find(|role| role.arn == role_arn)?;
-        (
-            role.arn.clone(),
-            role.role_id.clone(),
-            role.max_session_duration
-                .filter(|duration| MAX_SESSION_DURATION_RANGE.contains(duration))
-                .unwrap_or(SESSION_SECONDS),
-        )
-    };
-    let registry = sts_store::service_state(engine)?;
-    let identity = sts_store::Identity {
-        user_id: format!("{role_id}:{ROLE_SESSION_NAME}"),
-        account,
-        // The session ARN the called service resolves and a refusal of the call names,
-        // shaped by the tree's one reading of an assumed-role session's principal.
-        arn: ::service_common::iam_role::assumed_role_session_arn(&role_arn, ROLE_SESSION_NAME),
-    };
-    let request = sts_store::NewSession {
-        role_arn: Some(role_arn),
-        role_id: Some(role_id),
-        ..sts_store::NewSession::new(
-            identity,
-            sts_store::SessionKind::AssumedRole,
-            SESSION_SECONDS.min(max_session_duration),
-        )
-    };
-    let minted = sts_store::mint_role_session(
-        engine,
-        ctx.credential_store(),
-        &registry,
-        SystemTime::now(),
-        request,
-    )
-    .ok()?;
-    Some(RoleSession {
-        access_key_id: minted.credentials.access_key_id,
-        secret_access_key: minted.credentials.secret_access_key,
-        session_token: minted.credentials.session_token,
-    })
-}
-
-/// Forget the session one call was minted, in both stores that held it: the credential store
-/// (so a request presenting it no longer verifies) and the token service's own registry (so
-/// it names no identity either).
-fn forget_session<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    ctx: &OperationContext<'_>,
-    session: Option<&RoleSession>,
-) {
-    let Some(session) = session else {
-        return;
-    };
-    sts_store::forget_audited_session(engine, &session.access_key_id);
-    match sts_store::service_state(engine) {
-        Some(registry) => registry
-            .lock()
-            .discard(&session.access_key_id, ctx.credential_store()),
-        None => {
-            let _ = ctx.credential_store().delete(&session.access_key_id);
-        }
-    }
-}
-
-/// The credential one signed call presents, and the session it speaks for.
-///
-/// Its `Debug` form carries no secret: the id names the credential, which is what an answer
-/// to the call is read back by.
-#[derive(Clone)]
-struct RoleSession {
-    access_key_id: String,
-    secret_access_key: String,
-    session_token: String,
-}
-
-impl ::std::fmt::Debug for RoleSession {
-    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        formatter
-            .debug_struct("RoleSession")
-            .field("access_key_id", &self.access_key_id)
-            .finish_non_exhaustive()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,6 +894,30 @@ mod tests {
                 json!({"itemId": "a/b", "x-trace": "t"}),
                 Vec::new(),
                 "/items/a%2Fb/parts",
+                "",
+                "",
+            ),
+            (
+                "a path value naming the place it is in",
+                json!({"itemId": ".", "x-trace": "t"}),
+                Vec::new(),
+                "/items/%2E/parts",
+                "",
+                "",
+            ),
+            (
+                "a path value naming the place above it",
+                json!({"itemId": "..", "x-trace": "t"}),
+                Vec::new(),
+                "/items/%2E%2E/parts",
+                "",
+                "",
+            ),
+            (
+                "a path value whose dots are part of it",
+                json!({"itemId": "a.b", "x-trace": "t"}),
+                Vec::new(),
+                "/items/a.b/parts",
                 "",
                 "",
             ),

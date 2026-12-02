@@ -102,6 +102,11 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # gateway projects are the methods the emulator's own API Gateway really holds and a
 # tool call reaches that api's deployed stage.
 service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
+# Mounted beside this service in the connector-target suite, so the tools a gateway's
+# Step Functions connector projects reach the emulator's own Step Functions: the
+# execution a tool starts and the callback a tool completes are that service's own
+# records.
+service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
 # Generates the credential-provider names the API-key-credential-provider deletion
 # suite drives its idempotence property over, from a seed it reports.
 rand = "0.9"

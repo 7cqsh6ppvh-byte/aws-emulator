@@ -41,22 +41,27 @@
 //!   ([`crate::state::qualified_tool_name`]). A target's tools are the ones it DECLARES —
 //!   the inline tool schema of a Lambda MCP target — and, for a target configured over an
 //!   API Gateway REST API stage, the operations of that api its configuration exposes,
-//!   projected from the api itself ([`rest_api_stage`]). A target whose schema lives in
-//!   S3, and every other target shape, declares none here, so nothing is listed for it.
+//!   projected from the api itself ([`rest_api_stage`]), and, for a target backed by a
+//!   built-in connector, the operations of the service that connector integrates which its
+//!   configuration selects ([`connector`]). A target whose schema lives in S3, and every
+//!   other target shape, declares none here, so nothing is listed for it.
 //! * `tools/call` — validated against the schema the called tool is DECLARED with
 //!   ([`missing_required_arguments`]) and then translated into the call the called tool's
 //!   TARGET is reached by, through the in-process callback into this same emulator: an
 //!   invocation of a Lambda target's own `lambdaArn`
-//!   ([`crate::state::invoke_lambda_tool`]), and the request the method describes at the
-//!   stage of a REST-API-stage target ([`rest_api_stage::invoke`]). The tool's result is
+//!   ([`crate::state::invoke_lambda_tool`]), the request the method describes at the
+//!   stage of a REST-API-stage target ([`rest_api_stage::invoke`]), and the operation a
+//!   connector target's connector names ([`connector::invoke`]). The tool's result is
 //!   what the target answered, in the JSON envelope a tool result carries
 //!   ([`payload_text`]); an invocation that did not produce one is reported as a tool
 //!   error, never as a result nothing produced, and carries nothing of the target's own
 //!   failure detail ([`TOOL_INVOCATION_FAILED`]). A target that ANSWERED and did not serve
-//!   the call is reported as the tool error RELAYING that answer — its status, that status's
-//!   reason phrase and the body it carried ([`relayed_answer`]) — because that answer, the
-//!   authorization a stage refused the gateway's role among them, is what the caller has to
-//!   act on.
+//!   the call is reported as the tool error that answer calls for: the status, the reason
+//!   phrase and the body a STAGE answered ([`relayed_answer`]), because that answer — the
+//!   authorization it refused the gateway's role among it — is what the caller has to act
+//!   on, and, for the service behind a CONNECTOR, the exception a failed dependency is
+//!   named by followed by the error code and sentence that service stated
+//!   ([`dependency_failure`]).
 //! * `ping` — the JSON-RPC liveness call, an empty result.
 //!
 //! A JSON-RPC notification is answered `202` with no body, as a request that expects no
@@ -98,6 +103,14 @@ use crate::state;
 /// The tools a target over an API GATEWAY REST API STAGE contributes, and the request a
 /// call of one of them makes at that stage; in a file of its own.
 mod rest_api_stage;
+
+/// The tools a target backed by a BUILT-IN CONNECTOR contributes, and the AWS call a call of
+/// one of them makes; in a file of its own.
+mod connector;
+
+/// The ONE in-process caller every call a gateway makes on a target's behalf goes out by:
+/// the session of the gateway's role it presents, and what the called endpoint answered.
+mod role_signed_call;
 
 /// The media type JSON-RPC travels as on this wire when the client did not negotiate the
 /// event stream, and the one every endpoint-level answer carries.
@@ -340,6 +353,21 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                         .await;
                         jsonrpc_result(transport, id, stage_call_result(answer))
                     }
+                    Ok(ResolvedCall::Connector(call)) => {
+                        let answer = connector::invoke(
+                            &*self.engine,
+                            ctx,
+                            &gateway.region,
+                            &gateway.role_arn,
+                            &call,
+                        )
+                        .await;
+                        jsonrpc_result(
+                            transport,
+                            id,
+                            connector_call_result(answer, call.service(), call.operation()),
+                        )
+                    }
                     // A call the TOOL's own contract refuses is a tool failure, which MCP
                     // reports inside the result; one the JSON-RPC exchange cannot read at
                     // all is a protocol failure.
@@ -434,6 +462,10 @@ struct ServingGateway {
     /// projected from that api rather than declared on the target
     /// ([`rest_api_stage::projected_tools`]).
     rest_api_stage_targets: Vec<(String, ApiGatewayTargetConfiguration)>,
+    /// Every tool the gateway's `READY` CONNECTOR targets contribute: the operations of the
+    /// service each connector integrates that the target's configuration selects
+    /// ([`connector::projected_tools`]).
+    connector_tools: Vec<connector::ConnectorTool>,
     /// The Region the gateway was created in, which is where the resources its targets name
     /// live and the Region a call it makes is signed for.
     region: String,
@@ -471,6 +503,7 @@ impl ServingGateway {
     fn of(gateway: &state::GatewayRecord, now: SystemTime) -> Self {
         let mut tools = Vec::new();
         let mut rest_api_stage_targets = Vec::new();
+        let mut connector_tools = Vec::new();
         for target in gateway.targets.values() {
             // A target that is not READY is not serving: its tools are not aggregated
             // into the gateway's listing, and a call naming one of them resolves to no
@@ -486,6 +519,15 @@ impl ServingGateway {
                 configuration
             {
                 rest_api_stage_targets.push((target.name.clone(), stage.clone()));
+                continue;
+            }
+            // A target backed by a connector declares no tool of its own either: its tools
+            // are the operations of the service that connector integrates which its own
+            // configuration selects, read off that configuration.
+            if let TargetConfiguration::Mcp(McpTargetConfiguration::Connector(wired)) =
+                configuration
+            {
+                connector_tools.extend(connector::projected_tools(&target.name, wired));
                 continue;
             }
             let Some(lambda_arn) = state::mcp_lambda_arn(configuration) else {
@@ -510,6 +552,7 @@ impl ServingGateway {
             authorizer_type: gateway.authorizer_type.clone(),
             tools,
             rest_api_stage_targets,
+            connector_tools,
             region: gateway
                 .region()
                 .unwrap_or(state::DEFAULT_REGION)
@@ -571,7 +614,8 @@ impl ServingGateway {
 
     /// `tools/list`'s result: every tool of the gateway's `READY` targets, under the
     /// qualified name the gateway reports it as — the ones its targets DECLARE, then the
-    /// ones projected from the apis its REST-API-stage targets expose.
+    /// ones projected from the apis its REST-API-stage targets expose, then the ones its
+    /// connector targets contribute.
     fn tools_list_result(&self, projected: &[rest_api_stage::RestStageTool]) -> Value {
         let mut tools: Vec<Value> = self
             .tools
@@ -600,6 +644,17 @@ impl ServingGateway {
             entry.insert("name".to_string(), json!(tool.qualified_name));
             // Carried only for a tool the target's configuration describes: a method of a
             // REST API carries no description of its own, and MCP leaves one optional.
+            if let Some(description) = &tool.description {
+                entry.insert("description".to_string(), json!(description));
+            }
+            entry.insert("inputSchema".to_string(), tool.input_schema());
+            tools.push(Value::Object(entry));
+        }
+        for tool in &self.connector_tools {
+            let mut entry = Map::new();
+            entry.insert("name".to_string(), json!(tool.qualified_name));
+            // Carried only for a tool the target's configuration describes one for, as
+            // MCP leaves a tool's description optional.
             if let Some(description) = &tool.description {
                 entry.insert("description".to_string(), json!(description));
             }
@@ -644,7 +699,11 @@ impl ServingGateway {
             })?;
         let declared = self.tools.iter().find(|tool| tool.qualified_name == name);
         let stage_tool = projected.iter().find(|tool| tool.qualified_name == name);
-        if declared.is_none() && stage_tool.is_none() {
+        let connector_tool = self
+            .connector_tools
+            .iter()
+            .find(|tool| tool.qualified_name == name);
+        if declared.is_none() && stage_tool.is_none() && connector_tool.is_none() {
             return Err(ToolCallRefusal::Protocol(unknown_tool(name)));
         }
         // "arguments" is the tool's input object, which is what the target's handler is
@@ -670,6 +729,15 @@ impl ServingGateway {
             }
             return Ok(ResolvedCall::RestStage(tool.call(&arguments)));
         }
+        if let Some(tool) = connector_tool {
+            let missing = tool.missing_required(&arguments);
+            if !missing.is_empty() {
+                return Err(ToolCallRefusal::Tool(missing_required_fields_message(
+                    &missing,
+                )));
+            }
+            return Ok(ResolvedCall::Connector(tool.call(&arguments)));
+        }
         let tool = declared.ok_or_else(|| ToolCallRefusal::Protocol(unknown_tool(name)))?;
         let missing = missing_required_arguments(&tool.definition.input_schema, &arguments);
         if !missing.is_empty() {
@@ -692,6 +760,8 @@ enum ResolvedCall {
     Lambda(ToolCall),
     /// A request at the stage of a REST-API-stage target.
     RestStage(rest_api_stage::StageCall),
+    /// An operation of the service a connector target's connector integrates.
+    Connector(connector::ConnectorCall),
 }
 
 /// Why a `tools/call` naming a tool this gateway does not serve is refused: the sentence a
@@ -815,8 +885,8 @@ fn stage_call_result(answer: rest_api_stage::StageAnswer) -> Value {
     match answer {
         rest_api_stage::StageAnswer::Answered { status, body } => {
             let text = payload_text(&body);
-            if (LOWEST_SUCCESS_STATUS..FIRST_UNSUCCESSFUL_STATUS).contains(&status) {
-                return json!({"content": [{"type": "text", "text": text}], "isError": false});
+            if served(status) {
+                return served_result(text);
             }
             ::tracing::warn!(
                 status,
@@ -833,6 +903,112 @@ fn stage_call_result(answer: rest_api_stage::StageAnswer) -> Value {
         }
     }
 }
+
+/// A `tools/call` result built from what the CONNECTED SERVICE behind a connector tool
+/// answered.
+///
+/// A service that SERVED the call is reported as the response it served — that API's own
+/// JSON, which is the tool's result. A call it ANSWERED WITHOUT SERVING — the authorization
+/// it refused the gateway's role, a value it would not take — is a failure OF THE DEPENDENCY
+/// the gateway called, so it is reported as the exception AWS names a failed dependency by,
+/// followed by that failure as a document ([`dependency_failure`]): the error type that
+/// service named, the sentence it stated, the status it answered and which operation of which
+/// service it was, so a client branches on the dependency's own failure rather than on prose.
+/// A call NOTHING answered produced no response at all, so it is the one sentence every
+/// failed invocation of this surface reports ([`TOOL_INVOCATION_FAILED`]), with the detail
+/// logged instead.
+fn connector_call_result(
+    answer: rest_api_stage::StageAnswer,
+    service: &str,
+    operation: &str,
+) -> Value {
+    match answer {
+        rest_api_stage::StageAnswer::Answered { status, body } => {
+            if served(status) {
+                return served_result(payload_text(&body));
+            }
+            ::tracing::warn!(
+                status,
+                service,
+                operation,
+                "the service behind a gateway connector tool did not serve the call"
+            );
+            tool_error_result(dependency_failure(status, &body, service, operation))
+        }
+        rest_api_stage::StageAnswer::Unreached(detail) => {
+            ::tracing::warn!(
+                detail = %detail,
+                "the call behind a gateway connector tool was not answered"
+            );
+            tool_error_result(TOOL_INVOCATION_FAILED.to_string())
+        }
+    }
+}
+
+/// A `tools/call` result reporting what the target SERVED: its answer as the tool's one text
+/// item, and no error.
+fn served_result(text: String) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": false})
+}
+
+/// Whether a status says the endpoint SERVED the request: the 2xx range, outside which it
+/// answered without serving it.
+fn served(status: u16) -> bool {
+    (LOWEST_SUCCESS_STATUS..FIRST_UNSUCCESSFUL_STATUS).contains(&status)
+}
+
+/// How a gateway reports a call its DEPENDENCY — the service behind a connector target —
+/// answered without serving: the exception a failed dependency is named by, then that
+/// failure as the document a client reads it out of.
+///
+/// The exception is the gateway's own. Everything in the document is the call and its
+/// answer: the error TYPE the service's envelope named (as it named it, namespace and all),
+/// the SENTENCE it stated, the STATUS it answered, and the SERVICE and OPERATION the gateway
+/// called — so a caller branches on the dependency's own failure, and on which call of which
+/// service had it, and nothing here words a reason of its own. An answer that carries no
+/// such envelope states no type, so the gateway's own exception names it and the answer's
+/// text is the sentence.
+fn dependency_failure(status: u16, body: &[u8], service: &str, operation: &str) -> String {
+    let envelope: Option<Value> = ::serde_json::from_slice(body).ok();
+    let envelope = envelope.filter(Value::is_object);
+    let stated = |member: &str| -> Option<String> {
+        envelope
+            .as_ref()?
+            .get(member)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let error_type = stated(::service_common::error_type_locator::SHAPE_DISCRIMINATOR)
+        .unwrap_or_else(|| DEPENDENCY_FAILED.to_string());
+    let error_message = stated("message")
+        .or_else(|| stated("Message"))
+        .unwrap_or_else(|| payload_text(body));
+    let detail = json!({
+        "errorType": error_type,
+        "errorMessage": error_message,
+        "statusCode": status,
+        "service": service,
+        "operation": operation,
+    });
+    format!("{DEPENDENCY_FAILED}{DEPENDENCY_FAILED_SEPARATOR}{detail}")
+}
+
+/// The exception a gateway names a call that failed in the service behind a connector target
+/// by, and the separator the document stating that failure follows it after.
+///
+/// Both are the RECORDED wording of such a tool error: the recorded client reads the text as
+/// the exception name, this separator and then a JSON document whose `errorType`,
+/// `errorMessage`, `statusCode`, `service` and `operation` it branches on — which is what
+/// [`dependency_failure`] writes, with every value in it read off the call and the answer.
+/// The exception itself is the one AWS names a failed dependency by across its agent APIs
+/// (`DependencyFailedException`, modelled by the agent runtime's own API); this service's
+/// control-plane model declares no error for an MCP tool call, which is not a modelled
+/// operation at all.
+const DEPENDENCY_FAILED: &str = "DependencyFailedException";
+/// See [`DEPENDENCY_FAILED`].
+const DEPENDENCY_FAILED_SEPARATOR: &str = " - ";
+
 
 /// What a target's unsuccessful answer is relayed as: the status it answered, that status's
 /// own reason phrase (`::http::StatusCode::canonical_reason`, so nothing here words one) and
@@ -1332,6 +1508,153 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {message:?}"
             );
         }
+    }
+
+    /// RULE: a call the service behind a CONNECTOR target answered without serving is
+    /// reported as the exception a failed dependency is named by, followed by that failure as
+    /// a document: the type and sentence that service stated, the status it answered, and
+    /// which operation of which service was called.
+    #[test]
+    fn a_connector_call_the_service_did_not_serve_is_a_dependency_failure() {
+        /// The service and the operation every row below is a call of.
+        const SERVICE: &str = "states";
+        /// See [`SERVICE`].
+        const OPERATION: &str = "SendTaskSuccess";
+        // (case, the status it answered, the body it carried, the document the tool's error
+        // carries after the exception it names)
+        //
+        // The rows differ along what the answer carries: a code with a sentence, a
+        // namespace-qualified code, a code alone, a body that names no error shape at all,
+        // and a body that is not JSON.
+        let rows: Vec<(&str, u16, &str, Value)> = vec![
+            (
+                "a code and its sentence",
+                400,
+                r#"{"__type":"InvalidOutput","message":"Invalid Output: 'x' is not valid JSON."}"#,
+                json!({
+                    "errorType": "InvalidOutput",
+                    "errorMessage": "Invalid Output: 'x' is not valid JSON.",
+                    "statusCode": 400,
+                    "service": SERVICE,
+                    "operation": OPERATION,
+                }),
+            ),
+            (
+                "a namespace-qualified code, and the other spelling of the sentence",
+                400,
+                r#"{"__type":"com.amazonaws.sfn#TaskTimedOut","Message":"Task Timed Out"}"#,
+                json!({
+                    "errorType": "com.amazonaws.sfn#TaskTimedOut",
+                    "errorMessage": "Task Timed Out",
+                    "statusCode": 400,
+                    "service": SERVICE,
+                    "operation": OPERATION,
+                }),
+            ),
+            (
+                "a code stating no sentence",
+                400,
+                r#"{"__type":"InvalidToken"}"#,
+                json!({
+                    "errorType": "InvalidToken",
+                    "errorMessage": r#"{"__type":"InvalidToken"}"#,
+                    "statusCode": 400,
+                    "service": SERVICE,
+                    "operation": OPERATION,
+                }),
+            ),
+            (
+                "an answer naming no error shape, whose text is the sentence",
+                500,
+                r#"{"failed":true}"#,
+                json!({
+                    "errorType": "DependencyFailedException",
+                    "errorMessage": r#"{"failed":true}"#,
+                    "statusCode": 500,
+                    "service": SERVICE,
+                    "operation": OPERATION,
+                }),
+            ),
+            (
+                "an answer that is not JSON at all",
+                502,
+                "unreadable",
+                json!({
+                    "errorType": "DependencyFailedException",
+                    "errorMessage": r#"{"content":"unreadable"}"#,
+                    "statusCode": 502,
+                    "service": SERVICE,
+                    "operation": OPERATION,
+                }),
+            ),
+        ];
+        for (case, status, body, expected) in rows {
+            let result = connector_call_result(
+                rest_api_stage::StageAnswer::Answered {
+                    status,
+                    body: body.as_bytes().to_vec(),
+                },
+                SERVICE,
+                OPERATION,
+            );
+            assert_eq!(
+                result["isError"],
+                json!(true),
+                "case {case:?}: expected a tool failure, got {result}"
+            );
+            let text = result["content"][0]["text"].as_str().unwrap_or_default();
+            // Read the way a client reads such a text: the exception the gateway named,
+            // then the answer the service gave as the document it is.
+            let (named, detail) = text
+                .split_once(DEPENDENCY_FAILED_SEPARATOR)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a relayed failure, got {text}"));
+            assert_eq!(
+                named, DEPENDENCY_FAILED,
+                "case {case:?}: expected the failed dependency to be named, got {text}"
+            );
+            let carried: Value = ::serde_json::from_str(detail).unwrap_or_else(|error| {
+                panic!("case {case:?}: expected the failure as a document, got {error} for {detail}")
+            });
+            assert_eq!(
+                carried, expected,
+                "case {case:?}: expected the answer {expected}, got {carried}"
+            );
+        }
+        // A call the service SERVED is its own answer, which is the tool's result.
+        let served = connector_call_result(
+            rest_api_stage::StageAnswer::Answered {
+                status: 200,
+                body: br#"{"executionArn":"arn:aws:states:us-west-2:000000000000:execution:a:b"}"#
+                    .to_vec(),
+            },
+            SERVICE,
+            OPERATION,
+        );
+        assert_eq!(
+            served,
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": r#"{"executionArn":"arn:aws:states:us-west-2:000000000000:execution:a:b"}"#,
+                }],
+                "isError": false,
+            }),
+            "case \"a call the service served\": got {served}"
+        );
+        // One nothing answered carries the one fixed sentence instead.
+        let unreached = connector_call_result(
+            rest_api_stage::StageAnswer::Unreached("nothing serves that service".to_string()),
+            SERVICE,
+            OPERATION,
+        );
+        assert_eq!(
+            unreached,
+            json!({
+                "content": [{"type": "text", "text": TOOL_INVOCATION_FAILED}],
+                "isError": true,
+            }),
+            "case \"a call nothing answered\": got {unreached}"
+        );
     }
 
     /// RULE: the members a call leaves out of the ones its tool's schema REQUIRES are
