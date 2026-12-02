@@ -2359,6 +2359,22 @@ pub trait Tasks: Send + Sync {
         None
     }
 
+    /// Why this walk's own IDENTITY cannot be taken on: the state machine's execution
+    /// role is one this service may not assume, so not one state of the walk can have its
+    /// work performed as it.
+    ///
+    /// It is a condition of the RUN and not of any state's work: it is decided ONCE, where
+    /// the walk is started ([`super::task_authorization::unassumable_role`]), and every
+    /// call of the walk is refused by it whatever the call asks for. So a state whose work
+    /// it refused is not re-attempted — no attempt of it can be judged differently
+    /// ([`super::asl::Interpreter::retry_loop`]) — while every other failure of a task's
+    /// work is the state's own and its `Retry` answers for it as usual.
+    ///
+    /// The default answers nothing, for a walk with no role to ask about.
+    fn unassumable_identity(&self) -> Option<Failed> {
+        None
+    }
+
     /// Why the execution role this walk runs as may NOT make `call` with `request`,
     /// or `None` when nothing of the kind can be shown.
     ///
@@ -3334,6 +3350,10 @@ struct Dispatcher {
     /// ([`super::task_authorization::TaskRoles`]); `None` for a walk with no execution
     /// role to assume such a role from.
     task_roles: Option<super::task_authorization::TaskRoles>,
+    /// Why this walk's own identity cannot be taken on at all
+    /// ([`Tasks::unassumable_identity`]); `None` for a role this service may assume, and
+    /// wherever nothing of the kind can be shown.
+    unassumable: Option<Failed>,
 }
 
 /// What decides whether the execution role a walk runs as may make one integration
@@ -3554,6 +3574,10 @@ impl Tasks for Dispatcher {
         (MAX_CALLS_IN_FLIGHT >> u32::from(self.depth)).max(1)
     }
 
+    fn unassumable_identity(&self) -> Option<Failed> {
+        self.unassumable.clone()
+    }
+
     fn authorize(&self, call: &Call, request: &Value) -> Option<Failed> {
         // A `Task` state that declares `Credentials` asks for the call to be made under
         // the role it names, so WHO the call is judged as is that role and not the
@@ -3704,6 +3728,7 @@ where
     // here as each call is served ([`super::task_authorization::TaskRoles`]).
     let task_roles = acting.task_roles;
     let task_signing = acting.task_signing;
+    let unassumable = acting.unassumable;
     let walk = ::tokio::task::spawn_blocking(move || {
         let dispatcher = Dispatcher {
             calls,
@@ -3716,6 +3741,7 @@ where
             express_machines,
             logged_data,
             task_roles,
+            unassumable,
         };
         work(&dispatcher)
     });

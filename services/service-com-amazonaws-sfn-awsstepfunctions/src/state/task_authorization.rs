@@ -629,6 +629,12 @@ pub struct Acting {
     pub task_roles: Option<TaskRoles>,
     /// What mints the credential such a call is signed with ([`TaskSigning`]).
     pub task_signing: Option<TaskSigning>,
+    /// Why this service may not take the walk's own identity on at all
+    /// ([`unassumable_role`]): a condition of the RUN, which refuses every call of the
+    /// walk and which no attempt of a state can be judged differently against
+    /// ([`super::integration::Tasks::unassumable_identity`]). `None` for a role it may
+    /// assume, and wherever nothing of the kind can be shown.
+    pub unassumable: Option<Failed>,
 }
 
 /// Debug without disclosing anything either closure reads: a connection holds
@@ -704,7 +710,7 @@ pub fn acting<Eng: Send + Sync + 'static>(
             engine,
             region,
             role_arn,
-            unassumable,
+            unassumable.clone(),
             &session_name,
             Evidence::HeldDocuments,
         ),
@@ -723,6 +729,9 @@ pub fn acting<Eng: Send + Sync + 'static>(
         // because the role is one the state's own members produce as the walk runs.
         task_roles: task_roles(engine, region, role_arn),
         task_signing: task_signing(engine),
+        // The condition is the RUN's own, so the walk is told about it beside the gates
+        // that answer for it: a state whose work it refused is not re-attempted.
+        unassumable,
     }
 }
 

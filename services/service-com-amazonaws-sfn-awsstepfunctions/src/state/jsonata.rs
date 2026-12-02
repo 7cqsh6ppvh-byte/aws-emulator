@@ -212,6 +212,24 @@ impl Budget {
         Self::default()
     }
 
+    /// The allowance an `Assign` BLOCK gets, which is not one template's.
+    ///
+    /// What a template builds is the document the state puts out, bounded by what one
+    /// state's output may carry; what an `Assign` builds is data the EXECUTION retains,
+    /// so what the block may build is bounded by the space an execution's variables have
+    /// ([`super::asl::MAX_EXECUTION_VARIABLE_BYTES`]) and each value is then held to the
+    /// quotas those variables have ([`super::asl::MAX_VARIABLE_BYTES`] and the two beside
+    /// it). The ceiling is what the engine holds one expression's own value to, so a
+    /// value PAST a quota is still built and measured — which is what lets the refusal
+    /// state the size of the value that was assigned — while one past everything an
+    /// execution could hold is not built at all.
+    pub fn for_variables() -> Self {
+        Self {
+            bytes: super::asl::MAX_EXECUTION_VARIABLE_BYTES,
+            expressions: super::asl::MAX_TEMPLATE_PATHS,
+        }
+    }
+
     /// Spend `bytes` of what this visit may still build.
     fn spend(&mut self, bytes: usize) -> Result<(), Refusal> {
         match self.bytes.checked_sub(bytes) {
@@ -303,11 +321,16 @@ fn evaluate(
     let expression = inner(text);
     let states = bindings.states();
     // The reserved terms and the assigned variables, as the seam binds them: an
-    // expression reads them exactly as it does on the service.
+    // expression reads them exactly as it does on the service — except that a variable
+    // the expression does not NAME is left unbound ([`reads_variable`]), which no
+    // expression can tell apart and which is what keeps one evaluation's cost
+    // independent of how much variable data the execution holds in scope.
     let mut variables: Vec<(&str, &Value)> = Vec::with_capacity(bindings.variables.len() + 1);
     variables.push((STATES_TERM, &states));
     for (name, value) in bindings.variables {
-        variables.push((name.as_str(), value));
+        if reads_variable(expression, name) {
+            variables.push((name.as_str(), value));
+        }
     }
     let began = Instant::now();
     // An expression is a caller's own code, evaluated by an engine that binds functions
@@ -345,6 +368,48 @@ fn evaluate(
     // stopped at the member that takes it past what a state may carry.
     budget.spend(built)?;
     Ok(Some(value))
+}
+
+/// Whether `expression` NAMES the variable `name`, which is the only way an expression of
+/// this language can read one: a reference is written `$<name>`, and the language has no
+/// way to resolve a name it does not spell (no indirection, no `eval`).
+///
+/// So a variable the text does not spell is bound to nothing, and what one evaluation
+/// costs — the memory the engine holds its bindings in above all — is decided by the
+/// expression rather than by how much the execution happens to hold in scope. A name
+/// spelled inside a string literal binds the variable it names for nothing, which costs
+/// that one binding and changes no answer.
+///
+/// The spelling has to END the reference, so `$total` does not read `$totals`: the byte
+/// after the name must not be one a name may carry ([`super::asl::is_member_byte`] is the
+/// same rule for a path's first term).
+fn reads_variable(expression: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let bytes = expression.as_bytes();
+    let mut from = 0;
+    while let Some(found) = expression[from..].find(name) {
+        let at = from + found;
+        let opens = at
+            .checked_sub(1)
+            .is_some_and(|before| bytes[before] == b'$');
+        let ends = bytes
+            .get(at + name.len())
+            .is_none_or(|after| !after.is_ascii_alphanumeric() && *after != b'_');
+        if opens && ends {
+            return true;
+        }
+        // On to the next occurrence, past the FIRST CHARACTER of this one: the index
+        // stays on a character boundary, which slicing the text again requires, and no
+        // overlapping occurrence is skipped.
+        from = at
+            + expression[at..]
+                .chars()
+                .next()
+                .map_or(name.len(), char::len_utf8);
+    }
+    false
 }
 
 /// A JSONata-mode TEMPLATE — an `Output`, an `Arguments`, an `Assign` — as the value

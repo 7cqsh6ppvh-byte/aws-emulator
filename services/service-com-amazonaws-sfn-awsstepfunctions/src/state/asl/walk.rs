@@ -945,9 +945,10 @@ impl Interpreter<'_> {
     ///
     /// Each member is one variable and they are evaluated IN ORDER, so an assignment
     /// reads the ones written before it — the rule the other language's `Assign` follows
-    /// too ([`Interpreter::jsonata_output`]). All of them spend from the ONE budget a
-    /// payload template is given, so a state cannot build more than one document however
-    /// many variables it declares.
+    /// too ([`Interpreter::jsonata_output`]). The EXPRESSIONS of the block spend from the
+    /// one budget a payload template is given, and what the members BUILD is held to the
+    /// quotas the variables of an execution have ([`variable_quotas`]), because a variable
+    /// is data the execution retains rather than a document this state puts out.
     ///
     /// What the block assigns COMMITS for the nodes AFTER this one: the scope the node's
     /// own remaining fields are evaluated against is put back to the one it was reached
@@ -1013,6 +1014,7 @@ impl Interpreter<'_> {
         let mut budget = TemplateBudget::of_one_payload();
         let mut variables = self.variables.clone();
         let mut reported = BTreeMap::new();
+        let mut assigned = AssignedBytes::default();
         for (member, template) in assignments {
             budget.spend(member.len() + 3)?;
             let (variable, value) = match member.strip_suffix(".$") {
@@ -1034,10 +1036,10 @@ impl Interpreter<'_> {
                     render_template(template, read, context, 1, &mut budget)?,
                 ),
             };
-            // A variable is a document the execution retains and a later state reads,
-            // so it is measured against the same ceiling every document this walk
-            // produces is measured against.
-            budget.spend(measure_payload(&value, UNNAMED_PRODUCER)?)?;
+            // A variable is a document the execution RETAINS and a later state reads, so
+            // what it may carry is the variable quotas' business rather than this
+            // template's ([`variable_quotas`]).
+            assigned.assigned(variable, &value, context)?;
             // The variable is in scope for the assignments after it, which is what the
             // paths and the intrinsics of those members read it through. ONE variable
             // is bound rather than the scope re-installed, so a block of many members
@@ -1046,35 +1048,13 @@ impl Interpreter<'_> {
             reported.insert(variable.to_string(), value.to_string());
             variables.insert(variable.to_string(), value);
         }
-        // And the variables the execution would then hold TOGETHER are held to the
-        // space an execution's variables have.
-        Self::measured_variable_space(&variables)?;
+        // And the variables the execution would then hold IN SCOPE are held to the space
+        // an execution's variables have.
+        execution_variable_space(&variables, context)?;
         Ok(Assigned {
             variables,
             reported,
         })
-    }
-
-    /// Hold what an `Assign` would leave in scope to the bytes an execution's variables
-    /// may carry together ([`MAX_VARIABLE_BYTES`]).
-    ///
-    /// Measured over the whole SCOPE rather than over what one state wrote, because the
-    /// quota is the space the execution's variables occupy: a variable assigned a second
-    /// value takes the place of its first, and the variables of a state machine the walk
-    /// has left are not in scope at all, so both free the space they held.
-    pub(super) fn measured_variable_space(
-        variables: &BTreeMap<String, Value>,
-    ) -> Result<(), Failure> {
-        let mut bytes = 0usize;
-        for value in variables.values() {
-            // Each variable is measured against what ONE document may carry as well,
-            // which is the per-variable half of the same quota.
-            bytes = bytes.saturating_add(measure_payload(value, UNNAMED_PRODUCER)?);
-            if bytes > MAX_VARIABLE_BYTES {
-                return Err(named(DATA_LIMIT_ERROR, variable_space_exceeded()));
-            }
-        }
-        Ok(())
     }
 
     /// A JSONata state's `Output`, and the `Assign` that is evaluated after it.
@@ -1109,8 +1089,10 @@ impl Interpreter<'_> {
         error_output: Option<&Value>,
         context: &Value,
     ) -> Result<Value, Failure> {
-        // ONE allowance for the `Output` and the `Assign` after it: they are the
-        // expressions of one template, so they spend from the same budget.
+        // The `Output` is one template, with the allowance one template is given; the
+        // `Assign` after it builds the variables the EXECUTION retains, which are held to
+        // their own quotas and so are given an allowance of their own
+        // ([`Interpreter::jsonata_assign`]).
         let mut budget = self.jsonata_budget();
         let scope = self.variables.clone();
         let assigned = self.assigned.clone();
@@ -1133,16 +1115,8 @@ impl Interpreter<'_> {
             }
         };
         let produced = built.and_then(|value| {
-            self.jsonata_assign(
-                state,
-                ASSIGN_MEMBER,
-                input,
-                result,
-                error_output,
-                context,
-                &mut budget,
-            )
-            .map(|()| value)
+            self.jsonata_assign(state, ASSIGN_MEMBER, input, result, error_output, context)
+                .map(|()| value)
         });
         if produced.is_err() {
             self.variables = scope;
@@ -1154,10 +1128,13 @@ impl Interpreter<'_> {
     /// Apply the `Assign` of a state, a `Choice` rule or a `Catch` catcher.
     ///
     /// Each member is one variable, and they are evaluated in order, so an assignment
-    /// reads the ones written before it. All of them spend from the ONE budget the
-    /// visit was given, so a state cannot assign more than what a state's document
-    /// may carry however many variables it declares.
-    #[allow(clippy::too_many_arguments)]
+    /// reads the ones written before it. The block is given an allowance of ITS OWN
+    /// rather than spending from the one the node's other templates share
+    /// ([`super::super::jsonata::Budget::for_variables`]): what it builds is data the
+    /// EXECUTION retains, so what one assignment may carry is decided by the quotas the
+    /// variables of an execution have ([`variable_quotas`]) — which is what a value past
+    /// one of them is reported by, naming the variable, the state and the bytes it
+    /// carries.
     pub(super) fn jsonata_assign(
         &mut self,
         node: &Map<String, Value>,
@@ -1166,7 +1143,6 @@ impl Interpreter<'_> {
         result: Option<&Value>,
         error_output: Option<&Value>,
         context: &Value,
-        budget: &mut super::super::jsonata::Budget,
     ) -> Result<(), Failure> {
         let Some(assignments) = node.get(ASSIGN_MEMBER) else {
             return Ok(());
@@ -1174,11 +1150,13 @@ impl Interpreter<'_> {
         let assignments = assignments.as_object().ok_or_else(|| {
             runtime(format!("'{ASSIGN_MEMBER}' must be a JSON object of variables"))
         })?;
+        let budget = &mut super::super::jsonata::Budget::for_variables();
         // The variables are built on a copy and installed once: an assignment that
         // fails leaves the scope as the state found it, so no later state reads half
         // of one state's assignments.
         let mut variables = self.variables.clone();
         let mut assigned = BTreeMap::new();
+        let mut sizes = AssignedBytes::default();
         for (variable, template) in assignments {
             let value = {
                 let bindings = super::super::jsonata::Bindings {
@@ -1197,16 +1175,16 @@ impl Interpreter<'_> {
                 )
                 .map_err(jsonata_failure)?
             };
-            // A variable is a document the execution retains and a later state reads,
-            // so it is measured against the same ceiling every document this walk
-            // produces is measured against.
-            measure_payload(&value, UNNAMED_PRODUCER)?;
+            // A variable is a document the execution RETAINS and a later state reads, so
+            // what it may carry is the variable quotas' business rather than this
+            // template's ([`variable_quotas`]).
+            sizes.assigned(variable, &value, context)?;
             assigned.insert(variable.clone(), value.to_string());
             variables.insert(variable.clone(), value);
         }
-        // And the variables the execution would then hold TOGETHER are held to the
-        // space an execution's variables have ([`MAX_VARIABLE_BYTES`]).
-        Self::measured_variable_space(&variables)?;
+        // And the variables the execution would then hold IN SCOPE are held to the space
+        // an execution's variables have.
+        execution_variable_space(&variables, context)?;
         self.variables = variables;
         // What THIS state assigned, for the event it is left by: a state that assigns
         // nothing reports nothing, whatever the scope around it holds.
@@ -2708,8 +2686,8 @@ impl Interpreter<'_> {
         input: &Value,
         context: &Value,
     ) -> Result<Value, Failure> {
-        // ONE allowance for the `Output` that applies and the `Assign` after it: they
-        // are the expressions of one visit to this state.
+        // The allowance of the `Output` that applies; the `Assign` after it is given one
+        // of its own ([`Interpreter::jsonata_assign`]).
         let mut budget = self.jsonata_budget();
         // The `Output` of whichever decided the transition: the rule that matched where
         // it declares one, and the state itself otherwise. A member of a RULE is written
@@ -2743,7 +2721,7 @@ impl Interpreter<'_> {
             Some((index, rule)) => (rule, choice_rule_field(*index, ASSIGN_MEMBER)),
             None => (state, ASSIGN_MEMBER.to_string()),
         };
-        self.jsonata_assign(owner, &at, input, None, None, context, &mut budget)?;
+        self.jsonata_assign(owner, &at, input, None, None, context)?;
         Ok(produced)
     }
 
@@ -4103,6 +4081,14 @@ impl Interpreter<'_> {
             let Some(retriers) = state.get("Retry").and_then(Value::as_array) else {
                 return (Err(failure), at);
             };
+            // A failure that is the RUN's own condition rather than this state's work is
+            // not re-attempted: the identity the work would be performed as was decided
+            // once for the whole walk, so every further attempt is refused by that same
+            // decision — the retrier's waits would be spent on an outcome nothing can
+            // change ([`super::super::integration::Tasks::unassumable_identity`]).
+            if self.refused_the_runs_identity(&failure) {
+                return (Err(failure), at);
+            }
             let mut retried = false;
             for (index, retrier) in retriers.iter().enumerate() {
                 let Some(retrier) = retrier.as_object() else {
@@ -4156,6 +4142,20 @@ impl Interpreter<'_> {
             self.events_left -= 1;
             self.retry_count += 1;
         }
+    }
+
+    /// Whether `failure` is this walk's own IDENTITY being refused rather than an outcome
+    /// of the state's work ([`super::super::integration::Tasks::unassumable_identity`]).
+    ///
+    /// Compared against the refusal the walk was handed, which is the one object that
+    /// condition is worded in: a task's work that failed with the same error name says
+    /// something else, and is retried exactly as before.
+    fn refused_the_runs_identity(&self, failure: &Failure) -> bool {
+        let Some(refused) = self.tasks.unassumable_identity() else {
+            return false;
+        };
+        failure.error.as_deref() == Some(refused.error.as_str())
+            && failure.cause.as_deref() == Some(refused.cause.as_str())
     }
 
     /// The state the first matching `Catch` catcher names, or the failure itself when

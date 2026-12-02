@@ -18,10 +18,10 @@
 //!    `*Path` member. `Assign` is read from whichever node decided the transition: the
 //!    state itself, the `Choice` rule that matched, or the `Catch` catcher that took a
 //!    failure over;
-//! 2. the variables an execution holds TOGETHER are bounded, and the space is freed by
-//!    assigning a variable again and by leaving the state machine that assigned it, so
-//!    an `Assign` past the bound fails with `States.DataLimitExceeded` while the same
-//!    bytes assigned over and over do not;
+//! 2. the variables one state ASSIGNS are bounded, and the space the execution holds is
+//!    freed by assigning a variable again and by leaving the state machine that assigned
+//!    it, so a block past what a state may assign fails with
+//!    `States.DataLimitExceeded` while the same bytes assigned over and over do not;
 //! 3. a `Map` state's concurrency is held to the range the member carries where the
 //!    state RESOLVES it as it runs, so a path resolving past that range fails the
 //!    execution with `States.Runtime`, while a bound the definition STATES past it runs
@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
-    DATA_LIMIT_ERROR, MAX_MAP_CONCURRENCY, MAX_VARIABLE_BYTES, QUERY_EVALUATION_ERROR,
-    RUNTIME_ERROR,
+    DATA_LIMIT_ERROR, MAX_EXECUTION_VARIABLE_BYTES, MAX_MAP_CONCURRENCY,
+    MAX_STATE_VARIABLE_BYTES, MAX_VARIABLE_BYTES, QUERY_EVALUATION_ERROR, RUNTIME_ERROR,
 };
 
 use crate::activity_tasks::{activity_arn, activity_definition, claimed, create_activity};
@@ -397,18 +397,20 @@ async fn a_catcher_assigns_from_the_error_output_it_was_handed() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. What the variables an execution holds together may carry
+// 2. What the variables one state assigns, and the ones an execution holds, may carry
 // ---------------------------------------------------------------------------
 
-/// The variables an execution holds together are bounded: an `Assign` that would leave
-/// more than [`MAX_VARIABLE_BYTES`] in scope fails with `States.DataLimitExceeded`,
-/// while the same bytes assigned to ONE name over and over — or assigned inside a `Map`
-/// iteration, whose scope the walk then leaves — stay inside it.
+/// The variables an `Assign` writes are bounded: the values ONE STATE assigns together
+/// are held to [`MAX_STATE_VARIABLE_BYTES`], so a block past it fails with
+/// `States.DataLimitExceeded`, while the same bytes assigned by two states — or to ONE
+/// name over and over, or inside a `Map` iteration whose scope the walk then leaves —
+/// stay inside the space an execution holds ([`MAX_EXECUTION_VARIABLE_BYTES`], which is
+/// `tests/all/variable_size_quotas.rs`' own rule).
 #[tokio::test]
 async fn the_variables_an_execution_holds_together_are_bounded() {
-    // Two of these fill the space; one leaves room to spare. The input carries the
-    // bytes, so nothing of the definition has to build them.
-    let half = "x".repeat(MAX_VARIABLE_BYTES / 2);
+    // Two of these pass what ONE STATE may assign; one leaves room to spare. The input
+    // carries the bytes, so nothing of the definition has to build them.
+    let half = "x".repeat(MAX_STATE_VARIABLE_BYTES / 2);
     let input = json!({ "big": half, "items": [1, 2] }).to_string();
 
     // (case, the definition, the status it must reach, the error it must carry)
@@ -437,12 +439,31 @@ async fn the_variables_an_execution_holds_together_are_bounded() {
             None,
         ),
         (
+            // Two names the execution holds side by side: what they take together is far
+            // inside the space an execution's variables have, so nothing is over.
             "a second NAME, which is held beside the first",
             json!({
                 "StartAt": "First",
                 "States": {
                     "First": { "Type": "Pass", "Assign": { "a.$": "$.big" }, "Next": "Second" },
                     "Second": { "Type": "Pass", "Assign": { "b.$": "$.big" }, "End": true },
+                },
+            }),
+            "SUCCEEDED",
+            None,
+        ),
+        (
+            // The same two values assigned by ONE state, which is what that state's own
+            // quota bounds.
+            "both names assigned by one state, which passes what a state may assign",
+            json!({
+                "StartAt": "Both",
+                "States": {
+                    "Both": {
+                        "Type": "Pass",
+                        "Assign": { "a.$": "$.big", "b.$": "$.big" },
+                        "End": true,
+                    },
                 },
             }),
             "FAILED",
@@ -514,9 +535,10 @@ struct PaddedRow {
 }
 
 /// A JSONata expression that PADS a string is evaluated when the width it names is
-/// inside what one state's document may carry, and refused when it is past it: the one
-/// step whose cost is a width the expression names is bounded ahead of the step rather
-/// than left out of the language.
+/// inside what this evaluation may build, and refused when it is past it: the one step
+/// whose cost is a width the expression names is bounded ahead of the step rather than
+/// left out of the language. A value an `Assign` may build at all is then held to the
+/// quota ONE VARIABLE has, which is the narrower of the two.
 #[tokio::test]
 async fn a_padded_string_is_built_up_to_what_a_state_may_carry() {
     let rows: Vec<PaddedRow> = vec![
@@ -528,15 +550,27 @@ async fn a_padded_string_is_built_up_to_what_a_state_may_carry() {
             built: Some(100),
         },
         PaddedRow {
-            case: "a width at the bytes one document may carry, less its quotes",
+            case: "a width at the bytes one variable may carry, less its quotes",
             width: MAX_VARIABLE_BYTES - 2,
             status: "SUCCEEDED",
             error: None,
             built: Some(MAX_VARIABLE_BYTES - 2),
         },
         PaddedRow {
-            case: "a width past it",
+            // Built, measured and then refused: the quota a variable has is what stops
+            // it, and the cause states the size of the value that was assigned
+            // (`tests/all/variable_size_quotas.rs`).
+            case: "a width past what one variable may carry",
             width: MAX_VARIABLE_BYTES * 2,
+            status: "FAILED",
+            error: Some(DATA_LIMIT_ERROR),
+            built: None,
+        },
+        PaddedRow {
+            // Past what the evaluation may build at all, so the expression is not
+            // evaluated and nothing is measured.
+            case: "a width past what one evaluation may build",
+            width: MAX_EXECUTION_VARIABLE_BYTES + 1,
             status: "FAILED",
             error: Some(QUERY_EVALUATION_ERROR),
             built: None,
@@ -559,8 +593,8 @@ async fn a_padded_string_is_built_up_to_what_a_state_may_carry() {
             "QueryLanguage": "JSONata",
             "StartAt": "Pad",
             "States": {
-                // The `Assign` and the `Output` of ONE state share one allowance, so a
-                // variable that fills it is reported by the state after it.
+                // The `Assign` block is given an allowance of its own, so a variable that
+                // is built at all is read back by the state after it.
                 "Pad": {
                     "Type": "Pass",
                     "Assign": { "padded": format!("{{% $pad('', {width}, 'x') %}}") },

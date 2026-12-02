@@ -213,6 +213,7 @@ mod walk;
 // The variables one walk has assigned, as the JSONPath half of the language reads them:
 // one concern in a file of its own, whose names stay reachable unqualified from here and
 // from the walk.
+mod variable_quotas;
 mod variables;
 mod work_events;
 mod work_meter;
@@ -223,6 +224,11 @@ mod frame;
 mod retriers;
 pub use retriers::*;
 use members::*;
+// The three quotas the variables a state ASSIGNS are held to, and the sentence each is
+// reported with: one concern in a file of its own, whose names stay reachable unqualified
+// from here and from the walk. The ceilings themselves are this module's published
+// figures, as every other quota of the language is, so the import is a re-export.
+pub use variable_quotas::*;
 use variables::*;
 pub use diagnose::*;
 pub use trial::*;
@@ -1124,30 +1130,6 @@ const ACTIVITY_MISSING_CLOSING: &str = "does not exist.";
 /// state past the limit, with ASL's own [`DATA_LIMIT_ERROR`], rather than being
 /// allowed to grow until the run finishes.
 pub const MAX_PAYLOAD_BYTES: usize = 262_144;
-
-/// The most bytes the variables an execution has assigned may hold TOGETHER.
-///
-/// AWS quota ("Maximum size of all variables in an execution"), the same figure as the
-/// one document ceiling beside it and a limit of its own: it is measured over the
-/// variables IN SCOPE, so assigning a variable a second value frees what its first one
-/// held and leaving the state machine that assigned them — a `Map` iteration, a
-/// `Parallel` branch — frees all of theirs, which is how the language scopes an
-/// `Assign`. An assignment that would leave more than this in scope fails the state
-/// with ASL's own [`DATA_LIMIT_ERROR`] and assigns nothing.
-pub const MAX_VARIABLE_BYTES: usize = 262_144;
-
-/// The diagnosis an `Assign` that would leave more than [`MAX_VARIABLE_BYTES`] bytes of
-/// variables in scope fails with.
-///
-/// It names the quota it went past, as every other ceiling this module holds a run to
-/// does: what a reader has to be told is that the variables the execution would then
-/// hold are larger than the space an execution's variables have.
-pub(super) fn variable_space_exceeded() -> String {
-    format!(
-        "the variables this state assigns leave more than the {MAX_VARIABLE_BYTES} bytes of \
-         variables an execution may hold in scope"
-    )
-}
 
 /// The most levels a state's document may nest.
 ///
@@ -3723,18 +3705,71 @@ fn is_unnamed_producer(cause: &str) -> bool {
 /// bounded by the thread's stack; and it stops at the first byte past the limit, so
 /// the measurement of an over-large document costs no more than the limit.
 fn measure_payload(value: &Value, produced_by: &str) -> Result<usize, Failure> {
-    let too_large = || named(DATA_LIMIT_ERROR, result_too_large(produced_by));
+    match counted_bytes(value, MAX_PAYLOAD_BYTES) {
+        Ok(bytes) => charged_for_measuring(bytes),
+        Err(Oversize::Deep) => Err(nested_too_deep()),
+        Err(Oversize::Past) => Err(named(DATA_LIMIT_ERROR, result_too_large(produced_by))),
+    }
+}
+
+/// The bytes `value` serialises to, measured EXACTLY however many they are: what a
+/// document the walk RETAINS rather than puts out is held to
+/// ([`variable_bytes`], whose refusals state the size of the value they refuse).
+///
+/// The one refusal left is a document nested deeper than this emulator carries, which no
+/// count can be taken of.
+fn measure_unbounded(value: &Value) -> Result<usize, Failure> {
+    match counted_bytes(value, usize::MAX) {
+        Ok(bytes) => charged_for_measuring(bytes),
+        // Nothing can take a count past `usize::MAX` bytes, so the only refusal left is
+        // the nesting one.
+        Err(_) => Err(nested_too_deep()),
+    }
+}
+
+/// Charge the walk for measuring a document of `bytes`, and answer that count.
+///
+/// Measuring a document is itself work the definition asked for, and the one document
+/// every state produces goes through here: the bytes it carries are what that walk is
+/// charged for ([`work_meter`]).
+fn charged_for_measuring(bytes: usize) -> Result<usize, Failure> {
+    if !spend_work(u64::try_from(bytes).unwrap_or(u64::MAX)) {
+        return Err(out_of_work());
+    }
+    Ok(bytes)
+}
+
+/// What a document deeper than [`MAX_PAYLOAD_DEPTH`] is reported with, whichever
+/// measurement reached it.
+fn nested_too_deep() -> Failure {
+    named(
+        DATA_LIMIT_ERROR,
+        format!(
+            "a document nested more than the {MAX_PAYLOAD_DEPTH} levels this service carries was \
+             produced"
+        ),
+    )
+}
+
+/// Why a document could not be measured: it nests deeper than this emulator carries, or
+/// it passed the ceiling the measurement was held to.
+enum Oversize {
+    Deep,
+    Past,
+}
+
+/// How many bytes `value` serialises to, stopping as soon as the count passes `ceiling`.
+///
+/// The two measurements above are this one walk under two ceilings: a document the walk
+/// PUTS OUT is held to what a state's output may carry, and one it RETAINS is counted
+/// exactly (`usize::MAX`). Walked ITERATIVELY, over an explicit stack, so measuring a
+/// document is not itself bounded by the thread's stack.
+fn counted_bytes(value: &Value, ceiling: usize) -> Result<usize, Oversize> {
     let mut bytes = 0usize;
     let mut pending: Vec<(&Value, usize)> = vec![(value, 1)];
     while let Some((node, depth)) = pending.pop() {
         if depth > MAX_PAYLOAD_DEPTH {
-            return Err(named(
-                DATA_LIMIT_ERROR,
-                format!(
-                    "a document nested more than the {MAX_PAYLOAD_DEPTH} levels this service \
-                     carries was produced"
-                ),
-            ));
+            return Err(Oversize::Deep);
         }
         bytes = bytes.saturating_add(match node {
             Value::Null => 4,
@@ -3766,20 +3801,14 @@ fn measure_payload(value: &Value, produced_by: &str) -> Result<usize, Failure> {
                 keys.saturating_add(members.len().saturating_sub(1) + 2)
             }
         });
-        if bytes > MAX_PAYLOAD_BYTES {
-            return Err(too_large());
+        if bytes > ceiling {
+            return Err(Oversize::Past);
         }
         // The pending list is bounded by the bytes already counted, so it cannot
-        // outgrow the limit either.
-        if pending.len() > MAX_PAYLOAD_BYTES {
-            return Err(too_large());
+        // outgrow the ceiling either.
+        if pending.len() > ceiling {
+            return Err(Oversize::Past);
         }
-    }
-    // Measuring a document is itself work the definition asked for, and the one
-    // document every state produces goes through here: the bytes it carries are what
-    // that walk is charged for ([`work_meter`]).
-    if !spend_work(u64::try_from(bytes).unwrap_or(u64::MAX)) {
-        return Err(out_of_work());
     }
     Ok(bytes)
 }
