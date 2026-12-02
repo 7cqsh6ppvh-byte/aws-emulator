@@ -42,7 +42,7 @@ use service_com_amazonaws_dynamodb_dynamodb_20120810::state::{
 };
 
 use crate::emulator::{
-    create_bucket, describe_when_active, emulator_with_s3_and_engine, export_arn, ok,
+    create_bucket, describe_when_active, emulator_with_s3_and_engine, export_arn, ok, ok_kms,
     restorable_window, POLL_INTERVAL, REGION,
 };
 
@@ -53,9 +53,22 @@ const BUCKET: &str = "export-reports";
 /// `FAILED` — a record whose destination kind is still the one it was pointed at.
 const MISSING_BUCKET: &str = "export-reports-that-do-not-exist";
 
-/// A KMS key id in the form the member takes, for the rows about an export that points at
-/// one (`ExportTableToPointInTime$S3SseKmsKeyId`).
-const KMS_KEY_ID: &str = "1234abcd-12ab-34cd-56ef-1234567890ab";
+/// The KMS key the rows about an export that points at one name
+/// (`ExportTableToPointInTime$S3SseKmsKeyId`): a key KMS really holds, because the export's
+/// objects are SEALED with the key the request names — a reference KMS mints no data key
+/// under is a write the task cannot make.
+async fn exported_under_key(router: &MultiServiceRouter) -> String {
+    let key = ok_kms(router, "CreateKey", json!({})).await;
+    let id = key["KeyMetadata"]["KeyId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !id.is_empty(),
+        "KMS mints a key with an id of its own, got {key}"
+    );
+    id
+}
 
 /// How long a poll for an export's `IN_PROGRESS` -> terminal transition may take before a
 /// suite calls it a hang. Generous slack over the emulator's own span: the whole workspace
@@ -66,7 +79,12 @@ const TERMINAL_DEADLINE: Duration = Duration::from_secs(180);
 /// The emulator with the destination bucket already created through Amazon S3's own API,
 /// together with the engine the store lives on.
 async fn emulator_with_destination() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let (router, engine) = emulator_with_s3_and_engine();
+    let (mut router, engine) = emulator_with_s3_and_engine();
+    // KMS stands beside them because the key an export names its destination's encryption by
+    // is that service's resource, exactly as `core/router` assembles them.
+    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
     create_bucket(&router, BUCKET).await;
     (router, engine)
 }
@@ -187,6 +205,7 @@ async fn an_export_reports_the_encryption_in_force_on_its_destination() {
     // from the model's own value table (`S3SseAlgorithm`, `smithy_query(query="shape",
     // shape="S3SseAlgorithm")`), so every value the member declares is covered, and the
     // other rows are the requests that name no algorithm at all.
+    let key = exported_under_key(&router).await;
     let mut cases: Vec<(String, Value, String)> = vec![
         (
             "neither an algorithm nor a key".to_string(),
@@ -195,14 +214,14 @@ async fn an_export_reports_the_encryption_in_force_on_its_destination() {
         ),
         (
             "a KMS key and no algorithm".to_string(),
-            json!({"S3SseKmsKeyId": KMS_KEY_ID}),
+            json!({"S3SseKmsKeyId": key}),
             "KMS".to_string(),
         ),
     ];
     for algorithm in S3_SSE_ALGORITHM_VALUES {
         let mut asked = json!({"S3SseAlgorithm": algorithm});
         if *algorithm == "KMS" {
-            asked["S3SseKmsKeyId"] = json!(KMS_KEY_ID);
+            asked["S3SseKmsKeyId"] = json!(key);
         }
         cases.push((
             format!("{algorithm} named by the request"),

@@ -52,8 +52,8 @@ use service_com_amazonaws_dynamodb_dynamodb_20120810::ops::types::S3_SSE_ALGORIT
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state;
 
 use crate::emulator::{
-    call, call_in, describe_when_active, error_code, export_arn, message, ok, restorable_window,
-    REGION,
+    call, call_in, describe_when_active, error_code, export_arn, message, ok, ok_kms,
+    restorable_window, REGION,
 };
 
 /// A second region, for the rule that an export record is addressable only from the
@@ -75,6 +75,11 @@ fn emulator_with_s3() -> MultiServiceRouter {
         service_com_amazonaws_dynamodb_dynamodb_20120810::EmulatedService::new(Arc::clone(&engine)),
     );
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    // And KMS, because the key an export names the encryption of its destination by is that
+    // service's resource: the objects the task writes are sealed with the key it resolves.
+    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
         engine,
     ));
     router
@@ -394,7 +399,11 @@ async fn an_accepted_export_is_recorded_and_read_back() {
     for algorithm in S3_SSE_ALGORITHM_VALUES {
         let mut asked = json!({"S3SseAlgorithm": algorithm});
         if *algorithm == "KMS" {
-            asked["S3SseKmsKeyId"] = json!("1234abcd-12ab-34cd-56ef-1234567890ab");
+            // A key KMS really holds: the objects of such an export are SEALED with the key
+            // the request names, so a reference naming no key is a write the task cannot
+            // make.
+            let key = ok_kms(&router, "CreateKey", json!({})).await;
+            asked["S3SseKmsKeyId"] = key["KeyMetadata"]["KeyId"].clone();
         }
         cases.push((format!("{algorithm} encryption"), asked));
     }

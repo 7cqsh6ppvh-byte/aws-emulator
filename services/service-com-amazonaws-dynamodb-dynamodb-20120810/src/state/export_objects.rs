@@ -112,7 +112,16 @@ pub fn export_object_prefix(s3_prefix: Option<&str>, export_id: &str) -> String 
 /// task started, the data file holding the items (or, for an incremental export, the
 /// changes), the manifest of data files and the summary manifest — each manifest beside the
 /// digest file that covers it, so a consumer can check what it read.
-pub fn exported_objects(export: &Export, data: &ExportedData) -> Vec<ExportedObject> {
+///
+/// `encryption` is what the destination seals these objects with
+/// ([`export_object_encryption`]): the ENTITY TAG the manifest reports for the data file is
+/// the tag the object store records for an object sealed that way, so what a consumer reads
+/// out of the manifest is the tag Amazon S3 answers for that very object.
+pub fn exported_objects(
+    export: &Export,
+    data: &ExportedData,
+    encryption: &::service_com_amazonaws_s3_amazons3::state::ObjectEncryption,
+) -> Vec<ExportedObject> {
     let prefix = export_object_prefix(export.request.s3_prefix.as_deref(), export.export_id());
     let data_key = format!(
         "{prefix}data/{}.{}.gz",
@@ -121,7 +130,7 @@ pub fn exported_objects(export: &Export, data: &ExportedData) -> Vec<ExportedObj
     );
     let body = gzipped(data_file_text(export, data).as_bytes());
     let files_key = format!("{prefix}manifest-files.json");
-    let files = manifest_files_document(data.item_count(), &data_key, &body);
+    let files = manifest_files_document(data.item_count(), &data_key, &body, encryption);
     let summary_key = format!("{prefix}manifest-summary.json");
     let summary = manifest_summary_document(export, data.item_count(), &files_key);
     vec![
@@ -225,8 +234,20 @@ fn gzipped(bytes: &[u8]) -> Vec<u8> {
 /// The manifest of data files: one line per data file, naming the items it holds, its
 /// digest, its entity tag and its key — the `manifest-files.json` object a consumer reads
 /// to find the data.
-fn manifest_files_document(items: usize, data_key: &str, data: &[u8]) -> String {
-    let etag = ::service_com_amazonaws_s3_amazons3::state::object_etag(data);
+fn manifest_files_document(
+    items: usize,
+    data_key: &str,
+    data: &[u8],
+    encryption: &::service_com_amazonaws_s3_amazons3::state::ObjectEncryption,
+) -> String {
+    // The tag the stored object carries, which is the digest of its bytes only for an object
+    // stored unencrypted or under SSE-S3: one sealed with a key answers a tag that is not
+    // that digest ([`::service_com_amazonaws_s3_amazons3::state::stored_object_etag`]), and
+    // the manifest reports the tag of the object the bucket really holds.
+    let etag = ::service_com_amazonaws_s3_amazons3::state::stored_object_etag(
+        &::service_com_amazonaws_s3_amazons3::state::object_etag(data),
+        encryption,
+    );
     format!(
         "{}\n",
         ::serde_json::json!({
@@ -334,6 +355,7 @@ pub fn write_exported_objects<Eng: Send + Sync + 'static>(
     engine: &Eng,
     bucket: &str,
     objects: &[ExportedObject],
+    encryption: &::service_com_amazonaws_s3_amazons3::state::ObjectEncryption,
 ) -> Option<ExportWrite> {
     let state = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
     let mut store = state.lock();
@@ -342,14 +364,15 @@ pub fn write_exported_objects<Eng: Send + Sync + 'static>(
     store.bucket(bucket)?;
     let mut written = ExportWrite::default();
     for object in objects {
-        let encryption = store
-            .bucket(bucket)
-            .map(::service_com_amazonaws_s3_amazons3::state::Bucket::default_object_encryption)
-            .unwrap_or_default();
         let stored = ::service_com_amazonaws_s3_amazons3::state::Object {
             // The entity tag is computed over the bytes stored, exactly as it is for an
-            // object written through `PutObject`.
-            etag: ::service_com_amazonaws_s3_amazons3::state::object_etag(&object.body),
+            // object written through `PutObject`: the digest of those bytes for an object
+            // stored unencrypted or under SSE-S3, and a tag that is not that digest for one
+            // sealed with a key.
+            etag: ::service_com_amazonaws_s3_amazons3::state::stored_object_etag(
+                &::service_com_amazonaws_s3_amazons3::state::object_etag(&object.body),
+                encryption,
+            ),
             // An export names no checksum algorithm and writes each object whole, so the
             // object store settles the checksum such a write carries — its default
             // algorithm over all of the bytes — through its own function for it, and a
@@ -373,7 +396,11 @@ pub fn write_exported_objects<Eng: Send + Sync + 'static>(
             website_redirect_location: None,
             metadata: ::std::collections::BTreeMap::new(),
             tags: Vec::new(),
-            encryption,
+            // The encryption the export ASKED the destination for, already resolved against
+            // that bucket's own default configuration and against KMS
+            // ([`export_object_encryption`]), so each object the task writes is stored under
+            // the encryption the request asked for and every reader of it reports that.
+            encryption: encryption.clone(),
             // An exported object carries no Object Lock retention, legal hold, restore or
             // annotation: each of those is placed on a stored version afterwards, by
             // Amazon S3's own operation for it.

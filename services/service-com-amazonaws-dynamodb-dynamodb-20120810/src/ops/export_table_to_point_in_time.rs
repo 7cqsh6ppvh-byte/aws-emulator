@@ -36,7 +36,12 @@
 //! The export's own WRITE is the caller's: its objects are written into the destination
 //! bucket with the permissions of the principal that asked for the export
 //! ([`crate::state::export_write_denial`]), so an export whose write the policies in force
-//! refuse ends `FAILED` with that refusal and leaves the destination prefix empty.
+//! refuse ends `FAILED` with that refusal and leaves the destination prefix empty. They are
+//! written under the ENCRYPTION the request asked that bucket for — the algorithm it named
+//! and the KMS key beside it, resolved against the bucket's own default configuration and
+//! against KMS ([`crate::state::export_object_encryption`]) — so every reader of an exported
+//! object reports the encryption the export asked for, and a key KMS mints no data key under
+//! ends the task `FAILED` with KMS's own reason.
 //!
 //! ## Shape of an operation
 //!
@@ -451,57 +456,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // The objects this export WRITES: the data file, the manifests that say what is in
-        // it and the digests that cover them ([`crate::state::exported_objects`]).
-        // Rendering and compressing them is CPU-bound and sized by the table, so it runs
-        // on a BLOCKING task rather than on a runtime worker a large export would starve.
-        let objects = match ::tokio::task::spawn_blocking(move || {
-            crate::state::exported_objects(&rendering, &exported)
-        })
-        .await
-        {
-            Ok(objects) => objects,
-            Err(error) => {
-                return Err(ExportTableToPointInTimeErrorModeled::InternalServerError(
-                    InternalServerError {
-                        message: Some(format!(
-                            "the export could not render the table's items: {error}"
-                        )),
-                    },
-                )
-                .into())
-            }
-        };
-
-        // The export's write is the CALLER's: an export writes its snapshot with the
-        // permissions of the principal that asked for it, so each object it would write is
-        // authorized exactly as an object write of that principal is — against the policies
-        // in force on it and the destination bucket's own policy
-        // ([`crate::state::export_write_denial`]). A write the policies refuse is a write
-        // the task does not make, so NOTHING is written and the task fails with the refusal.
-        let failure = match crate::state::export_write_denial(
+        // WHAT THE DESTINATION SEALS this export's objects with: the encryption the request
+        // asked the bucket for — "type of encryption used on the bucket where export data
+        // will be stored" (`$S3SseAlgorithm`) and the KMS key it named beside it
+        // (`$S3SseKmsKeyId`) — resolved against that bucket's own default configuration and
+        // against KMS ([`crate::state::export_object_encryption`]). Settled BEFORE anything
+        // is rendered, because the entity tag the manifest reports for the data file is the
+        // tag the object store records for an object sealed that way; a key KMS mints no data
+        // key under is a write the task cannot make, which fails it with KMS's own reason.
+        let failure = match crate::state::export_object_encryption(
             &*self.engine,
-            &caller,
-            &bucket,
-            &objects,
+            &region,
+            &rendering,
         ) {
-            Some(denied) => Some(denied),
-            // The export RUNS: its objects are recorded in Amazon S3's own store on this
-            // same engine, so what it writes is what that service's `ListObjectsV2` and
-            // `GetObject` then serve. A destination the object store holds no bucket for is
-            // a destination nothing can be written to, which fails the task — the export was
-            // accepted, so the failure is reported on the record rather than answered here.
-            None => match crate::state::write_exported_objects(&*self.engine, &bucket, &objects) {
-                Some(written) if written.objects == objects.len() => None,
-                Some(_) => Some(crate::state::ExportFailure {
-                    code: crate::state::EXPORT_FAILURE_WRITE_REFUSED.to_string(),
-                    message: crate::state::EXPORT_FAILURE_WRITE_REFUSED_MESSAGE.to_string(),
-                }),
-                None => Some(crate::state::ExportFailure {
-                    code: crate::state::EXPORT_FAILURE_NO_SUCH_BUCKET.to_string(),
-                    message: crate::state::EXPORT_FAILURE_NO_SUCH_BUCKET_MESSAGE.to_string(),
-                }),
-            },
+            Err(refused) => Some(refused),
+            Ok(encryption) => {
+                // The objects this export WRITES: the data file, the manifests that say what
+                // is in it and the digests that cover them
+                // ([`crate::state::exported_objects`]). Rendering and compressing them is
+                // CPU-bound and sized by the table, so it runs on a BLOCKING task rather than
+                // on a runtime worker a large export would starve.
+                let sealed = encryption.clone();
+                let objects = match ::tokio::task::spawn_blocking(move || {
+                    crate::state::exported_objects(&rendering, &exported, &sealed)
+                })
+                .await
+                {
+                    Ok(objects) => objects,
+                    Err(error) => {
+                        return Err(ExportTableToPointInTimeErrorModeled::InternalServerError(
+                            InternalServerError {
+                                message: Some(format!(
+                                    "the export could not render the table's items: {error}"
+                                )),
+                            },
+                        )
+                        .into())
+                    }
+                };
+
+                // The export's write is the CALLER's: an export writes its snapshot with the
+                // permissions of the principal that asked for it, so each object it would
+                // write is authorized exactly as an object write of that principal is —
+                // against the policies in force on it and the destination bucket's own policy
+                // ([`crate::state::export_write_denial`]). A write the policies refuse is a
+                // write the task does not make, so NOTHING is written and the task fails with
+                // the refusal.
+                match crate::state::export_write_denial(&*self.engine, &caller, &bucket, &objects)
+                {
+                    Some(denied) => Some(denied),
+                    // The export RUNS: its objects are recorded in Amazon S3's own store on
+                    // this same engine, under the encryption settled above, so what it writes
+                    // is what that service's `ListObjectsV2`, `GetObject` and `HeadObject`
+                    // then serve. A destination the object store holds no bucket for is a
+                    // destination nothing can be written to, which fails the task — the export
+                    // was accepted, so the failure is reported on the record rather than
+                    // answered here.
+                    None => match crate::state::write_exported_objects(
+                        &*self.engine,
+                        &bucket,
+                        &objects,
+                        &encryption,
+                    ) {
+                        Some(written) if written.objects == objects.len() => None,
+                        Some(_) => Some(crate::state::ExportFailure {
+                            code: crate::state::EXPORT_FAILURE_WRITE_REFUSED.to_string(),
+                            message: crate::state::EXPORT_FAILURE_WRITE_REFUSED_MESSAGE
+                                .to_string(),
+                        }),
+                        None => Some(crate::state::ExportFailure {
+                            code: crate::state::EXPORT_FAILURE_NO_SUCH_BUCKET.to_string(),
+                            message: crate::state::EXPORT_FAILURE_NO_SUCH_BUCKET_MESSAGE
+                                .to_string(),
+                        }),
+                    },
+                }
+            }
         };
         if let Some(failure) = failure {
             let mut store = state.lock();

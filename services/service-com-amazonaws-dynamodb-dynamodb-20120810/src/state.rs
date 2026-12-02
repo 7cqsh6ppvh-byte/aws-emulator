@@ -4581,6 +4581,12 @@ pub use import_log_groups::*;
 mod export_objects;
 pub use export_objects::*;
 
+/// The server-side encryption those objects are stored under — the one the export's request
+/// asked the destination for, resolved against that bucket and against KMS. Re-exported
+/// below, so every caller still names them `crate::state::…`.
+mod export_encryption;
+pub use export_encryption::*;
+
 /// What an INCREMENTAL export is taken over — the period a request asks for, resolved and
 /// held to the rules of that surface — and the change records the table's continuous
 /// backups answer it with. Re-exported below, so every caller still names them
