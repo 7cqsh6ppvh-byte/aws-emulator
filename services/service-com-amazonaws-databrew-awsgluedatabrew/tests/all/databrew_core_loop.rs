@@ -18,7 +18,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::databrew_harness::{
-    create_dataset, job_outputs, label, s3_input, Emulator, ARN_PREFIX, CALLER_PRINCIPAL, ROLE_ARN,
+    create_dataset, create_project, job_outputs, label, s3_input, seed_dataset_and_recipe,
+    Emulator, ARN_PREFIX, CALLER_PRINCIPAL, ROLE_ARN,
 };
 
 /// `Source` is the input definition the dataset carries, for every value the model
@@ -1384,4 +1385,617 @@ async fn poll_until_terminal(
         tokio::task::yield_now().await;
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The role an updated profile job runs as: a DIFFERENT role from the one its create
+/// named, so a read after the update proves the role was replaced too.
+const UPDATED_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/brew-updated";
+
+/// The `CreateProfileJob` body every update case starts from: a job carrying EVERY
+/// optional member the create takes, so an update carrying fewer of them proves what a
+/// replace clears.
+fn profile_job_to_update(name: &str) -> Value {
+    json!({
+        "Name": name,
+        "DatasetName": PROFILE_DATASET,
+        "RoleArn": ROLE_ARN,
+        "OutputLocation": {"Bucket": "brew-bucket", "Key": "profile/"},
+        "MaxCapacity": 2,
+        "MaxRetries": 1,
+        "Timeout": 10,
+        "LogSubscription": "DISABLE",
+        "EncryptionMode": "SSE-S3",
+        "JobSample": {"Mode": "CUSTOM_ROWS", "Size": 1000},
+        "Configuration": {"ProfileColumns": [{"Name": "size"}]},
+        "ValidationConfigurations": [{
+            "RulesetArn": "arn:aws:databrew:us-east-1:000000000000:ruleset/rules",
+            "ValidationMode": "CHECK_ALL",
+        }],
+        "Tags": {"owner": "analytics"},
+    })
+}
+
+/// One `UpdateProfileJob` case: what the update carries, and what a read of the job must
+/// report once it has been applied.
+struct ProfileJobUpdateCase {
+    case: &'static str,
+    /// The job's `Name`; each case updates a job created for it, so the cases are
+    /// independent of each other.
+    name: &'static str,
+    /// The `OutputLocation` this update writes the profile to (model:
+    /// `UpdateProfileJobRequest$OutputLocation` is required).
+    output_location: Value,
+    /// The members this update carries beyond `OutputLocation` and `RoleArn`.
+    asked: Value,
+    /// The members `DescribeJob` must report for the updated job.
+    reported: Value,
+    /// The members the CREATED job reported that the updated job must no longer report,
+    /// because the update carried none of them.
+    cleared: &'static [&'static str],
+}
+
+/// `UpdateProfileJob` "modifies the definition of an existing profile job" — a PUT that
+/// carries that whole definition (`smithy_query(query="operation",
+/// operation="UpdateProfileJob")`), so every definition member is REPLACED by what the
+/// request carries, a member it omits is cleared, the members that are not in its input
+/// keep their values, and the job's last-modified pair records the change.
+///
+/// The table spans what the update generalises over: the location it writes to (including
+/// another account's bucket), the role, the capacity/retries/timeout it runs with, the
+/// sample it profiles (each value of the modelled `SampleMode`, and a half left out whose
+/// default is "CUSTOM_ROWS for the mode parameter and 20,000 for the size parameter" —
+/// `smithy_query(query="shape", shape="JobSample")`), and an update that carries only the
+/// members the model makes required.
+#[tokio::test]
+async fn an_update_of_a_profile_job_replaces_its_definition_and_keeps_the_rest() {
+    use service_com_amazonaws_databrew_awsgluedatabrew::state::{
+        DEFAULT_JOB_SAMPLE_SIZE, DEFAULT_MAX_CAPACITY,
+    };
+
+    let account = ::engine::emulator_account_id().to_string();
+    let cases = [
+        ProfileJobUpdateCase {
+            case: "every member of the definition replaced",
+            name: "profile update one",
+            output_location: json!({"Bucket": "brew-bucket", "Key": "profile-v2/"}),
+            asked: json!({
+                "MaxCapacity": 7,
+                "MaxRetries": 3,
+                "Timeout": 20,
+                "LogSubscription": "ENABLE",
+                "EncryptionMode": "SSE-KMS",
+                "EncryptionKeyArn": "arn:aws:kms:us-east-1:000000000000:key/brew-key",
+                "JobSample": {"Mode": "FULL_DATASET"},
+                "Configuration": {"ProfileColumns": [{"Name": "total"}]},
+                "ValidationConfigurations": [{
+                    "RulesetArn": "arn:aws:databrew:us-east-1:000000000000:ruleset/checks",
+                    "ValidationMode": "CHECK_ALL",
+                }],
+            }),
+            reported: json!({
+                "MaxCapacity": 7,
+                "MaxRetries": 3,
+                "Timeout": 20,
+                "LogSubscription": "ENABLE",
+                "EncryptionMode": "SSE-KMS",
+                "EncryptionKeyArn": "arn:aws:kms:us-east-1:000000000000:key/brew-key",
+                "JobSample": {"Mode": "FULL_DATASET"},
+                "ProfileConfiguration": {"ProfileColumns": [{"Name": "total"}]},
+                "ValidationConfigurations": [{
+                    "RulesetArn": "arn:aws:databrew:us-east-1:000000000000:ruleset/checks",
+                    "ValidationMode": "CHECK_ALL",
+                }],
+                "Outputs": profile_output("profile-v2/", &account),
+            }),
+            cleared: &[],
+        },
+        ProfileJobUpdateCase {
+            case: "only the members the model makes required carried",
+            name: "profile.update-two",
+            output_location: json!({"Bucket": "brew-bucket", "Key": "profile-v3/"}),
+            asked: json!({}),
+            reported: json!({
+                "MaxCapacity": DEFAULT_MAX_CAPACITY,
+                "MaxRetries": 0,
+                "Timeout": 0,
+                "JobSample": {"Mode": "CUSTOM_ROWS", "Size": DEFAULT_JOB_SAMPLE_SIZE},
+                "Outputs": profile_output("profile-v3/", &account),
+            }),
+            cleared: &[
+                "LogSubscription",
+                "EncryptionMode",
+                "ProfileConfiguration",
+                "ValidationConfigurations",
+            ],
+        },
+        ProfileJobUpdateCase {
+            case: "only the sampling mode named",
+            name: "profile-update-three",
+            output_location: json!({"Bucket": "brew-bucket", "Key": "profile-v4/"}),
+            asked: json!({"JobSample": {"Mode": "CUSTOM_ROWS"}, "Timeout": 45}),
+            reported: json!({
+                "JobSample": {"Mode": "CUSTOM_ROWS", "Size": DEFAULT_JOB_SAMPLE_SIZE},
+                "Timeout": 45,
+                "Outputs": profile_output("profile-v4/", &account),
+            }),
+            cleared: &["ProfileConfiguration"],
+        },
+        ProfileJobUpdateCase {
+            case: "another account owns the destination bucket",
+            name: "profile-update-four",
+            output_location: json!({
+                "Bucket": "brew-bucket",
+                "Key": "profiles/deep/",
+                "BucketOwner": "111122223333",
+            }),
+            asked: json!({"JobSample": {"Size": 750}}),
+            reported: json!({
+                "JobSample": {"Mode": "CUSTOM_ROWS", "Size": 750},
+                "Outputs": profile_output("profiles/deep/", "111122223333"),
+            }),
+            cleared: &[],
+        },
+    ];
+
+    let emulator = Emulator::new();
+    assert_eq!(
+        create_dataset(&emulator, PROFILE_DATASET, s3_input("in/data.csv"))
+            .await
+            .status,
+        200,
+        "the dataset the profile jobs act upon must be created"
+    );
+
+    for case in &cases {
+        let label_of_case = case.case;
+        let name = case.name;
+        assert_eq!(
+            emulator
+                .call("POST", "/profileJobs", Some(profile_job_to_update(name)))
+                .await
+                .status,
+            200,
+            "case {label_of_case:?}: the profile job the update modifies must be created"
+        );
+        let job_uri = format!("/jobs/{}", label(name));
+        let before = emulator.call("GET", &job_uri, None).await;
+        for member in case.cleared {
+            assert!(
+                !before.is_absent(member),
+                "case {label_of_case:?}: the created job must report {member} before the update, \
+                 got {:?}",
+                before.body
+            );
+        }
+
+        let mut body = json!({
+            "OutputLocation": case.output_location,
+            "RoleArn": UPDATED_ROLE_ARN,
+        });
+        for (member, value) in case.asked.as_object().expect("the asked members are an object") {
+            body[member] = value.clone();
+        }
+        let updated = emulator
+            .call("PUT", &format!("/profileJobs/{}", label(name)), Some(body))
+            .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {label_of_case:?}: expected UpdateProfileJob to answer 200, got {} {:?}",
+            updated.status, updated.body
+        );
+        assert_eq!(
+            updated.text("Name"),
+            name,
+            "case {label_of_case:?}: UpdateProfileJob must echo the job it modified, got {:?}",
+            updated.body
+        );
+
+        let after = emulator.call("GET", &job_uri, None).await;
+        assert_eq!(
+            after.status, 200,
+            "case {label_of_case:?}: expected DescribeJob to answer 200, got {} {:?}",
+            after.status, after.body
+        );
+        for (member, expected) in case
+            .reported
+            .as_object()
+            .expect("the reported members are an object")
+        {
+            assert_eq!(
+                &after.body[member], expected,
+                "case {label_of_case:?}: expected {member} {expected:?} after the update, got {:?}",
+                after.body[member]
+            );
+        }
+        for member in case.cleared {
+            assert!(
+                after.is_absent(member),
+                "case {label_of_case:?}: an update that carried no {member} must clear it, got {:?}",
+                after.body[member]
+            );
+        }
+        // The role the job runs as is the one the update named.
+        assert_eq!(
+            after.text("RoleArn"),
+            UPDATED_ROLE_ARN,
+            "case {label_of_case:?}: expected the updated RoleArn, got {:?}",
+            after.body["RoleArn"]
+        );
+        // The members an update does not carry are not an update's to change.
+        for member in ["Name", "Type", "DatasetName", "ResourceArn", "CreateDate", "CreatedBy", "Tags"] {
+            assert_eq!(
+                after.member(member),
+                before.member(member),
+                "case {label_of_case:?}: {member} must not change across an update, got {:?}",
+                after.body[member]
+            );
+        }
+        assert_eq!(
+            after.text("Type"),
+            "PROFILE",
+            "case {label_of_case:?}: the updated job is still a profile job, got {:?}",
+            after.body
+        );
+        // The modification is recorded: a job nothing had modified reported no
+        // last-modified pair, and the updated job reports both halves of it.
+        assert!(
+            before.is_absent("LastModifiedDate"),
+            "case {label_of_case:?}: a created job reports no LastModifiedDate, got {:?}",
+            before.body["LastModifiedDate"]
+        );
+        assert!(
+            after.body["LastModifiedDate"].as_f64().unwrap_or_default() > 0.0,
+            "case {label_of_case:?}: expected a LastModifiedDate after the update, got {:?}",
+            after.body["LastModifiedDate"]
+        );
+        assert_eq!(
+            after.text("LastModifiedBy"),
+            CALLER_PRINCIPAL,
+            "case {label_of_case:?}: expected the caller as LastModifiedBy, got {:?}",
+            after.body["LastModifiedBy"]
+        );
+    }
+}
+
+/// An update that resolves no PROFILE job of the account modifies nothing and says so with
+/// the sentence every job lookup of this service states: the operation modifies "an
+/// existing profile job" addressed as `PUT /profileJobs/{Name}`
+/// (`smithy_query(query="operation", operation="UpdateProfileJob")`), so a name holding no
+/// profile job — none at all, or a job of the other type — resolves nothing here.
+#[tokio::test]
+async fn an_update_of_a_profile_job_that_resolves_nothing_writes_nothing() {
+    let emulator = Emulator::new();
+    assert_eq!(
+        create_dataset(&emulator, PROFILE_DATASET, s3_input("in/data.csv"))
+            .await
+            .status,
+        200,
+        "the dataset the jobs act upon must be created"
+    );
+    assert_eq!(
+        emulator
+            .call(
+                "POST",
+                "/recipeJobs",
+                Some(json!({
+                    "Name": "recipe-held-name",
+                    "RoleArn": ROLE_ARN,
+                    "DatasetName": PROFILE_DATASET,
+                    "Outputs": job_outputs("out/"),
+                })),
+            )
+            .await
+            .status,
+        200,
+        "the recipe job the update must not modify has to be created"
+    );
+
+    let update = json!({
+        "OutputLocation": {"Bucket": "brew-bucket", "Key": "profile-v2/"},
+        "RoleArn": UPDATED_ROLE_ARN,
+        "Timeout": 30,
+    });
+    for (case, name) in [
+        ("a name no job holds", "absent-profile-job"),
+        ("a name a RECIPE job holds", "recipe-held-name"),
+    ] {
+        let refused = emulator
+            .call(
+                "PUT",
+                &format!("/profileJobs/{}", label(name)),
+                Some(update.clone()),
+            )
+            .await;
+        assert_eq!(
+            refused.status, 404,
+            "case {case:?}: expected 404, got {} {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_type.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            refused.error_type
+        );
+        assert_eq!(
+            refused.error_message(),
+            format!("Job {name} wasn't found."),
+            "case {case:?}: unexpected message, got {:?}",
+            refused.body
+        );
+    }
+
+    // The refusal wrote nothing: no job was minted under the absent name, and the recipe
+    // job still reports the definition its own create stored.
+    let absent = emulator.call("GET", "/jobs/absent-profile-job", None).await;
+    assert_eq!(
+        absent.status, 404,
+        "case \"a name no job holds\": a refused update must mint no job, got {} {:?}",
+        absent.status, absent.body
+    );
+    let held = emulator.call("GET", "/jobs/recipe-held-name", None).await;
+    assert_eq!(
+        held.text("Type"),
+        "RECIPE",
+        "case \"a name a RECIPE job holds\": the job type must not change, got {:?}",
+        held.body
+    );
+    assert_eq!(
+        held.text("RoleArn"),
+        ROLE_ARN,
+        "case \"a name a RECIPE job holds\": the refused update must not replace the role, got {:?}",
+        held.body["RoleArn"]
+    );
+    assert_eq!(
+        held.body["Outputs"][0]["Location"]["Key"],
+        json!("out/"),
+        "case \"a name a RECIPE job holds\": the refused update must not replace the outputs, got \
+         {:?}",
+        held.body["Outputs"]
+    );
+    assert!(
+        held.is_absent("LastModifiedDate"),
+        "case \"a name a RECIPE job holds\": a refused update modifies nothing, got {:?}",
+        held.body["LastModifiedDate"]
+    );
+}
+
+/// The names `ListJobs` reports for `query`, walking every page of at most `page_size`
+/// jobs. The walk follows the token the service minted rather than assuming one page.
+async fn listed_job_names(emulator: &Emulator, query: &str, page_size: i32) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut uri = format!("/jobs?maxResults={page_size}{query}");
+        if let Some(value) = &token {
+            uri.push_str(&format!("&nextToken={value}"));
+        }
+        let page = emulator.call("GET", &uri, None).await;
+        assert_eq!(
+            page.status, 200,
+            "case {query:?}: expected ListJobs to answer 200, got {} {:?}",
+            page.status, page.body
+        );
+        let jobs = page.body["Jobs"].as_array().cloned().unwrap_or_default();
+        assert!(
+            jobs.len() <= page_size as usize,
+            "case {query:?}: a page must hold at most the {page_size} jobs asked for, got {:?}",
+            page.body["Jobs"]
+        );
+        names.extend(
+            jobs.iter()
+                .map(|job| job["Name"].as_str().unwrap_or_default().to_string()),
+        );
+        match page.body.get("NextToken").and_then(Value::as_str) {
+            Some(next) => token = Some(next.to_string()),
+            None => break,
+        }
+        assert!(
+            names.len() <= 16,
+            "case {query:?}: the paging walk must terminate, collected {names:?}"
+        );
+    }
+    names
+}
+
+/// `ListJobs` "lists all of the DataBrew jobs that are defined" in name order, one
+/// modelled page at a time, and NARROWS what it reports to the dataset or the project the
+/// request names: naming a dataset "indicates to return only those jobs that act on the
+/// specified dataset" and naming a project "only those jobs that are associated with the
+/// specified project" (`smithy_query(query="operation", operation="ListJobs")`). A recipe
+/// job and a profile job share one name space, so one listing reports both.
+///
+/// The table spans what the listing generalises over: which parameters narrow it, a
+/// parameter nothing matches, and the page size — walked at the smallest page as well as
+/// at the default, so a page is proved full of MATCHING jobs rather than thinned by the
+/// jobs it skipped.
+#[tokio::test]
+async fn list_jobs_pages_the_jobs_the_request_narrows_to() {
+    let emulator = Emulator::new();
+    for dataset in ["ds-one", "ds-two"] {
+        assert_eq!(
+            create_dataset(&emulator, dataset, s3_input("in/data.csv"))
+                .await
+                .status,
+            200,
+            "the dataset {dataset} the jobs act upon must be created"
+        );
+    }
+    let (project_dataset, project_recipe) = seed_dataset_and_recipe(&emulator, "listed").await;
+    assert_eq!(
+        create_project(
+            &emulator,
+            json!({
+                "Name": "proj-one",
+                "DatasetName": project_dataset,
+                "RecipeName": project_recipe,
+                "RoleArn": ROLE_ARN,
+            }),
+        )
+        .await
+        .status,
+        200,
+        "the project a job is created against must be created"
+    );
+
+    // Four jobs, created out of name order so the listing's own order is what is asserted:
+    // two profile jobs, a recipe job over a dataset, and a recipe job over the project.
+    for (uri, body) in [
+        (
+            "/recipeJobs",
+            json!({
+                "Name": "job-d-project",
+                "RoleArn": ROLE_ARN,
+                "ProjectName": "proj-one",
+                "Outputs": job_outputs("out/d/"),
+            }),
+        ),
+        (
+            "/profileJobs",
+            json!({
+                "Name": "job-a-profile",
+                "DatasetName": "ds-one",
+                "RoleArn": ROLE_ARN,
+                "OutputLocation": {"Bucket": "brew-bucket", "Key": "profile/a/"},
+                "Tags": {"owner": "analytics"},
+            }),
+        ),
+        (
+            "/recipeJobs",
+            json!({
+                "Name": "job-b-recipe",
+                "RoleArn": ROLE_ARN,
+                "DatasetName": "ds-one",
+                "Outputs": job_outputs("out/b/"),
+            }),
+        ),
+        (
+            "/profileJobs",
+            json!({
+                "Name": "job-c-profile",
+                "DatasetName": "ds-two",
+                "RoleArn": ROLE_ARN,
+                "OutputLocation": {"Bucket": "brew-bucket", "Key": "profile/c/"},
+            }),
+        ),
+    ] {
+        let created = emulator.call("POST", uri, Some(body.clone())).await;
+        assert_eq!(
+            created.status, 200,
+            "the job {:?} must be created, got {} {:?}",
+            body["Name"], created.status, created.body
+        );
+    }
+
+    let every_job = vec![
+        "job-a-profile".to_string(),
+        "job-b-recipe".to_string(),
+        "job-c-profile".to_string(),
+        "job-d-project".to_string(),
+    ];
+    let cases: [(&str, &str, Vec<String>); 6] = [
+        ("every job of the account", "", every_job.clone()),
+        (
+            "narrowed to a dataset two jobs act on",
+            "&datasetName=ds-one",
+            vec!["job-a-profile".to_string(), "job-b-recipe".to_string()],
+        ),
+        (
+            "narrowed to a dataset one job acts on",
+            "&datasetName=ds-two",
+            vec!["job-c-profile".to_string()],
+        ),
+        (
+            "narrowed to the project a job belongs to",
+            "&projectName=proj-one",
+            vec!["job-d-project".to_string()],
+        ),
+        (
+            "narrowed by both parameters, which no job matches at once",
+            "&datasetName=ds-one&projectName=proj-one",
+            Vec::new(),
+        ),
+        (
+            "narrowed to a dataset no job acts on",
+            "&datasetName=ds-absent",
+            Vec::new(),
+        ),
+    ];
+
+    for (case, query, expected) in &cases {
+        // The modelled page size range is 1..100 (`ListJobsRequest$MaxResults`), so each
+        // narrowing is walked at both published bounds.
+        for page_size in [1, 100] {
+            let listed = listed_job_names(&emulator, query, page_size).await;
+            assert_eq!(
+                &listed, expected,
+                "case {case:?} at maxResults={page_size}: expected {expected:?}, got {listed:?}"
+            );
+        }
+    }
+
+    // A listing that fits in one page hands out no token to resume from.
+    let whole = emulator.call("GET", "/jobs", None).await;
+    assert!(
+        whole.is_absent("NextToken"),
+        "case \"one page holds every job\": expected no NextToken, got {:?}",
+        whole.body["NextToken"]
+    );
+    assert_eq!(
+        whole
+            .body["Jobs"]
+            .as_array()
+            .map(|jobs| jobs.len())
+            .unwrap_or_default(),
+        every_job.len(),
+        "case \"one page holds every job\": expected every job, got {:?}",
+        whole.body["Jobs"]
+    );
+
+    // A job read out of the listing says what a read of it BY NAME says, plus the account
+    // that owns it (model: `Job$AccountId`).
+    let described = emulator.call("GET", "/jobs/job-a-profile", None).await;
+    let listed_job = whole.body["Jobs"][0].clone();
+    for member in [
+        "Name",
+        "Type",
+        "DatasetName",
+        "RoleArn",
+        "ResourceArn",
+        "Outputs",
+        "MaxCapacity",
+        "MaxRetries",
+        "Timeout",
+        "CreateDate",
+        "CreatedBy",
+        "JobSample",
+        "Tags",
+    ] {
+        assert_eq!(
+            listed_job.get(member).cloned().unwrap_or(Value::Null),
+            described.member(member),
+            "case \"a listed job reads like the job itself\": {member} diverges, listed {:?}",
+            listed_job.get(member)
+        );
+    }
+    assert_eq!(
+        listed_job["AccountId"],
+        json!(::engine::emulator_account_id().to_string()),
+        "case \"a listed job reads like the job itself\": expected the owning account, got {:?}",
+        listed_job["AccountId"]
+    );
+
+    // A token this service did not mint names no page to resume from.
+    let refused = emulator.call("GET", "/jobs?nextToken=not-a-token", None).await;
+    assert_eq!(
+        refused.status, 400,
+        "case \"a token this service did not mint\": expected 400, got {} {:?}",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        refused.error_type.as_deref(),
+        Some("ValidationException"),
+        "case \"a token this service did not mint\": expected ValidationException, got {:?}",
+        refused.error_type
+    );
 }

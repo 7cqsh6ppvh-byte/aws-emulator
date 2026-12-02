@@ -18,9 +18,9 @@ use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    DataCatalogOutput, Dataset, DatabaseOutput, FormatOptions, Input, JobRun, JobSample, Output,
-    PathOptions, ProfileConfiguration, Recipe, RecipeReference, RecipeStep, S3Location, Sample,
-    ValidationConfiguration,
+    DataCatalogOutput, Dataset, DatabaseOutput, FormatOptions, Input, Job, JobRun, JobSample,
+    Output, PathOptions, ProfileConfiguration, Recipe, RecipeReference, RecipeStep, S3Location,
+    Sample, ValidationConfiguration,
 };
 
 /// What a recipe job RUN does: reads the dataset's object, applies the recipe version's
@@ -1099,6 +1099,102 @@ impl DatasetRecord {
     }
 }
 
+/// The definition of a PROFILE job, as the one operation that MODIFIES one carries it.
+///
+/// `UpdateProfileJob` is a PUT that carries the job's whole definition (model:
+/// `UpdateProfileJob` `PUT /profileJobs/{Name}`, with `OutputLocation`, `RoleArn`,
+/// `MaxCapacity`, `MaxRetries` and `Timeout` required), so the members here are the ones
+/// an update REPLACES — gathered into one value rather than passed as a dozen
+/// positional arguments.
+#[derive(Debug, Clone)]
+pub struct ProfileJobDefinition {
+    /// The one Amazon S3 location the job writes its profile to.
+    pub output_location: S3Location,
+    pub role_arn: String,
+    pub max_capacity: i32,
+    pub max_retries: i32,
+    pub timeout: i32,
+    pub encryption_mode: Option<String>,
+    pub encryption_key_arn: Option<String>,
+    pub log_subscription: Option<String>,
+    /// The rows the job is run on, as the request asked for them; the documented default
+    /// is filled in where it asked for none ([`effective_job_sample`]).
+    pub job_sample: Option<JobSample>,
+    pub profile_configuration: Option<ProfileConfiguration>,
+    pub validation_configurations: Vec<ValidationConfiguration>,
+}
+
+impl JobRecord {
+    /// Apply an `UpdateProfileJob` request's definition onto this record and stamp the
+    /// audit's last-modified pair, so a later read of the job — and the next run of it —
+    /// serves what the update wrote.
+    ///
+    /// The operation "modifies the definition of an existing profile job" (model:
+    /// `UpdateProfileJob`) and carries that whole definition, so each definition member is
+    /// REPLACED by what the request carries: an optional member the request omits is
+    /// cleared, not kept. The members that are not the operation's to change keep their
+    /// values — the name, the job's `Type`, the dataset it profiles, the ARN, the tags and
+    /// the create pair are not in its input.
+    ///
+    /// The server-settled members are settled exactly as the create settles them
+    /// ([`effective_max_capacity`], [`effective_job_sample`], [`profile_outputs`]), so a
+    /// job reports the same derived values however it last got them.
+    pub fn apply_profile_update(
+        &mut self,
+        definition: ProfileJobDefinition,
+        at: SystemTime,
+        principal: String,
+    ) {
+        self.outputs = profile_outputs(&definition.output_location);
+        self.role_arn = definition.role_arn;
+        self.max_capacity = effective_max_capacity(definition.max_capacity);
+        self.max_retries = definition.max_retries;
+        self.timeout = definition.timeout;
+        self.encryption_mode = definition.encryption_mode;
+        self.encryption_key_arn = definition.encryption_key_arn;
+        self.log_subscription = definition.log_subscription;
+        self.job_sample = Some(effective_job_sample(definition.job_sample.as_ref()));
+        self.profile_configuration = definition.profile_configuration;
+        self.validation_configurations = definition.validation_configurations;
+        self.audit.modified(at, principal);
+    }
+
+    /// This record as the modelled `Job` that `ListJobs` returns.
+    ///
+    /// Every member a listing reports is the one `DescribeJob` reports for the same job
+    /// (model: `Job` carries the same members as `DescribeJobResponse`), plus the account
+    /// that owns it, so a client reading a job out of a listing learns what a read of it
+    /// by name would say.
+    pub fn to_wire(&self) -> Job {
+        Job {
+            account_id: Some(::engine::emulator_account_id().to_string()),
+            created_by: Some(self.audit.created_by.clone()),
+            create_date: Some(wire_date(self.audit.create_date)),
+            dataset_name: self.dataset_name.clone(),
+            encryption_key_arn: self.encryption_key_arn.clone(),
+            encryption_mode: self.encryption_mode.clone(),
+            name: self.name.clone(),
+            r#type: Some(self.job_type.clone()),
+            last_modified_by: self.audit.wire_last_modified_by(),
+            last_modified_date: self.audit.wire_last_modified_date(),
+            log_subscription: self.log_subscription.clone(),
+            max_capacity: self.max_capacity,
+            max_retries: self.max_retries,
+            outputs: wire_list(&self.outputs),
+            data_catalog_outputs: wire_list(&self.data_catalog_outputs),
+            database_outputs: wire_list(&self.database_outputs),
+            project_name: self.project_name.clone(),
+            recipe_reference: self.recipe_reference.clone(),
+            resource_arn: Some(self.resource_arn.clone()),
+            role_arn: Some(self.role_arn.clone()),
+            timeout: self.timeout,
+            tags: wire_tags(&self.tags),
+            job_sample: self.job_sample.clone(),
+            validation_configurations: wire_list(&self.validation_configurations),
+        }
+    }
+}
+
 impl RecipeRecord {
     /// The recipe `principal` created at `at`: one working version holding the
     /// definition the request carried, and no published version, since a create
@@ -1902,12 +1998,31 @@ pub fn page_map<V, T>(
     page_size: usize,
     to_item: impl Fn(&V) -> T,
 ) -> Page<T> {
+    page_map_where(map, resume_after, page_size, |_| true, to_item)
+}
+
+/// [`page_map`] over the entries `keep` admits: a listing whose request NARROWS what it
+/// reports (model: a `ListJobs` naming a `DatasetName` "returns only those jobs that act
+/// on the specified dataset") pages the entries that match, so a page is full whenever
+/// enough matching entries remain rather than being thinned by the ones that do not.
+///
+/// The token still names the last entry this page REPORTED, and the walk stays a
+/// `BTreeMap` range, so resuming after it skips exactly what was already served.
+pub fn page_map_where<V, T>(
+    map: &BTreeMap<String, V>,
+    resume_after: Option<&str>,
+    page_size: usize,
+    keep: impl Fn(&V) -> bool,
+    to_item: impl Fn(&V) -> T,
+) -> Page<T> {
     let lower = match resume_after {
         Some(key) => Bound::Excluded(key.to_string()),
         None => Bound::Unbounded,
     };
 
-    let mut entries = map.range((lower, Bound::Unbounded));
+    let mut entries = map
+        .range((lower, Bound::Unbounded))
+        .filter(|(_, value)| keep(value));
     let mut items = Vec::new();
     let mut last_key: Option<String> = None;
     for (key, value) in entries.by_ref().take(page_size) {
