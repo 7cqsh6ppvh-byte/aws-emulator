@@ -36,15 +36,21 @@
 //!    The set is the element shape's, not just the bound that happened to trip, so a clause
 //!    tells a caller what every element of that member has to satisfy; it is read off the
 //!    MODEL ([`stated_element_set`]), because a violation carries only what failed;
-//! 6. the clauses of ONE message state a member's `@pattern` requirement before that
-//!    member's other requirements (`service_common::validation_message::in_pattern_first_order`):
-//!    the expression is the shape of the value and every other requirement is a bound on it.
-//!    The members themselves stay in the order the walk found them.
+//! 6. the clauses of ONE message state the requirements of a member in the order the
+//!    request-validation pass evaluated them — a member's BOUND requirement (`@length`,
+//!    `@range`) before that member's `@pattern` requirement, which is the order this
+//!    service's refusals are recorded stating two clauses about one value in. The members
+//!    themselves stay in the order the walk found them, which is the order the operation's
+//!    input shape declares them
+//!    (`service_common::unapplied_patterns::stated_together_keeping_clause_order`, applied
+//!    where the violations are collected rather than here).
 //!
 //! Rules 1, 2 and 5 are the shared renderer's
 //! (`service_common::validation_message::aws_validation_refusal_over_elements_stating_quoting_withholding`),
 //! which owns AWS's envelope, the clause and the nesting; this module states only the parts
-//! that are this service's — rules 3, 4 and 6, and the collection a clause quotes.
+//! that are this service's — rules 3 and 4, and the collection a clause quotes. Rule 6 is
+//! about the violations rather than about a clause and is applied where they are collected
+//! ([`crate::service`]).
 //!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are what the framework
 //! already answers a constraint failure with on this `restJson1` service and are restated,
@@ -56,8 +62,7 @@ use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::service_common::validation_message::{
     aws_validation_refusal_over_elements_stating_quoting_withholding, element_constraint_set,
-    element_set_requirement, in_pattern_first_order, in_stated_enum_order, requirement,
-    StatedEnumValueSets,
+    element_set_requirement, in_stated_enum_order, requirement, StatedEnumValueSets,
 };
 use ::smithy_server_runtime::{Refusal, Refused};
 
@@ -150,26 +155,15 @@ pub(super) fn refusal(
     })
 }
 
-/// The message ONE violation a HANDLER found itself is stated in.
-///
-/// A constraint the framework's boundary walk leaves UNAPPLIED — a `@pattern` written with
-/// look-around, which the regex engine that walk compiles an expression with cannot express
-/// — is applied by the operation that accepts the member instead
-/// ([`crate::state::event_bridge_target`]). What such a violation is WORDED in is this
-/// module all the same: the same envelope and the same clause as a violation the walk found,
-/// so this service states one constraint refusal however the constraint was applied.
-pub(crate) fn self_applied(violation: &Violation) -> String {
-    message(std::slice::from_ref(violation), None, &HashMap::new()).unwrap_or_default()
-}
-
 /// The `message` for a set of violations: the count, then one clause per violation, with the
-/// renderings and the order this module's rules state.
+/// renderings this module's rules state.
 ///
-/// Rules 4 and 6 are applied to the VIOLATIONS before any clause is rendered, so the clause
-/// itself, its member path and the words around a value set stay the framework's; rules 1, 2
-/// and 5 are the shared renderer's, over the three choices this service makes — how a
-/// `@pattern` is quoted, which collection a grouped clause quotes, and what an element
-/// shape's constraint set reads as.
+/// Rule 4 is applied to the VIOLATIONS before any clause is rendered, so the clause itself,
+/// its member path and the words around a value set stay the framework's; rules 1, 2 and 5
+/// are the shared renderer's, over the three choices this service makes — how a `@pattern` is
+/// quoted, which collection a grouped clause quotes, and what an element shape's constraint
+/// set reads as. The ORDER the clauses are stated in (rule 6) is the order the violations
+/// arrive in, which is where they are collected ([`crate::service`]).
 fn message(
     violations: &[Violation],
     input_schema: Option<&'static Schema>,
@@ -179,12 +173,8 @@ fn message(
         .iter()
         .map(|violation| in_stated_enum_order(violation, REPORTED_VALUE_SETS))
         .collect();
-    let ordered: Vec<Violation> = in_pattern_first_order(&reported)
-        .into_iter()
-        .cloned()
-        .collect();
     aws_validation_refusal_over_elements_stating_quoting_withholding(
-        &Refusal::Invalid(ordered),
+        &Refusal::Invalid(reported),
         as_printed_expression,
         |collection| lists.get(collection).cloned(),
         // Nothing is withheld: this model marks no member `@sensitive`
@@ -468,11 +458,12 @@ mod tests {
         );
     }
 
-    /// RULE 6 over the one member that declares both classes: a member's `@pattern`
-    /// requirement is stated before its other requirements, whichever order the walk
-    /// collected them in.
+    /// RULE 6 over the one member that declares both classes: the clauses about one member
+    /// are stated in the order the request-validation pass evaluated them — the BOUND
+    /// requirement before the `@pattern` requirement — which is the order they arrive in,
+    /// so this module states them without reordering either way.
     #[test]
-    fn a_members_pattern_requirement_is_stated_first() {
+    fn the_clauses_about_one_member_are_stated_in_the_order_they_arrive() {
         let length = Violation {
             path: "clientToken".to_string(),
             kind: ViolationKind::MinLength(1),
@@ -485,22 +476,30 @@ mod tests {
             value: Some(String::new()),
             sensitive: false,
         };
-        let expected = "2 validation errors detected: Value '' at 'clientToken' failed to \
-                        satisfy constraint: Member must satisfy regular expression pattern: \
-                        [a-zA-Z0-9-_]+; Value '' at 'clientToken' failed to satisfy \
-                        constraint: Member must have length greater than or equal to 1";
+        let bound_clause = "Value '' at 'clientToken' failed to satisfy constraint: Member \
+                            must have length greater than or equal to 1";
+        let pattern_clause = "Value '' at 'clientToken' failed to satisfy constraint: Member \
+                              must satisfy regular expression pattern: [a-zA-Z0-9-_]+";
 
-        // (case, the order the walk collected them in)
+        // (case, the order the violations arrive in, the clauses in the order stated)
         let rows = [
-            ("the length collected first", vec![length.clone(), pattern.clone()]),
-            ("the pattern collected first", vec![pattern, length]),
+            (
+                "the bound evaluated first, as the validating walk evaluates it",
+                vec![length.clone(), pattern.clone()],
+                format!("2 validation errors detected: {bound_clause}; {pattern_clause}"),
+            ),
+            (
+                "the expression first",
+                vec![pattern, length],
+                format!("2 validation errors detected: {pattern_clause}; {bound_clause}"),
+            ),
         ];
-        for (case, collected) in rows {
+        for (case, collected, expected) in rows {
             let actual = message(&collected, None, &HashMap::new());
             assert_eq!(
                 actual.as_deref(),
-                Some(expected),
-                "case {case:?}: expected the pattern clause first, got {actual:?}"
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

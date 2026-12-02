@@ -69,7 +69,7 @@ pub mod schedule_metrics;
 pub use caller_authorization::{caller_denial, ANY_RESOURCE};
 pub use dead_letter::RETRY_INTERVAL;
 pub(crate) use ecs_target::ecs_target_violation;
-pub(crate) use event_bridge_target::event_bridge_target_violation;
+pub(crate) use event_bridge_target::unapplied_source_violations;
 pub use invocation::{drive_invocation_clock, Invocations};
 pub use kms_key::{kms_key_refusal, kms_key_violation};
 pub use occurrence::Occurrences;

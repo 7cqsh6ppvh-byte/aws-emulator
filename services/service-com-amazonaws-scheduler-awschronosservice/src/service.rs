@@ -59,6 +59,14 @@
 //! Neither is recoverable from the violations alone, which is all
 //! [`Service::override_refusal`] is ever handed.
 //!
+//! A third part is not about the value but about WHICH constraints were evaluated: the
+//! framework's walk compiles a `@pattern` with an engine that has no look-around and treats
+//! one it cannot compile as satisfied, so a member declaring such an expression is held to
+//! its bounds alone. That expression is applied over the same request
+//! ([`crate::state::unapplied_source_violations`]) and its clause is stated TOGETHER with the
+//! ones the walk found, so one member's every constraint is accounted for in one counted
+//! refusal.
+//!
 //! [`StatedPerOperation`] is where they come from: each modelled operation is served wrapped
 //! in it, the wrapper asks `service_common::validation` for the framework's OWN violations
 //! against that operation's input schema — with how a clause may state each value, and the
@@ -195,10 +203,10 @@ impl<O> StatedPerOperation<O> {
 const MAX_RENDERED_POSITIONS: usize = 1024;
 
 /// This service's answer to every modelled constraint `req` breaks, for the operation `O`:
-/// the violations the framework's own walk finds, and the wording [`validation`] gives them.
-/// `None` when the request breaks none — and for a failure that is NOT a refusal (a body the
-/// codec cannot read at all, a member of the wrong type), which the framework's own walk
-/// answers in its own envelope.
+/// the violations the framework's own walk finds, the ones whose expression that walk cannot
+/// apply, and the wording [`validation`] gives them. `None` when the request breaks none —
+/// and for a failure that is NOT a refusal (a body the codec cannot read at all, a member of
+/// the wrong type), which the framework's own walk answers in its own envelope.
 ///
 /// The collecting half is the tree's shared one,
 /// `service_common::validation::refusing_violations_with_mapped_echoes_over`: ONE read of the
@@ -212,6 +220,17 @@ const MAX_RENDERED_POSITIONS: usize = 1024;
 /// (`<n> items`, text no caller sent) and ELIDES a long scalar behind a marker naming its
 /// byte count, and AWS quotes the value the member held either way. Each rule touches only
 /// its own clause, so the two compose rather than overlap.
+///
+/// ONE member's every constraint is accounted for on this one pass, which is what makes the
+/// count a message states the count of what the request actually broke: a `@pattern` the
+/// walk DECLARES and cannot compile is applied over the same request
+/// ([`crate::state::unapplied_source_violations`]) and stated together with the clauses the
+/// walk did find (`service_common::unapplied_patterns::stated_together_keeping_clause_order`),
+/// in the order one refusal states them — the members as the operation's input shape declares
+/// them, and the clauses about ONE member as they were collected, which states a member's
+/// bound requirement before its expression requirement. A later layer could not do this: the
+/// bound alone has already refused such a request, so the clause about the expression would
+/// never be reached.
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -222,7 +241,7 @@ fn stated_refusal<O: Operation>(
             req,
             MAX_RENDERED_POSITIONS,
         );
-    let violations: Vec<Violation> = refused
+    let walked: Vec<Violation> = refused
         .into_iter()
         .map(|(violation, echo)| {
             let quoted = service_common::validation_message::quoting_the_submitted_collection(
@@ -232,6 +251,11 @@ fn stated_refusal<O: Operation>(
             service_common::validation_message::quoting_the_whole_submitted_value(quoted, &echo)
         })
         .collect();
+    let violations = service_common::unapplied_patterns::stated_together_keeping_clause_order(
+        O::INPUT_SCHEMA,
+        walked,
+        crate::state::unapplied_source_violations::<O>(protocol, req),
+    );
     let stated = validation::refusal(&violations, Some(O::INPUT_SCHEMA), &lists)?;
     Some((violations, stated))
 }

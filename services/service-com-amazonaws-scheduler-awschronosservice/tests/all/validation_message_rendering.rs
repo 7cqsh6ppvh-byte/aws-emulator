@@ -16,8 +16,10 @@
 //!    `Member must satisfy constraint: [ … ]`;
 //! 3. an enum refusal lists the value set in the order this service's own validator lists
 //!    it, which for several of its enums is not the model's declaration order;
-//! 4. a member breaking both a `@pattern` and a `@length` bound states the PATTERN clause
-//!    first inside the `N validation errors detected` envelope.
+//! 4. a member breaking both a `@pattern` and a `@length` bound states BOTH clauses inside
+//!    the `N validation errors detected` envelope, the bound clause first — whether that
+//!    expression is one the request boundary applies itself or one it declares and cannot
+//!    compile.
 //!
 //! Each rule is driven over a TABLE spanning its class — every constrained collection of
 //! this model under rule 1, both bounds of two element shapes under rule 2, every enum of
@@ -446,7 +448,7 @@ async fn an_enum_refusal_lists_the_value_set_in_the_order_the_service_lists_it()
 }
 
 #[tokio::test]
-async fn a_member_breaking_a_pattern_and_a_bound_states_the_pattern_clause_first() {
+async fn a_member_breaking_a_pattern_and_a_bound_states_both_clauses_bound_first() {
     /// `ClientToken`: @length 1..64, @pattern `^[a-zA-Z0-9-_]+$`.
     const TOKEN_PATTERN: &str = "Member must satisfy regular expression pattern: [a-zA-Z0-9-_]+";
 
@@ -479,8 +481,8 @@ async fn a_member_breaking_a_pattern_and_a_bound_states_the_pattern_clause_first
         .await;
         let expected = format!(
             "2 validation errors detected: {}; {}",
-            clause(token, "clientToken", TOKEN_PATTERN),
-            clause(token, "clientToken", bound)
+            clause(token, "clientToken", bound),
+            clause(token, "clientToken", TOKEN_PATTERN)
         );
         assert_eq!(
             message, expected,

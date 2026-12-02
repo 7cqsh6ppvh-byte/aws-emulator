@@ -16,15 +16,27 @@
 //! with look-around, which the regex engine that boundary compiles an expression with
 //! cannot express, and an expression that does not compile is treated there as matching
 //! every value. A constraint the model declares is the service's requirement however it
-//! is applied, so the MODEL's own text is applied here instead, by a look-around-capable
-//! engine ([`source_matches`]), and worded in the same clause every constraint refusal of
-//! this service is stated in ([`crate::service::validation`]).
+//! is applied, so the MODEL's own text is applied over the same request
+//! ([`unapplied_source_violations`]), by a look-around-capable engine
+//! ([`source_matches`]).
+//!
+//! What it is handed back as, and why that matters: a VIOLATION, stated together with the
+//! ones that boundary did find ([`crate::service`]) and worded by the one place that words
+//! every constraint clause of this service ([`crate::service::validation`]). A member is
+//! held to EVERY constraint it declares on one pass of the request, so a value breaking
+//! both its `@length` bound and its expression is refused with both clauses and the
+//! counted envelope follows — where a check made in a LATER layer is never reached by such
+//! a value at all, since the bound alone has already refused the request, and the clause
+//! about the expression is lost.
 //!
 //! What names an event bus is stated ONCE here ([`names_event_bus`]) and read by the
 //! write path and by the dispatch half alike ([`super::invocation`]), so the kind a
 //! schedule is accepted as is the kind its occurrence is performed as.
 
-use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
+use ::aws_smithy_runtime_api::http::Request as RtRequest;
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
+use ::smithy_server_runtime::{Operation, ServerHttpProtocol};
 
 use crate::ops::types::Target;
 
@@ -53,10 +65,10 @@ const SOURCE_PATTERN: &str = r"^(?=[/\.\-_A-Za-z0-9]+)((?!aws\.).*)|(\$(\.[\w_-]
 /// The step budget one match may spend.
 ///
 /// The engine below BACKTRACKS, so a match has no linear-time guarantee in general and
-/// the work one write may cost is bounded here rather than left to the shape of the
+/// the work one request may cost is bounded here rather than left to the shape of the
 /// expression. Both inputs are already tame — the expression is a model constant, never
-/// request text, and the value is a member the boundary has already held to its own
-/// `@length` — so this is the backstop: a match that exhausts it is answered, never spun
+/// request text, and the value reaches this check through the collecting walk's own
+/// ceiling — so this is the backstop: a match that exhausts it is answered, never spun
 /// on.
 const BACKTRACK_LIMIT: usize = 1_000_000;
 
@@ -94,20 +106,10 @@ const SOURCE_PATH: &str = "target.eventBridgeParameters.source";
 /// parameter block of this kind a target states.
 const PUT_EVENTS_V2_SOURCE_PATH: &str = "target.eventBridgePutEventsV2Parameters.source";
 
-/// The refusal a `Source` outside [`SOURCE_PATTERN`] is stated in: the constraint clause
-/// the member would have been refused with had the expression compiled at the boundary,
-/// quoting the value as submitted, the path of the member carrying it and the model's
-/// expression as written — the rendering a
-/// clause states it in (without the whole-value anchors the model writes around it) is
-/// owned by the one place that words every clause of this service.
-fn source_pattern_violation(source: &str, path: &str) -> String {
-    crate::service::validation::self_applied(&Violation {
-        path: path.to_string(),
-        kind: ViolationKind::Pattern(SOURCE_PATTERN.to_string()),
-        value: Some(source.to_string()),
-        sensitive: false,
-    })
-}
+/// Every member path this constraint is applied at: one per parameter block that declares
+/// the member, since the requirement is the MEMBER's and holds in whichever block a target
+/// states it.
+const SOURCE_PATHS: [&str; 2] = [SOURCE_PATH, PUT_EVENTS_V2_SOURCE_PATH];
 
 /// What a templated EventBridge target states about the event it publishes: the `Source`
 /// and `DetailType` its parameters carry, read from whichever parameter block of this
@@ -143,45 +145,72 @@ pub(crate) fn event_identity(target: &Target) -> Option<EventIdentity<'_>> {
         })
 }
 
-/// Every `Source` the target states, each beside the path of the member that carries it.
-fn stated_sources(target: &Target) -> [Option<(&str, &'static str)>; 2] {
-    [
-        target
-            .event_bridge_parameters
-            .as_ref()
-            .map(|parameters| (parameters.source.as_str(), SOURCE_PATH)),
-        target
-            .event_bridge_put_events_v2_parameters
-            .as_ref()
-            .map(|parameters| (parameters.source.as_str(), PUT_EVENTS_V2_SOURCE_PATH)),
-    ]
-}
-
 /// Whether `parsed` names an EVENT BUS, which is the resource a templated EventBridge
 /// target addresses.
 pub(crate) fn names_event_bus(parsed: &::service_common::arn::Arn<'_>) -> bool {
     parsed.vendor == EVENTS_ARN_NAMESPACE && parsed.resource_type() == EVENT_BUS_RESOURCE_TYPE
 }
 
-/// Refuse a target whose `Source` is outside the expression that member declares.
+/// Whether an operation's input declares the member the parameter blocks carrying a
+/// `Source` hang off, read off that operation's own input schema.
 ///
-/// A `Source` of a templated EventBridge target is constrained by a `@pattern` the
-/// request boundary cannot apply ([`SOURCE_PATTERN`]), and a constraint the model declares
-/// is the service's requirement however it is applied: a value outside the expression —
-/// every value in the reserved namespace among them — is refused when the schedule is
-/// WRITTEN, with the clause that member would have been refused with at the boundary.
-/// It holds for EVERY parameter block that carries such a member
-/// ([`stated_sources`]), each refused at its own member path.
+/// The gate on reading a request at all: an operation whose input cannot carry such a
+/// member has no value this constraint is about, so nothing of its request is read for one.
+fn declares_a_source(schema: &'static Schema) -> bool {
+    schema.members().iter().any(|member| {
+        member.member_name().is_some_and(|name| {
+            let declared = path::member(name);
+            SOURCE_PATHS
+                .iter()
+                .any(|at| at.split('.').next() == Some(declared.as_str()))
+        })
+    })
+}
+
+/// Every `Source` among `leaves` that is outside the expression its member declares, as the
+/// VIOLATION a clause is stated from: the path the validating walk reports the value at, the
+/// model's expression as written, and the value as submitted — quoted under the one ceiling
+/// a clause of this tree quotes a value up to, so a clause about a value that walk did not
+/// report is bounded exactly as one it did.
 ///
-/// `None` for a target stating no parameters that carry a source, and for one whose every
-/// `Source` satisfies the expression; every other member of a target is constrained by the
-/// model alone, so the boundary has already answered for it.
-pub(crate) fn event_bridge_target_violation(target: &Target) -> Option<String> {
-    stated_sources(target)
-        .into_iter()
-        .flatten()
-        .find(|(source, _)| !source_matches(source))
-        .map(|(source, path)| source_pattern_violation(source, path))
+/// `leaves` are the request's own string leaves, each already paired with the path a clause
+/// names it by (`service_common::validation::submitted_request_leaves`), so no member and no
+/// depth is special here: a path this constraint is applied at ([`SOURCE_PATHS`]) is
+/// checked, and every other leaf of the request is the boundary's business.
+fn refused_sources(leaves: &[(String, String)]) -> Vec<Violation> {
+    leaves
+        .iter()
+        .filter(|(at, source)| SOURCE_PATHS.contains(&at.as_str()) && !source_matches(source))
+        .map(|(at, source)| Violation {
+            path: at.clone(),
+            kind: ViolationKind::Pattern(SOURCE_PATTERN.to_string()),
+            value: Some(::service_common::validation::quoted_echo(source).into_owned()),
+            // This model marks no member `@sensitive`, so a clause states the value the
+            // caller submitted.
+            sensitive: false,
+        })
+        .collect()
+}
+
+/// The violations of `req` the request boundary's own constraint walk will NOT find under
+/// the operation `O`: a `Source` outside the expression that member declares, which that
+/// walk declares and cannot apply ([`SOURCE_PATTERN`]).
+///
+/// Handed back structurally, for the refusal path to state together with the clauses that
+/// walk did find: a request breaking an expression the boundary skips and a bound it applies
+/// is ONE counted refusal carrying both clauses. Empty for an operation whose input cannot
+/// carry such a member, for a body the codec cannot open — a refusal the walk itself already
+/// states — and for every request whose sources satisfy the expression.
+pub(crate) fn unapplied_source_violations<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    if !declares_a_source(O::INPUT_SCHEMA) {
+        return Vec::new();
+    }
+    refused_sources(&::service_common::validation::submitted_request_leaves::<O>(
+        protocol, req,
+    ))
 }
 
 #[cfg(test)]
@@ -189,7 +218,7 @@ mod tests {
     use super::*;
     use crate::ops::types::{
         EventBridgeParameters, EventBridgePutEventsV2Parameters,
-        EventBridgePutRawEventsParameters, SqsParameters,
+        EventBridgePutRawEventsParameters,
     };
 
     /// A target naming `arn`, with the parameters and input a row states.
@@ -286,68 +315,85 @@ mod tests {
         }
     }
 
-    /// What the write refuses, over a SET of targets rather than one: the rows differ
-    /// along the kind the ARN names, along WHICH parameter block states the source, along
-    /// whether such parameters are stated at all, and along the value of the member whose
-    /// constraint the boundary leaves unapplied.
+    /// One leaf of a request: the path the validating walk reports it at, and the value.
+    fn leaf(at: &str, value: &str) -> (String, String) {
+        (at.to_string(), value.to_string())
+    }
+
+    /// What this layer refuses, over a SET of requests rather than one: the rows differ
+    /// along WHICH parameter block states the source, along the value it states, along
+    /// whether such parameters are stated at all, and along the other members a request
+    /// carries beside them.
     #[test]
-    fn a_source_outside_the_expression_is_refused_whatever_the_target_names() {
-        const BUS: &str = "arn:aws:events:eu-west-2:000000000000:event-bus/orders";
-        const QUEUE: &str = "arn:aws:sqs:eu-west-2:000000000000:orders";
-        // (case, the target, whether it is refused)
-        let rows: [(&str, Target, bool); 8] = [
+    fn a_source_outside_the_expression_is_refused_wherever_the_request_states_it() {
+        /// One row: the case, the request's leaves, and the paths refused.
+        type LeavesRow = (&'static str, Vec<(String, String)>, Vec<&'static str>);
+        // (case, the request's leaves, the paths refused)
+        let rows: [LeavesRow; 8] = [
             (
-                "a bus target whose source satisfies the expression",
-                target(BUS, true, Some(r#"{"probe":"a"}"#)),
-                false,
+                "a source satisfying the expression",
+                vec![leaf(SOURCE_PATH, "orders.nightly")],
+                vec![],
             ),
             (
-                "a bus target whose source claims the reserved namespace",
-                sourced(BUS, "aws.scheduler"),
-                true,
+                "a source claiming the reserved namespace",
+                vec![leaf(SOURCE_PATH, "aws.scheduler")],
+                vec![SOURCE_PATH],
             ),
             (
-                "a bus target whose source opens outside the character class",
-                sourced(BUS, " orders"),
-                true,
-            ),
-            (
-                // The constraint is the MEMBER's, so it holds wherever the parameters are
-                // stated rather than only beside a bus ARN.
-                "a queue target whose source claims the reserved namespace",
-                sourced(QUEUE, "aws.sqs"),
-                true,
+                "a source opening outside the character class",
+                vec![leaf(SOURCE_PATH, " orders")],
+                vec![SOURCE_PATH],
             ),
             (
                 // The same member in the OTHER block that declares it: the rule is the
-                // member's, so it holds in whichever block a target states it.
-                "a bus target whose v2 source claims the reserved namespace",
-                v2_sourced(BUS, "aws.scheduler"),
-                true,
+                // member's, so it holds in whichever block a request states it.
+                "a v2 source claiming the reserved namespace",
+                vec![leaf(PUT_EVENTS_V2_SOURCE_PATH, "aws.scheduler")],
+                vec![PUT_EVENTS_V2_SOURCE_PATH],
             ),
             (
-                "a bus target whose v2 source satisfies the expression",
-                v2_sourced(BUS, "orders.nightly"),
-                false,
+                "a v2 source satisfying the expression",
+                vec![leaf(PUT_EVENTS_V2_SOURCE_PATH, "returns.intake")],
+                vec![],
             ),
             (
-                "a queue target stating none of this kind's parameters",
-                target(QUEUE, false, Some("a line of plain text, not JSON")),
-                false,
+                "both blocks stating a source outside the expression",
+                vec![
+                    leaf(SOURCE_PATH, "aws.scheduler"),
+                    leaf(PUT_EVENTS_V2_SOURCE_PATH, "aws.events"),
+                ],
+                vec![SOURCE_PATH, PUT_EVENTS_V2_SOURCE_PATH],
             ),
             (
-                "a bus target stating none of this kind's parameters",
-                target(BUS, false, None),
-                false,
+                // Another kind's parameters, and the members every target carries, are no
+                // business of this rule: the boundary has already answered for them.
+                "a request stating none of this kind's parameters",
+                vec![
+                    leaf("target.arn", "arn:aws:sqs:eu-west-2:000000000000:orders.fifo"),
+                    leaf("target.sqsParameters.messageGroupId", "aws.orders"),
+                    leaf("name", "aws.nightly"),
+                ],
+                vec![],
+            ),
+            (
+                // The sibling member of the same block, which declares no expression at
+                // all: a value the source's expression would refuse is accepted there.
+                "a detail type the source's expression would not admit",
+                vec![leaf("target.eventBridgeParameters.detailType", "aws.detail")],
+                vec![],
             ),
         ];
 
-        for (case, target, refused) in rows {
-            let violation = event_bridge_target_violation(&target);
+        for (case, leaves, refused) in rows {
+            let stated: Vec<String> = refused_sources(&leaves)
+                .into_iter()
+                .map(|violation| violation.path)
+                .collect();
+            let expected: Vec<String> = refused.iter().map(|at| (*at).to_string()).collect();
             assert_eq!(
-                violation.is_some(),
-                refused,
-                "case {case:?}: expected refused={refused}, got {violation:?}"
+                stated, expected,
+                "case {case:?}: expected the sources refused at {expected:?}, got {stated:?}"
             );
         }
     }
@@ -392,41 +438,84 @@ mod tests {
         }
     }
 
-    /// A refused source is stated in the clause every constraint refusal of this service
-    /// carries: the value as submitted, the path of the MEMBER that carried it, and the
-    /// expression without the whole-value anchors the model writes it with.
+    /// A refused source is stated as the VIOLATION every constraint clause of this service
+    /// is worded from: the model's expression as written, the path of the MEMBER that
+    /// carried the value, and the value as submitted.
     ///
     /// The rows differ along which parameter block states the source, so each is reported
     /// at its own member path rather than at one of them for both.
     #[test]
-    fn a_refused_source_is_stated_as_a_constraint_clause() {
-        const BUS: &str = "arn:aws:events:eu-west-2:000000000000:event-bus/orders";
+    fn a_refused_source_is_stated_as_a_constraint_violation() {
         const RESERVED: &str = "aws.scheduler";
-        // (case, the target, the path the clause names)
-        let rows: [(&str, Target, &str); 2] = [
+        // (case, the path the request stated the source at)
+        let rows: [(&str, &str); 2] = [
+            ("a source of the block modelled first", SOURCE_PATH),
+            ("a source of the v2 PutEvents block", PUT_EVENTS_V2_SOURCE_PATH),
+        ];
+
+        for (case, at) in rows {
+            let stated = refused_sources(&[leaf(at, RESERVED)]);
+            assert_eq!(
+                stated,
+                vec![Violation {
+                    path: at.to_string(),
+                    kind: ViolationKind::Pattern(SOURCE_PATTERN.to_string()),
+                    value: Some(RESERVED.to_string()),
+                    sensitive: false,
+                }],
+                "case {case:?}: expected the clause stated at {at:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// The gate on reading a request at all: an operation whose input declares the member
+    /// those parameter blocks hang off is read for a source, and one whose input cannot
+    /// carry such a member is not read at all.
+    ///
+    /// The rows are read off the MODEL's own input schemas rather than from a list of
+    /// member names: `Target` is a member of the two writes alone
+    /// (`smithy_query(query="operation", operation="CreateSchedule,UpdateSchedule")`).
+    #[test]
+    fn only_an_operation_whose_input_can_carry_a_source_is_read_for_one() {
+        // (case, the operation's input schema, whether it can carry a source)
+        let rows: [(&str, &'static Schema, bool); 6] = [
             (
-                "a source of the block modelled first",
-                sourced(BUS, RESERVED),
-                SOURCE_PATH,
+                "CreateSchedule",
+                crate::ops::types::CREATE_SCHEDULE_INPUT_SCHEMA,
+                true,
             ),
             (
-                "a source of the v2 PutEvents block",
-                v2_sourced(BUS, RESERVED),
-                PUT_EVENTS_V2_SOURCE_PATH,
+                "UpdateSchedule",
+                crate::ops::types::UPDATE_SCHEDULE_INPUT_SCHEMA,
+                true,
+            ),
+            (
+                "CreateScheduleGroup",
+                crate::ops::types::CREATE_SCHEDULE_GROUP_INPUT_SCHEMA,
+                false,
+            ),
+            (
+                "GetSchedule",
+                crate::ops::types::GET_SCHEDULE_INPUT_SCHEMA,
+                false,
+            ),
+            (
+                "DeleteSchedule",
+                crate::ops::types::DELETE_SCHEDULE_INPUT_SCHEMA,
+                false,
+            ),
+            (
+                "TagResource",
+                crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA,
+                false,
             ),
         ];
 
-        for (case, target, path) in rows {
-            let expected = format!(
-                "1 validation error detected: Value '{RESERVED}' at '{path}' failed to \
-                 satisfy constraint: Member must satisfy regular expression pattern: {}",
-                ::service_common::validation::unanchored(SOURCE_PATTERN)
-            );
-            let violation = event_bridge_target_violation(&target);
+        for (case, schema, carries) in rows {
             assert_eq!(
-                violation.as_deref(),
-                Some(expected.as_str()),
-                "case {case:?}: expected {expected:?}, got {violation:?}"
+                declares_a_source(schema),
+                carries,
+                "case {case:?}: expected an input that can carry a source={carries}"
             );
         }
     }
@@ -483,23 +572,5 @@ mod tests {
                 "case {case:?}: expected the identity {expected:?}, got {stated:?}"
             );
         }
-    }
-
-    /// Another kind's parameters are no business of this rule: a queue target's own
-    /// `SqsParameters` are accepted beside its ARN.
-    #[test]
-    fn another_kinds_parameters_are_left_alone() {
-        let queue = Target {
-            sqs_parameters: Some(SqsParameters {
-                message_group_id: Some("orders".to_string()),
-            }),
-            ..target("arn:aws:sqs:eu-west-2:000000000000:orders.fifo", false, None)
-        };
-        let violation = event_bridge_target_violation(&queue);
-        assert!(
-            violation.is_none(),
-            "case a queue target stating its own parameters: expected it accepted, got \
-             {violation:?}"
-        );
     }
 }
