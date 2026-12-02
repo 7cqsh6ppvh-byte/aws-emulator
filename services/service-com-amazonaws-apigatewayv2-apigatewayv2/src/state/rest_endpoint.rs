@@ -21,6 +21,12 @@
 //! such endpoint to read settles the page on its terminal failure status instead of
 //! producing a page — which is what the modelled `Status`/`StatusException` pair reports.
 //!
+//! The two refusals this module states are therefore about two different things, and read
+//! differently: a WRITE is refused a verdict on the request in front of the caller
+//! ([`UNRESOLVED_REST_ENDPOINT_MESSAGE`]), while a stored page's `StatusException` is read off
+//! the record long afterwards, by a client holding nothing but the page, so it NAMES the REST
+//! endpoint the page refers to out of the page's own identifier ([`generation_failure`]).
+//!
 //! Another service's store is reached through its own `state` accessor on the SHARED engine,
 //! the way [`crate::service::authorization`] reads the IAM and STS stores, and under the same
 //! lock order: every store asked here is locked and released BEFORE this service's own store
@@ -95,6 +101,10 @@ pub const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 /// `Some(the StatusException to report)` when the content a page is generated FROM cannot be
 /// generated for the REST endpoint `parts` identify, and `None` when it can.
 ///
+/// The exception reported is the PAGE'S own ([`generation_failure`]), built from the very
+/// identifier the page carries, so what a client reads explains this page rather than
+/// restating the fixed sentence a WRITE carrying an unresolvable identifier is refused with.
+///
 /// A product REST endpoint page's content is the documentation of a REST API — "By default,
 /// this is the documentation of your REST API from API Gateway"
 /// (`DisplayContentOverrides$Body`) — so the generation reads the API the identifier names out
@@ -109,14 +119,16 @@ pub const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 ///
 /// What it REPORTS is the page's own failure: the identifier the page carries identifies no
 /// REST endpoint whose documentation can be generated, so the exception named is the class of
-/// that validation failure and the message is this service's one sentence for it
-/// ([`generation_failure`], [`UNRESOLVED_REST_ENDPOINT_MESSAGE`]). The internal lookup this
+/// that failure and the message explains it and NAMES the endpoint the page refers to
+/// ([`generation_failure`]). The internal lookup this
 /// function makes in the store that owns REST APIs has refusals of its own, which name a REST
 /// API identifier and interpolate the account that store answers for; those explain a read of
 /// THAT record and not this page, so none of them is carried into the page's `StatusException`.
 /// The identifier's `Method` and `Path` select WHICH endpoint of the API the page documents
-/// rather than where its documentation lives, so they take no part here either — the same
-/// reading [`super::rest_endpoint_invoke_url`] applies to them.
+/// rather than where its documentation lives, so they take no part in WHETHER the generation
+/// fails — the same reading [`super::rest_endpoint_invoke_url`] applies to them — while the
+/// message that explains the failure names the whole endpoint, as the member it is read out of
+/// does.
 ///
 /// A HOP THAT CANNOT BE MADE IS EVIDENCE OF NOTHING, exactly as in
 /// [`unresolved_rest_endpoint`]: an engine carrying no API Gateway (v1) store cannot be asked
@@ -134,7 +146,7 @@ pub fn rest_endpoint_generation_failure<
     let owner = rest::service_state(engine)?;
     let rest_apis = owner.lock();
     let Some(rest_api) = rest_apis.rest_apis.get(&parts.rest_api_id) else {
-        return Some(generation_failure());
+        return Some(generation_failure(parts));
     };
     // The documentation generated is of the ENDPOINT OF ONE STAGE, so a REST API the account
     // has under a name it has no such stage for leaves nothing to generate either. The write
@@ -142,35 +154,64 @@ pub fn rest_endpoint_generation_failure<
     // api of that id in BOTH control planes and only the OTHER one carries the stage — the two
     // stores mint ids from sequences of their own, so one id can name a record in each.
     if !rest_api.stages.contains_key(&parts.stage) {
-        return Some(generation_failure());
+        return Some(generation_failure(parts));
     }
     ::std::option::Option::None
 }
 
 /// The `StatusException` a failed generation reports: the class of the page's own failure
-/// ([`BAD_REQUEST_EXCEPTION`]) and the one sentence this service states for a
-/// `RestEndpointIdentifier` that identifies no REST endpoint to document
-/// ([`UNRESOLVED_REST_ENDPOINT_MESSAGE`]).
+/// ([`BAD_REQUEST_EXCEPTION`]) and the sentence that explains it
+/// ([`generation_failure_message`]).
 ///
-/// It is the PAGE'S failure that is reported, and the page failed on its own
-/// `RestEndpointIdentifier`: that is the same fact a write carrying such an identifier is
-/// refused with, so it is stated in the same words rather than in words of this emulator's own
-/// composition — API Gateway's sentence for that fact is the one attested here, and it has no
-/// variable parts (it names neither the API nor the stage). A page's `StatusException` may well
-/// read differently on AWS than that refusal does, but the text of the one the recording carries
-/// is withheld from this checkout, and a sentence invented to fill the gap would be wording no
-/// client could rely on; this one is at least the wording API Gateway is known to state for the
-/// failure the page hit.
+/// It is the PAGE'S failure that is reported, so it is stated as a fact about THIS page: the
+/// generation that could not produce the page's display content, and the REST endpoint whose
+/// documentation it had to read, named from the page's own stored identifier. It is NOT the
+/// fixed sentence a WRITE carrying an unresolvable identifier is refused with
+/// ([`UNRESOLVED_REST_ENDPOINT_MESSAGE`]): that one is a verdict on a request — it quotes
+/// nothing, because the request is in the caller's hands as it reads it — while a status
+/// exception is read long after the write, off a stored record, by a client that holds nothing
+/// but the page, and so has to say which endpoint the page it is reading could not be built
+/// from.
 ///
 /// What it never carries is a refusal of the internal lookup this module made inside the store
 /// that owns REST APIs: that one names a REST API identifier the caller never addressed and
 /// interpolates the account that store answers for.
-fn generation_failure() -> wire::StatusException {
+fn generation_failure(parts: &wire::IdentifierParts) -> wire::StatusException {
     wire::StatusException {
         exception: Some(BAD_REQUEST_EXCEPTION.to_string()),
-        message: Some(UNRESOLVED_REST_ENDPOINT_MESSAGE.to_string()),
+        message: Some(generation_failure_message(parts)),
     }
 }
+
+/// The sentence a page whose display content could not be generated carries: what failed —
+/// the generation of the page's display content — and the REST endpoint it had to be generated
+/// from, named by the four values the page's own `IdentifierParts` holds.
+///
+/// Every variable part comes from the stored identifier, in the member spellings the model
+/// gives them (`restApiId`, `stage`, `method`, `path`), so a client reading the message learns
+/// which endpoint reference to repair, and a page over another endpoint explains itself with
+/// its own values.
+///
+/// The identifier's values are bounded far wider than the member that carries this sentence
+/// (`StatusException$Message` is `__stringMin1Max2048` while `IdentifierParts$Path` alone is
+/// `__stringMin1Max4096`), so the rendered sentence is clamped to what the member admits —
+/// which is why the two values that IDENTIFY the API come first and the endpoint within it
+/// last: a clamp can only ever cut the tail of the path.
+fn generation_failure_message(parts: &wire::IdentifierParts) -> String {
+    let message = format!(
+        "Unable to generate the display content for restApiId {} stage {} endpoint {} {}",
+        parts.rest_api_id, parts.stage, parts.method, parts.path
+    );
+    if message.chars().count() <= MAX_STATUS_EXCEPTION_MESSAGE {
+        return message;
+    }
+    message.chars().take(MAX_STATUS_EXCEPTION_MESSAGE).collect()
+}
+
+/// The most characters `StatusException$Message` admits (`__stringMin1Max2048`, from
+/// `smithy_query(query="shape", shape="StatusException")`): a sentence longer than this is not
+/// a value the model allows in the member, whatever it explains.
+const MAX_STATUS_EXCEPTION_MESSAGE: usize = 2048;
 
 /// Whether the REST (API Gateway v1) control plane holds the api `parts` names with the
 /// stage it names, or `None` when that service cannot be asked at all.
@@ -218,22 +259,28 @@ mod tests {
 
     use ::service_com_amazonaws_apigateway_backplanecontrolservice::state as rest;
 
-    /// The identifier of one endpoint of `rest_api_id`'s `stage`. The method and path take no
-    /// part in where the documentation lives, so every row names the same pair.
-    fn identified(rest_api_id: &str, stage: &str) -> wire::IdentifierParts {
+    /// The identifier of one endpoint of `rest_api_id`'s `stage`, carrying `method` and
+    /// `path` as the endpoint within that stage. The method and path take no part in WHERE the
+    /// documentation lives, so the rows that vary the pair pass the same two values.
+    fn identified(
+        rest_api_id: &str,
+        stage: &str,
+        method: &str,
+        path: &str,
+    ) -> wire::IdentifierParts {
         wire::IdentifierParts {
-            method: "GET".to_string(),
-            path: "/items".to_string(),
+            method: method.to_string(),
+            path: path.to_string(),
             rest_api_id: rest_api_id.to_string(),
             stage: stage.to_string(),
         }
     }
 
     /// RULE: a generation that has no REST endpoint to read reports the PAGE'S OWN failure —
-    /// the class of the page's `RestEndpointIdentifier` validation failure and this service's
-    /// one sentence for it — whichever part of the identifier did not resolve, and never a
-    /// refusal of the internal lookup it made in the store that owns REST APIs; an endpoint
-    /// that store does hold is generated with nothing to explain.
+    /// the class of that failure and a sentence that NAMES the endpoint the page refers to,
+    /// taken from the page's own identifier — whichever part of the identifier did not
+    /// resolve, and never a refusal of the internal lookup it made in the store that owns REST
+    /// APIs; an endpoint that store does hold is generated with nothing to explain.
     ///
     /// Driven over the helper rather than over the wire because the STAGE branch is reached
     /// only where the account holds an api of one id in BOTH control planes (the admission the
@@ -259,47 +306,110 @@ mod tests {
         }
 
         // The rows span what the reading generalises over: the stage that service holds, a
-        // stage name it holds none of, and an id it holds no REST API under at all. Both
-        // failing rows report ONE exception — the page's own — rather than the sentence the
+        // stage name it holds none of, an id it holds no REST API under at all, and — on the
+        // sentence a failure is explained in — the method and path the page documents,
+        // including a path longer than the member the sentence is carried in admits. Both
+        // failing kinds report ONE exception — the page's own — rather than the sentence the
         // lookup inside the other store answers for its missing api or its missing stage.
-        let cases: &[(&str, &str, &str, bool)] = &[
-            ("the stage the REST API carries", held, "prod", false),
+        let long_path = format!("/{}", "deep/".repeat(600));
+        let cases: &[(&str, &str, &str, &str, &str, bool)] = &[
+            (
+                "the stage the REST API carries",
+                held,
+                "prod",
+                "GET",
+                "/items",
+                false,
+            ),
             (
                 "a stage name that REST API has none of",
                 held,
                 "beta",
+                "GET",
+                "/items",
                 true,
             ),
             (
                 "an id no REST API of the account carries",
                 "zzzz000009",
                 "prod",
+                "GET",
+                "/items",
+                true,
+            ),
+            (
+                "another endpoint of the same unresolved pair",
+                "zzzz000009",
+                "release-candidate",
+                "DELETE",
+                "/accounts/{accountId}/orders/{proxy+}",
+                true,
+            ),
+            (
+                "a path longer than the message member admits",
+                "zzzz000009",
+                "prod",
+                "POST",
+                long_path.as_str(),
                 true,
             ),
         ];
-        for (case, rest_api_id, stage, fails) in cases {
-            let answered =
-                rest_endpoint_generation_failure(&engine, &identified(rest_api_id, stage));
+        for (case, rest_api_id, stage, method, path, fails) in cases {
+            let answered = rest_endpoint_generation_failure(
+                &engine,
+                &identified(rest_api_id, stage, method, path),
+            );
             let reported = answered
                 .as_ref()
                 .map(|failure| (failure.exception.clone(), failure.message.clone()));
-            let wanted = fails.then(|| {
-                (
-                    Some(BAD_REQUEST_EXCEPTION.to_string()),
-                    Some(UNRESOLVED_REST_ENDPOINT_MESSAGE.to_string()),
-                )
-            });
+            if !fails {
+                assert_eq!(
+                    reported, None,
+                    "case {case:?}: expected a generation with nothing to explain, got \
+                     {reported:?}"
+                );
+                continue;
+            }
+            let (exception, message) = reported.clone().unwrap_or_default();
             assert_eq!(
-                reported, wanted,
-                "case {case:?}: expected {wanted:?}, got {reported:?}"
+                exception,
+                Some(BAD_REQUEST_EXCEPTION.to_string()),
+                "case {case:?}: expected the class of the page's own failure, got {reported:?}"
+            );
+            let message = message.unwrap_or_default();
+            // The sentence NAMES the endpoint the page refers to: the two values that identify
+            // the API are always in it, and the endpoint within that API is too wherever the
+            // member's bound leaves room for it.
+            for named in [rest_api_id, stage] {
+                assert!(
+                    message.contains(named),
+                    "case {case:?}: the page's exception must name {named:?}, got {message:?}"
+                );
+            }
+            assert!(
+                (1..=MAX_STATUS_EXCEPTION_MESSAGE).contains(&message.chars().count()),
+                "case {case:?}: the sentence must fit the member's bound of \
+                 {MAX_STATUS_EXCEPTION_MESSAGE}, got {} characters: {message:?}",
+                message.chars().count()
+            );
+            if message.chars().count() < MAX_STATUS_EXCEPTION_MESSAGE {
+                assert!(
+                    message.contains(method) && message.contains(path),
+                    "case {case:?}: an unclamped sentence must name the endpoint {method} \
+                     {path}, got {message:?}"
+                );
+            }
+            // It is not the verdict a WRITE carrying such an identifier is refused with: that
+            // sentence quotes nothing, and a page is read long after its write by a client
+            // holding nothing but the page.
+            assert_ne!(
+                message, UNRESOLVED_REST_ENDPOINT_MESSAGE,
+                "case {case:?}: the page's exception must explain the page, not restate the \
+                 write's refusal, got {message:?}"
             );
             // And nothing of the other store's own refusals travels in it: neither the
             // sentence it answers an unknown REST API identifier with — which interpolates the
             // account it answers for — nor the one it answers an unknown stage with.
-            let message = reported
-                .as_ref()
-                .and_then(|(_exception, message)| message.clone())
-                .unwrap_or_default();
             for internal in [
                 rest::no_such_rest_api(rest_api_id),
                 rest::NO_SUCH_STAGE.to_string(),

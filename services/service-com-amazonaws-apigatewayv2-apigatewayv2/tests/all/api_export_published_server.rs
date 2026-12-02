@@ -7,17 +7,18 @@
 //! configured with this emulator's own endpoint and then exported, and an export asking for
 //! a specification nothing serves):
 //!
-//! > The one Server Object of an exported definition names the address THIS EMULATOR SERVES
-//! > the api's data plane at FOR THE CLIENT THAT ASKED FOR THE DOCUMENT, followed by the
-//! > `{basePath}` template it declares as a server variable. A Server Object is an address a
-//! > reader DIALS: the document is handed to code generators, importers and mock servers, so
-//! > the authority it states is one this emulator answers on — the endpoint the export request
-//! > reached, with the api behind the reserved data-plane path served there, and the
-//! > `{api-id}.execute-api.{region}.amazonaws.com` host `Api$ApiEndpoint` documents for a
-//! > client that resolves AWS's own hostnames, which this emulator claims host-style. Whichever
-//! > it is, the address NAMES the api, substituting the variable yields an address that SERVES
-//! > the exported configuration, and the document declares the import/export algorithm version
-//! > it was written under.
+//! > The one Server Object of an exported definition names the api's own `execute-api`
+//! > endpoint — the api id as the HOST'S FIRST DNS LABEL, then the `execute-api` label, then
+//! > the api's Region, the form `Api$ApiEndpoint` documents — followed by the `{basePath}`
+//! > template it declares as a server variable. A Server Object is an address a reader DIALS,
+//! > and the document is handed to code generators, importers and mock servers, so the two
+//! > parts of that address no client reads — the ZONE the name is published in and the PORT it
+//! > answers on — are the ones of the endpoint this emulator was reached at: the loopback zone
+//! > RFC 6761 reserves for an address, that endpoint's own zone for a name, and the zone AWS
+//! > publishes the endpoint in only for a client that resolves AWS's own hosts on an emulator
+//! > served on no port. The api is NAMED IN THE HOST and never demoted into a path,
+//! > substituting the variable yields an address that SERVES the exported configuration, and
+//! > the document declares the import/export algorithm version it was written under.
 //!
 //! > A request naming a `Specification` outside the one value this operation serves is
 //! > refused `400 BadRequestException` with API Gateway's own sentence for that refusal,
@@ -70,9 +71,21 @@ const DEFAULT_STAGE: &str = "$default";
 /// artifact advertised.
 const UNKNOWN_SERVICE: &str = "UnknownService";
 
-/// The reserved path segment an api's data plane is served under on an address of this
-/// emulator — `/_aws/execute-api/{api-id}`, the addressing `crate::service::invoke` serves.
+/// The reserved path segment an api's data plane is ALSO served under on an address of this
+/// emulator — `/_aws/execute-api/{api-id}`, the addressing `crate::service::invoke` serves. An
+/// exported document names the api in the HOST, so no url it states carries this marker.
 const LOCAL_MARKER: &str = "/_aws/execute-api";
+
+/// The second label of every `execute-api` endpoint host, from `Api$ApiEndpoint` ("The URI of
+/// the API, of the form `{api-id}.execute-api.{region}.amazonaws.com`"). Written out here
+/// rather than taken from the service, so the table asserts the rule rather than the
+/// implementation.
+const EXECUTE_API_LABEL: &str = "execute-api";
+
+/// The zone RFC 6761 reserves for the loopback interface, which is the zone this emulator may
+/// publish a name of its own in when the address it is reached at names no zone of its own
+/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
+const LOOPBACK_ZONE: &str = "localhost";
 
 /// The DEFAULT execute-api address of `api_id` in `region`, in the form `Api$ApiEndpoint`
 /// documents: "The URI of the API, of the form `{api-id}.execute-api.{region}.amazonaws.com`".
@@ -83,12 +96,12 @@ fn execute_api_url(api_id: &str, region: &str) -> String {
 }
 
 /// WHERE the client that asked for a row's document reached this emulator, which is what the
-/// address that document advertises follows.
+/// zone and port that document's `execute-api` name is written over follow.
 #[derive(Debug, PartialEq, Eq)]
 enum ReachedAt {
     /// A client configured with one local endpoint URL, which resolves the emulator's own
-    /// address and nothing else: the api is served on that same address, with its own id
-    /// behind the reserved data-plane segment.
+    /// address and nothing else: the api's `execute-api` name is written in the zone this
+    /// emulator may publish a name in, on the port that endpoint answers on.
     TheEmulatorsOwnEndpoint,
     /// A client that resolves AWS's own hosts: the api is named on its own documented
     /// `execute-api` host, which this emulator claims host-style.
@@ -104,24 +117,26 @@ struct Row {
     /// The `Host` of the export request itself, and where that client reached this emulator.
     export_host: &'static str,
     export_reached: ReachedAt,
+    /// The zone the name in the host the row's document advertises is published in, followed
+    /// by the port the endpoint that client reached answers on where that is not the one
+    /// `https` implies. It follows the api id, the `execute-api` label and the Region.
+    zone_and_port: &'static str,
     /// The Region every call of the row is signed for, and therefore the api's own.
     region: &'static str,
 }
 
 impl Row {
     /// The authority the row's exported document must advertise, and the path that names the
-    /// api on it ahead of the base path.
+    /// api on it ahead of the base path — which is empty for every row, because an
+    /// `execute-api` endpoint names the api in its HOST.
     fn advertised(&self, api_id: &str) -> (String, String) {
-        match self.export_reached {
-            ReachedAt::TheEmulatorsOwnEndpoint => (
-                self.export_host.to_string(),
-                format!("{LOCAL_MARKER}/{api_id}"),
+        (
+            format!(
+                "{api_id}.{EXECUTE_API_LABEL}.{}.{}",
+                self.region, self.zone_and_port
             ),
-            ReachedAt::AwsOwnHost => (
-                format!("{api_id}.execute-api.{}.amazonaws.com", self.region),
-                String::new(),
-            ),
-        }
+            String::new(),
+        )
     }
 }
 
@@ -133,6 +148,7 @@ fn rows() -> Vec<Row> {
             create_host: "127.0.0.1:35807",
             export_host: "127.0.0.1:35807",
             export_reached: ReachedAt::TheEmulatorsOwnEndpoint,
+            zone_and_port: "localhost:35807",
             region: "us-west-2",
         },
         Row {
@@ -141,6 +157,7 @@ fn rows() -> Vec<Row> {
             create_host: "localhost:9297",
             export_host: "apigateway.eu-west-1.amazonaws.com",
             export_reached: ReachedAt::AwsOwnHost,
+            zone_and_port: "amazonaws.com",
             region: "eu-west-1",
         },
         Row {
@@ -149,6 +166,7 @@ fn rows() -> Vec<Row> {
             create_host: "apigateway.ap-southeast-2.amazonaws.com",
             export_host: "[::1]:9297",
             export_reached: ReachedAt::TheEmulatorsOwnEndpoint,
+            zone_and_port: "localhost:9297",
             region: "ap-southeast-2",
         },
         Row {
@@ -157,6 +175,7 @@ fn rows() -> Vec<Row> {
             create_host: "127.0.0.1:9297",
             export_host: "localhost:4566",
             export_reached: ReachedAt::TheEmulatorsOwnEndpoint,
+            zone_and_port: "localhost:4566",
             region: "us-east-1",
         },
         Row {
@@ -164,6 +183,7 @@ fn rows() -> Vec<Row> {
             create_host: "apigateway.eu-north-1.amazonaws.com",
             export_host: "apigateway.eu-north-1.amazonaws.com",
             export_reached: ReachedAt::AwsOwnHost,
+            zone_and_port: "amazonaws.com",
             region: "eu-north-1",
         },
     ]
@@ -333,28 +353,63 @@ async fn an_exported_document_states_the_address_this_emulator_serves_the_api_at
              templated base path, expected {expected:?}, got {url:?}"
         );
 
-        // That address is the one the row's client can DIAL, and it NAMES the api: in the
-        // host's first label on the api's own documented `execute-api` host, and in the
-        // reserved data-plane path on an address of this emulator.
+        // That address is the one the row's client can DIAL, and it NAMES the api in the HOST:
+        // the api id is the host's first label, the `execute-api` label follows it and the
+        // api's Region follows that — the form `Api$ApiEndpoint` documents — so no reader has
+        // to recover the api from a path.
         let (authority, path) = dialed(url, "");
         assert_eq!(
             authority, expected_authority,
-            "case {case:?}: the advertised authority must be one this emulator answers on, \
-             expected {expected_authority:?}, got {url:?}"
+            "case {case:?}: the advertised authority must be the api's execute-api endpoint on \
+             an address this emulator answers on, expected {expected_authority:?}, got {url:?}"
+        );
+        let labels: Vec<&str> = authority
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .split('.')
+            .collect();
+        assert_eq!(
+            labels.first().copied(),
+            Some(api_id.as_str()),
+            "case {case:?}: the api must be the host's first label, got {url:?}"
+        );
+        assert_eq!(
+            labels.get(1).copied(),
+            Some(EXECUTE_API_LABEL),
+            "case {case:?}: the second label must be {EXECUTE_API_LABEL:?}, got {url:?}"
+        );
+        assert_eq!(
+            labels.get(2).copied(),
+            Some(row.region),
+            "case {case:?}: the third label must be the api's Region, got {url:?}"
+        );
+        assert!(
+            !url.contains(LOCAL_MARKER),
+            "case {case:?}: the api must be named in the host, not behind {LOCAL_MARKER:?}, \
+             got {url:?}"
         );
         assert_eq!(
             path.trim_end_matches('/'),
             expected_api_path,
-            "case {case:?}: the advertised address must name the api, expected \
-             {expected_api_path:?}, got {url:?}"
+            "case {case:?}: the advertised address carries no path of its own ahead of the \
+             base path, expected {expected_api_path:?}, got {url:?}"
         );
         if row.export_reached == ReachedAt::TheEmulatorsOwnEndpoint {
             // A client that resolves nothing but this emulator's own endpoint is never sent
-            // to a host AWS publishes its own endpoints at: it reaches none of them.
+            // to a host AWS publishes its own endpoints at: it reaches none of them. The name
+            // it is given is published in the zone that resolves to the interface this
+            // emulator's listeners are bound on instead.
             assert!(
                 !url.contains("amazonaws.com"),
                 "case {case:?}: a document for a client of this emulator's own endpoint must \
                  not advertise one of AWS's own hosts, got {url:?}"
+            );
+            assert_eq!(
+                labels.last().copied(),
+                Some(LOOPBACK_ZONE),
+                "case {case:?}: the name must be published in the {LOOPBACK_ZONE:?} zone, got \
+                 {url:?}"
             );
             assert_ne!(
                 url,
@@ -445,6 +500,7 @@ async fn an_exported_stage_resolves_to_the_address_that_stage_answers_on() {
         create_host: "127.0.0.1:41099",
         export_host: "127.0.0.1:41099",
         export_reached: ReachedAt::TheEmulatorsOwnEndpoint,
+        zone_and_port: "localhost:41099",
         region: "us-west-2",
     };
     let case = row.case;
@@ -528,6 +584,7 @@ async fn a_specification_this_operation_does_not_serve_is_refused_with_one_sente
         create_host: "apigateway.eu-west-1.amazonaws.com",
         export_host: "apigateway.eu-west-1.amazonaws.com",
         export_reached: ReachedAt::AwsOwnHost,
+        zone_and_port: "amazonaws.com",
         region: "eu-west-1",
     };
     let (api_id, _) = created_api(&emulator, &row).await;

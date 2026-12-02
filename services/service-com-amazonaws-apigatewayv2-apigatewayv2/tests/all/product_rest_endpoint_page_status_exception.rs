@@ -6,31 +6,34 @@
 //! `RestEndpointIdentifier` names an api of this service, read back twice):
 //!
 //! > The `StatusException` a resource reports explains THAT RESOURCE'S OWN failure: a product
-//! > REST endpoint page that could not be generated carries the class of the failure its own
-//! > `RestEndpointIdentifier` validation hit (`exception`, "The exception") and this surface's
-//! > sentence for that failure (`message`, "The error message") — the very class and sentence a
-//! > write carrying an identifier that identifies no REST endpoint is refused with, since the
-//! > page failed on that same validation of its own identifier. It never carries the refusal of
-//! > an internal lookup the service made inside another component's records: such a refusal
-//! > describes a record the caller never addressed and interpolates the account that component
-//! > answers for, so a client reading the message to a user, or branching on the exception to
-//! > repair the page's identifier, would be told about the wrong object.
+//! > REST endpoint page that could not be generated carries the class of that failure
+//! > (`exception`, "The exception") and a sentence that NAMES THE REST ENDPOINT the page refers
+//! > to (`message`, "The error message"), with every variable part — the `restApiId`, the
+//! > `stage`, the `method` and the `path` — taken from the page's own stored identifier. It is
+//! > read off the record long after the write, by a client holding nothing but the page, so it
+//! > is NOT the fixed verdict a WRITE carrying an unresolvable identifier is refused with
+//! > (which quotes nothing, because the caller is holding the request), and it never carries
+//! > the refusal of an internal lookup the service made inside another component's records:
+//! > such a refusal describes a record the caller never addressed and interpolates the account
+//! > that component answers for, so a client reading the message to a user, or branching on it
+//! > to repair the page's identifier, would be told about the wrong object.
 //!
-//! Both members are learned from THIS emulator's own wire behaviour rather than written out as
-//! literals: each case first has a create refused for an identifier that identifies no endpoint
-//! at all, and then asserts the page reports that refusal's own class and sentence, while
-//! carrying neither the refusal of an internal api lookup nor this emulator's account. So the
-//! cases pin the rule and not one recording's wording.
+//! The class is learned from THIS emulator's own wire behaviour rather than written out as a
+//! literal: each case first has a create refused for an identifier that identifies no endpoint
+//! at all, and then asserts the page reports that refusal's own class while explaining itself in
+//! its own values — carrying neither that refusal's sentence, nor the refusal of an internal api
+//! lookup, nor this emulator's account. So the cases pin the rule and not one recording's
+//! wording.
 //!
 //! The rows span what the rule generalises over: which control plane holds the api the
 //! identifier names (an HTTP and a WEBSOCKET api of this service, each of which the account
 //! really has and neither of which has REST API documentation to generate a page from), how
 //! many stages that api carries and which of them is named, and the method and path the page
-//! documents — which select WHICH endpoint of the api the page is of and so take no part in
-//! whether its documentation exists. Every IMPLEMENTED reader of a page is asserted on, since
-//! one record answers them all: the create, the single-page reader, that reader asking for the
-//! raw content, and the patch. (`ListProductRestEndpointPages` is still a stub of its own and
-//! is left to its own issue.)
+//! documents — which select WHICH endpoint of the api the page is of, so they take no part in
+//! whether its documentation exists and every part in how the page explains itself. Every
+//! IMPLEMENTED reader of a page is asserted on, since one record answers them all: the create,
+//! the single-page reader, that reader asking for the raw content, and the patch.
+//! (`ListProductRestEndpointPages` is still a stub of its own and is left to its own issue.)
 //!
 //! Every api a row names is created through the service that OWNS it, both mounted on one
 //! shared engine exactly as the router mounts them, so no case passes off an identifier of its
@@ -117,11 +120,12 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The `(exception class, sentence)` this service refuses a `RestEndpointIdentifier` that
-/// identifies NO REST endpoint of the account with, learned from the wire: a create naming an
-/// api id nothing minted is refused, and that refusal's error code and message are the class
-/// and the sentence of the identifier-validation failure a page hits on its OWN identifier —
-/// the pair a page that could not be generated has to report.
+/// The `(exception class, the write's refusal sentence)` this service answers a
+/// `RestEndpointIdentifier` that identifies NO REST endpoint of the account with, learned from
+/// the wire: a create naming an api id nothing minted is refused, and that refusal's error code
+/// is the class of the identifier failure a page hits on its OWN identifier — the class a page
+/// that could not be generated has to report — while its message is the verdict on a REQUEST,
+/// which is what no page's `StatusException` may restate.
 async fn page_validation_failure(
     emulator: &MultiServiceRouter,
     collection: &str,
@@ -177,11 +181,22 @@ async fn held(emulator: &MultiServiceRouter, row: &Row) -> (String, String) {
     (api_id, row.stages[row.stage_index].to_string())
 }
 
+/// What one row's page must explain itself with: the class every such failure takes and the
+/// sentence the WRITE is refused with (which the page may not restate), beside the values of
+/// the page's own identifier, which its message has to name.
+struct Expected {
+    class: String,
+    write_refusal: String,
+    rest_api_id: String,
+    stage: String,
+    method: &'static str,
+    path: &'static str,
+}
+
 /// Assert `page` reports the FAILED status with the `StatusException` the page's OWN failure
-/// takes: `expected` is the `(class, sentence)` a write carrying an identifier that identifies
-/// no REST endpoint is refused with — the page failed on exactly that validation of its own
-/// identifier, so it is explained in the same class and the same words.
-fn assert_page_failure(case: &str, what: &str, page: &Value, expected: &(String, String)) {
+/// takes: the class a write carrying an identifier that identifies no REST endpoint is refused
+/// with, and a sentence naming the REST endpoint THIS page refers to.
+fn assert_page_failure(case: &str, what: &str, page: &Value, expected: &Expected) {
     let status = as_str(page, "status");
     assert_eq!(
         status, FAILED,
@@ -195,16 +210,32 @@ fn assert_page_failure(case: &str, what: &str, page: &Value, expected: &(String,
         .pointer("/statusException/message")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let (expected_exception, expected_message) = expected;
     assert_eq!(
-        exception, expected_exception,
-        "case {case:?}: expected {what} to name the class of the page's own identifier \
-         validation failure ({expected_exception:?}), got {exception:?} in {page}"
+        exception, expected.class,
+        "case {case:?}: expected {what} to name the class of the page's own failure ({:?}), \
+         got {exception:?} in {page}",
+        expected.class
     );
-    assert_eq!(
-        message, expected_message,
-        "case {case:?}: expected {what} to state this surface's sentence for an identifier \
-         that identifies no REST endpoint ({expected_message:?}), got {message:?} in {page}"
+    // The sentence NAMES the REST endpoint this page refers to: every value of the page's own
+    // identifier is in it, so a client learns which endpoint reference to repair.
+    for named in [
+        expected.rest_api_id.as_str(),
+        expected.stage.as_str(),
+        expected.method,
+        expected.path,
+    ] {
+        assert!(
+            message.contains(named),
+            "case {case:?}: expected {what} to name {named:?} out of the page's own \
+             identifier, got {message:?} in {page}"
+        );
+    }
+    // And it is not the verdict the WRITE is refused with: that one quotes nothing of the
+    // endpoint, so it explains no stored page.
+    assert_ne!(
+        message, expected.write_refusal,
+        "case {case:?}: {what} must explain the page rather than restate the write's refusal, \
+         got {message:?} in {page}"
     );
     // Both members are within the modelled bounds, so what is reported is a value the model
     // admits rather than an empty or unbounded one.
@@ -245,19 +276,28 @@ async fn settled(emulator: &MultiServiceRouter, case: &str, uri: &str) -> Value 
     .await
 }
 
-/// RULE: a page that could not be generated explains ITS OWN failure — the class of its
-/// `RestEndpointIdentifier` validation failure and this surface's sentence for it — to every
-/// reader of the page, and carries no refusal of an internal lookup.
+/// RULE: a page that could not be generated explains ITS OWN failure — the class of that
+/// failure and a sentence naming the REST endpoint the page refers to, out of the page's own
+/// identifier — to every reader of the page, and carries neither the write's own refusal nor
+/// the refusal of an internal lookup.
 #[tokio::test]
 async fn a_failed_page_reports_its_own_identifier_validation_failure() {
     let emulator = emulator_with_rest_apis();
     let product_id = product(&emulator, "Explained pages").await;
     let collection = pages_of(&product_id);
-    let expected = page_validation_failure(&emulator, &collection).await;
+    let (class, write_refusal) = page_validation_failure(&emulator, &collection).await;
 
     for row in rows() {
         let case = row.case;
         let (api_id, stage) = held(&emulator, &row).await;
+        let expected = Expected {
+            class: class.clone(),
+            write_refusal: write_refusal.clone(),
+            rest_api_id: api_id.clone(),
+            stage: stage.clone(),
+            method: row.method,
+            path: row.path,
+        };
 
         // The create is SERVED: the account really has the api and stage the identifier names,
         // so what the page reports is the generation's own failure and not a refusal.
