@@ -113,10 +113,13 @@ pub fn serve_parameter_retrieval<Eng: Send + Sync + 'static>(
     let unresolved = || RetrievalRefusal::Unresolved {
         name: name.to_string(),
     };
-    // A reference this service's own reading resolves to no parameter query, and one naming
-    // another account's or another Region's endpoint, names nothing reachable here.
+    // A reference this service's own reading resolves to no parameter query, one whose
+    // version/label selector cannot be read as one (the same reading a read of a single
+    // parameter refuses on, reported here because a batch read reports a name that is not
+    // formatted correctly), and one naming another account's or another Region's endpoint,
+    // each name nothing reachable here.
     let query = super::parse_parameter_query(name).ok_or_else(unresolved)?;
-    if query.selector == Some("") || !query.names_this_endpoint(region) {
+    if !query.selector_is_well_formed() || !query.names_this_endpoint(region) {
         return Err(unresolved());
     }
     // The authorization half comes FIRST, the order AWS decides a signed call in: a principal

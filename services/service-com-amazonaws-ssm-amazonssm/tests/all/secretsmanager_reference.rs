@@ -44,7 +44,7 @@ use super::just_in_time_node_access::{assumed_role, call_as};
 use super::parameter_store::{call, error_code, error_message, REGION};
 
 /// The reserved hierarchy, as a client writes it.
-const REFERENCE_ROOT: &str = "/aws/reference/secretsmanager";
+pub(crate) const REFERENCE_ROOT: &str = "/aws/reference/secretsmanager";
 
 /// What a read through the reserved path is refused with when the service it depends on
 /// would not serve the value: Parameter Store's own wrapper for a failed downstream call.
@@ -83,7 +83,7 @@ const STAGE_CUSTOM: &str = "EMULATORPINNED";
 /// secret encrypted under a customer managed key is opened under that key, and IAM and STS
 /// because WHETHER the caller may read the secret is decided from the policies those
 /// services hold for the principal its credentials speak for.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suites sign nothing: the `Authorization` header carries only the credential
@@ -149,7 +149,7 @@ async fn peer(
 }
 
 /// One Secrets Manager call in [`REGION`] that must succeed, returning its body.
-async fn secrets_ok(
+pub(crate) async fn secrets_ok(
     router: &MultiServiceRouter,
     operation: &str,
     body: &Value,

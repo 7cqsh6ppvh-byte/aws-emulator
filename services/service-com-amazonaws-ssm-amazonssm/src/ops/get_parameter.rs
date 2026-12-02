@@ -9,6 +9,17 @@
 //! a `name:selector` suffix names. Nothing here mutates the store — a read must not
 //! change what a later caller sees.
 //!
+//! ## The selector's syntax
+//!
+//! That suffix is written in one of the two forms `Parameter$Selector` documents
+//! (`name:version`, `name:label`), so the separator occurs ONCE and what follows it is the
+//! version or the label. A `Name` carrying a second separator, or ending in one with nothing
+//! after it, names neither form and cannot be read as a parameter and a selector at all: it
+//! is refused as the request-syntax fault it is — `ValidationException` (HTTP 400) quoting
+//! the syntax back ([`crate::state::SELECTOR_SYNTAX_MESSAGE`]) — rather than resolved to a
+//! name nothing is held under, and before anything is resolved, whatever hierarchy the name
+//! addresses. The reading itself is [`crate::state::ParameterQuery::selector_is_well_formed`].
+//!
 //! ## `WithDecryption` and `SecureString`
 //!
 //! A `SecureString`'s value is stored as the KMS ciphertext `PutParameter` sealed it into,
@@ -278,13 +289,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(query) = crate::state::parse_parameter_query(name) else {
             return Err(not_found().into());
         };
-        // `name:` names neither a version nor a label: the selector is missing rather
-        // than unknown, so the request is refused rather than answered with a
-        // version-not-found for a selector that was never given.
-        if query.selector == Some("") {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Name '{name}' ends in ':' but names no version or label after it"
-            )));
+        // `name:` names neither a version nor a label, and a name or a selector holding a
+        // SECOND separator names neither form the selector syntax admits: such a `Name`
+        // cannot be read as a parameter and a selector at all, so it is refused as the
+        // syntax fault it is — before anything is resolved, whether the name addresses a
+        // parameter of the account or a secret of the reserved hierarchy below.
+        if !query.selector_is_well_formed() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::SELECTOR_SYNTAX_MESSAGE,
+            ));
         }
         // A full ARN names the account and the Region its parameter lives in, and a
         // parameter is resolved through the endpoint it is asked for: an ARN naming

@@ -328,7 +328,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut referenced: Vec<(&str, Parameter)> = Vec::new();
         for name in asked.iter().copied() {
             let Some(query) = crate::state::parse_parameter_query(name)
-                .filter(|query| query.selector != Some(""))
+                .filter(crate::state::ParameterQuery::selector_is_well_formed)
             else {
                 continue;
             };
@@ -366,17 +366,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut to_open = Vec::new();
             for name in asked {
                 // Each arm below is a name this read cannot resolve, which the batch read
-                // REPORTS rather than refuses: a name an ARN of another service or a
-                // dangling `name:` makes no parameter query at all, an ARN naming another
-                // account or Region names nothing reachable at this endpoint (one whose
-                // account or Region field is EMPTY names neither and resolves here), a
-                // name this Region holds no parameter for names none, and a selector the
-                // parameter does not carry names no version of it.
+                // REPORTS rather than refuses ("A list of parameters that aren't formatted
+                // correctly or don't run during an execution",
+                // `GetParametersResult$InvalidParameters`): a name an ARN of another service
+                // makes no parameter query at all, a `Name` whose version/label selector
+                // cannot be read as one is not formatted correctly
+                // ([`crate::state::ParameterQuery::selector_is_well_formed`] — the same
+                // reading a single read refuses on), an ARN naming another account or Region
+                // names nothing reachable at this endpoint (one whose account or Region field
+                // is EMPTY names neither and resolves here), a name this Region holds no
+                // parameter for names none, and a selector the parameter does not carry names
+                // no version of it.
                 let Some(query) = crate::state::parse_parameter_query(name) else {
                     invalid.push(as_written(&input.names, name).to_string());
                     continue;
                 };
-                if query.selector == Some("") || !query.names_this_endpoint(&region) {
+                if !query.selector_is_well_formed() || !query.names_this_endpoint(&region) {
                     invalid.push(as_written(&input.names, name).to_string());
                     continue;
                 }

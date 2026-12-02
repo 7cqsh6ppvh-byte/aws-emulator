@@ -1317,6 +1317,25 @@ pub fn reported_selector(selector: &str) -> String {
     format!("{SELECTOR_SEPARATOR}{selector}")
 }
 
+/// What a `Name` whose version or label selector cannot be read AS ONE is refused with.
+///
+/// A selector is written in one of the two forms `Parameter$Selector` documents ("Specify
+/// selectors by using one of the following formats: parameter_name:version
+/// parameter_name:label"), so [`SELECTOR_SEPARATOR`] occurs once in a name that carries one
+/// and what follows it is the version or the label. A value that carries another separator —
+/// inside the name, or inside the selector — or that ends in one with nothing after it names
+/// neither form: it cannot be read as a name and a selector at all, which is a SYNTAX fault
+/// of the request rather than a name that resolves to nothing, so the sentence quotes the
+/// syntax back instead of naming anything the request asked for. Wholly fixed text, the two
+/// spaces the service leaves before the form it quotes included.
+pub const SELECTOR_SYNTAX_MESSAGE: &str = concat!(
+    "Invalid parameter name. Please use correct syntax for referencing a version/label",
+    // The separator between the sentence and the form it quotes is TWO spaces, as the
+    // service words it; spelled in its own fragment so neither is lost to a line break.
+    "  ",
+    "<name>:<version/label>"
+);
+
 /// The `Name` a read of ONE named parameter echoes for what it served.
 ///
 /// A read takes "the name or Amazon Resource Name (ARN) of the parameter that you want to
@@ -1885,6 +1904,21 @@ impl ParameterQuery<'_> {
     /// ([`arn_names_this_endpoint`]).
     pub fn names_this_endpoint(&self, region: &str) -> bool {
         arn_names_this_endpoint(self.account, self.region, region)
+    }
+
+    /// Whether the `Name` this query was read from spells its version or label selector the
+    /// way the two documented forms do, so that it names a parameter and at most one
+    /// selector ([`SELECTOR_SYNTAX_MESSAGE`] is what a name that does not is refused with).
+    ///
+    /// The separator occurs once in such a name: the text after it is the version or the
+    /// label, and the text before it is the parameter's name, which carries no separator of
+    /// its own. So a value with a SECOND separator anywhere — a name holding one, a selector
+    /// holding one — and a value ending in one with no version or label after it both fail
+    /// it. The separators of an ARN's own fields are not this one: they are read off before
+    /// the name is ([`parse_parameter_query`]), so an ARN meets the rule exactly as the bare
+    /// name it carries does.
+    pub fn selector_is_well_formed(&self) -> bool {
+        self.selector != Some("") && !self.path.contains(SELECTOR_SEPARATOR)
     }
 }
 
