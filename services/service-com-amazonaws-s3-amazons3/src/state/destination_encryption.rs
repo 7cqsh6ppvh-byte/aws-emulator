@@ -23,10 +23,19 @@
 //! grant narrowed by `aws:SourceArn` is decided against), under the operations sealing one
 //! message performs ([`SEALING_OPERATIONS`]).
 //!
-//! Nothing is attributed to a key where nothing of the kind can be shown, so a configuration
-//! is never refused on a guess: a destination on no customer managed key, an engine carrying no
-//! KMS store to ask, an identifier that resolves to no key record this endpoint holds, and a
-//! key Amazon Web Services MANAGES, whose policy AWS writes for the service that owns it.
+//! A key Amazon Web Services MANAGES is the one case the decision does not need a policy for:
+//! AWS writes that key's policy for the service that owns the destination and no caller may
+//! change it, so the Amazon S3 service principal can never be granted the operations that seal
+//! a message under it — a notification destination on such a key is one S3 cannot publish to,
+//! whatever else is in force. Which keys those are is the reserved alias namespace KMS
+//! publishes them under ([`kms_store::is_predefined_aws_alias`]) and the `KeyManager` of the key
+//! record itself ([`kms_store::KEY_MANAGER_AWS`]), so a destination naming one is refused
+//! whether or not this endpoint already holds the key.
+//!
+//! Nothing else is attributed to a key where nothing of the kind can be shown, so a
+//! configuration is never refused on a guess: a destination on no key at all, an engine
+//! carrying no KMS store to ask, and an identifier that resolves to no key record this endpoint
+//! holds.
 //!
 //! Nothing here is written: the key is resolved as the destination already records it and no
 //! alias is materialised, so a validation decided here leaves every later caller seeing exactly
@@ -72,6 +81,14 @@ pub fn unsealable_notification<Eng: Send + Sync + 'static>(
     if master_key_id.is_empty() {
         return None;
     }
+    // A key AWS manages is decided by the identifier alone: the reserved alias namespace names
+    // one in every account and Region, and the key behind it carries a policy no caller
+    // administers, so no key record has to be held for this to be known.
+    if kms_store::alias_named_by(region, master_key_id)
+        .is_some_and(|alias| kms_store::is_predefined_aws_alias(&alias))
+    {
+        return Some(aws_managed_key_refusal(master_key_id, principal));
+    }
     let Some(kms) = kms_store::service_state(engine) else {
         // Visible to an operator: a lookup nothing answered lets the destination through, so
         // without this line it would be indistinguishable from a key whose policy KMS said
@@ -92,6 +109,9 @@ pub fn unsealable_notification<Eng: Send + Sync + 'static>(
     let kms_store::KeyRef::Found(key) = store.resolve(region, master_key_id) else {
         return None;
     };
+    if key.key_manager == kms_store::KEY_MANAGER_AWS {
+        return Some(aws_managed_key_refusal(master_key_id, principal));
+    }
     if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER {
         return None;
     }
@@ -116,4 +136,23 @@ pub fn unsealable_notification<Eng: Send + Sync + 'static>(
         )
         .err()
     })
+}
+
+/// Why a notification cannot be sealed under the key `master_key_id` names, when that key is
+/// one Amazon Web Services manages.
+///
+/// What an operator reads beside the destination the configuration named: the key's policy is
+/// AWS's own and grants its use only to the service that owns the destination, so the operations
+/// that seal a message ([`SEALING_OPERATIONS`]) cannot be held by `principal` — the service
+/// principal Amazon S3 publishes under — and no grant on the key can be added to change that.
+fn aws_managed_key_refusal(master_key_id: &str, principal: &str) -> String {
+    format!(
+        "The key {master_key_id} is managed by Amazon Web Services, so {principal} cannot be \
+         granted {} on it",
+        SEALING_OPERATIONS
+            .iter()
+            .map(|operation| format!("kms:{operation}"))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    )
 }

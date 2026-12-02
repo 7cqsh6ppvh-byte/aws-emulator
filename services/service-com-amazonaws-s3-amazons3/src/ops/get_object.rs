@@ -343,6 +343,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented("GetObject"));
         };
 
+        // A restore whose temporary copy has fallen due is one this read REPORTS as finished —
+        // and serves the object for — so the `s3:ObjectRestore:Completed` the clock owes for it
+        // is published before the answer goes out
+        // ([`crate::state::restore_completions`]): a consumer waiting on that event can never
+        // be behind a reader that already says the copy is there.
+        crate::state::restore_completions::publish_due_restore_completions(&*self.engine, ctx);
+
         // Members whose answer is a response this operation cannot render. Each of them
         // changes the status or the body of a successful GET in a way an operation that
         // renders ONE success status cannot express:

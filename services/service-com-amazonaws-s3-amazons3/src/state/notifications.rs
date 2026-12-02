@@ -46,12 +46,13 @@
 //! and the test notification it then publishes is the `s3:TestEvent` a consumer of a
 //! validated destination receives.
 //!
-//! A destination that SEALS its messages under a customer managed KMS key is asked a third
+//! A destination that SEALS its messages under a KMS key is asked a third
 //! question, because that publication is encrypted before it is written: the KEY's own policy
 //! has to let the Amazon S3 service principal have a data key minted for this bucket, or the
 //! notification cannot be encrypted and so does not happen
-//! ([`super::destination_encryption`]). It is asked BEFORE the test notification is published,
-//! so a destination this refuses is sent nothing at all.
+//! ([`super::destination_encryption`]) — which a key Amazon Web Services manages never does,
+//! since AWS writes its policy for the service that owns the destination. It is asked BEFORE
+//! the test notification is published, so a destination this refuses is sent nothing at all.
 //!
 //! The grant that install-time question reads is asked AGAIN of every publication
 //! ([`delivery_admitted`]), because the two happen at different times: a publication is a
@@ -195,6 +196,9 @@ pub enum ObjectEventKind {
     AnnotationDelete,
     /// `s3:ObjectRestore:Post` — a restore of an archived copy was initiated.
     RestoreInitiated,
+    /// `s3:ObjectRestore:Completed` — the temporary copy a restore asked for became
+    /// available ([`super::restore_completions`] is what reports it as due).
+    RestoreCompleted,
 }
 
 impl ObjectEventKind {
@@ -219,6 +223,7 @@ impl ObjectEventKind {
             Self::AnnotationPut => "s3:ObjectAnnotation:Put",
             Self::AnnotationDelete => "s3:ObjectAnnotation:Delete",
             Self::RestoreInitiated => "s3:ObjectRestore:Post",
+            Self::RestoreCompleted => "s3:ObjectRestore:Completed",
         }
     }
 
@@ -253,6 +258,7 @@ impl ObjectEventKind {
             Self::TaggingDelete => Some("Object Tags Deleted"),
             Self::AclPut => Some("Object ACL Updated"),
             Self::RestoreInitiated => Some("Object Restore Initiated"),
+            Self::RestoreCompleted => Some("Object Restore Completed"),
             Self::RetentionPut | Self::AnnotationPut | Self::AnnotationDelete => None,
         }
     }
@@ -278,6 +284,10 @@ impl ObjectEventKind {
             Self::AnnotationPut => "PutObjectAnnotation",
             Self::AnnotationDelete => "DeleteObjectAnnotation",
             Self::RestoreInitiated => "RestoreObject",
+            // The completion is not a call: the copy became available, which is what the
+            // reference states as the reason of an "Object Restore Completed" event — the
+            // request that asked for it is the one the `Object Restore Initiated` event names.
+            Self::RestoreCompleted => "RestoreObject",
         }
     }
 
@@ -291,6 +301,34 @@ impl ObjectEventKind {
             _ => None,
         }
     }
+
+    /// Whether this change PUBLISHES what the temporary copy of a restore is
+    /// ([`RestoreEventData`]): the COMPLETION does, and nothing else — the `glacierEventData`
+    /// container it travels in "is only visible for `s3:ObjectRestore:Completed` events"
+    /// (Amazon S3 User Guide, *Event message structure*), and the initiation is published
+    /// before there is a copy to state an expiry for.
+    #[must_use]
+    fn publishes_restore_event_data(self) -> bool {
+        matches!(self, Self::RestoreCompleted)
+    }
+}
+
+/// What a record of a restore COMPLETION reports about the temporary copy the restore is of:
+/// when that copy expires and which storage class it was restored FROM.
+///
+/// The two members `restoreEventData` carries (Amazon S3 User Guide, *Event message
+/// structure*): `lifecycleRestorationExpiryTime`, "the time, in ISO-8601 format, of restore
+/// expiry", and `lifecycleRestoreStorageClass`, the source storage class of the restore. Both
+/// are read off the version's own restore record ([`super::ObjectRestore`]) and its storage
+/// class, so a consumer is told when the copy it was notified about goes away and what it came
+/// out of.
+#[derive(Debug, Clone)]
+pub struct RestoreEventData {
+    /// When Amazon S3 is scheduled to delete the temporary copy
+    /// ([`super::ObjectRestore::expires_at`]).
+    pub expires_at: SystemTime,
+    /// The storage class the version sits in, which is the class it is restored from.
+    pub storage_class: String,
 }
 
 /// One object change to notify about.
@@ -313,6 +351,9 @@ pub struct ObjectEvent {
     pub version_id: Option<String>,
     /// When the change happened.
     pub at: SystemTime,
+    /// What a restore COMPLETION reports about the copy it is of ([`RestoreEventData`]), and
+    /// `None` for every other change — which carries no available copy to report.
+    pub restore: Option<RestoreEventData>,
 }
 
 impl ObjectEvent {
@@ -327,16 +368,28 @@ impl ObjectEvent {
             etag: None,
             version_id: None,
             at: SystemTime::now(),
+            restore: None,
         }
     }
 
     /// The same event, reporting the size, ETag and version id of the STORED object the
-    /// change left at the key.
+    /// change left at the key — and, for a restore COMPLETION, what that version's restore
+    /// record says about the temporary copy ([`RestoreEventData`]).
     #[must_use]
     pub fn of_object(mut self, object: &super::Object) -> Self {
         self.size = Some(i64::try_from(object.body.len()).unwrap_or(i64::MAX));
         self.etag = Some(object.etag.clone());
         self.version_id = object.version_id.clone();
+        self.restore = object
+            .restore
+            .as_ref()
+            .filter(|_| self.kind.publishes_restore_event_data())
+            .and_then(|restore| {
+                Some(RestoreEventData {
+                    expires_at: restore.expires_at()?,
+                    storage_class: object.storage_class.clone(),
+                })
+            });
         self
     }
 
@@ -378,11 +431,16 @@ const RECORD_KEY_UNRESERVED: &::percent_encoding::AsciiSet = &::percent_encoding
     .remove(b'_')
     .remove(b'/');
 
+/// The one character a published record spells differently from a percent-encoded key: a
+/// space is written as `+` (the User Guide's own example of the encoding is a key whose space
+/// appears as a plus), which is why a consumer decodes a record's key the way an HTML form
+/// value is decoded — and why a key-name filter rule's value is read the same way
+/// ([`matched_filter_value`]).
+const RECORD_KEY_SPACE: char = '+';
+
 /// `key` as a published record spells it.
 ///
-/// Percent-encoded over [`RECORD_KEY_UNRESERVED`], with a space as `+`: the User Guide's
-/// own example of the encoding is a key whose space appears as a plus, which is why a
-/// consumer decodes it the way an HTML form value is decoded.
+/// Percent-encoded over [`RECORD_KEY_UNRESERVED`], with a space as [`RECORD_KEY_SPACE`].
 fn record_key(key: &str) -> String {
     ::percent_encoding::utf8_percent_encode(key, RECORD_KEY_UNRESERVED)
         .to_string()
@@ -412,18 +470,20 @@ pub fn event_matches(configured: &str, actual: &str) -> bool {
 }
 
 /// The value one key-name filter rule MATCHES object keys by: what the rule carries
-/// ([`super::NotificationFilterRule::filtered_value`]), URL-DECODED.
+/// ([`super::NotificationFilterRule::filtered_value`]), read in the form a published record
+/// spells a key in ([`record_key`]) — URL-DECODED, a `+` standing for a space.
 ///
 /// A rule's value is recorded and reported back exactly as the request spelled it — that is
 /// what [`super::NotificationFilterRule::value`] holds — and the text it is COMPARED with a
-/// key by is that value with its percent escapes resolved, so a filter authored through an
-/// SDK or a console that percent-encodes the characters of a key (`=`, a space, anything
-/// non-ASCII) restricts to the keys the author meant rather than to keys whose own text
-/// carries `%xx`. Object keys themselves are held decoded, which is the form this is compared
-/// against.
-///
-/// Only the escapes are resolved: a `+` is a `+` in a key, so a rule value carrying one
-/// filters for that character rather than for a space.
+/// key by is that value with the two substitutions that encoding makes resolved: every `%XX`
+/// escape stands for the byte it spells and a `+` stands for a SPACE. The filter is applied to
+/// the key as the record carries it, which is the encoded form, so the rule's value is read in
+/// that same alphabet and the comparison is made in the keys' own: a filter authored through
+/// an SDK or a console that encodes the characters of a key (`=`, a space, anything non-ASCII)
+/// restricts to the keys the author meant rather than to keys whose own text carries `%xx`,
+/// and a rule carrying a `+` restricts to the keys with a SPACE in that position — the keys
+/// whose published form carries that `+` — rather than to a key with a literal plus, which a
+/// record spells `%2B`.
 ///
 /// Lossy for a value whose escapes do not spell UTF-8 — a key name is "a sequence of Unicode
 /// characters whose UTF-8 encoding is at most 1,024 bytes long" (Amazon S3 User Guide,
@@ -431,7 +491,16 @@ pub fn event_matches(configured: &str, actual: &str) -> bool {
 /// the replacement character cannot match one by accident.
 #[must_use]
 pub fn matched_filter_value(rule: &super::NotificationFilterRule) -> ::std::borrow::Cow<'_, str> {
-    ::percent_encoding::percent_decode_str(rule.filtered_value()).decode_utf8_lossy()
+    let value = rule.filtered_value();
+    if !value.contains(RECORD_KEY_SPACE) {
+        return ::percent_encoding::percent_decode_str(value).decode_utf8_lossy();
+    }
+    let spaced = value.replace(RECORD_KEY_SPACE, " ");
+    ::std::borrow::Cow::Owned(
+        ::percent_encoding::percent_decode_str(&spaced)
+            .decode_utf8_lossy()
+            .into_owned(),
+    )
 }
 
 /// Whether `key` passes the key-name filter rules of one configuration.
@@ -445,7 +514,8 @@ pub fn matched_filter_value(rule: &super::NotificationFilterRule) -> ::std::borr
 /// A rule is read by its KIND ([`super::NotificationFilterRule::kind`]), not by the text
 /// of its `Name`: the store holds a rule under the canonical capitalised spelling and the
 /// request vocabulary spells it in lower case, and both name the same rule. Its VALUE is
-/// read url-decoded ([`matched_filter_value`]).
+/// read in the form a published record spells a key in ([`matched_filter_value`]), so the
+/// comparison is made in the keys' own alphabet.
 #[must_use]
 pub fn key_matches(filter_rules: Option<&Vec<super::NotificationFilterRule>>, key: &str) -> bool {
     filter_rules.into_iter().flatten().all(|rule| {
@@ -865,46 +935,59 @@ fn records_envelope(
     if let Some(version_id) = event.version_id.as_deref() {
         object["versionId"] = ::serde_json::json!(version_id);
     }
-    ::serde_json::json!({
-        "Records": [{
-            "eventVersion": EVENT_VERSION,
-            "eventSource": EVENT_SOURCE,
-            "awsRegion": bucket_region,
-            "eventTime": event_instant(event.at),
-            "eventName": event.kind.record_event_name(),
-            // "The Amazon Web Services account ID or IAM user who made the request" —
-            // this emulator serves one account, named by the canonical user id every
-            // other S3 response names an owner by.
-            "userIdentity": { "principalId": canonical_user_id() },
-            // "The request parameters" of the call the event came of, whose one member is
-            // the address it was made from: "`sourceIPAddress`: IP address where request
-            // came from" (Amazon S3 User Guide, *Event message structure*). Read off the
-            // request's own connection ([`request_source_address`]), so a consumer that
-            // reads it is told where the change was made from rather than finding the
-            // member absent.
-            "requestParameters": { "sourceIPAddress": source_address },
-            // "The response elements … useful if you want to trace a request by
-            // following up with AWS Support": the pair the response of the call that
-            // produced this event carried.
-            "responseElements": {
-                "x-amz-request-id": correlation.request_id.clone(),
-                "x-amz-id-2": correlation.extended_request_id.clone(),
+    let mut record = ::serde_json::json!({
+        "eventVersion": EVENT_VERSION,
+        "eventSource": EVENT_SOURCE,
+        "awsRegion": bucket_region,
+        "eventTime": event_instant(event.at),
+        "eventName": event.kind.record_event_name(),
+        // "The Amazon Web Services account ID or IAM user who made the request" —
+        // this emulator serves one account, named by the canonical user id every
+        // other S3 response names an owner by.
+        "userIdentity": { "principalId": canonical_user_id() },
+        // "The request parameters" of the call the event came of, whose one member is
+        // the address it was made from: "`sourceIPAddress`: IP address where request
+        // came from" (Amazon S3 User Guide, *Event message structure*). Read off the
+        // request's own connection ([`request_source_address`]), so a consumer that
+        // reads it is told where the change was made from rather than finding the
+        // member absent.
+        "requestParameters": { "sourceIPAddress": source_address },
+        // "The response elements … useful if you want to trace a request by
+        // following up with AWS Support": the pair the response of the call that
+        // produced this event carried.
+        "responseElements": {
+            "x-amz-request-id": correlation.request_id.clone(),
+            "x-amz-id-2": correlation.extended_request_id.clone(),
+        },
+        "s3": {
+            "s3SchemaVersion": S3_SCHEMA_VERSION,
+            // "The ID found in the bucket notification configuration" — the id of
+            // the configuration this delivery is being made for, which every STORED
+            // configuration carries.
+            "configurationId": target.id.clone().unwrap_or_default(),
+            "bucket": {
+                "name": bucket,
+                "ownerIdentity": { "principalId": canonical_user_id() },
+                "arn": bucket_arn(bucket),
             },
-            "s3": {
-                "s3SchemaVersion": S3_SCHEMA_VERSION,
-                // "The ID found in the bucket notification configuration" — the id of
-                // the configuration this delivery is being made for, which every STORED
-                // configuration carries.
-                "configurationId": target.id.clone().unwrap_or_default(),
-                "bucket": {
-                    "name": bucket,
-                    "ownerIdentity": { "principalId": canonical_user_id() },
-                    "arn": bucket_arn(bucket),
-                },
-                "object": object,
+            "object": object,
+        },
+    });
+    // The container a COMPLETED restore's record carries, and no other record does: "the
+    // `glacierEventData` key is only visible for `s3:ObjectRestore:Completed` events" (Amazon
+    // S3 User Guide, *Event message structure*), and its one member `restoreEventData` states
+    // when the temporary copy expires and which class it was restored from — the two facts a
+    // consumer of the completion needs to use the copy before it goes away. Only such an event
+    // carries the record at all ([`ObjectEventKind::publishes_restore_event_data`]).
+    if let Some(restore) = event.restore.as_ref() {
+        record["glacierEventData"] = ::serde_json::json!({
+            "restoreEventData": {
+                "lifecycleRestorationExpiryTime": event_instant(restore.expires_at),
+                "lifecycleRestoreStorageClass": restore.storage_class.clone(),
             },
-        }],
-    })
+        });
+    }
+    ::serde_json::json!({ "Records": [record] })
 }
 
 /// The `detail` of the EventBridge event one object event is published with.
@@ -945,6 +1028,15 @@ fn event_bridge_detail(
     });
     if let Some(deletion_type) = event.kind.deletion_type() {
         detail["deletion-type"] = ::serde_json::json!(deletion_type);
+    }
+    // What a restore COMPLETION's detail states about the temporary copy, under the names the
+    // EventBridge reference gives them for an `aws.s3` restore event: when the copy expires and
+    // the storage class it was restored from. Only the completion carries the record
+    // ([`ObjectEventKind::publishes_restore_event_data`]), so no event is published with an
+    // expiry for a copy that is not there yet.
+    if let Some(restore) = event.restore.as_ref() {
+        detail["restore-expiry-time"] = ::serde_json::json!(event_instant(restore.expires_at));
+        detail["source-storage-class"] = ::serde_json::json!(restore.storage_class.clone());
     }
     detail
 }
@@ -1578,7 +1670,7 @@ fn test_notification(bucket: &str, correlation: &RequestCorrelation) -> ::serde_
 /// (`PutBucketNotificationConfiguration`'s own documentation): the destination is read from
 /// its own service, and its resource policy is evaluated for the Amazon S3 service principal
 /// publishing this bucket's notifications ([`destination_granted`]). A destination that seals
-/// its messages under a customer managed KMS key is asked a third thing, since the publication
+/// its messages under a KMS key is asked a third thing, since the publication
 /// is encrypted before it is written: that key has to let a notification of this bucket be
 /// sealed under it ([`unsealable`]). A queue and a topic are
 /// then sent the test notification ([`test_notification`]), which is what a consumer of a
@@ -1896,7 +1988,7 @@ async fn asked_function_policy(
 ///
 /// Three things are asked of it, in the order the publication performs them: SQS has to hold
 /// it, its own access policy has to let Amazon S3 send this bucket's notifications to it, and
-/// — for a queue on a customer managed KMS key — that key has to let the publication be
+/// — for a queue on a KMS key — that key has to let the publication be
 /// encrypted ([`super::destination_encryption`]). The last is decided BEFORE the test
 /// notification is published, so a queue S3 could not have encrypted for is sent nothing.
 async fn queue_rejection<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
@@ -1962,7 +2054,7 @@ async fn queue_rejection<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
 /// The topic's `Policy` attribute is the document that decides it — "the JSON serialization
 /// of the topic's access control policy" (`GetTopicAttributes`) — which is where the grant
 /// S3 needs lives, so a topic that exists and states no such grant is refused rather than
-/// published to. A topic on a customer managed KMS key is asked the same third question a
+/// published to. A topic on a KMS key is asked the same third question a
 /// queue on one is ([`super::destination_encryption`]), from the `KmsMasterKeyId` attribute
 /// the same reader reports, and before anything is published to it.
 async fn topic_rejection<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
@@ -2155,7 +2247,9 @@ fn destination_granted(document: &str, action: &str, resource: &str, bucket: &st
 /// itself is KMS's ([`super::destination_encryption`]), so a key policy this reads and the same
 /// policy read by the service that encrypts for the destination cannot disagree.
 ///
-/// A destination on no customer managed key answers `None`, so nothing is asked of KMS for one.
+/// A destination on no key at all answers `None`, so nothing is asked of KMS for one; a
+/// destination on a key Amazon Web Services MANAGES answers with the reason no grant on it can
+/// lift, because AWS writes that key's policy for the service that owns the destination.
 fn unsealable<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     region: &str,
@@ -2391,6 +2485,7 @@ mod tests {
             ObjectEventKind::AnnotationPut,
             ObjectEventKind::AnnotationDelete,
             ObjectEventKind::RestoreInitiated,
+            ObjectEventKind::RestoreCompleted,
         ];
         for kind in kinds {
             let value = kind.event_value();
@@ -2484,6 +2579,26 @@ mod tests {
                     value: None,
                 }]),
                 "anything.txt",
+                true,
+            ),
+            // A rule's value is read in the form a published record spells a key in, so a
+            // `+` in it stands for the space that form spells with a `+`.
+            (
+                "a prefix whose plus stands for a space",
+                Some(vec![rule("prefix", "year+end/")]),
+                "year end/ledger.csv",
+                true,
+            ),
+            (
+                "a key whose own plus is not that space",
+                Some(vec![rule("prefix", "year+end/")]),
+                "year+end/ledger.csv",
+                false,
+            ),
+            (
+                "a suffix whose plus stands for a space",
+                Some(vec![rule("suffix", "+final.csv")]),
+                "reports/q3 final.csv",
                 true,
             ),
         ];

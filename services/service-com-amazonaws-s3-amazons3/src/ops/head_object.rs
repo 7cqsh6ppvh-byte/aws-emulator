@@ -345,6 +345,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Beyond its deserialized input this read needs only WHO is asking, which decides
         // whether the bucket's public grants are what admits it (below).
 
+        // A restore whose temporary copy has fallen due is one this read REPORTS as finished,
+        // so the `s3:ObjectRestore:Completed` the clock owes for it is published before the
+        // answer goes out ([`crate::state::restore_completions`]): a consumer waiting on that
+        // event can never be behind a reader that already says the copy is there.
+        crate::state::restore_completions::publish_due_restore_completions(&*self.engine, ctx);
+
         // WHICH span of the object this HEAD asks for has to be a span a read can ask for,
         // judged over the request's own parameters and BEFORE anything about the object is
         // resolved, through the one rule `GetObject` is judged by: a `partNumber` that is not

@@ -45,9 +45,13 @@ pub mod shared_namespace;
 // in-process delivery itself — lives in `state/notifications.rs`.
 pub mod notifications;
 // Whether Amazon S3 can have a notification ENCRYPTED for a destination that seals its
-// messages under a customer managed KMS key — the second authority over a destination a
+// messages under a KMS key — the second authority over a destination a
 // notification configuration names — lives in `state/destination_encryption.rs`.
 pub mod destination_encryption;
+// The COMPLETION of a restore — the `s3:ObjectRestore:Completed` a bucket owes once the
+// temporary copy a `RestoreObject` asked for falls due — lives in
+// `state/restore_completions.rs`.
+pub mod restore_completions;
 // The request-correlation pair one response carries, which is also what a notification
 // names the call it came of by — see `state/request_ids.rs`.
 pub mod request_ids;

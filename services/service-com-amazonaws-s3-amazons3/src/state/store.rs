@@ -156,6 +156,17 @@ pub struct ComAmazonawsS3Amazons3State {
     /// Private: the methods in that file are the only way in or out, so the ceiling cannot
     /// be applied in one place and skipped in another.
     pub(super) account_public_access_blocks: BTreeMap<String, BucketPublicAccessBlock>,
+    /// The restore COMPLETIONS this store still owes a notification for, oldest first.
+    ///
+    /// A restore's completion falls due at the instant its temporary copy does, which is a
+    /// change the CLOCK makes rather than any call — so the address and that instant are
+    /// recorded when the restore is ([`Self::restore_object_version`]) and handed over once it
+    /// has passed ([`Self::due_restore_completions`]). See `state/restore_completions.rs` for
+    /// the record, the event it publishes and the bound on how many are held.
+    ///
+    /// Private: the methods in that file are the only way in or out, so a completion cannot be
+    /// published twice in one place and never in another.
+    pub(super) owed_restore_completions: Vec<restore_completions::OwedRestoreCompletion>,
 }
 
 impl Default for ComAmazonawsS3Amazons3State {
@@ -184,6 +195,7 @@ impl Default for ComAmazonawsS3Amazons3State {
             access_points: BTreeMap::new(),
             access_point_addresses: BTreeMap::new(),
             account_public_access_blocks: BTreeMap::new(),
+            owed_restore_completions: Vec::new(),
         };
         store.record_published_buckets();
         store
@@ -2009,6 +2021,13 @@ impl ComAmazonawsS3Amazons3State {
             return Some(ObjectRestoreWrite::NoSuchObject);
         };
 
+        // The address the COMPLETION of this restore will be owed at and the instant it falls
+        // due, read off the version this call resolved before anything is written: the id is
+        // the version's own, so the completion is owed at the version that was restored and
+        // not at whichever version is current when it falls due.
+        let restored_version_id = object.version_id.clone();
+        let available_at = restore.available_at;
+
         // What the whole store would retain with this record in place of the version's
         // current one: everything it retains now, less the bytes the record being replaced
         // holds, plus the bytes of the replacement.
@@ -2027,13 +2046,21 @@ impl ComAmazonawsS3Amazons3State {
             });
         }
 
-        self.buckets
+        let applied = self
+            .buckets
             .get_mut(bucket)
             .and_then(|held| held.addressed_object_mut(key, version_id))
             .map(|object| {
                 object.restore = Some(restore);
                 ObjectRestoreWrite::Applied
-            })
+            });
+        if applied.is_some() {
+            // The copy this restore asked for falls due on the clock, and its COMPLETION is
+            // owed with it: recorded here, where the restore is, so a restore this store took
+            // always owes the completion it will reach (`state/restore_completions.rs`).
+            self.owe_restore_completion(bucket, key, restored_version_id, available_at);
+        }
+        applied
     }
 
     /// Record `annotation` under `name` on the object version `version_id` names in

@@ -1315,3 +1315,57 @@ fn an_entity_tag_is_recognised_by_its_published_form() {
         );
     }
 }
+
+/// A restore owes ONE completion per version however often it is restated, the clock is what
+/// makes it due, and it is handed over exactly once — the three things
+/// [`restore_completions`] has to hold for a destination to receive one
+/// `s3:ObjectRestore:Completed` per restore.
+#[test]
+fn a_restore_owes_one_completion_its_instant_hands_over_once() {
+    let mut store = ComAmazonawsS3Amazons3State::default();
+    assert_eq!(
+        store.create_bucket("restored", DEFAULT_BUCKET_REGION),
+        BucketCreation::Created
+    );
+    assert!(
+        store.put_object("restored", "archived.bin", object(8)).is_some(),
+        "case \"the archived version\": the write must be taken"
+    );
+
+    // An instant well in the future, so nothing here turns on how fast the host runs.
+    let available_at = SystemTime::now() + std::time::Duration::from_secs(600);
+    let restore = |days: i32| ObjectRestore {
+        tier: DEFAULT_RESTORE_TIER.to_string(),
+        days,
+        available_at,
+    };
+    for (case, days) in [("the restore", 1), ("the same restore restated", 2)] {
+        let applied = store.restore_object_version("restored", "archived.bin", None, restore(days));
+        assert!(
+            matches!(applied, Some(ObjectRestoreWrite::Applied)),
+            "case {case:?}: expected the restore to be applied, got {applied:?}"
+        );
+    }
+
+    let early = store.due_restore_completions(available_at - std::time::Duration::from_secs(1));
+    assert!(
+        early.is_empty(),
+        "case \"before the copy falls due\": expected no completion yet, got {early:?}"
+    );
+    let due = store.due_restore_completions(available_at);
+    let addressed: Vec<(&str, &str)> = due
+        .iter()
+        .map(|owed| (owed.bucket.as_str(), owed.key.as_str()))
+        .collect();
+    assert_eq!(
+        addressed,
+        vec![("restored", "archived.bin")],
+        "case \"at the instant it falls due\": expected one completion of the restored \
+         version, got {due:?}"
+    );
+    let again = store.due_restore_completions(available_at);
+    assert!(
+        again.is_empty(),
+        "case \"a second look\": a completion is handed over once, got {again:?}"
+    );
+}

@@ -215,6 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A restore whose temporary copy has already fallen due owes the completion the clock
+        // made due, published before this call restates anything about it
+        // ([`crate::state::restore_completions`]) — the same materialisation every reader of a
+        // restore performs.
+        crate::state::restore_completions::publish_due_restore_completions(&*self.engine, ctx);
         // The pair of ids that name this request: the response below carries them in its
         // `x-amz-request-id` / `x-amz-id-2` headers, and every notification this restore
         // owes names the call it came of by them.
@@ -522,9 +527,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
         // Asking for the archived copy back is an object event of its own
         // (`s3:ObjectRestore:Post`), published to whatever destinations the bucket's
         // notification configuration names for it — through the same seam `PutObject`
-        // publishes its write through. The COMPLETION of the restore is owed by the clock
-        // rather than by this call, and no call of this emulator performs it, so nothing
-        // here publishes `s3:ObjectRestore:Completed`.
+        // publishes its write through. The COMPLETION of the restore is owed by the CLOCK
+        // rather than by this call, so the store records it as owed at the instant the copy
+        // falls due and the first request at or after that instant publishes
+        // `s3:ObjectRestore:Completed` ([`crate::state::restore_completions`]).
         let restore_initiated = crate::state::notifications::ObjectEvent::new(
             crate::state::notifications::ObjectEventKind::RestoreInitiated,
             &input.key,
