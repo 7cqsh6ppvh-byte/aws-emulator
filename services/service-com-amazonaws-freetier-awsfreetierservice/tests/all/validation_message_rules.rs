@@ -1746,6 +1746,177 @@ async fn a_handlers_recheck_of_a_modelled_constraint_states_the_boundarys_messag
     }
 }
 
+/// A value of `length` characters that reads exactly like the rendering the constraint
+/// walk writes for a COLLECTION it found too short or too long — digits, then ` items`
+/// for a list or ` entries` for a map.
+///
+/// The digits carry leading zeros so they read as a count at every length, not only at
+/// the few that fit an integer. Used to submit, as a SCALAR member's value, bytes that
+/// imitate a collection's summary.
+fn counting_value(length: usize, suffix: &str) -> String {
+    let digits = length.saturating_sub(suffix.len());
+    format!("{}1{suffix}", "0".repeat(digits.saturating_sub(1)))
+}
+
+/// The requirement the modelled `ActivityId` length states on each side
+/// (`smithy_query(query="shape",shape="ActivityId")`: `@length(32, 32)`), in the
+/// framework's words.
+const BELOW_ID_LENGTH: &str = "Member must have length greater than or equal to 32";
+const ABOVE_ID_LENGTH: &str = "Member must have length less than or equal to 32";
+
+/// RULE 2 where the bytes a caller submitted READ like the rendering the walk writes for
+/// a collection it found too short or too long: the clause form follows the member's
+/// declared shape KIND, not the text of the echo, so a SCALAR member's clause states the
+/// value as submitted — every clause of the refusal, so one member cannot be quoted by one
+/// clause of a sentence and left value-less by another. Only a COLLECTION's own `@length`
+/// states no value (rule 5), because a list and a map have no scalar rendering to quote.
+///
+/// Reachable on this service because `ActivityId` declares a `@length` MINIMUM of 32: a
+/// value imitating a count is seven characters upward, so it breaks that minimum while
+/// reading exactly like a list's summary. The rows differ along the rendering the value
+/// imitates (a list's ` items`, a map's ` entries`), the number it names (none, one, many,
+/// and one written with leading zeros), and which side of the length the value breaks —
+/// the minimum, and the maximum a value of 33 characters carries past.
+///
+/// Asserted on BOTH legs, as the re-check rule above is: the wire leg observes the
+/// boundary walk's refusal, the typed leg the handler's own re-check of the same member,
+/// which goes through the same clause writer. The contrast is the one collection member a
+/// request of this service can break the own `@length` of, whose clause states no value,
+/// and the control is a well-formed id, which is answered as a lookup rather than refused.
+#[tokio::test]
+async fn a_scalar_whose_value_reads_like_a_collection_count_still_states_it() {
+    let (router, engine) = harness();
+    let service = EmulatedService::new(Arc::clone(&engine));
+    let parts = request_parts();
+    let ctx = OperationContext::new(
+        &parts,
+        service.definition().identity(),
+        EmbeddedEmulator::from_router(router.clone()),
+    );
+
+    // (case, the id submitted, the length requirement it breaks)
+    let rows: Vec<(&str, String, &str)> = vec![
+        ("an empty list's count", "0 items".to_string(), BELOW_ID_LENGTH),
+        ("a one-element list's count", "1 items".to_string(), BELOW_ID_LENGTH),
+        ("a long list's count", "4096 items".to_string(), BELOW_ID_LENGTH),
+        ("a map's entry count", "12 entries".to_string(), BELOW_ID_LENGTH),
+        (
+            "a list's count one character short of the length",
+            counting_value(31, " items"),
+            BELOW_ID_LENGTH,
+        ),
+        (
+            "a map's count one character short of the length",
+            counting_value(31, " entries"),
+            BELOW_ID_LENGTH,
+        ),
+        (
+            "a list's count one character past the length",
+            counting_value(33, " items"),
+            ABOVE_ID_LENGTH,
+        ),
+        (
+            "a map's count far past the length",
+            counting_value(64, " entries"),
+            ABOVE_ID_LENGTH,
+        ),
+    ];
+
+    for (case, activity_id, requirement) in &rows {
+        let boundary = refusal_message(
+            &router,
+            case,
+            "GetAccountActivity",
+            &json!({"activityId": activity_id}),
+        )
+        .await;
+
+        // Every clause of the sentence, read off the envelope of rule 1 rather than
+        // assumed: the count it opens with has to match how many clauses follow it.
+        let (count, rest) = boundary
+            .split_once(" validation error")
+            .unwrap_or_else(|| panic!("case {case}: expected the AWS envelope, got {boundary:?}"));
+        let stated: Vec<&str> = rest
+            .split_once("detected: ")
+            .unwrap_or_else(|| panic!("case {case}: expected the AWS envelope, got {boundary:?}"))
+            .1
+            .split("; ")
+            .collect();
+        let count: usize = count.parse().unwrap_or_else(|_| {
+            panic!("case {case}: expected a clause count opening the envelope, got {boundary:?}")
+        });
+        assert_eq!(
+            stated.len(),
+            count,
+            "case {case}: expected the {count} clauses the envelope counts, got {stated:?}"
+        );
+
+        let opening =
+            format!("Value '{activity_id}' at '{ACTIVITY_ID_MEMBER}' failed to satisfy constraint: ");
+        for clause in &stated {
+            assert!(
+                clause.starts_with(&opening),
+                "case {case}: every clause about a scalar member states the value as submitted, \
+                 so each must open {opening:?}, got {clause:?} in {boundary:?}"
+            );
+        }
+        assert!(
+            stated.iter().any(|clause| clause.ends_with(requirement)),
+            "case {case}: expected the length requirement {requirement:?} among the clauses, got \
+             {boundary:?}"
+        );
+
+        // The typed leg: the handler's own re-check of the same member states the same
+        // sentence, so the mis-reading cannot survive on the path the wire cannot reach.
+        let answered = read_activity(&engine, &ctx, activity_id, None).await;
+        let stated = match answered {
+            Err(Scaffolded::Modeled(GetAccountActivityErrorModeled::ValidationException(
+                refused,
+            ))) => refused.message,
+            other => panic!(
+                "case {case}: expected the handler's own modelled ValidationException, got \
+                 {other:?}"
+            ),
+        };
+        assert_eq!(
+            stated, boundary,
+            "case {case}: the handler's re-check must state the boundary's own message \
+             {boundary:?}, got {stated:?}"
+        );
+    }
+
+    // The contrast: the one collection member a request can break the own `@length` of
+    // states NO value, whatever a scalar beside it states.
+    let collection = refusal_message(
+        &router,
+        "a collection's own @length",
+        "GetFreeTierUsage",
+        &json!({"filter": {"Dimensions":
+            {"Key": "SERVICE", "Values": [], "MatchOptions": ["EQUALS"]}}}),
+    )
+    .await;
+    assert!(
+        collection.contains("Value at 'filter.dimensions.values' failed to satisfy constraint: "),
+        "case a collection's own @length: expected a clause stating no value, got {collection:?}"
+    );
+
+    // The control: an id the model accepts is answered as a lookup, not refused for its
+    // form, so the rows above cannot pass by refusing everything.
+    let well_formed = "0".repeat(32);
+    let (_status, payload) = call(
+        &router,
+        "GetAccountActivity",
+        &json!({"activityId": well_formed}),
+    )
+    .await;
+    assert_eq!(
+        error_code(&payload),
+        "ResourceNotFoundException",
+        "case the well-formed id {well_formed}: expected the modelled not-found rather than a \
+         refusal of the id's form, got {payload}"
+    );
+}
+
 /// The `@length` maximum the model declares for the member every error shape of this
 /// service carries its prose in: `ValidationException$message` is a `GenericString` of
 /// `@length(0, 1024)`, and `ResourceNotFoundException$message`,

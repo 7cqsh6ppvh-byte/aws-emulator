@@ -27,7 +27,11 @@
 //!    model-derived schemas the walk checks against ([`element_constraints`]);
 //! 5. a clause about a COLLECTION's own `@length` states no value, because a list and a
 //!    map have no scalar rendering to quote (`service_common::validation_message`'s
-//!    readers of the framework's count rendering);
+//!    readers of the framework's count rendering) — and WHICH members those are is the
+//!    model's to say: the clause form follows the member's declared SHAPE KIND, read off
+//!    the same model-derived schemas the walk checks against
+//!    ([`declares_a_collection`]), never off the text of the echo, so a scalar member
+//!    whose submitted value happens to read like a count still states it under rule 2;
 //! 6. an enumerated type's value SET is listed in the order the SERVICE states that enum
 //!    in, which is not the order the model declares its members in
 //!    ([`crate::state::stated_enum_value_set`]); applied inside
@@ -382,7 +386,7 @@ fn envelope(clauses: &[String]) -> Option<String> {
 ///   render that list in full;
 /// * a clause about a COLLECTION's own `@length` states no value: the only rendering the
 ///   walk has for a list or a map is its element count, which is not a value a caller
-///   sent (rule 5);
+///   sent (rule 5), and the member is one the MODEL declares a collection;
 /// * everything else echoes the value carried on the violation, which the seam has
 ///   already restored to the bytes the caller submitted.
 fn quoted(violation: &Violation, rendered_list: Option<&String>) -> Quoted {
@@ -398,7 +402,14 @@ fn quoted(violation: &Violation, rendered_list: Option<&String>) -> Quoted {
 /// collection rather than something the caller sent — a list's `<n> items` or a map's
 /// `<n> entries` on a clause about that collection's own `@length`.
 ///
-/// Read through the shared module's readers of that rendering, which are public for
+/// Both halves are asked, because the rendering alone does not tell them apart: the
+/// member has to be one the MODEL declares a COLLECTION ([`declares_a_collection`]), and
+/// the stored echo has to be the count rendering the walk writes for one. A SCALAR
+/// member's echo is the bytes the caller submitted whatever they spell, so a string whose
+/// value reads like a count — which is what breaking a `@length` MINIMUM of more than
+/// those few characters takes — is still quoted under rule 2.
+///
+/// The rendering is read through the shared module's readers of it, which are public for
 /// exactly this: two services must not disagree about what the walk wrote.
 fn states_a_count(violation: &Violation) -> bool {
     if !matches!(
@@ -407,9 +418,46 @@ fn states_a_count(violation: &Violation) -> bool {
     ) {
         return false;
     }
+    if !declares_a_collection(&violation.path) {
+        return false;
+    }
     violation.value.as_deref().is_some_and(|stored| {
         list_item_count(stored).is_some() || map_entry_count(stored).is_some()
     })
+}
+
+/// Whether the member a dotted path ends in is a COLLECTION — a list or a map — as the
+/// model-derived schemas declare it.
+///
+/// The shape KIND of a member, which is what tells a clause about a collection's own
+/// `@length` (rule 5, no value to quote) from one about a scalar's (rule 2, the value as
+/// submitted). Read where the boundary walk reads a member's facts, exactly as
+/// [`element_constraints`] and [`declared_enum_values`] read theirs, and resolved the same
+/// way: by the member NAME the path ends in, across every shape a request of this service
+/// carries ([`request_shapes`]), because a [`Violation`] carries a dotted path and no
+/// schema.
+///
+/// A name no request shape declares, and one two shapes declare with DIFFERENT kinds, is
+/// `false` rather than guessed at: the clause then states what the walk recorded, which is
+/// the framework's own rendering of that violation.
+fn declares_a_collection(member_path: &str) -> bool {
+    let name = member_path.rsplit('.').next().unwrap_or(member_path);
+    let mut declared = false;
+    for shape in request_shapes() {
+        for member in shape.members() {
+            if !member
+                .member_name()
+                .is_some_and(|spelled| path::member(spelled) == name)
+            {
+                continue;
+            }
+            if !matches!(member.shape_type(), ShapeType::List | ShapeType::Map) {
+                return false;
+            }
+            declared = true;
+        }
+    }
+    declared
 }
 
 /// The framework's own sentence for `kind`, with the `@pattern` rendering of rule 3
@@ -777,6 +825,18 @@ mod tests {
         }
     }
 
+    /// A value of `length` characters that reads exactly like the framework's count
+    /// rendering of a LIST — digits, then ` items` — so what a clause about it states can
+    /// only be right if the member's declared KIND, and not the text of the echo, decides
+    /// the form. The digits carry leading zeros, so they parse as a count at every length
+    /// rather than only at the few that fit an integer.
+    fn counting_value(length: usize) -> String {
+        const SUFFIX: &str = " items";
+
+        let digits = length.saturating_sub(SUFFIX.len());
+        format!("{}1{SUFFIX}", "0".repeat(digits.saturating_sub(1)))
+    }
+
     /// The model, parsed.
     fn model() -> serde_json::Value {
         let model = std::fs::read_to_string(MODEL_PATH)
@@ -992,6 +1052,33 @@ mod tests {
                  satisfy constraint: Member must have length greater than or equal to 1"
                     .to_string(),
             ),
+            (
+                "a @length minimum on a scalar member whose value reads like a list's count",
+                violation("activityId", ViolationKind::MinLength(32), "0 items"),
+                "1 validation error detected: Value '0 items' at 'activityId' failed to \
+                 satisfy constraint: Member must have length greater than or equal to 32"
+                    .to_string(),
+            ),
+            (
+                "a @length minimum on a scalar member whose value reads like a map's count",
+                violation("activityId", ViolationKind::MinLength(32), "12 entries"),
+                "1 validation error detected: Value '12 entries' at 'activityId' failed to \
+                 satisfy constraint: Member must have length greater than or equal to 32"
+                    .to_string(),
+            ),
+            (
+                "a @length maximum on a scalar member whose value reads like a count",
+                violation(
+                    "activityId",
+                    ViolationKind::MaxLength(32),
+                    &counting_value(33),
+                ),
+                format!(
+                    "1 validation error detected: Value '{}' at 'activityId' failed to satisfy \
+                     constraint: Member must have length less than or equal to 32",
+                    counting_value(33)
+                ),
+            ),
         ];
 
         for (case, broken, expected) in rows {
@@ -1084,22 +1171,16 @@ mod tests {
         }
     }
 
-    /// GUARD on [`request_shapes`]: every list member the MODEL declares with
-    /// constrained elements, anywhere a request can carry it, resolves its element
-    /// constraint set — and resolves it to exactly the constraints the model declares.
+    /// Every shape a REQUEST of this service can carry, as the MODEL declares them: the
+    /// operation inputs and, transitively, the shapes their members and their collection
+    /// elements target.
     ///
-    /// The members come from the model rather than from a second hand list, so a shape
-    /// added to the model and not to [`request_shapes`] fails here instead of silently
-    /// falling back to the one constraint a request happened to break.
-    #[test]
-    fn every_constrained_list_member_of_the_model_resolves_its_element_constraints() {
-        let model = model();
-        let shapes = model["shapes"]
-            .as_object()
-            .expect("a Smithy model declares shapes");
-
-        // Every shape a request can carry: the operation inputs and, transitively, the
-        // shapes their members target.
+    /// The expectation side of the guards below, read from the model itself rather than
+    /// from a second hand list, so a shape added to the model and not to
+    /// [`request_shapes`] fails a guard instead of going unnoticed.
+    fn request_reachable_shapes(
+        shapes: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<String> {
         let mut reachable: Vec<String> = shapes
             .iter()
             .filter(|(_, shape)| shape["type"] == "operation")
@@ -1132,6 +1213,84 @@ mod tests {
                 }
             }
         }
+        reachable
+    }
+
+    /// GUARD on [`declares_a_collection`], which decides the clause FORM of rule 5: for
+    /// every member a request of this service can carry, the kind resolved is the kind the
+    /// MODEL declares — a member targeting a list or a map is a collection, and every
+    /// other member is not, whatever its own value could spell.
+    ///
+    /// The members come from the model rather than from a hand list, so no member the
+    /// model declares scalar can take the value-less form, and no collection member can
+    /// lose it. A member name two request shapes declare with different kinds resolves to
+    /// the scalar form, which is what the resolution by name can honestly answer.
+    #[test]
+    fn every_request_member_resolves_the_kind_the_model_declares() {
+        let model = model();
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+
+        // (the member path segment the walk reports, the kinds the model declares that
+        // name with across every shape a request carries).
+        let mut kinds: std::collections::BTreeMap<String, HashSet<bool>> =
+            std::collections::BTreeMap::new();
+        for id in request_reachable_shapes(shapes) {
+            let Some(shape) = shapes.get(id.as_str()) else {
+                continue;
+            };
+            let Some(members) = shape["members"].as_object() else {
+                continue;
+            };
+            for (name, member) in members {
+                let target = member["target"].as_str().unwrap_or_default();
+                let collection = shapes
+                    .get(target)
+                    .is_some_and(|targeted| targeted["type"] == "list" || targeted["type"] == "map");
+                kinds
+                    .entry(path::member(name))
+                    .or_default()
+                    .insert(collection);
+            }
+        }
+        assert!(
+            kinds.values().any(|kind| kind.contains(&true))
+                && kinds.values().any(|kind| kind.contains(&false)),
+            "case the model's request members: expected both collection and scalar members \
+             to be covered, got {kinds:?}"
+        );
+
+        for (member, declared) in kinds {
+            // A name declared with ONE kind is that kind; one declared with two is not a
+            // collection the clause writer can state as one.
+            let expected = declared.len() == 1 && declared.contains(&true);
+            for path in [member.clone(), format!("some.path.{member}")] {
+                let actual = declares_a_collection(&path);
+                assert_eq!(
+                    actual, expected,
+                    "case the member {path:?}: expected the model's kind (a collection: \
+                     {expected}), got {actual}"
+                );
+            }
+        }
+    }
+
+    /// GUARD on [`request_shapes`]: every list member the MODEL declares with
+    /// constrained elements, anywhere a request can carry it, resolves its element
+    /// constraint set — and resolves it to exactly the constraints the model declares.
+    ///
+    /// The members come from the model rather than from a second hand list, so a shape
+    /// added to the model and not to [`request_shapes`] fails here instead of silently
+    /// falling back to the one constraint a request happened to break.
+    #[test]
+    fn every_constrained_list_member_of_the_model_resolves_its_element_constraints() {
+        let model = model();
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+
+        let reachable = request_reachable_shapes(shapes);
 
         // The list members those shapes declare whose ELEMENT shape carries constraints,
         // as (the member path segment the walk reports, the requirement sentences).
