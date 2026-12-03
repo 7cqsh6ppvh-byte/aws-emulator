@@ -18,6 +18,12 @@
 //! `ConflictException` until that run is stopped. So the sentence is about successive
 //! runs, not concurrent ones.
 //!
+//! Delivering the run's treatments is a DEPLOYMENT of the environment the definition is
+//! scoped to, so this call also passes the gate every call deploying into an environment
+//! passes ([`crate::state::deployment_admission`]): while that environment is still working
+//! on a deployment the start is refused with the modelled `ConflictException` and no run
+//! number is issued.
+//!
 //! The treatment assignments a start carries sit behind a UNION member, which the schema
 //! walk does not descend into, so the constraints the model publishes for them are
 //! enforced in this handler through `crate::state::treatment_overrides_rejection` —
@@ -286,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let Some(definition) = application.experiment_definitions.get_mut(&definition_id) else {
+        let Some(definition) = application.experiment_definitions.get(&definition_id) else {
             return Err(StartExperimentRunErrorModeled::InternalServerException(
                 InternalServerException {
                     message: Some(
@@ -336,6 +342,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // Delivering this run's treatments to its audience is a DEPLOYMENT of the
+        // environment the definition is scoped to — which is why this request carries
+        // `DeploymentParameters` — and an environment takes one deployment at a time. While
+        // it is still working on one, this call conflicts with the state that environment is
+        // in: it is refused through the gate every call deploying into an environment
+        // passes, and no run number is issued, so the caller can start the run once the
+        // deployment has finished.
+        let environment_id = definition.environment_id.clone();
+        if let Some(message) = crate::state::deployment_admission::relayed_refusal_in(
+            application,
+            &environment_id,
+            now,
+        ) {
+            return Err(
+                StartExperimentRunErrorModeled::ConflictException(ConflictException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
+        // The record to write, re-read now that every check has passed. Resolved above, so
+        // only a store that changed under the lock this call holds — which nothing can do —
+        // could fail to produce it.
+        let Some(definition) = application.experiment_definitions.get_mut(&definition_id) else {
+            return Err(StartExperimentRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The experiment definition could not be read after its environment was \
+                         checked"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
 
         // Runs are numbered from 1 within the definition and a number is never reissued.
         let run_number = definition.next_run_number;

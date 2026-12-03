@@ -2,6 +2,12 @@
 
 //! @op UpdateExperimentRun
 //!
+//! Moving what the run delivers to its audience is a DEPLOYMENT of the environment the
+//! definition is scoped to, so this call passes the gate every call deploying into an
+//! environment passes ([`crate::state::deployment_admission`]): while that environment is
+//! still working on a deployment the update is refused with the modelled
+//! `ConflictException` and the run keeps every member it holds.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -258,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let Some(definition) = application.experiment_definitions.get_mut(&definition_id) else {
+        let Some(definition) = application.experiment_definitions.get(&definition_id) else {
             return Err(UpdateExperimentRunErrorModeled::InternalServerException(
                 InternalServerException {
                     message: Some(
@@ -271,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // A run number the definition never issued addresses no run, and neither does one
         // whose record the definition no longer holds.
-        let Some(run) = definition.runs.get_mut(&input.run) else {
+        let Some(run) = definition.runs.get(&input.run) else {
             return Err(UpdateExperimentRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::experiment_run_not_found(
@@ -351,6 +357,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+
+        // Moving what this run delivers to its audience is a DEPLOYMENT of the environment
+        // the definition is scoped to — which is why this request carries
+        // `DeploymentParameters` — and an environment takes one deployment at a time. While
+        // it is still working on one, this call conflicts with the state that environment is
+        // in: it is refused through the gate every call deploying into an environment
+        // passes, and the run keeps every member it holds, so the caller can update it once
+        // the deployment has finished.
+        let environment_id = definition.environment_id.clone();
+        if let Some(message) = crate::state::deployment_admission::relayed_refusal_in(
+            application,
+            &environment_id,
+            now,
+        ) {
+            return Err(
+                UpdateExperimentRunErrorModeled::ConflictException(ConflictException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
+        // The record to write, re-read now that every check has passed. Resolved above, so
+        // only a store that changed under the lock this call holds — which nothing can do —
+        // could fail to produce it.
+        let Some(run) = application
+            .experiment_definitions
+            .get_mut(&definition_id)
+            .and_then(|definition| definition.runs.get_mut(&input.run))
+        else {
+            return Err(UpdateExperimentRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The experiment run could not be read after it was resolved".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
 
         // A PATCH over the stored record: a member the request carries replaces the stored
         // one, a member it omits keeps the value the run already holds. Applying it is the

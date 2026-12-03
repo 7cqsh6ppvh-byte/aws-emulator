@@ -189,25 +189,19 @@ fn not_found(message: String, resource_name: String) -> StartDeploymentError {
 /// Bring `environment` up to the state the clock already owes it and refuse the deployment
 /// with a `ConflictException` (HTTP 409) when that environment is still working on one.
 ///
-/// The refusal reports the ENVIRONMENT's own state, which is what it has just been brought
-/// up to: see [`crate::state::environment_not_ready_for_deployment`]. Stated once here
-/// because the gate is applied wherever this call reads the environment — before it resolves
-/// what would be deployed, and again after the `PRE_START_DEPLOYMENT` action point, in case
+/// The gate itself is [`crate::state::deployment_admission::refusal`], which every call that
+/// deploys into an environment passes — this one wraps its verdict in THIS operation's error
+/// channel. Called wherever this operation reads the environment: before it resolves what
+/// would be deployed, and again after the `PRE_START_DEPLOYMENT` action point, in case
 /// something started a deployment while that was being consulted.
 fn refuse_an_environment_working_on_a_deployment(
     environment: &mut crate::state::Environment,
     at: std::time::SystemTime,
 ) -> Result<(), StartDeploymentError> {
-    // A deployment whose rollout and bake time have both elapsed is no longer in flight,
-    // and must not block this one.
-    environment.materialize(at);
-    if environment.active_deployment().is_some() {
+    if let Some(message) = crate::state::deployment_admission::refusal(environment, at) {
         return Err(
             StartDeploymentErrorModeled::ConflictException(ConflictException {
-                message: Some(crate::state::environment_not_ready_for_deployment(
-                    &environment.id,
-                    &environment.state,
-                )),
+                message: Some(message),
             })
             .into(),
         );

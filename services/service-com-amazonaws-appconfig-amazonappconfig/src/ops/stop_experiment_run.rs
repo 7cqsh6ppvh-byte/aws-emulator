@@ -9,6 +9,13 @@
 //! never returns to running, so the stop is an input this service will not satisfy — a bad
 //! request rather than a conflict with a state that can clear — and it writes nothing.
 //!
+//! Returning the audience to the deployed configuration is a DEPLOYMENT of the environment
+//! the definition is scoped to, so this call passes the gate every call deploying into an
+//! environment passes ([`crate::state::deployment_admission`]): while that environment is
+//! still working on a deployment the stop is refused with the modelled `ConflictException`
+//! — the refusal that inner deployment call answered, relayed with the clause naming it —
+//! and the run is left running.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -224,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let Some(definition) = application.experiment_definitions.get_mut(&definition_id) else {
+        let Some(definition) = application.experiment_definitions.get(&definition_id) else {
             return Err(StopExperimentRunErrorModeled::InternalServerException(
                 InternalServerException {
                     message: Some(
@@ -237,10 +244,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // A run number the definition never issued addresses no run, and neither does one
         // whose record the definition no longer holds.
-        let Some(run) = definition.runs.get_mut(&input.run) else {
+        let Some(run) = definition.runs.get(&input.run) else {
             return Err(StopExperimentRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::experiment_run_not_found(
+                    message: Some(crate::state::experiment_run_not_found_on_stop(
                         &input.application_identifier,
                         &input.experiment_definition_identifier,
                         input.run,
@@ -272,6 +279,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // Stopping the run "returns users to the currently deployed feature flag
+        // configuration" (this operation's own documentation), and it is a DEPLOYMENT of the
+        // definition's environment that returns them — which is why this request carries
+        // `DeploymentParameters`. An environment takes one deployment at a time, so while it
+        // is still working on one this call conflicts with the state that environment is in:
+        // it is refused through the gate every call deploying into an environment passes, and
+        // the run keeps its status and its ending instant, so the caller can stop it once
+        // the deployment has finished.
+        let environment_id = definition.environment_id.clone();
+        if let Some(message) = crate::state::deployment_admission::relayed_refusal_in(
+            application,
+            &environment_id,
+            now,
+        ) {
+            return Err(
+                StopExperimentRunErrorModeled::ConflictException(ConflictException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
+        // The record to write, re-read now that every check has passed. Resolved above, so
+        // only a store that changed under the lock this call holds — which nothing can do —
+        // could fail to produce it.
+        let Some(run) = application
+            .experiment_definitions
+            .get_mut(&definition_id)
+            .and_then(|definition| definition.runs.get_mut(&input.run))
+        else {
+            return Err(StopExperimentRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The experiment run could not be read after it was resolved".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
 
         // Stopping the run "ends audience exposure and returns users to the currently
         // deployed feature flag configuration" (this operation's own documentation): the
@@ -308,6 +355,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the write makes this the instant the definition was last updated. An archived
         // definition keeps the status an archiving delete gave it: that status is not
         // about a run.
+        let Some(definition) = application.experiment_definitions.get_mut(&definition_id) else {
+            return Err(StopExperimentRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The experiment definition could not be read after the run was stopped"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
         if definition.status == crate::state::EXPERIMENT_DEFINITION_ACTIVE {
             definition.status = crate::state::EXPERIMENT_DEFINITION_IDLE.to_string();
         }

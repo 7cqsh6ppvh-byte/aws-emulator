@@ -47,6 +47,9 @@ pub mod configuration_sources;
 /// The component a stop settles a deployment through, and how a refusal that component
 /// answers is relayed to the caller.
 pub mod deployment_backend;
+/// Whether an environment will take another deployment right now — the gate every call
+/// that deploys into one passes, and the refusal it answers while the environment is busy.
+pub mod deployment_admission;
 /// The one in-process task that carries a started deployment through the stages, and the
 /// extension action points, AppConfig's own schedule owes it — without a further call.
 pub mod deployment_clock;
@@ -3430,6 +3433,12 @@ pub fn experiment_definition_not_found(
 /// `Experiment Run` and appear in THAT order — the definition before the application that
 /// holds it, which is not the order the path nests them in — and each value is echoed as
 /// the request carried it.
+///
+/// This is the wording of the operations that READ a run or move its exposure
+/// (`GetExperimentRun`, `UpdateExperimentRun`, `ListExperimentRunEvents`). The STOP words
+/// the same lookup differently ([`experiment_run_not_found_on_stop`]), so the two are
+/// spelled separately rather than through one template: a not-found sentence is the
+/// OPERATION's, and only a recorded one says which operations share it.
 pub fn experiment_run_not_found(
     application_identifier: &str,
     experiment_definition_identifier: &str,
@@ -3447,6 +3456,29 @@ pub fn experiment_run_not_found(
         ],
         AccountClause::Reported,
         NOT_FOUND_FULL_STOP,
+    )
+}
+
+/// `Message` for a STOP addressed at a run number the named experiment definition never
+/// issued, or no longer holds a record for.
+///
+/// `StopExperimentRun` words that lookup in its own template, and not in the one its
+/// sibling run operations use ([`experiment_run_not_found`]): the run number comes first,
+/// the definition and the application follow it as prepositional phrases rather than as
+/// labelled identifiers, and the sentence says `not found` rather than `could not be
+/// found`. Derived from the request — the run number and both identifiers as the caller
+/// wrote them — plus the account the lookup was scoped to, which is
+/// [`::engine::emulator_account_id`] exactly as every other not-found reports it.
+pub fn experiment_run_not_found_on_stop(
+    application_identifier: &str,
+    experiment_definition_identifier: &str,
+    run: i32,
+) -> String {
+    format!(
+        "Experiment run {run} not found for experiment definition \
+         {experiment_definition_identifier} in application {application_identifier} for \
+         account {}.",
+        ::engine::emulator_account_id()
     )
 }
 
