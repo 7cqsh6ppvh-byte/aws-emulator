@@ -90,6 +90,7 @@
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
+use ::service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
@@ -190,6 +191,66 @@ const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 /// The value that key carries, as IAM's boolean literals spell it.
 const SECURE_TRANSPORT_VALUE: &str = "true";
 
+/// The keys that say WHAT KIND of principal made the request: "aws:PrincipalIsAWSService —
+/// indicates whether the call to your resource is being made directly by an AWS service
+/// principal", and "aws:PrincipalServiceName — the service principal name" of that service.
+///
+/// Both are answered for every request this gate decides, from the one thing about a request
+/// a client cannot choose for itself — the credential it presents: a call another service of
+/// this emulator makes as its own service principal is recorded under that credential
+/// ([`super::service_delivery::delivering_service`]), and every other call is a client's own
+/// request to this service's API. So the first key always carries a value, and the second
+/// carries one only where a service principal made the call, which is IAM's own reading of
+/// it.
+const PRINCIPAL_IS_AWS_SERVICE_KEY: &str = "aws:PrincipalIsAWSService";
+const PRINCIPAL_SERVICE_NAME_KEY: &str = "aws:PrincipalServiceName";
+
+/// "aws:ViaAWSService — whether an AWS service makes a request to another service on your
+/// behalf", which is a different question from the one above: there the service is the
+/// principal, here it is carrying a PRINCIPAL's identity forward into a second call.
+///
+/// Nothing of this emulator does that: a call another service makes is made as its own
+/// service principal and under its own credential, never as the caller that asked it for
+/// something. So every request this gate decides carries `false`.
+const VIA_AWS_SERVICE_KEY: &str = "aws:ViaAWSService";
+
+/// The boolean literals those keys carry.
+const PRINCIPAL_IS_AWS_SERVICE_TRUE: &str = "true";
+const PRINCIPAL_IS_AWS_SERVICE_FALSE: &str = "false";
+
+/// "aws:RequestedRegion — the AWS Region that was called in the request", which for a call
+/// that has arrived is the region its own credential scope names ([`super::request_region`]):
+/// a fact about the request, so the gate answers it exactly.
+const REQUESTED_REGION_KEY: &str = "aws:RequestedRegion";
+
+/// The keys that describe the NETWORK PATH a request took to a VPC endpoint of this service:
+/// the endpoint it came through, the VPC that endpoint belongs to, and the private address
+/// inside it.
+///
+/// Nothing reaches this emulator through a VPC endpoint, so a request it decides carries no
+/// value for any of them — a fact about this emulator rather than a key it cannot answer,
+/// which is why all three are published with no value.
+const SOURCE_VPC_ENDPOINT_KEY: &str = "aws:SourceVpce";
+const SOURCE_VPC_KEY: &str = "aws:SourceVpc";
+const VPC_SOURCE_IP_KEY: &str = "aws:VpcSourceIp";
+
+/// The keys that name the ORGANIZATION the calling principal's account belongs to:
+/// "aws:PrincipalOrgID — the identifier of the organization in AWS Organizations to which
+/// the requesting principal belongs" and `aws:PrincipalOrgPaths`, the path to it.
+///
+/// Which organization an account belongs to is AWS Organizations' own answer, so the first
+/// key is read from that service's store ([`organization_context`]): it carries that
+/// organization's id, and no value at all while the account belongs to none — which is
+/// published, so a clause over it is decided from its absence (a negated comparison and an
+/// `IfExists` spelling hold, a plain comparison matches nothing) rather than left undecided.
+///
+/// `aws:PrincipalOrgPaths` carries the path through the organization's hierarchy to the
+/// account, and only an organization's MANAGEMENT account can read that hierarchy, so for a
+/// member account there is no path to answer with: the key is published with no value, like
+/// the two `aws:Source…` keys.
+const PRINCIPAL_ORG_ID_KEY: &str = "aws:PrincipalOrgID";
+const PRINCIPAL_ORG_PATHS_KEY: &str = "aws:PrincipalOrgPaths";
+
 /// The condition key carrying every tag KEY a request WRITES ("aws:TagKeys — compares the
 /// tag keys in a request with the keys that you specify in the policy"), multi-valued, so a
 /// policy decides it under one of IAM's set qualifiers (`ForAllValues:`/`ForAnyValue:`). A
@@ -206,11 +267,16 @@ const REQUEST_TAG_PREFIX: &str = "aws:RequestTag/";
 /// The condition keys this service MODELS, which is what makes a statement conditioned on
 /// one of them decidable even where the request carries no value for it.
 ///
-/// The families and keys are the ones the gate can answer exactly: the calling principal's
-/// tags (the gate reads every tag the principal carries, so a key of that family the context
-/// does not carry is a tag the principal really does not have — which is what IAM's `Null`
-/// operator asks), the principal's own ARN and account, whether the request came over TLS,
-/// the two `aws:Source…` keys a caller's own request never carries, and the tags the request
+/// The families and keys are the ones the gate can answer exactly, each either from the
+/// request, from the credential it presents or from the state that OWNS the answer: the
+/// calling principal's tags (the gate reads every tag the principal carries, so a key of that
+/// family the context does not carry is a tag the principal really does not have — which is
+/// what IAM's `Null` operator asks), the principal's own ARN and account, what KIND of
+/// principal made the call and whether a service made it on that principal's behalf
+/// ([`PRINCIPAL_IS_AWS_SERVICE_KEY`], [`VIA_AWS_SERVICE_KEY`]), the organization it belongs
+/// to ([`PRINCIPAL_ORG_ID_KEY`]), the region the request addressed, whether it came over TLS,
+/// the network path it did not come through ([`SOURCE_VPC_ENDPOINT_KEY`]), the two
+/// `aws:Source…` keys a caller's own request never carries, and the tags the request
 /// WRITES — every operation of this service knows exactly which tags its request writes, and
 /// an operation that writes none carries no value for either tag key, which is a fact about
 /// the request rather than a key this emulator cannot answer. No other `aws:` key is
@@ -220,7 +286,16 @@ const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     PRINCIPAL_TAG_PREFIX,
     PRINCIPAL_ARN_KEY,
     PRINCIPAL_ACCOUNT_KEY,
+    PRINCIPAL_IS_AWS_SERVICE_KEY,
+    PRINCIPAL_SERVICE_NAME_KEY,
+    VIA_AWS_SERVICE_KEY,
+    PRINCIPAL_ORG_ID_KEY,
+    PRINCIPAL_ORG_PATHS_KEY,
+    REQUESTED_REGION_KEY,
     SECURE_TRANSPORT_KEY,
+    SOURCE_VPC_ENDPOINT_KEY,
+    SOURCE_VPC_KEY,
+    VPC_SOURCE_IP_KEY,
     SOURCE_ARN_KEY,
     SOURCE_ACCOUNT_KEY,
     REQUEST_TAG_PREFIX,
@@ -404,6 +479,9 @@ pub fn authorize_in_context<Eng: Send + Sync + 'static>(
     // What the credential answers for, and what the request itself does: one context, so a
     // statement scoped to the principal AND to the tags the call writes is decided whole.
     let mut context = caller.context.clone();
+    context.extend(principal_kind_context(engine, ctx));
+    context.extend(addressed_region_context(ctx));
+    context.extend(organization_context(engine));
     context.extend(request_context.iter().cloned());
 
     // Every spelling of the caller, the account ones included: this is the comparison a
@@ -469,6 +547,81 @@ pub fn authorize_in_context<Eng: Send + Sync + 'static>(
         }
     }
     Ok(())
+}
+
+/// The condition values that say WHAT KIND of principal made this request — the keys
+/// [`PRINCIPAL_IS_AWS_SERVICE_KEY`], [`PRINCIPAL_SERVICE_NAME_KEY`] and
+/// [`VIA_AWS_SERVICE_KEY`] carry.
+///
+/// A call another service of this emulator makes as its own service principal is recorded
+/// under the credential it mints for that one call, so this gate can say which of the two a
+/// request is; every other call is a client's own request to this service's API, made by a
+/// principal that is not an AWS service. Nothing here is a call a service makes while
+/// carrying a caller's identity forward, so [`VIA_AWS_SERVICE_KEY`] is `false` either way.
+/// The network-path keys contribute no value at all: they are published precisely so that
+/// their ABSENCE decides a clause over them (see [`SOURCE_VPC_ENDPOINT_KEY`]).
+fn principal_kind_context<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Vec<(String, String)> {
+    let delivering = super::service_delivery::delivering_service(engine, ctx);
+    let by_a_service = match delivering.is_some() {
+        true => PRINCIPAL_IS_AWS_SERVICE_TRUE,
+        false => PRINCIPAL_IS_AWS_SERVICE_FALSE,
+    };
+    let mut context = vec![
+        (
+            PRINCIPAL_IS_AWS_SERVICE_KEY.to_string(),
+            by_a_service.to_string(),
+        ),
+        (
+            VIA_AWS_SERVICE_KEY.to_string(),
+            PRINCIPAL_IS_AWS_SERVICE_FALSE.to_string(),
+        ),
+    ];
+    if let Some(delivery) = delivering {
+        context.push((PRINCIPAL_SERVICE_NAME_KEY.to_string(), delivery.principal));
+    }
+    context
+}
+
+/// The condition value [`REQUESTED_REGION_KEY`] carries: the region this call addressed, as
+/// its own credential scope names it ([`super::request_region`]) — the same reading every
+/// operation of this service resolves a queue in.
+fn addressed_region_context(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Vec<(String, String)> {
+    vec![(
+        REQUESTED_REGION_KEY.to_string(),
+        super::request_region(ctx.parts()),
+    )]
+}
+
+/// The condition value [`PRINCIPAL_ORG_ID_KEY`] carries: the id of the organization the
+/// calling account belongs to, and nothing at all while it belongs to none.
+///
+/// Which organization that is belongs to AWS Organizations, so it is read from that
+/// service's own store — the same answer `organizations:DescribeOrganization` gives, and the
+/// same reading of "is this account in an organization, and which one"
+/// ([`organizations_store::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]).
+/// A principal of this account belongs to the account's organization, which is what the key
+/// says: it "does not apply to service principals".
+///
+/// LOCKING: this takes that store's lock and no other, so a handler may ask it while holding
+/// this service's own store guard.
+fn organization_context<Eng: Send + Sync + 'static>(engine: &Eng) -> Vec<(String, String)> {
+    let Some(store) = organizations_store::service_state(engine) else {
+        return Vec::new();
+    };
+    let held = store.lock();
+    held.caller_organization()
+        .map(|organization| {
+            vec![(
+                PRINCIPAL_ORG_ID_KEY.to_string(),
+                organization.id.clone(),
+            )]
+        })
+        .unwrap_or_default()
 }
 
 /// The refusal an operation returns for a request the policies in force do not permit, or
@@ -890,14 +1043,26 @@ fn principals(element: Option<&::serde_json::Value>) -> Vec<String> {
     }
 }
 
-/// Whether `named` names an action of this service: `sqs:<name>`, where the name is the
-/// whole-action wildcard or one of [`policy_action_names`], compared the way IAM compares
-/// action names — case-insensitively, so a lower-cased spelling names the same action.
+/// Whether `named` names an action of this service: the whole-action wildcard `*`, or
+/// `sqs:<name>` where the name MATCHES one of [`policy_action_names`] — compared the way IAM
+/// compares action names, case-insensitively and with its `*` (any run) and `?` (one
+/// character) wildcards ([`iam::wildcard_match`]).
 ///
-/// Nothing else is a name a queue policy may state. A PARTIAL wildcard (`sqs:Send*`,
-/// `sqs:*Message`) and a bare `*` name no action of this service: the set of names is
-/// published, and only the whole of it has a spelling (`sqs:*`).
+/// Matching rather than equality is what makes the write-time reading agree with the one the
+/// evaluator takes at decision time: a value the evaluator would act on — `sqs:*`, a partial
+/// wildcard like `sqs:Send*`, and the bare `*` IAM's grammar gives `Action` for every action
+/// of every service — is a value a caller may store, and only a value that names no action of
+/// this service at all is refused.
+///
+/// Nothing else is a name a queue policy may state: a value under another service's prefix,
+/// one whose pattern matches no published name, and a batch action, which no statement grants
+/// or denies because its single-message sibling carries it ([`policy_action_names`]).
 fn names_an_action(named: &str) -> bool {
+    // The whole-action wildcard, which names every action there is and so every action of
+    // this service.
+    if named == super::ANY_ACTION {
+        return true;
+    }
     let Some((prefix, name)) = named.split_once(':') else {
         return false;
     };
@@ -907,7 +1072,7 @@ fn names_an_action(named: &str) -> bool {
     name == super::ANY_ACTION
         || policy_action_names()
             .iter()
-            .any(|action| action.eq_ignore_ascii_case(name))
+            .any(|action| iam::wildcard_match(name, action, false))
 }
 
 /// Whether `named` names a principal that exists — or one this account cannot be the
@@ -980,7 +1145,11 @@ fn assumed_role_of(arn: &str) -> Option<(&str, &str)> {
 
 /// The policy document as this service STORES it: a `Principal` naming a bare account id
 /// is held as that account's root user ARN, which is the spelling AWS normalizes it to and
-/// therefore the one every later read reports.
+/// therefore the one every later read reports, and a principal one statement names SEVERAL
+/// times is held once — a statement naming a principal twice names that one principal, so
+/// the stored document carries the principals it names and no repetition of them. A list
+/// left holding a single principal is held as that value alone, which is how a policy member
+/// states one.
 ///
 /// A document that needs no such rewrite is stored exactly as it was supplied, so a client
 /// that wrote a canonical document reads its own bytes back.
@@ -994,8 +1163,21 @@ pub fn normalised_policy(document: &str) -> String {
     ::serde_json::to_string(&parsed).unwrap_or_else(|_| document.to_string())
 }
 
-/// Rewrite every bare-account-id principal of `document` into that account's root ARN,
-/// answering whether anything changed.
+/// The spelling `named` is STORED as where a policy names a principal: an account's root
+/// user ARN for a bare account id, and the value itself for everything else.
+///
+/// The one reading of what two principal entries have to agree in to name one principal,
+/// shared by the document this service stores and the count of distinct principals one
+/// statement may name ([`super::policy_limits`]).
+pub fn stored_principal(named: &str) -> String {
+    match is_account_id(named) {
+        true => account_root_arn(named),
+        false => named.to_string(),
+    }
+}
+
+/// Rewrite every bare-account-id principal of `document` into that account's root ARN and
+/// collapse the repetitions each statement names, answering whether anything changed.
 fn normalise_statements(document: &mut ::serde_json::Value) -> bool {
     let Some(element) = document.get_mut("Statement") else {
         return false;
@@ -1012,13 +1194,14 @@ fn normalise_statements(document: &mut ::serde_json::Value) -> bool {
     }
 }
 
-/// Rewrite the bare-account-id principals of ONE statement.
+/// Rewrite the bare-account-id principals of ONE statement, and hold each of them once.
 fn normalise_statement(statement: &mut ::serde_json::Value) -> bool {
     let mut rewritten = false;
     for element in ["Principal", "NotPrincipal"] {
         if let Some(::serde_json::Value::Object(map)) = statement.get_mut(element) {
             if let Some(aws) = map.get_mut("AWS") {
                 rewritten |= normalise_account_ids(aws);
+                rewritten |= collapse_repeated_principals(aws);
             }
         }
     }
@@ -1041,6 +1224,32 @@ fn normalise_account_ids(value: &mut ::serde_json::Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Hold each principal one `AWS` element names ONCE, in the order the document first names
+/// it, and hold a list left with a single principal as that value alone.
+///
+/// Called after the account ids are rewritten ([`normalise_account_ids`]), so two entries
+/// naming one account in its two spellings are the one principal they both name by the time
+/// the repetitions are collapsed.
+fn collapse_repeated_principals(value: &mut ::serde_json::Value) -> bool {
+    let ::serde_json::Value::Array(values) = value else {
+        return false;
+    };
+    let mut held: Vec<::serde_json::Value> = Vec::new();
+    for named in values.iter() {
+        if !held.contains(named) {
+            held.push(named.clone());
+        }
+    }
+    if held.len() == values.len() {
+        return false;
+    }
+    *value = match held.len() {
+        1 => held.remove(0),
+        _ => ::serde_json::Value::Array(held),
+    };
+    true
 }
 
 #[cfg(test)]
@@ -1084,12 +1293,14 @@ mod tests {
             ("sqs:SendMessageBatch", false),
             ("sqs:DeleteMessageBatch", false),
             ("sqs:ChangeMessageVisibilityBatch", false),
-            // Only the WHOLE action set has a wildcard spelling; a partial one names no
-            // published action name.
-            ("sqs:Get*", false),
-            ("sqs:Send*", false),
-            ("sqs:*Message", false),
-            ("*", false),
+            // A PARTIAL wildcard names the published actions it matches, which is how IAM
+            // reads one; a pattern that matches none of them names nothing.
+            ("sqs:Get*", true),
+            ("sqs:Send*", true),
+            ("sqs:*Message", true),
+            ("sqs:Zz*", false),
+            // The whole-action wildcard names every action there is.
+            ("*", true),
             ("sqs:NotARealAction", false),
             ("sqs:", false),
             ("s3:GetObject", false),
@@ -1107,6 +1318,7 @@ mod tests {
     #[test]
     fn a_bare_account_id_principal_is_stored_as_that_accounts_root_arn() {
         let root = account_root_arn("210987654321");
+        let other = account_root_arn("123456789012");
         // (case, the document, the document as it is stored)
         let rows: &[(&str, String, String)] = &[
             (
@@ -1128,6 +1340,18 @@ mod tests {
                 "a value that is not a policy",
                 "not a policy".to_string(),
                 "not a policy".to_string(),
+            ),
+            (
+                "one account named in both spellings, which is one principal",
+                format!(r#"{{"Statement":[{{"Principal":{{"AWS":["210987654321","{root}"]}}}}]}}"#),
+                format!(r#"{{"Statement":[{{"Principal":{{"AWS":"{root}"}}}}]}}"#),
+            ),
+            (
+                "two principals, one of them repeated",
+                format!(
+                    r#"{{"Statement":[{{"Principal":{{"AWS":["{root}","{root}","{other}"]}}}}]}}"#
+                ),
+                format!(r#"{{"Statement":[{{"Principal":{{"AWS":["{root}","{other}"]}}}}]}}"#),
             ),
         ];
         for (case, document, expected) in rows {

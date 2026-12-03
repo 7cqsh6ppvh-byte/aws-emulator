@@ -304,6 +304,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 CreateQueueErrorModeled::InvalidAttributeValue(error)
             }
         })?;
+        // The published counts a submitted policy document is held to — its statements, and
+        // the principals and conditions of each statement — are read before anything is
+        // stored, so no queue is created carrying a document AWS would not take. `CreateQueue`
+        // models no `OverLimit`, so a count past its ceiling is reported as the
+        // parameter-value fault this operation documents.
+        if let Some(refusal) = supplied
+            .get(state::POLICY)
+            .and_then(|value| state::policy_limit_refusal(value))
+        {
+            return Err(match refusal {
+                state::PolicyLimitRefusal::AttributeValue(error) => {
+                    CreateQueueErrorModeled::InvalidAttributeValue(error).into()
+                }
+                state::PolicyLimitRefusal::Limit(message) => {
+                    crate::scaffolded::Scaffolded::invalid_parameter_value(message)
+                }
+            });
+        }
         // A policy document is judged when it is WRITTEN: one naming an action outside the
         // set a policy may state, or a principal that does not exist, can never grant
         // anything, so no queue is created carrying it.

@@ -184,6 +184,9 @@ pub mod message_arrivals;
 /// The bounds a queue policy is held to, and the wording of every refusal a grant or a
 /// revoke answers with.
 mod permissions;
+/// The published counts a submitted `Policy` document is held to — statements, principals
+/// and conditions — and the wording of the refusal each one answers with.
+pub mod policy_limits;
 /// The url this service reports for a queue, and what a value supplied where a `QueueUrl`
 /// is expected addresses.
 pub mod queue_addressing;
@@ -204,6 +207,7 @@ pub use refusals::*;
 pub use message_arrivals::*;
 pub use message_attributes::*;
 pub use permissions::*;
+pub use policy_limits::*;
 pub use queue_addressing::*;
 pub use queue_depth_metrics::*;
 pub use redrive::*;
@@ -2038,7 +2042,7 @@ impl Queue {
     fn superseded_message_id(&self, receipt_handle: &str) -> Option<&str> {
         self.superseded_handles
             .iter()
-            .find(|(handle, _)| handle == receipt_handle)
+            .find(|(handle, _)| names_the_handle(handle, receipt_handle))
             .map(|(_, message_id)| message_id.as_str())
     }
 
@@ -2077,12 +2081,16 @@ impl Queue {
     /// A handle whose message has been deleted, purged or expired names nothing, and a
     /// value that is not formed as a handle at all names nothing either — which is the
     /// distinction a caller recovers from differently.
+    ///
+    /// A value is matched against the handles this queue holds by its LEADING content
+    /// ([`names_the_handle`]), so characters appended after a handle are ignored and
+    /// characters placed before one leave the value naming no handle.
     pub fn message_id_for_handle(
         &self,
         receipt_handle: &str,
     ) -> Result<String, ReceiptHandleRefusal> {
-        if let Some(message_id) = self.handles.get(receipt_handle) {
-            return Ok(message_id.clone());
+        if let Some(message_id) = self.minted_handle_message_id(receipt_handle) {
+            return Ok(message_id);
         }
         if let Some(message_id) = self.superseded_message_id(receipt_handle) {
             if self.is_fifo() {
@@ -2095,6 +2103,22 @@ impl Queue {
         } else {
             ReceiptHandleRefusal::Malformed
         })
+    }
+
+    /// The message a handle this queue HOLDS today names, read the way Amazon SQS reads a
+    /// handle a request carries: by its leading content ([`names_the_handle`]).
+    ///
+    /// The longest handle the value leads with wins, so a value that leads with two of them
+    /// names the message of the one it carries whole rather than of a shorter prefix.
+    fn minted_handle_message_id(&self, receipt_handle: &str) -> Option<String> {
+        if let Some(message_id) = self.handles.get(receipt_handle) {
+            return Some(message_id.clone());
+        }
+        self.handles
+            .iter()
+            .filter(|(handle, _)| names_the_handle(handle, receipt_handle))
+            .max_by_key(|(handle, _)| handle.len())
+            .map(|(_, message_id)| message_id.clone())
     }
 
     /// The message `receipt_handle` names, to be changed in place, or why it names none.
@@ -2187,7 +2211,7 @@ impl Queue {
     pub fn deleted_handle(&self, receipt_handle: &str) -> bool {
         self.deleted_handles
             .iter()
-            .any(|handle| handle == receipt_handle)
+            .any(|handle| names_the_handle(handle, receipt_handle))
     }
 
     /// Give the message a receipt handle names a new visibility timeout, counted from `now`:
@@ -4030,18 +4054,35 @@ pub fn is_receipt_handle(receipt_handle: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
 }
 
+/// Whether `supplied` — the value a request carried where a receipt handle was expected —
+/// names the handle `minted`, which this queue holds a message under.
+///
+/// RECORDED: Amazon SQS matches a handle by its LEADING content, so a value that begins with
+/// a handle names that handle's message and whatever follows it is ignored: a consumer whose
+/// handle was round-tripped through a store or a url that appended padding still acts on its
+/// message — even where the padding takes the value past the length a handle itself has.
+/// Characters placed BEFORE a handle name no handle at all, because the value no longer
+/// begins with one.
+pub fn names_the_handle(minted: &str, supplied: &str) -> bool {
+    supplied.starts_with(minted)
+}
+
 /// Whether `receipt_handle` is WRITTEN as a receipt handle: a token of the alphabet a handle
-/// is encoded in ([`encoded_opaque_token`], whose codec is base64), no longer than a handle
-/// a consumer can have been handed.
+/// is encoded in ([`encoded_opaque_token`], whose codec is base64).
 ///
 /// It is the narrower reading [`is_receipt_handle`] does not make, and it decides one thing:
 /// whether a refusal QUOTES the rejected value. A value in that alphabet is a token the
 /// caller was plausibly handed, so naming it tells the caller which of the handles it holds
 /// was refused; a value holding a character no encoded token does was never such a token, so
 /// the refusal states the class alone ([`receipt_handle_is_invalid`]).
+///
+/// The LENGTH a handle has is deliberately not part of this reading: RECORDED — a value
+/// padded past that length and still written in the alphabet is quoted back all the same, so
+/// the length decides which values can NAME a handle this queue holds ([`is_receipt_handle`])
+/// rather than which sentence a refusal carries. What bounds the quoted text is the ceiling
+/// the transport puts on the whole request.
 pub fn is_receipt_handle_token(receipt_handle: &str) -> bool {
     !receipt_handle.is_empty()
-        && receipt_handle.chars().count() <= MAX_RECEIPT_HANDLE_LENGTH
         && receipt_handle
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))

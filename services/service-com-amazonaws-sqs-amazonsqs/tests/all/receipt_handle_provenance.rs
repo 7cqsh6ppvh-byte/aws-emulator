@@ -221,7 +221,7 @@ enum Expected {
 }
 
 /// The status, error code and message an expectation stands for, or `None` when the call
-/// is to be served. The handle is named only where the refusal names it.
+/// is to be served.
 fn as_refusal(expected: Expected, receipt_handle: &str) -> Option<(u16, &'static str, String)> {
     match expected {
         Expected::Served => None,

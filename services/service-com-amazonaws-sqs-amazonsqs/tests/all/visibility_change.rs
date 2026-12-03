@@ -269,11 +269,15 @@ async fn a_handle_that_names_no_message_is_refused_by_what_the_value_is() {
             expected: Expected::NotAHandle,
         },
         RefusalRow {
+            // RECORDED: padding that takes a value past the length a handle has leaves it
+            // written as one all the same, so the refusal still quotes it; the length
+            // decides which values can NAME a handle this queue holds, not which sentence
+            // the refusal carries (`super::receipt_handle_leading_content`).
             case: "a value longer than any handle a consumer holds",
             retired: Retired::PastTheHandleLength,
             status: 404,
             code: "ReceiptHandleIsInvalid",
-            expected: Expected::NotAHandle,
+            expected: Expected::UnissuedHandle,
         },
         RefusalRow {
             case: "a handle another queue minted",

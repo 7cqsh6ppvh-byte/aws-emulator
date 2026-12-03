@@ -383,19 +383,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `AttributeNames` is the deprecated spelling of `MessageSystemAttributeNames`;
-        // a request may use either, so both carry the same value set and both select the
-        // same system attributes.
+        // a request may use either, so both select the same system attributes.
+        //
+        // A name NEITHER member has a system attribute for is ignored rather than refused:
+        // the request is served and no such attribute comes back, so the recognised names
+        // beside it are honoured all the same. A client built against a newer SDK — or one
+        // naming an attribute this service has since added — keeps draining its queue
+        // instead of having every receive turned away ([`selected_system_attributes`]).
         let mut system_requested: Vec<String> = Vec::new();
-        for (member, names) in [
-            (
-                "MessageSystemAttributeNames",
-                input.message_system_attribute_names,
-            ),
-            ("AttributeNames", input.attribute_names),
+        for names in [
+            input.message_system_attribute_names,
+            input.attribute_names,
         ] {
-            let names = names.unwrap_or_default();
-            check_system_attribute_names(member, &names)?;
-            system_requested.extend(names);
+            system_requested.extend(selected_system_attributes(names.unwrap_or_default()));
         }
         let attribute_requested: Vec<String> = input.message_attribute_names.unwrap_or_default();
 
@@ -787,34 +787,22 @@ fn kms_refusal(refusal: sqs::encryption::KeyRefusal) -> ReceiveMessageError {
     .into()
 }
 
-/// Refuse a name neither of this operation's system-attribute name members accepts.
+/// The names a system-attribute name member SELECTS: the ones this service has a message
+/// system attribute for, and nothing else.
 ///
-/// Both carry one value set: `MessageSystemAttributeNames` takes the message system
-/// attribute names, and `AttributeNames` is the discontinued alias of that member, so it
-/// takes the same ones. Applied here rather than at the boundary because the alias's
-/// modelled target is the queue attribute enum, which names none of them (see the
-/// `skip_validation` note on `ReceiveMessageInput`), and applying it once keeps the two
-/// spellings from answering the same request differently. The refusal names the member
-/// the caller actually supplied and the set it accepts, which is the whole fix.
-fn check_system_attribute_names(
-    member: &str,
-    requested: &[String],
-) -> Result<(), ReceiveMessageError> {
-    for name in requested {
-        // Membership is the generated value set; the refusal states the set in the order
-        // the model publishes it (`sqs::MESSAGE_SYSTEM_ATTRIBUTE_NAMES`).
-        if !MESSAGE_SYSTEM_ATTRIBUTE_NAME_VALUES.contains(&name.as_str()) {
-            return Err(Scaffolded::invalid_parameter_value(sqs::invalid_parameter_message(
-                &format!("({name})"),
-                member,
-                &format!(
-                    "Must be one of: {}.",
-                    sqs::MESSAGE_SYSTEM_ATTRIBUTE_NAMES.join(", ")
-                ),
-            )));
-        }
-    }
-    Ok(())
+/// RECORDED: `ReceiveMessage` tolerates a name outside the modelled value set — the call
+/// succeeds and simply returns no such attribute — so a name that selects nothing is dropped
+/// here rather than refused. Both name members are read this way: `MessageSystemAttributeNames`
+/// carries the message system attribute names, and `AttributeNames` is its discontinued alias,
+/// so the two cannot answer the same request differently. Membership is the generated value
+/// set, which is why the alias's own modelled target (the queue attribute enum, which names
+/// none of them) decides nothing here — see the `skip_validation` note on
+/// `ReceiveMessageInput`.
+fn selected_system_attributes(requested: Vec<String>) -> Vec<String> {
+    requested
+        .into_iter()
+        .filter(|name| MESSAGE_SYSTEM_ATTRIBUTE_NAME_VALUES.contains(&name.as_str()))
+        .collect()
 }
 
 /// One stored message as this operation hands it over, under the receipt handle

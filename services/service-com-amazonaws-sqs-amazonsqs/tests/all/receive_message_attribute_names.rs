@@ -8,12 +8,13 @@
 //! The rule pinned here: `MessageSystemAttributeNames` carries the message system
 //! attribute names, `AttributeNames` is the discontinued alias of that member, and an
 //! alias accepts the value set of the member that replaced it — so each name member
-//! serves every message system attribute name, refuses a name outside that set as an
-//! invalid value for the member it was supplied on, and the two spellings answer the
-//! same request identically.
+//! serves every message system attribute name, IGNORES a name outside that set (the call
+//! is served and no such attribute comes back, which is what lets a client built against a
+//! newer SDK keep draining its queue), and the two spellings answer the same request
+//! identically.
 //!
 //! The table walks the WHOLE published value set on BOTH members rather than the one
-//! name a defect was reported for, and the refusal rows walk the kinds of name that are
+//! name a defect was reported for, and the tolerance rows walk the kinds of name that are
 //! outside it — including the queue attribute names the alias's modelled target lists.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +22,7 @@ use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
-use super::support::{as_map, call, create_ok, emulator, error_code, messages, ok};
+use super::support::{as_map, call, create_ok, emulator, messages, ok};
 
 /// The two members a request may carry message system attribute names in: the one in
 /// use, and the discontinued alias of it.
@@ -148,12 +149,13 @@ async fn every_system_attribute_name_is_served_on_both_name_members() {
     }
 }
 
-/// A name outside the message system attribute set names no attribute, on either
-/// member: the request is refused as that member's value — `InvalidParameterValue`
-/// naming the member, the offending name and the set it accepts — and nothing is handed
-/// over. The rows walk the kinds of name that are outside the set.
+/// A name outside the message system attribute set names no attribute, on either member,
+/// and the call is SERVED: Amazon SQS tolerates a name it does not recognise — it simply
+/// returns no such attribute — so the message is handed over and the recognised names in the
+/// same list are honoured all the same. The rows walk the kinds of name that are outside the
+/// set.
 #[tokio::test]
-async fn a_name_outside_the_system_attribute_set_is_refused_on_both_members() {
+async fn a_name_outside_the_system_attribute_set_names_no_attribute_and_is_served() {
     let router = emulator();
     let url = create_ok(&router, "alias-refusals", &json!({})).await;
     ok(
@@ -163,34 +165,44 @@ async fn a_name_outside_the_system_attribute_set_is_refused_on_both_members() {
     )
     .await;
 
-    // (case, the names the request supplies, the name the refusal must report)
-    let rows: &[(&str, &[&str], &str)] = &[
+    // (case, the names the request supplies, the system attributes the answer must report)
+    let rows: &[(&str, &[&str], &[&str])] = &[
         (
             "a queue attribute name, which is not a message attribute",
             &["VisibilityTimeout"],
-            "VisibilityTimeout",
+            &[],
         ),
         (
             "another queue attribute name",
             &["ApproximateNumberOfMessages"],
-            "ApproximateNumberOfMessages",
+            &[],
         ),
-        ("a misspelling", &["SentTimestamps"], "SentTimestamps"),
+        ("a misspelling", &["SentTimestamps"], &[]),
         (
             "the wrong case: these names are case-sensitive",
             &["senttimestamp"],
-            "senttimestamp",
+            &[],
         ),
         (
             "a selector only MessageAttributeNames accepts",
             &[".*"],
-            ".*",
+            &[],
         ),
-        ("a name of nothing", &["NotAnAttribute"], "NotAnAttribute"),
+        ("a name of nothing", &["NotAnAttribute"], &[]),
         (
-            "one unknown name beside an accepted one",
+            "one unknown name beside an accepted one, which is still honoured",
             &["SentTimestamp", "NotAnAttribute"],
-            "NotAnAttribute",
+            &["SentTimestamp"],
+        ),
+        (
+            "two unknown names beside two accepted ones",
+            &[
+                "NotAnAttribute",
+                "SenderId",
+                "aws:PrincipalArn",
+                "ApproximateReceiveCount",
+            ],
+            &["SenderId", "ApproximateReceiveCount"],
         ),
     ];
 
@@ -204,20 +216,21 @@ async fn a_name_outside_the_system_attribute_set_is_refused_on_both_members() {
             });
             let (status, answer) = call(&router, "ReceiveMessage", &request).await;
             assert_eq!(
-                (status, error_code(&answer).as_str()),
-                (400, "InvalidParameterValue"),
-                "case {case}: expected a 400 InvalidParameterValue, got {status} with {answer}"
+                status, 200,
+                "case {case}: an unrecognised name must be ignored, got {status} with {answer}"
             );
-            assert!(
-                answer["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains(reported)
-                        && message.contains(member)),
-                "case {case}: the refusal must name {reported} and {member}, got {answer}"
+            let received = messages(&answer);
+            assert_eq!(
+                received.len(),
+                1,
+                "case {case}: expected the one sent message, got {received:?}"
             );
-            assert!(
-                messages(&answer).is_empty(),
-                "case {case}: a refused receive hands nothing over, got {answer}"
+            let actual: BTreeSet<String> = attributes(&received[0]).keys().cloned().collect();
+            let wanted: BTreeSet<String> =
+                reported.iter().map(|name| (*name).to_string()).collect();
+            assert_eq!(
+                actual, wanted,
+                "case {case}: expected the system attributes {wanted:?}, got {actual:?}"
             );
         }
     }

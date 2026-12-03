@@ -183,7 +183,8 @@ async fn a_bad_handle_fails_on_its_own_entry() {
         vec!["bad-first".to_string(), "bad-last".to_string()],
         "expected both bad handles reported per entry, got {answer}"
     );
-    // (the entry's id, its code, its message)
+    // (the entry's id, its code, its message). A value this service cannot read as a handle
+    // at all is answered the class alone and never echoed.
     let expected: &[(&str, &str, &str)] = &[
         (
             "bad-first",

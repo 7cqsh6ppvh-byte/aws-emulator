@@ -68,22 +68,6 @@ const EVERY_REFUSAL_CODE: &[&str] = &[
     "UnsupportedOperation",
 ];
 
-/// Every value `MessageSystemAttributeName` publishes, in model order. Source:
-/// `smithy_query(query="shape", shape="MessageSystemAttributeName")` on this crate's
-/// model — the set a refusal of a name outside it reports.
-const EVERY_SYSTEM_ATTRIBUTE_NAME: &[&str] = &[
-    "All",
-    "SenderId",
-    "SentTimestamp",
-    "ApproximateReceiveCount",
-    "ApproximateFirstReceiveTimestamp",
-    "SequenceNumber",
-    "MessageDeduplicationId",
-    "MessageGroupId",
-    "AWSTraceHeader",
-    "DeadLetterQueueSourceArn",
-];
-
 /// Where the queue a row addresses goes in its request, and which queue that is.
 #[derive(Debug, Clone, Copy)]
 enum Address {
@@ -248,10 +232,6 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
         "f".repeat(MAX_QUEUE_NAME_LENGTH + 1 - ".fifo".len())
     );
     let long_tag_value = "v".repeat(MAX_TAG_VALUE_LENGTH + 1);
-    let system_attribute_set = format!(
-        "Must be one of: {}.",
-        EVERY_SYSTEM_ATTRIBUTE_NAME.join(", ")
-    );
 
     let rows: Vec<Row> = vec![
         // A parameter the call requires and did not get: absent, not invalid.
@@ -550,27 +530,10 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
             // echo of the token the request carried.
             message: INVALID_NEXT_TOKEN_MESSAGE.to_string(),
         },
-        // A value outside the SET its member accepts, on each member that carries one.
-        Row {
-            case: "a system attribute name outside the set, on the member in use",
-            operation: "ReceiveMessage",
-            address: Address::Url("standard"),
-            request: json!({"MessageSystemAttributeNames": ["NotAnAttribute"]}),
-            code: "InvalidParameterValue",
-            message: invalid(
-                "(NotAnAttribute)",
-                "MessageSystemAttributeNames",
-                &system_attribute_set,
-            ),
-        },
-        Row {
-            case: "a system attribute name outside the set, on the discontinued alias",
-            operation: "ReceiveMessage",
-            address: Address::Url("standard"),
-            request: json!({"AttributeNames": ["senttimestamp"]}),
-            code: "InvalidParameterValue",
-            message: invalid("(senttimestamp)", "AttributeNames", &system_attribute_set),
-        },
+        // A value outside the SET its member accepts, on each member that carries one. A
+        // system-attribute name outside the set is NOT such a value: `ReceiveMessage`
+        // tolerates one and simply returns no such attribute, so no row of this table is
+        // about it (see `super::receive_message_attribute_names`).
         // A count past a published bound.
         Row {
             case: "one message attribute past the published maximum",

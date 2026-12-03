@@ -268,6 +268,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             },
         )?;
+        // The published counts a submitted policy document is held to — its statements, and
+        // the principals and conditions of each statement — are read before anything is
+        // stored, so the policy in force stays the one it was. This operation models
+        // `OverLimit` ("the specified action violates a limit"), which is the class a count
+        // past its ceiling is reported under here.
+        if let Some(refusal) = input
+            .attributes
+            .get(state::POLICY)
+            .and_then(|value| state::policy_limit_refusal(value))
+        {
+            return Err(match refusal {
+                state::PolicyLimitRefusal::AttributeValue(error) => {
+                    SetQueueAttributesErrorModeled::InvalidAttributeValue(error).into()
+                }
+                state::PolicyLimitRefusal::Limit(message) => {
+                    SetQueueAttributesErrorModeled::OverLimit(OverLimit {
+                        message: Some(message),
+                    })
+                    .into()
+                }
+            });
+        }
         // A policy document is judged when it is WRITTEN: one naming an action outside the
         // set a policy may state, or a principal that does not exist, can never grant
         // anything, so the attribute is left as it was.

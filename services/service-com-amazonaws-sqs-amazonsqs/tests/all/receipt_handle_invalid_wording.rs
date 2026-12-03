@@ -8,10 +8,16 @@
 //! QUOTES that value when it is written as a receipt handle — a token of the alphabet a
 //! handle is encoded in — reading `The input receipt handle "<value>" is not a valid receipt
 //! handle.`, and states the class alone, `The input receipt handle is invalid.`, for a value
-//! holding a character no such token does or longer than any handle a consumer can have been
-//! handed. The quoted value is the only discriminator a consumer presenting several handles
-//! (a delete loop, a hand-rolled batch) has for WHICH of them was refused; a value this
-//! service could not read as a token at all is never echoed back.
+//! holding a character no such token does. The quoted value is the only discriminator a
+//! consumer presenting several handles (a delete loop, a hand-rolled batch) has for WHICH of
+//! them was refused; a value this service could not read as a token at all is never echoed
+//! back.
+//!
+//! The rows span what the rule generalises over: the FORM of the value (a short token, a
+//! single token character, a token of punctuation alone, a value carrying a hyphen, an
+//! underscore or a space, and a token longer than any handle) and the OPERATION it is
+//! presented to — both single-message calls, where the refusal is the whole call's, and both
+//! batch forms, where it is that ENTRY's.
 //!
 //! The rows span what the rule generalises over: the FORM of the value (a short token, a
 //! single token character, a token of punctuation alone, a value carrying a hyphen, an
@@ -60,8 +66,10 @@ const CHANGED_TO: i64 = 30;
 /// the opaque tokens a receipt handle is.
 ///
 /// A token is written in the alphabet the handle encoding uses (`A-Z`, `a-z`, `0-9`, `+`,
-/// `/` and `=`) and is no longer than a handle a consumer holds, so a value carrying a
-/// hyphen, an underscore or a space is none, and neither is one past that length.
+/// `/` and `=`), so a value carrying a hyphen, an underscore or a space is none. Its LENGTH
+/// decides nothing here: RECORDED — a token padded past the length a handle has is quoted
+/// back all the same, so what the length decides is which values can NAME a handle a queue
+/// holds (`super::receipt_handle_leading_content`).
 fn value_cases() -> Vec<(&'static str, String, bool)> {
     vec![
         (
@@ -93,7 +101,7 @@ fn value_cases() -> Vec<(&'static str, String, bool)> {
         (
             "a token longer than any handle a consumer holds",
             "A".repeat(1_025),
-            false,
+            true,
         ),
     ]
 }

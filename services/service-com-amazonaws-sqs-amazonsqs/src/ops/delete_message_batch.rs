@@ -330,7 +330,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     });
                 }
                 Err(_) => {
-                    let (code, message) = sqs::unresolvable_receipt_handle_batch_failure(origin, ctx.parts());
+                    let (code, message) =
+                        sqs::unresolvable_receipt_handle_batch_failure(origin, ctx.parts());
                     failed.push(BatchResultErrorEntry {
                         id: entry.id.clone(),
                         // The caller supplied the handle, so the fault is the sender's.

@@ -15,9 +15,10 @@
 //! ceiling and nothing about which queue was asked, which is what AWS reports.
 //!
 //! The table spans what the rule generalises over rather than one example: how the statements
-//! the policy already holds got there (one grant at a time, or one uploaded document), and
-//! HOW MANY it holds — at the ceiling and well past it — so the count the message reports is
-//! the request's own and not the ceiling restated.
+//! the policy already holds got there (one grant at a time, or one uploaded document). A
+//! policy cannot be made LARGER than the ceiling either way — an upload past it is refused
+//! too (`super::policy_document_limits`) — so the count the message reports is the request's
+//! own: the statements the policy holds plus the one the grant would add.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sqs_amazonsqs::state::MAX_POLICY_STATEMENTS;
@@ -108,13 +109,10 @@ async fn a_grant_past_the_statement_limit_reports_the_attempted_count_and_the_li
          {MAX_POLICY_STATEMENTS}"
     );
     // (case, how many statements the policy already holds, whether they were uploaded as one
-    // document rather than granted one at a time). A policy may be made larger than the
-    // ceiling by an upload, which is what makes the attempted count vary.
+    // document rather than granted one at a time).
     let rows: &[(&str, usize, bool)] = &[
         ("a policy grown to the ceiling one grant at a time", PUBLISHED_STATEMENT_LIMIT, false),
         ("a policy uploaded at the ceiling", PUBLISHED_STATEMENT_LIMIT, true),
-        ("a policy uploaded one statement past the ceiling", PUBLISHED_STATEMENT_LIMIT + 1, true),
-        ("a policy uploaded well past the ceiling", PUBLISHED_STATEMENT_LIMIT + 5, true),
     ];
 
     for (index, (case, held, uploaded)) in rows.iter().enumerate() {

@@ -283,8 +283,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         match queue.change_visibility(&input.receipt_handle, requested, now) {
             Ok(()) => Ok(ChangeMessageVisibilityOutput),
-            // A value that is not a receipt handle at all names no message of any queue,
-            // and says so without echoing the string the caller chose.
+            // A value that begins with no receipt handle this queue holds, and is not formed
+            // as one either, names no message of any queue — and the refusal quotes the value
+            // the request carried, so a consumer holding many handles is told which one it
+            // was.
             Err(sqs::VisibilityRefusal::MalformedHandle) => {
                 Err(ChangeMessageVisibilityErrorModeled::ReceiptHandleIsInvalid(
                     sqs::receipt_handle_is_invalid(origin),

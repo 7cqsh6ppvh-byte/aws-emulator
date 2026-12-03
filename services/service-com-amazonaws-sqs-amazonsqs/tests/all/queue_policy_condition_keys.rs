@@ -95,7 +95,7 @@ const SUFFIX_ROWS: &[ConditionRow] = &[
     ),
     (
         "the suffix over a key this gate does not model, which decides nothing",
-        |_role, _source| json!({"StringEqualsIfExists": {"aws:SourceVpc": "vpc-1"}}),
+        |_role, _source| json!({"BoolIfExists": {"aws:MultiFactorAuthPresent": "false"}}),
         false,
     ),
     (

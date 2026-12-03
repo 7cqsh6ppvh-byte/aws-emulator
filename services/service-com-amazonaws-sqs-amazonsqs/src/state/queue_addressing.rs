@@ -264,7 +264,7 @@ pub fn unresolved_queue_address(
 ) -> UnresolvedQueueAddress {
     match queue_address(value) {
         QueueAddress::NotForThisEndpoint => {
-            UnresolvedQueueAddress::NotForThisEndpoint(invalid_queue_address(value))
+            UnresolvedQueueAddress::NotForThisEndpoint(invalid_queue_address(value, parts))
         }
         // A request that addressed no queue named none, so what it asked about is a queue
         // this endpoint does not have — not an address it cannot serve.
@@ -283,10 +283,10 @@ pub fn unresolved_queue_address(
 /// endpoint it points at rather than the whole string: what the caller has to fix or
 /// re-address is where it is pointing, and the path it carried is precisely the part that
 /// named no queue.
-pub fn invalid_queue_address(value: &str) -> InvalidAddress {
+pub fn invalid_queue_address(value: &str, parts: &::http::request::Parts) -> InvalidAddress {
     InvalidAddress {
         message: Some(super::invalid_address_for_endpoint_message(
-            &addressed_endpoint(value),
+            &addressed_endpoint(value, parts),
         )),
     }
 }
@@ -294,17 +294,23 @@ pub fn invalid_queue_address(value: &str) -> InvalidAddress {
 /// The address a value supplied for a `QueueUrl` NAMES: the endpoint it points at — its
 /// scheme and the authority the shared reading of a url reports for it
 /// ([`::service_common::data_plane_addressing::url_authority`]), followed by the `/` that
-/// begins the path — or the value itself when it names no endpoint at all (a bare name, or
-/// a path with nothing before it).
+/// begins the path.
 ///
 /// RECORDED: a `GetQueueAttributes` whose `QueueUrl` carries a path that names no queue —
 /// two segments whose first is not an account id — is refused naming the url's ENDPOINT,
 /// with the path it carried dropped. So what a refusal names is WHERE the value points,
 /// which is what the caller has to fix or re-address, and not the string it supplied: the
 /// path is the part that named nothing.
-pub fn addressed_endpoint(value: &str) -> String {
+///
+/// A value that names NO endpoint of its own — a path with nothing before it, a bare name,
+/// an empty value — points at the endpoint the REQUEST was sent to, which is the endpoint
+/// that answered it: a client whose `QueueUrl` resolves to no address of its own addresses
+/// the service endpoint it is configured for, so that is the address its call named. RECORDED:
+/// a path-only `QueueUrl` is refused naming the service endpoint the request reached, not the
+/// path the request carried.
+pub fn addressed_endpoint(value: &str, parts: &::http::request::Parts) -> String {
     let Some((scheme, _)) = value.split_once("://") else {
-        return value.to_string();
+        return reached_endpoint(parts);
     };
     // The shared reading drops the scheme; what it leaves is the authority followed by the
     // path, and the path is what this drops.
@@ -315,6 +321,37 @@ pub fn addressed_endpoint(value: &str) -> String {
         .unwrap_or(after_scheme);
     format!("{scheme}://{authority}/")
 }
+
+/// The service endpoint the request `parts` arrived at, written as an address: its scheme,
+/// the endpoint host it reached, and the `/` that begins the path.
+///
+/// The host is the one the shared reading of a request reports
+/// ([`::service_common::data_plane_addressing::reached_endpoint_host`]) — the host the request
+/// addressed where that value is SHAPED like a host, and this service's own published endpoint
+/// for the request's region otherwise, so a caller cannot get a string of its own into the
+/// sentence. The scheme is the one it came over, which for this emulator's data plane is TLS
+/// unless a proxy in front of it says otherwise.
+fn reached_endpoint(parts: &::http::request::Parts) -> String {
+    let host = ::service_common::data_plane_addressing::reached_endpoint_host(
+        &parts.uri.to_string(),
+        parts
+            .headers
+            .get(::http::header::HOST)
+            .and_then(|host| host.to_str().ok()),
+        super::ARN_SERVICE,
+        &super::request_region(parts),
+    );
+    let scheme = parts
+        .uri
+        .scheme_str()
+        .or_else(|| ::service_common::data_plane_addressing::forwarded_scheme(&parts.headers))
+        .unwrap_or(SERVED_SCHEME);
+    format!("{scheme}://{host}/")
+}
+
+/// The scheme this emulator's data plane is served over, which is what a request that states
+/// none of its own arrived over: the endpoint is TLS.
+const SERVED_SCHEME: &str = "https";
 
 #[cfg(test)]
 mod tests {

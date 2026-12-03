@@ -923,11 +923,13 @@ async fn an_address_resolves_in_the_region_the_call_was_made_in() {
 ///
 /// The rows span how a path can fail to name a queue: a path naming only one segment (the
 /// segment ahead of the name is then not an account id), a path whose account segment is not
-/// an account number, a path whose name is empty, and a url on another scheme and endpoint.
-/// A value that carries no path at all names no queue rather than a bad one, and is a
-/// different refusal ([`addresses_no_queue_at_all`]). The address each is refused with is
-/// the ENDPOINT the value points at — RECORDED: a `QueueUrl` whose path names no queue is
-/// refused naming the url's endpoint, the path it carried dropped.
+/// an account number, a path whose name is empty, a url on another scheme and endpoint, and a
+/// path-only value carrying no endpoint of its own. A value that carries no path at all names
+/// no queue rather than a bad one, and is a different refusal ([`addresses_no_queue_at_all`]).
+/// The address each is refused with is the ENDPOINT the value points at — RECORDED: a
+/// `QueueUrl` whose path names no queue is refused naming the url's endpoint, the path it
+/// carried dropped — and, for a value that names no endpoint of its own, the endpoint the
+/// REQUEST was sent to, which is where such a call was addressed.
 fn addresses_no_endpoint_serves(held: &str) -> Vec<(&'static str, String, String)> {
     let endpoint = host_in(REGION);
     let root = format!("https://{endpoint}/");
@@ -950,12 +952,17 @@ fn addresses_no_endpoint_serves(held: &str) -> Vec<(&'static str, String, String
         (
             "a url whose queue-name segment is empty",
             format!("https://{endpoint}/{}/", account()),
-            root,
+            root.clone(),
         ),
         (
             "a url on another scheme and endpoint with a one-segment path",
             format!("http://127.0.0.1:40193/{held}"),
             "http://127.0.0.1:40193/".to_string(),
+        ),
+        (
+            "a path-only address whose first segment is a word, not an account",
+            format!("/queue-owner/{held}"),
+            root,
         ),
     ]
 }

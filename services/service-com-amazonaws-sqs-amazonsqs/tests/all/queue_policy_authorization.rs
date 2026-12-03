@@ -55,9 +55,12 @@ pub(super) const OWNER_KEY: &str = "AKIDEXAMPLEOWNER";
 pub(super) const SESSION_NAME: &str = "probe";
 
 /// The emulator the suite drives: Amazon SQS beside the IAM and STS services the principals
-/// and their credentials are made with, all on one shared engine.
+/// and their credentials are made with, and AWS Organizations — whose mount is what records
+/// the organization the account belongs to, and therefore what the queue-policy gate answers
+/// `aws:PrincipalOrgID` from — all on one shared engine.
 pub(super) struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -77,10 +80,32 @@ impl Emulator {
         );
         router.register_service(
             service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
-                engine,
+                Arc::clone(&engine),
             ),
         );
-        Self { router }
+        router.register_service(
+            service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        Self { router, engine }
+    }
+
+    /// The id of the organization the account belongs to, as AWS Organizations reports it —
+    /// the value the queue-policy gate answers `aws:PrincipalOrgID` with.
+    ///
+    /// Read from that service's own store, which is where its `DescribeOrganization` reads
+    /// it: nothing is seeded here, the membership is the one mounting that service records.
+    pub(super) fn organization_id(&self) -> String {
+        let store = service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(
+            &*self.engine,
+        )
+        .expect("this engine holds the organizations store");
+        let held = store.lock();
+        held.caller_organization()
+            .expect("the account belongs to an organization once that service is mounted")
+            .id
+            .clone()
     }
 
     /// One Amazon SQS call, presenting `access_key_id`.
@@ -1262,20 +1287,29 @@ async fn a_policy_document_is_validated_when_it_is_written() {
             Refused::ActionName("sqs:SendMessageBatch"),
         ),
         (
-            // Only the WHOLE action set has a wildcard spelling.
+            // A partial wildcard names the published actions it MATCHES, which is how IAM
+            // reads one — and how the evaluator compares an `Action` at decision time, so a
+            // pattern it would act on is one a caller may store.
             "an action pattern that is not the whole set",
             policy(json!([{"Effect": "Allow", "Principal": "*", "Action": "sqs:Send*", "Resource": "*"}])),
-            Refused::ActionName("sqs:Send*"),
+            Refused::NotAtAll,
         ),
         (
             "an action pattern wildcarded at its front",
             policy(json!([{"Effect": "Allow", "Principal": "*", "Action": "sqs:*Message", "Resource": "*"}])),
-            Refused::ActionName("sqs:*Message"),
+            Refused::NotAtAll,
         ),
         (
-            "the bare wildcard, which names no action of this service",
+            "an action pattern that matches no action of this service",
+            policy(json!([{"Effect": "Allow", "Principal": "*", "Action": "sqs:Zz*", "Resource": "*"}])),
+            Refused::ActionName("sqs:Zz*"),
+        ),
+        (
+            // The whole-action wildcard IAM's grammar gives `Action`, which names every
+            // action there is and therefore every action of this service.
+            "the bare wildcard",
             policy(json!([{"Effect": "Allow", "Principal": "*", "Action": "*", "Resource": "*"}])),
-            Refused::ActionName("*"),
+            Refused::NotAtAll,
         ),
         (
             "an action no operation of this service has",

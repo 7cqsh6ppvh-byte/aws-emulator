@@ -652,8 +652,8 @@ async fn a_delete_is_idempotent_for_a_handle_whose_message_is_gone() {
 }
 
 /// A value that is not a receipt handle and a receipt handle another queue minted are two
-/// different refusals: the first is the service's one fixed sentence, with nothing of the
-/// request in it; the second names the handle, because what the caller has to fix is which
+/// different refusals: the first states that the value is no valid receipt handle; the second
+/// states that it is not valid for THIS queue, because what the caller has to fix is which
 /// queue it sent it to. Asserted per entry and on the single `DeleteMessage`.
 #[tokio::test]
 async fn a_handle_the_queue_cannot_resolve_is_refused_by_where_it_came_from() {
@@ -663,7 +663,9 @@ async fn a_handle_the_queue_cannot_resolve_is_refused_by_where_it_came_from() {
     let mine = received_handles(&router, &url, 1).await;
     let theirs = received_handles(&router, &other, 1).await;
 
-    // (case, the handle, the message the refusal must carry)
+    // (case, the handle, the message the refusal must carry). A value this service cannot
+    // read as a handle at all is answered the class alone and never echoed; one written as a
+    // handle is quoted back.
     let rows: Vec<(&str, String, String)> = vec![
         (
             "a handle no queue ever minted",
@@ -674,6 +676,13 @@ async fn a_handle_the_queue_cannot_resolve_is_refused_by_where_it_came_from() {
             "a well-formed identifier no queue minted",
             "00000000-0000-4000-8000-000000000000".to_string(),
             "The input receipt handle is invalid.".to_string(),
+        ),
+        (
+            "a token of the alphabet a handle is encoded in that no receive issued",
+            "AQEBsim2realnotarealreceipthandle0000000000".to_string(),
+            "The input receipt handle \"AQEBsim2realnotarealreceipthandle0000000000\" is not \
+             a valid receipt handle."
+                .to_string(),
         ),
         (
             "a handle another queue minted",
