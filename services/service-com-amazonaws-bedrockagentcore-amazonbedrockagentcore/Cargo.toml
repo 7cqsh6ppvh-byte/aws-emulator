@@ -97,6 +97,13 @@ hex = { workspace = true }
 # this same emulator (src/state/resource_api_keys.rs). Default features only — the SDK's
 # own TLS and DNS stacks are never used, because the transport is the callback's.
 aws-sdk-secretsmanager = { version = "1", default-features = false }
+# `x509-cert`: a session installs the certificates its `certificates` members reference, so
+# the material each referenced secret holds has to be READ as X.509 — its PEM framing decoded
+# and its validity window taken off the certificate itself — before a session stands on it
+# (src/state/session_secret_material.rs). The maintained parser does that reading; nothing
+# here decodes a certificate by hand. The `pem` feature is the RFC 7468 framing the material
+# is carried in.
+x509-cert = { version = "0.2", features = ["pem"] }
 # The two stores the identity plane's authorization gate reads
 # (`src/state/authorization.rs`): every operation models `AccessDeniedException`, and a
 # workload access token is scoped to ONE workload identity, so a mint decides whether IAM
@@ -143,11 +150,19 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # Secrets Manager, mounted beside this one in the test harness: the credentials a payment
 # credential provider authenticates with live in that service's secrets, so the payment-token
 # exchange is driven end to end against the service that holds them
-# (tests/all/resource_payment_tokens.rs).
+# (tests/all/resource_payment_tokens.rs) — as does the material a session's certificate and
+# proxy references stand on, which the suite that drives it creates real secrets for
+# (tests/all/session_secret_material.rs).
 service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # Percent-encodes an `@httpLabel` / `@httpQuery` value the way an AWS SDK does, so the
 # test harness never hand-rolls RFC 3986 escaping.
 percent-encoding = "2.3"
+# Mints the real certificate authorities that suite puts in those secrets — one inside its
+# validity window, one expired, one not yet valid — so what is asserted is a reading of real
+# X.509 material rather than of text shaped like it.
+rcgen = "0.13"
+# The validity window rcgen stamps on each of them, converted from `SystemTime`.
+time = { version = "0.3", default-features = false, features = ["std"] }
 # Decodes one `application/vnd.amazon.eventstream` frame, so a test reads
 # `InvokeCodeInterpreter`'s response the way an SDK's event-stream decoder does.
 aws-smithy-eventstream = "0.60"

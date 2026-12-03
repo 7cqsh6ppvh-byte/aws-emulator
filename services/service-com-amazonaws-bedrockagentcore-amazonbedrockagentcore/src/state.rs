@@ -288,6 +288,17 @@ pub use payment_intents::*;
 mod code_interpreter_sandbox;
 pub use code_interpreter_sandbox::*;
 
+/// The TRUST STORE a code interpreter session was started with: [`trust_store_files`], the CA
+/// store the environment a run happens in holds the session's installed authorities as.
+mod code_interpreter_trust_store;
+pub use code_interpreter_trust_store::*;
+
+/// The secret MATERIAL a session's references stand on: [`session_secret_material`], the read
+/// of the certificates a start installs and of the credentials its proxies are reached with,
+/// which refuses the start when what a referenced secret holds cannot be used.
+mod session_secret_material;
+pub use session_secret_material::*;
+
 /// The command plane of a code interpreter session: the bounded shell its `executeCommand`
 /// and `startCommandExecution` tools perform a caller's command line in.
 mod code_interpreter_shell;
@@ -1828,6 +1839,11 @@ pub struct CodeInterpreterSessionRecord {
     /// defaults it to 900 when a request omits it).
     pub session_timeout_seconds: i32,
     pub certificates: Option<Vec<Certificate>>,
+    /// The certificate authorities this session TRUSTS: the PEM message of each certificate
+    /// the secrets its `certificates` referenced really held, read before the session was
+    /// created ([`session_secret_material`]). What the environment a run happens in holds
+    /// them as is [`trust_store_files`].
+    pub trusted_authorities: Vec<String>,
     pub filesystem_configurations: Option<Vec<ToolsFileSystemConfiguration>>,
     /// When this session was last changed by a call: its creation instant until a call
     /// changes it, and the instant of the stop that terminated it afterwards. This is
@@ -1953,6 +1969,23 @@ pub fn normalize_session_directory(path: &str) -> Result<String, PathRejection> 
     }
 }
 
+/// What the call that starts a code interpreter session asked for: the configuration the
+/// record is built from.
+///
+/// One value rather than a list of positional ones, so the session's whole shape travels to
+/// its one constructor together and a member added to the session is added in one place.
+#[derive(Debug, Clone, Default)]
+pub struct StartedCodeInterpreterSession {
+    pub code_interpreter_identifier: String,
+    pub name: Option<String>,
+    pub session_timeout_seconds: i32,
+    pub certificates: Option<Vec<Certificate>>,
+    /// The certificate authorities the session TRUSTS, read out of the secrets its
+    /// `certificates` referenced ([`session_secret_material`]).
+    pub trusted_authorities: Vec<String>,
+    pub filesystem_configurations: Option<Vec<ToolsFileSystemConfiguration>>,
+}
+
 impl CodeInterpreterSessionRecord {
     /// A session as the call that starts it leaves it: the configuration that call
     /// asked for, created at `created_at`, with an empty workspace and an empty
@@ -1962,21 +1995,18 @@ impl CodeInterpreterSessionRecord {
     /// invocation that names no session and therefore starts one.
     pub fn started(
         seq: u64,
-        code_interpreter_identifier: String,
-        name: Option<String>,
-        session_timeout_seconds: i32,
-        certificates: Option<Vec<Certificate>>,
-        filesystem_configurations: Option<Vec<ToolsFileSystemConfiguration>>,
+        asked: StartedCodeInterpreterSession,
         created_at: SystemTime,
     ) -> Self {
         Self {
             session_id: mint_code_interpreter_session_id(seq),
-            code_interpreter_identifier,
-            name,
+            code_interpreter_identifier: asked.code_interpreter_identifier,
+            name: asked.name,
             created_at,
-            session_timeout_seconds,
-            certificates,
-            filesystem_configurations,
+            session_timeout_seconds: asked.session_timeout_seconds,
+            certificates: asked.certificates,
+            trusted_authorities: asked.trusted_authorities,
+            filesystem_configurations: asked.filesystem_configurations,
             // Nothing has changed this session yet, so the last instant it changed is
             // the instant it came into being.
             last_updated_at: created_at,

@@ -13,9 +13,17 @@
 //! started, plus a record of what the run itself wrote and removed. While the run lasts every
 //! read and write it makes lands here, and when it ends the record is applied back to the
 //! session ([`SandboxFilesystem::apply_to`]) under the state guard, against the same
-//! workspace ceilings a `writeFiles` call is weighed by. A path is a workspace KEY
+//! workspace ceilings a `writeFiles` call is weighed by — and that record is keyed by paths the
+//! RUN chooses, so it is held to the same ceiling as the workspace itself rather than growing
+//! while the workspace stays empty. A path is a workspace KEY
 //! ([`super::normalize_session_path`]) in both directions, so neither a script nor a command
 //! can name anything outside the session's own state, and no host path is ever opened.
+//!
+//! Beside the workspace, the filesystem a run sees carries what the ENVIRONMENT itself
+//! provides: the session's CA store ([`super::code_interpreter_trust_store`]), the files the
+//! certificates it was started with are installed as. Those are readable like any other file
+//! and belong to no caller — they are not weighed by the workspace ceilings, a write never
+//! stores one back, and a session that installed no certificate has none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -50,9 +58,20 @@ pub enum SandboxFileError {
 pub struct SandboxFilesystem {
     /// Every file of the workspace, keyed as [`normalize_session_path`] spells it.
     files: BTreeMap<String, Vec<u8>>,
-    /// The keys this run WROTE, so the session takes exactly those back.
+    /// What the ENVIRONMENT provides at the same root: the session's CA store
+    /// ([`super::trust_store_files`]), keyed the same way. Read like a workspace file and
+    /// owned by no caller, so it is never weighed, written back or evicted.
+    provided: BTreeMap<String, Vec<u8>>,
+    /// Which keys the SESSION held when this run started, so a key the run itself created and
+    /// then removed is no removal the session has to be told about.
+    held_at_start: BTreeSet<String>,
+    /// The keys this run WROTE, so the session takes exactly those back. Bounded together with
+    /// [`Self::removed`] by [`MAX_SESSION_FILES`], the ceiling the workspace itself is held to:
+    /// both ledgers are keyed by paths a RUN chooses, so neither may grow past what one
+    /// session's workspace may hold.
     written: BTreeSet<String>,
-    /// The keys this run REMOVED, for the same reason.
+    /// The keys this run REMOVED of the ones the session held, for the same reason and under
+    /// the same ceiling.
     removed: BTreeSet<String>,
 }
 
@@ -66,15 +85,18 @@ impl SandboxFilesystem {
                 .iter()
                 .map(|(key, file)| (key.clone(), file.bytes.clone()))
                 .collect(),
+            provided: super::trust_store_files(&session.trusted_authorities),
+            held_at_start: session.files.keys().cloned().collect(),
             written: BTreeSet::new(),
             removed: BTreeSet::new(),
         }
     }
 
-    /// The bytes the workspace holds at `path`.
+    /// The bytes the filesystem holds at `path`: the workspace's own file, else the one the
+    /// environment provides there.
     pub fn read(&self, path: &str) -> Result<&[u8], SandboxFileError> {
         let key = normalize_session_path(path).map_err(SandboxFileError::Path)?;
-        match self.files.get(&key) {
+        match self.files.get(&key).or_else(|| self.provided.get(&key)) {
             Some(bytes) => Ok(bytes),
             None if self.holds_directory(&key) => Err(SandboxFileError::IsDirectory),
             None => Err(SandboxFileError::NotFound),
@@ -91,6 +113,12 @@ impl SandboxFilesystem {
         if !self.files.contains_key(&key) && self.files.len() >= MAX_SESSION_FILES {
             return Err(SandboxFileError::Full);
         }
+        // The LEDGERS are keyed by paths the run chooses too, so a run that writes and removes
+        // in a loop under fresh names cannot grow them past the ceiling the workspace itself
+        // is held to — the workspace being empty at that moment is no room for a ledger entry.
+        if !self.written.contains(&key) && self.ledger_entries() >= MAX_SESSION_FILES {
+            return Err(SandboxFileError::Full);
+        }
         let after = self
             .bytes()
             .saturating_sub(replaced)
@@ -105,32 +133,49 @@ impl SandboxFilesystem {
     }
 
     /// Drop the file at `path`.
+    ///
+    /// A key the SESSION held is recorded as removed, because the session has to be told; one
+    /// this run itself created is not — there is nothing of it in the session to take away, so
+    /// no ledger entry is kept for it.
     pub fn remove(&mut self, path: &str) -> Result<(), SandboxFileError> {
         let key = normalize_session_path(path).map_err(SandboxFileError::Path)?;
         if self.files.remove(&key).is_none() {
             return Err(SandboxFileError::NotFound);
         }
         self.written.remove(&key);
-        self.removed.insert(key);
+        if self.held_at_start.contains(&key) {
+            self.removed.insert(key);
+        }
         Ok(())
     }
 
-    /// Whether the workspace holds a file at `path`.
-    #[must_use]
-    pub fn holds(&self, path: &str) -> bool {
-        normalize_session_path(path).is_ok_and(|key| self.files.contains_key(&key))
+    /// How many keys the two ledgers hold between them: what the run has told this filesystem
+    /// to carry back to the session.
+    fn ledger_entries(&self) -> usize {
+        self.written.len().saturating_add(self.removed.len())
     }
 
-    /// Whether some file of the workspace lies UNDER `key`, which is what makes that key a
-    /// directory: the workspace keys a file by its whole path and holds no entry of its own
-    /// for a directory, so a directory exists exactly as long as a file under it does.
+    /// Whether the filesystem holds a file at `path`.
+    #[must_use]
+    pub fn holds(&self, path: &str) -> bool {
+        normalize_session_path(path).is_ok_and(|key| {
+            self.files.contains_key(&key) || self.provided.contains_key(&key)
+        })
+    }
+
+    /// Whether some file lies UNDER `key`, which is what makes that key a directory: a file is
+    /// keyed by its whole path and no entry of its own is held for a directory, so a directory
+    /// exists exactly as long as a file under it does.
     #[must_use]
     pub fn holds_directory(&self, key: &str) -> bool {
         if key.is_empty() {
             return true;
         }
         let prefix = format!("{key}/");
-        self.files.keys().any(|held| held.starts_with(&prefix))
+        self.files
+            .keys()
+            .chain(self.provided.keys())
+            .any(|held| held.starts_with(&prefix))
     }
 
     /// The names directly under the directory `path` names (the workspace root for the empty
@@ -148,7 +193,7 @@ impl SandboxFilesystem {
             format!("{key}/")
         };
         let mut names: BTreeSet<String> = BTreeSet::new();
-        for held in self.files.keys() {
+        for held in self.files.keys().chain(self.provided.keys()) {
             let Some(relative) = held.strip_prefix(prefix.as_str()) else {
                 continue;
             };
@@ -164,19 +209,33 @@ impl SandboxFilesystem {
     }
 
     /// Every file of this filesystem, as `(key, bytes)` in key order: what a caller seeds
-    /// another view of the same workspace from.
+    /// another view of the same workspace from. The environment's own files are among them,
+    /// because a run reads them like any other; a workspace file at the same key wins.
     #[must_use]
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
-        self.files
-            .iter()
+        let mut held: BTreeMap<&String, &Vec<u8>> = self.provided.iter().collect();
+        held.extend(self.files.iter());
+        held.into_iter()
             .map(|(key, bytes)| (key.clone(), bytes.clone()))
             .collect()
     }
 
-    /// How many bytes this filesystem holds across every file in it.
+    /// How many bytes the WORKSPACE holds across every file in it: what a caller stored, which
+    /// is what the session's ceilings weigh. The environment's own files are not a caller's.
     #[must_use]
     pub fn bytes(&self) -> usize {
         self.files.values().map(Vec::len).sum()
+    }
+
+    /// The files the ENVIRONMENT provides, as `(key, bytes)` in key order: the session's CA
+    /// store, which a view that addresses the environment's files by their absolute path seeds
+    /// itself from ([`super::run_command`]).
+    #[must_use]
+    pub fn provided_files(&self) -> Vec<(String, Vec<u8>)> {
+        self.provided
+            .iter()
+            .map(|(key, bytes)| (key.clone(), bytes.clone()))
+            .collect()
     }
 
     /// Whether this run changed the workspace at all.
@@ -215,5 +274,125 @@ impl SandboxFilesystem {
             }
         }
         refused
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One session holding `files`, as a run about to start sees it.
+    fn sandbox_of(files: &[(&str, &[u8])]) -> SandboxFilesystem {
+        let mut session = CodeInterpreterSessionRecord::started(
+            1,
+            super::super::StartedCodeInterpreterSession {
+                code_interpreter_identifier: "aws.codeinterpreter.v1".to_string(),
+                session_timeout_seconds: 900,
+                ..Default::default()
+            },
+            SystemTime::now(),
+        );
+        for (path, bytes) in files {
+            session.files.insert(
+                (*path).to_string(),
+                super::super::SessionFile {
+                    bytes: bytes.to_vec(),
+                    written_at: SystemTime::now(),
+                },
+            );
+        }
+        SandboxFilesystem::of_session(&session)
+    }
+
+    /// RULE: what the run tells this filesystem to carry back to the session is keyed by paths
+    /// the RUN chooses, so it is held to the same ceiling as the workspace itself — and a key
+    /// the run both created and removed is nothing the session has to be told about, so it
+    /// leaves no entry at all.
+    #[test]
+    fn what_a_run_carries_back_is_bounded_like_the_workspace() {
+        // A run looping write-then-remove under fresh names leaves nothing behind: the
+        // workspace stays empty and so does everything that would be carried back.
+        let mut sandbox = sandbox_of(&[]);
+        for index in 0..(MAX_SESSION_FILES * 2) {
+            let path = format!("loop-{index}.txt");
+            sandbox
+                .write(&path, b"x".to_vec())
+                .unwrap_or_else(|error| panic!("case \"a write of its own key\": got {error:?}"));
+            sandbox
+                .remove(&path)
+                .unwrap_or_else(|error| panic!("case \"a removal of its own key\": got {error:?}"));
+        }
+        assert!(
+            !sandbox.changed(),
+            "case \"write then remove its own key\": expected nothing to carry back, got \
+             {sandbox:?}"
+        );
+
+        // A run writing fresh names without removing them is refused at the ceiling, which is
+        // what bounds both the workspace and what is carried back.
+        let mut filling = sandbox_of(&[]);
+        let mut stored = 0usize;
+        let mut refused = 0usize;
+        for index in 0..(MAX_SESSION_FILES + 16) {
+            let path = format!("kept-{index}.txt");
+            match filling.write(&path, b"x".to_vec()) {
+                Ok(()) => stored += 1,
+                Err(SandboxFileError::Full) => refused += 1,
+                Err(other) => panic!("case \"a write under the ceiling\": got {other:?}"),
+            }
+        }
+        assert_eq!(
+            (stored, refused),
+            (MAX_SESSION_FILES, 16),
+            "case \"writes past the ceiling\": expected the ceiling to refuse the rest"
+        );
+
+        // A key the SESSION held is a removal the session has to be told about.
+        let mut held = sandbox_of(&[("notes.txt", b"held")]);
+        held.remove("notes.txt")
+            .unwrap_or_else(|error| panic!("case \"a removal of a session file\": got {error:?}"));
+        assert!(
+            held.changed(),
+            "case \"a removal of a session file\": expected it to be carried back"
+        );
+    }
+
+    /// RULE: the environment's own files are read like a workspace file, and are no caller's:
+    /// they are not weighed by the workspace ceilings and no run carries them back.
+    #[test]
+    fn the_environments_files_are_read_but_never_carried_back() {
+        let mut session = CodeInterpreterSessionRecord::started(
+            1,
+            super::super::StartedCodeInterpreterSession {
+                code_interpreter_identifier: "aws.codeinterpreter.v1".to_string(),
+                session_timeout_seconds: 900,
+                trusted_authorities: vec![
+                    "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----".to_string(),
+                ],
+                ..Default::default()
+            },
+            SystemTime::now(),
+        );
+        session.files.clear();
+        let sandbox = SandboxFilesystem::of_session(&session);
+        let bundle = super::super::file_key(super::super::CA_BUNDLE_PATH);
+
+        assert!(
+            sandbox.holds(&bundle),
+            "case \"the published bundle\": expected the environment's file to be readable"
+        );
+        assert!(
+            sandbox.read(&bundle).is_ok(),
+            "case \"the published bundle\": expected its bytes"
+        );
+        assert_eq!(
+            sandbox.bytes(),
+            0,
+            "case \"the environment's own files\": expected none of them to be weighed"
+        );
+        assert!(
+            !sandbox.changed(),
+            "case \"the environment's own files\": expected nothing to carry back"
+        );
     }
 }

@@ -24,6 +24,11 @@
 //!   name is checked) are kept;
 //! * the ENCODINGS of a certificate (`PEM`/`DER`) and the certificate TIME format are
 //!   computation, so they are performed here rather than refused;
+//! * the CERTIFICATE AUTHORITIES the execution environment itself trusts are the module's own
+//!   store (the `install_environment_certificates` entry point of the source below): the\n//!   runtime that stands
+//!   an environment up installs the CA store that environment holds, and a context built for
+//!   default verification loads exactly those. An environment that installs none loads none,
+//!   which is what a `load_default_certs` with no host store to read answers;
 //! * a SESSION over a CONNECTION is real: a socket of this runtime carries its bytes on a
 //!   connection the host opened to a data-plane listener of this emulator
 //!   ([`super::guest_socket`]), and wrapping such a socket runs the client side of a real
@@ -42,6 +47,18 @@
 //! read off a session the runtime negotiated.
 
 use super::package::PackageModule;
+
+/// Where this runtime's TLS layer reads the CA store the EXECUTION ENVIRONMENT holds: the path
+/// `get_default_verify_paths()` reports as its `cafile`, and the directory it reports as its
+/// `capath`, once a store has been installed on the module below.
+///
+/// Stated in Rust as well as in the module's source so that whoever LAYS the store out — the
+/// runtime standing an environment up, which puts the files there — and whoever READS it here
+/// cannot drift apart; the test at the foot of this module holds the two spellings together.
+pub const ENVIRONMENT_CA_BUNDLE_PATH: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+/// See [`ENVIRONMENT_CA_BUNDLE_PATH`].
+pub const ENVIRONMENT_CA_DIRECTORY_PATH: &str = "/etc/ssl/certs";
 
 /// The modules of the standard library this half of the runtime supplies: the TLS layer.
 ///
@@ -284,12 +301,72 @@ DefaultVerifyPaths = collections.namedtuple(
 )
 
 
-def get_default_verify_paths():
-    """The host certificate store a context would load by default: there is none.
+# Where an environment publishes the CA bundle its TLS library reads by default, which is the
+# path `get_default_verify_paths` names once this environment holds a store.
+ENVIRONMENT_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 
-    This runtime reads no file of the host, so no path is named — the variables a TLS
-    library reads such a path out of are, because they are what a caller sets.
+# And the directory beside it, which is the `capath` of the same store.
+ENVIRONMENT_CA_DIRECTORY = "/etc/ssl/certs"
+
+# The certificate authorities THIS execution environment trusts, as the bytes of each.
+#
+# Filled by the runtime that stands the environment up, out of the CA store that environment
+# really holds, and read by every context that loads the default store. An environment that
+# installs none leaves it empty, so a default context trusts nothing in particular — which is
+# what a runtime with no host certificate store to read has.
+_ENVIRONMENT_CERTIFICATES = []
+
+
+def install_environment_certificates(cadata):
+    """Hold `cadata` as the CA store this execution environment provides.
+
+    `cadata` is read exactly as `SSLContext.load_verify_locations(cadata=...)` reads it: PEM
+    text carrying one or more certificates, or one certificate's own bytes. What it carries
+    REPLACES the store, because it IS the environment's store rather than an addition to it.
     """
+    global _ENVIRONMENT_CERTIFICATES
+    _ENVIRONMENT_CERTIFICATES = _certificates_in(cadata) if cadata else []
+    return len(_ENVIRONMENT_CERTIFICATES)
+
+
+def environment_certificates():
+    """The certificates the environment's own CA store holds, as the bytes of each."""
+    return list(_ENVIRONMENT_CERTIFICATES)
+
+
+def _names_environment_store(path):
+    """Whether `path` names the CA store this environment publishes.
+
+    An environment that holds no store publishes no path, so nothing names it then.
+    """
+    if not _ENVIRONMENT_CERTIFICATES:
+        return False
+    try:
+        named = str(path)
+    except Exception:
+        return False
+    return named.rstrip("/") in (
+        ENVIRONMENT_CA_BUNDLE,
+        ENVIRONMENT_CA_DIRECTORY,
+    )
+
+
+def get_default_verify_paths():
+    """The host certificate store a context would load by default.
+
+    An environment that holds a CA store is named by the paths one is published at; one that
+    holds none names no path at all. The variables a TLS library reads such a path out of are
+    named either way, because they are what a caller sets.
+    """
+    if _ENVIRONMENT_CERTIFICATES:
+        return DefaultVerifyPaths(
+            ENVIRONMENT_CA_BUNDLE,
+            ENVIRONMENT_CA_DIRECTORY,
+            "SSL_CERT_FILE",
+            ENVIRONMENT_CA_BUNDLE,
+            "SSL_CERT_DIR",
+            ENVIRONMENT_CA_DIRECTORY,
+        )
     return DefaultVerifyPaths(None, None, "SSL_CERT_FILE", None, "SSL_CERT_DIR", None)
 
 
@@ -516,16 +593,25 @@ class SSLContext(object):
         if cafile is None and capath is None and cadata is None:
             raise TypeError("cafile, capath and cadata cannot be all omitted")
         if cafile is not None:
-            # A store named by a PATH is read out of the files this execution environment
-            # has — the function's own package and its layers — exactly as one passed as
-            # DATA is read out of the bytes. A path of the HOST opens nothing, so that is
-            # where a host store is refused and nothing here has to say so.
-            with open(cafile, "rb") as reading:
-                self._certificates.extend(_certificates_read(reading.read()))
+            # The store this environment publishes is held by this module, so naming the
+            # path it is published at loads it without reading a file for it.
+            if _names_environment_store(cafile):
+                self._certificates.extend(environment_certificates())
+            else:
+                # A store named by a PATH is read out of the files this execution
+                # environment has — the function's own package and its layers — exactly as
+                # one passed as DATA is read out of the bytes. A path of the HOST opens
+                # nothing, so that is where a host store is refused and nothing here has to
+                # say so.
+                with open(cafile, "rb") as reading:
+                    self._certificates.extend(_certificates_read(reading.read()))
         if capath is not None:
-            # A DIRECTORY of certificates, named the way the TLS library hashes them, which
-            # is no file to read.
-            open(capath, "rb")
+            if _names_environment_store(capath):
+                self._certificates.extend(environment_certificates())
+            else:
+                # A DIRECTORY of certificates, named the way the TLS library hashes them,
+                # which is no file to read.
+                open(capath, "rb")
         if cadata is not None:
             self._certificates.extend(_certificates_in(cadata))
 
@@ -542,12 +628,14 @@ class SSLContext(object):
         self._chains += 1
 
     def load_default_certs(self, purpose=Purpose.SERVER_AUTH):
-        """The host's own certificate store, of which this runtime has none to load."""
+        """The environment's own certificate store, of which it holds what was installed."""
         if not isinstance(purpose, Purpose):
             raise TypeError(purpose)
+        self._certificates.extend(environment_certificates())
 
     def set_default_verify_paths(self):
-        """The same store, named by the TLS library's own paths: there is none either."""
+        """The same store, named by the TLS library's own paths."""
+        self._certificates.extend(environment_certificates())
 
     def cert_store_stats(self):
         loaded = len(self._certificates)
@@ -1094,3 +1182,24 @@ def get_server_certificate(
         with context.wrap_socket(sock, server_hostname=host) as wrapped:
             return DER_cert_to_PEM_cert(wrapped.getpeercert(True))
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the paths this module reports its environment's CA store at are the ones stated in
+    /// Rust, so the runtime that LAYS that store out and the TLS layer that reads it cannot
+    /// drift apart.
+    #[test]
+    fn the_store_paths_this_module_reports_are_the_ones_it_states() {
+        for (case, stated) in [
+            ("the bundle", ENVIRONMENT_CA_BUNDLE_PATH),
+            ("the directory", ENVIRONMENT_CA_DIRECTORY_PATH),
+        ] {
+            assert!(
+                SSL_SOURCE.contains(&format!("\"{stated}\"")),
+                "case {case:?}: expected the module's source to name {stated:?}"
+            );
+        }
+    }
+}

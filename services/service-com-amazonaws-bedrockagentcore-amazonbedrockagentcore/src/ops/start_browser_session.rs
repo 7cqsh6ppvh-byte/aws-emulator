@@ -6,6 +6,15 @@
 //! `clientToken` answers with the session that token already started. The record
 //! written here is what [`crate::ops::get_browser_session`] reports.
 //!
+//! A session also stands on material the caller keeps ELSEWHERE: the `certificates` it asks
+//! to have installed, and the `basicAuth` credentials its proxies are reached with, are ARNs
+//! of Secrets Manager secrets. Each one's material is READ out of the service that holds it
+//! and checked before any session state is allocated
+//! ([`crate::state::session_secret_material`]), so a start naming a certificate whose
+//! validity window does not cover now, material that is no certificate, or credentials that
+//! are not the published `username`/`password` object is the modelled input failure rather
+//! than a session that would run without the material it asked for.
+//!
 //! A browser is NOT this data plane's resource — the service provides one and the
 //! AgentCore control plane creates the rest — so the `browserIdentifier` is resolved
 //! against the component that owns browsers ([`crate::state::resolve_browser`]),
@@ -269,9 +278,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The session is about to be created around material the caller keeps ELSEWHERE: the
+        // certificates it asks to have installed, and the credentials its proxies are reached
+        // with, live in Secrets Manager secrets. The material each one holds is therefore read
+        // out of the service that holds it and checked before anything is allocated — a
+        // session cannot stand on a certificate whose validity window does not cover now, on
+        // material that is no certificate at all, or on proxy credentials that state no
+        // password — so a client that mis-populated a secret is told so rather than handed a
+        // session that would run without the material it asked for.
+        //
+        // Read with no state guard held: this awaits another service.
+        if let Err(unusable) = crate::state::session_secret_material(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            input.certificates.as_deref(),
+            input.proxy_configuration.as_ref(),
+        )
+        .await
+        {
+            // A MEMBER-level failure of the request — the reference the caller supplied — so
+            // it carries `FieldValidationFailed` and names that member in the `fieldList` a
+            // client reads programmatically (source: smithy_query query="shape"
+            // shape="ValidationExceptionReason", values CannotParse | FieldValidationFailed |
+            // IdempotentParameterMismatchException | EventInOtherSession | ResourceConflict).
+            return Err(StartBrowserSessionErrorModeled::ValidationException(
+                ValidationException {
+                    message: unusable.message.clone(),
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: unusable.member,
+                        message: unusable.message,
+                    }]),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
-
         // `clientToken` is an `@idempotencyToken` on an `@idempotent` operation, and
         // the model documents that a token matching an earlier request is ignored
         // rather than refused: answer with the session that token already started, so

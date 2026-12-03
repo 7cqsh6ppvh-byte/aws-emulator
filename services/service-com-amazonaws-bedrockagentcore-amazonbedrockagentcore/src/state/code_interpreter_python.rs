@@ -291,17 +291,24 @@ fn stopped_reason(stop: Stop) -> String {
     }
 }
 
-/// The EVENT one run is handed: the session's context programs, the submitted program, and
-/// the workspace the program reads and writes.
+/// The EVENT one run is handed: the session's context programs, the submitted program, the
+/// filesystem the program reads and writes, and the certificate authorities the session trusts.
 ///
 /// Every file goes in as base64, so a workspace entry whose bytes are not text reaches the
-/// program exactly as it is stored and comes back the same way.
+/// program exactly as it is stored and comes back the same way. The CA store travels beside
+/// them as text, because the kernel installs it as the certificates this environment's TLS
+/// layer verifies against by default ([`super::trust_store_files`] is the same store as
+/// files).
 fn run_event(
     context_scripts: &[String],
     script: &str,
     filesystem: &Arc<Mutex<SandboxFilesystem>>,
 ) -> Result<String, String> {
     let held = filesystem.lock().unwrap_or_else(PoisonError::into_inner);
+    let authorities = held
+        .read(&super::file_key(super::CA_BUNDLE_PATH))
+        .map(|bytes| String::from_utf8_lossy(bytes).to_string())
+        .unwrap_or_default();
     let mut files = ::serde_json::Map::new();
     let mut handed = 0usize;
     for (key, bytes) in held.files() {
@@ -319,6 +326,7 @@ fn run_event(
         "context": context_scripts,
         "code": script,
         "files": files,
+        "caCertificates": authorities,
     });
     ::serde_json::to_string(&event)
         .map_err(|error| format!("the program's own workspace could not be handed to it: {error}"))
@@ -432,21 +440,126 @@ def _files_of(event):
     return held
 
 
+def _path_key(named):
+    """The key the filesystem a run sees holds the path `named` at.
+
+    The workspace IS the root of that filesystem, so a leading separator addresses that root
+    rather than a path of the host.
+    """
+    if isinstance(named, bytes):
+        named = named.decode("utf-8", "surrogateescape")
+    elif not isinstance(named, str):
+        held = getattr(named, "__fspath__", None)
+        if held is None:
+            raise TypeError(
+                "expected str, bytes or os.PathLike object, not " + type(named).__name__
+            )
+        return _path_key(held())
+    return named.lstrip("/")
+
+
+def _entries_under(files, path):
+    """The names directly under the directory `path` names, each once and in path order."""
+    key = _path_key(path).rstrip("/")
+    prefix = "" if key in ("", ".") else key + "/"
+    names = []
+    for held in files:
+        if not held.startswith(prefix):
+            continue
+        name = held[len(prefix):].split("/", 1)[0]
+        if name and name not in names:
+            names.append(name)
+    names.sort()
+    return names
+
+
+def _install_filesystem(files, open_file, remove_file):
+    """The session's filesystem as the WHOLE run sees it, not only as the name the program
+    resolves.
+
+    A program reads a file through `open`, but so does a module it imports — the TLS layer
+    reading the environment's CA store, say — and those modules resolve the standard library's
+    own names rather than the program's. Installing the session's filesystem on them is what
+    makes the one filesystem of this session the one filesystem of the run: the same in-memory
+    mapping, with no path of the host in it.
+
+    Only the calls that READ, WRITE, LIST or REMOVE a path are installed. Nothing that would
+    reach the host is: a descriptor, a process or a mount of the host stays exactly as the
+    engine left it, which is refused.
+    """
+    import builtins
+
+    builtins.open = open_file
+    io.open = open_file
+    try:
+        import os
+        import os.path
+    except ImportError:
+        return None
+
+    def listdir(path="."):
+        names = _entries_under(files, path)
+        if not names and _path_key(path).rstrip("/") not in ("", "."):
+            raise FileNotFoundError(2, "No such file or directory", path)
+        return names
+
+    def exists(path):
+        try:
+            key = _path_key(path).rstrip("/")
+        except TypeError:
+            return False
+        return key in files or bool(_entries_under(files, path))
+
+    def isfile(path):
+        try:
+            return _path_key(path) in files
+        except TypeError:
+            return False
+
+    def isdir(path):
+        try:
+            key = _path_key(path).rstrip("/")
+        except TypeError:
+            return False
+        return key in ("", ".") or bool(_entries_under(files, path))
+
+    os.listdir = listdir
+    os.remove = remove_file
+    os.unlink = remove_file
+    os.path.exists = exists
+    os.path.lexists = exists
+    os.path.isfile = isfile
+    os.path.isdir = isdir
+    try:
+        import fnmatch
+        import glob
+    except ImportError:
+        return None
+
+    def globbed(pattern, root_dir=None, dir_fd=None, recursive=False, include_hidden=False):
+        # A pattern is matched against the path as the program spells it — rooted when the
+        # pattern is. A wildcard stands for one path segment, as a shell's does, unless the
+        # pattern asks to descend (`**`), which matches across separators.
+        named_pattern = str(pattern)
+        descends = recursive and "**" in named_pattern
+        matched = []
+        for key in files:
+            named = ("/" + key) if named_pattern.startswith("/") else key
+            if not descends and named.count("/") != named_pattern.count("/"):
+                continue
+            if fnmatch.fnmatch(named, named_pattern):
+                matched.append(named)
+        matched.sort()
+        return matched
+
+    glob.glob = globbed
+    glob.iglob = lambda pattern, **named: iter(globbed(pattern, **named))
+    return None
+
+
 def _opener(files, written, removed):
     """`open` over the session's workspace: the only filesystem a run sees."""
-    def path_of(named):
-        # The workspace IS the root of the filesystem a run sees, so a leading separator
-        # addresses that root rather than a host path.
-        if isinstance(named, bytes):
-            named = named.decode("utf-8", "surrogateescape")
-        elif not isinstance(named, str):
-            held = getattr(named, "__fspath__", None)
-            if held is None:
-                raise TypeError(
-                    "expected str, bytes or os.PathLike object, not " + type(named).__name__
-                )
-            return path_of(held())
-        return named.lstrip("/")
+    path_of = _path_key
 
     class WorkspaceFile:
         """One open file of the workspace, over an in-memory stream."""
@@ -557,11 +670,43 @@ def _opener(files, written, removed):
     return open_file, remove_file
 
 
+def _install_trust_store(event):
+    """Install the session's certificate authorities as the ones this environment trusts.
+
+    The session was started with certificates "to install in the code interpreter session",
+    so the TLS layer a program resolves has to verify against them by default. The authorities
+    are the environment's, not one context's, so they are installed on the module rather than
+    on a context a program would have to build itself.
+
+    A run whose environment supplies no TLS layer at all installs nothing and goes on: a
+    program that imports no TLS layer is unaffected either way.
+    """
+    bundle = event.get("caCertificates") or ""
+    if not bundle:
+        return None
+    try:
+        import ssl
+    except ImportError:
+        return None
+    install = getattr(ssl, "install_environment_certificates", None)
+    if install is None:
+        return None
+    try:
+        install(bundle)
+    except Exception:
+        # The material was read and checked before the session was created, so this is the
+        # environment's own wiring rather than the program's: a run is not failed for it.
+        pass
+    return None
+
+
 def execute(event, context):
     files = _files_of(event)
     written = {}
     removed = []
     open_file, remove_file = _opener(files, written, removed)
+    _install_filesystem(files, open_file, remove_file)
+    _install_trust_store(event)
     out = io.StringIO()
     err = io.StringIO()
     namespace = {

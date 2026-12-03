@@ -119,6 +119,20 @@ pub fn run_command(command: &str, sandbox: &mut SandboxFilesystem) -> CommandRun
             seeded.insert(key, text);
         }
     }
+    // The ENVIRONMENT's own files (the session's CA store) are at ABSOLUTE paths: that is
+    // where the environment publishes them and where a command names them, so the tree
+    // carries each under that spelling as well as under the key the workspace holds it at.
+    // A write or a removal of one is no write to the WORKSPACE — which keys no absolute
+    // path — so the reflection below leaves the store exactly where it is.
+    for (key, bytes) in sandbox.provided_files() {
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let absolute = format!("/{key}");
+        if session.put_file(&absolute, &text) {
+            seeded.insert(absolute, text);
+        }
+    }
 
     let status = session.run(command);
     let exit_code = session.exit_status().unwrap_or(status);

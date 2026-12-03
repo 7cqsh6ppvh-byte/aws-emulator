@@ -1188,11 +1188,11 @@ async fn the_whole_store_bounds_every_session_workspace_together() {
         let seq = store.next_seq();
         let mut seeded = CodeInterpreterSessionRecord::started(
             seq,
-            identifier.clone(),
-            None,
-            900,
-            None,
-            None,
+            agentcore::state::StartedCodeInterpreterSession {
+                code_interpreter_identifier: identifier.clone(),
+                session_timeout_seconds: 900,
+                ..Default::default()
+            },
             std::time::SystemTime::now(),
         );
         seeded.files.insert(

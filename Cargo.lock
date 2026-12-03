@@ -12129,6 +12129,7 @@ dependencies = [
  "http",
  "percent-encoding",
  "png 0.18.1",
+ "rcgen",
  "regex",
  "rquickjs",
  "serde_json",
@@ -12141,8 +12142,10 @@ dependencies = [
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",
+ "time",
  "tokio",
  "tracing",
+ "x509-cert",
  "zip",
 ]
 

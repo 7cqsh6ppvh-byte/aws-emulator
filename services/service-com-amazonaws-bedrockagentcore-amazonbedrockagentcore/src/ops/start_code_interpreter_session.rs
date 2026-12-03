@@ -6,6 +6,14 @@
 //! a replayed `clientToken` answers with the session that token already started. The
 //! record written here is what [`crate::ops::get_code_interpreter_session`] reports.
 //!
+//! The `certificates` a start asks to have installed are ARNs of Secrets Manager secrets, so
+//! the material each holds is READ out of the service that holds it and checked before any
+//! session state is allocated ([`crate::state::session_secret_material`]): a certificate whose
+//! validity window does not cover now, and material that is no X.509 certificate, refuse the
+//! start. What a usable secret held is what the session TRUSTS — the authorities are installed
+//! in its own CA store ([`crate::state::trust_store_files`]), which is what the code the
+//! session runs verifies TLS against.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -192,11 +200,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata is not read by this operation: every member it needs is
-        // bound into `input` by the centralized request walk. `traceId` / `traceParent`
-        // are carried on the request for distributed tracing and are not part of any
-        // response or stored record.
-        let _ = ctx;
+        // `traceId` / `traceParent` are carried on the request for distributed tracing and
+        // are not part of any response or stored record. What this operation does read off
+        // the request is the Region it was signed for, which is where a secret it references
+        // is read from when the secret's own ARN names no Region.
+        let request_region = crate::state::request_region(ctx.parts());
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartCodeInterpreterSessionErrorModeled::InternalServerException(
                 InternalServerException {
@@ -244,8 +252,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let mut store = state.lock();
+        // The session is about to be created around material the caller keeps ELSEWHERE: the
+        // certificates it asks to have installed live in Secrets Manager secrets, so the
+        // material each one holds is read out of the service that holds it and checked before
+        // anything is allocated — a session cannot stand on a certificate whose validity
+        // window does not cover now, or on material that is no certificate at all, and a
+        // client that mis-populated a secret is told so rather than handed a session that
+        // would run without the TLS material it asked for. The authorities a usable secret
+        // held are what the session TRUSTS.
+        //
+        // Read with no state guard held: this awaits another service.
+        let trusted_authorities = crate::state::session_secret_material(
+            ctx,
+            &request_region,
+            input.certificates.as_deref(),
+            // This operation models no proxy configuration; only the browser session does.
+            None,
+        )
+        .await
+        .map_err(|unusable| {
+            // The refusal is a MEMBER-level failure of the request — the reference the
+            // caller supplied — so it carries `FieldValidationFailed` and names that member
+            // in the `fieldList` a client reads programmatically, exactly as this service's
+            // other member-level refusals do (source: smithy_query query="shape"
+            // shape="ValidationExceptionReason", values CannotParse | FieldValidationFailed
+            // | IdempotentParameterMismatchException | EventInOtherSession |
+            // ResourceConflict).
+            StartCodeInterpreterSessionErrorModeled::ValidationException(ValidationException {
+                message: unusable.message.clone(),
+                reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                field_list: Some(vec![ValidationExceptionField {
+                    name: unusable.member,
+                    message: unusable.message,
+                }]),
+            })
+        })?;
 
+        let mut store = state.lock();
         // `clientToken` is an `@idempotencyToken` on an `@idempotent` operation, and
         // the model documents that a token matching an earlier request is ignored
         // rather than refused: answer with the session that token already started, so
@@ -269,11 +312,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // shape.
         let session = crate::state::CodeInterpreterSessionRecord::started(
             seq,
-            input.code_interpreter_identifier.clone(),
-            input.name.clone(),
-            input.session_timeout_seconds,
-            input.certificates.clone(),
-            input.filesystem_configurations.clone(),
+            crate::state::StartedCodeInterpreterSession {
+                code_interpreter_identifier: input.code_interpreter_identifier.clone(),
+                name: input.name.clone(),
+                session_timeout_seconds: input.session_timeout_seconds,
+                certificates: input.certificates.clone(),
+                trusted_authorities,
+                filesystem_configurations: input.filesystem_configurations.clone(),
+            },
             ::std::time::SystemTime::now(),
         );
         // Built from what is about to be stored, so the response and the store cannot

@@ -115,7 +115,7 @@ pub fn api_key_secret_of_provider<Eng: Send + Sync + 'static>(
 /// The ARN namespace of the service holding the secret a credential provider's key lives in
 /// — the vendor field of `SecretArn`, `arn:…:secretsmanager:…:secret:…` (source:
 /// smithy_query query="shape" shape="Secret" of the control plane's model).
-const SECRETS_MANAGER_VENDOR: &str = "secretsmanager";
+pub(crate) const SECRETS_MANAGER_VENDOR: &str = "secretsmanager";
 
 /// The API key a provider keeps, read from the service that holds the secret it lives in.
 ///
@@ -150,10 +150,16 @@ pub async fn api_key_held_for(
 /// The Region the service holding `secret_arn` is addressed in: the one the secret's own ARN
 /// names, because that is the Region holding it, else the Region the request was signed for.
 ///
+/// Shared with every other read of a secret this crate makes
+/// ([`super::session_secret_material`]), so one ARN is read for its Region one way.
+///
 /// A Region read for this is not just data — it ends up in the authority of the endpoint the
 /// in-process call is addressed to — so an ARN field outside the Region grammar names no
 /// Region at all ([`::service_common::arn::region_of`]).
-fn holding_region<'value>(secret_arn: &'value str, request_region: &'value str) -> &'value str {
+pub(crate) fn holding_region<'value>(
+    secret_arn: &'value str,
+    request_region: &'value str,
+) -> &'value str {
     ::service_common::arn::region_of(secret_arn, SECRETS_MANAGER_VENDOR).unwrap_or(request_region)
 }
 
@@ -179,12 +185,17 @@ fn api_key_in_document(value: &str, json_key: &str) -> Result<String, ResourceAp
 
 /// A Secrets Manager client over the in-process callback into this same emulator.
 ///
+/// The ONE such client of this crate: every read a plane of this service makes of a secret
+/// goes through it ([`super::session_secret_material`] reads the material a session's
+/// references stand on with it too), so no second configuration of the callback transport
+/// exists to drift from this one.
+///
 /// The callback is the framework's seam for calling another emulated service: it routes in
 /// process, so no socket is opened and no real account is reached, and only secrets this
 /// process holds resolve. The configuration is the one every callback client of this
 /// workspace uses — nothing to retry, time out or watch for a stalled stream, because the
 /// transport is in process, and the identity is handed over directly.
-fn secrets_manager_client(
+pub(crate) fn secrets_manager_client(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> ::aws_sdk_secretsmanager::Client {

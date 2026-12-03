@@ -200,6 +200,17 @@ const MAX_CONCURRENT_RUNS: usize = 4;
 /// modelled `ThrottlingException` instead of queueing behind other callers' scripts.
 const PERMIT_WAIT: Duration = Duration::from_secs(5);
 
+/// The longest WAIT one synchronous command is honoured for.
+///
+/// A command line may ask to wait (`sleep`), and the caller observes that wait by not being
+/// answered sooner — but the span is the CALLER's text, so what one request may park an async
+/// task, its request state and its connection for is decided here, not by the command. It is
+/// of the same order as every other span one tool call may spend ([`RUN_WALL_CLOCK`],
+/// [`PERMIT_WAIT`]), and it bounds the SYNCHRONOUS tool only: a caller that needs a longer
+/// wait submits the command as a TASK, whose waiting is the CLOCK's (nothing is parked for it,
+/// and `getTask` reports it converged once the span has passed).
+const MAX_HONOURED_COMMAND_WAIT: Duration = Duration::from_secs(5);
+
 /// The `ProgrammingLanguage` value this emulator has an engine for (source:
 /// smithy_query query="shape" shape="ProgrammingLanguage", values python | javascript |
 /// typescript).
@@ -378,11 +389,17 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                     let seq = store.next_seq();
                     let started = crate::state::CodeInterpreterSessionRecord::started(
                         seq,
-                        input.code_interpreter_identifier.clone(),
-                        None,
-                        crate::state::DEFAULT_CODE_INTERPRETER_SESSION_TIMEOUT_SECONDS,
-                        None,
-                        None,
+                        crate::state::StartedCodeInterpreterSession {
+                            code_interpreter_identifier: input
+                                .code_interpreter_identifier
+                                .clone(),
+                            session_timeout_seconds:
+                                crate::state::DEFAULT_CODE_INTERPRETER_SESSION_TIMEOUT_SECONDS,
+                            // A tool call references no certificate, so the session it
+                            // starts installs no certificate authority of its own, and it
+                            // names neither a name nor a file system either.
+                            ..crate::state::StartedCodeInterpreterSession::default()
+                        },
                         now,
                     );
                     let session_id = started.session_id.clone();
@@ -780,15 +797,21 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         }
         // The time the command's own program asked to take, honoured by answering no
         // sooner than that: the caller observes the span its command waited for. Nothing is
-        // held while this call waits — no state guard, no run slot and no thread.
-        if !run.slept.is_zero() {
-            ::tokio::time::sleep(run.slept).await;
+        // held while this call waits — no state guard, no run slot and no thread — and the
+        // span itself is held to what one synchronous call may spend
+        // ([`MAX_HONOURED_COMMAND_WAIT`]), because the command line that asked for it is the
+        // caller's: a longer wait is what the asynchronous tool is for, where the clock does
+        // the waiting and nothing is parked at all. What the result reports as its
+        // `executionTime` is therefore the span this call really spent.
+        let waited = run.slept.min(MAX_HONOURED_COMMAND_WAIT);
+        if !waited.is_zero() {
+            ::tokio::time::sleep(waited).await;
         }
         Ok(ran_outcome(ScriptRun {
             stdout: run.stdout,
             stderr,
             exit_code: run.exit_code,
-            elapsed: run.elapsed.saturating_add(run.slept),
+            elapsed: run.elapsed.saturating_add(waited),
             // A command is not evaluated on top of a context, so there is none to report.
             failed_context: Vec::new(),
         }))
