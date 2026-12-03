@@ -89,6 +89,13 @@ const DELIVERY_SOURCE_NAME_PATTERN: &str =
 const LOG_GROUP_NAME_PATTERN: &str =
     "Member must satisfy regular expression pattern: [\\.\\-_/#A-Za-z0-9]+";
 
+/// The clause `LogType`'s `@pattern` states. The model's `LogType` shape carries `@length`
+/// 1..255 and `@pattern ^[\w]*$`, and the expression AWS publishes for that shape is the same
+/// one UNANCHORED, which is the form the recorded refusal of a configuration-template listing
+/// states inside the constraint set of its `logTypes` elements. Reached by
+/// `PutDeliverySource.logType` and by `DescribeConfigurationTemplates.logTypes`.
+const LOG_TYPE_PATTERN: &str = "Member must satisfy regular expression pattern: [\\w]*";
+
 /// The envelope one refused clause is wrapped in.
 fn one(clause: &str) -> String {
     format!("1 validation error detected: {clause}")
@@ -209,10 +216,7 @@ fn cases() -> Vec<Case> {
                 "logType": "WAF-LOGS",
             }),
             code: VALIDATION,
-            message: at(
-                "logType",
-                "Member must satisfy regular expression pattern: ^[\\w]*$",
-            ),
+            message: at("logType", LOG_TYPE_PATTERN),
         },
         // `@range`, both bounds. Source: `ListSourcesForS3TableIntegrationMaxResults`
         // 1..100.

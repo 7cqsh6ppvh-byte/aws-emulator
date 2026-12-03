@@ -31,17 +31,36 @@
 //! The requirement SENTENCES are [`super::requirement`]'s, so a requirement nested into a
 //! collection clause reads exactly like one a reported member gets — the published `@pattern`
 //! expression and the published enum value set included.
+//!
+//! A MAP is the other collection kind, and the same rule holds over it: the walk checks the
+//! value shape on each ENTRY and reports what it found at that entry, under the KEY the caller
+//! chose (`<map member>.<key>`), while CloudWatch Logs states it once at the MAP MEMBER with
+//! the value shape's whole declared set nested inside
+//! `Map value must satisfy constraint: [ … ]` ([`map_of_entry`],
+//! [`map_value_set_requirement_at`]). The key is the caller's own text and may itself carry a
+//! dot, so the map member is read as a PREFIX of the path whose length is a property of this
+//! model's nesting ([`MAX_HOLDER_SEGMENTS`]) rather than by splitting at the caller's dots.
+//!
+//! For one collection member the set is not the model's at all, because the LIVE service
+//! holds its elements to a wider character class than the model declares: that half is
+//! [`super::element_constraint_clauses`], which [`contents_set`] asks first, and which the
+//! member's own handler judges it against — the set a clause STATES is the set the service
+//! ADMITS.
 
-use ::aws_smithy_schema::Schema;
-use ::service_common::validation_message::{element_constraint_set, element_set_requirement};
+use ::aws_smithy_schema::{Schema, ShapeType};
+use ::service_common::validation_message::{
+    element_constraint_set, element_set_requirement, map_value_set_requirement,
+};
+use ::smithy_server_runtime::ViolationKind;
 
-/// The operations whose input declares a COLLECTION of constrained scalars — directly, or
-/// inside a structure it nests — each with that input's schema.
+/// The operations whose input declares a COLLECTION of constrained scalars — a list or a MAP,
+/// directly or inside a structure it nests — each with that input's schema.
 ///
 /// One entry per operation a clause of this class can arise in at all: the shape is the one
-/// the element set is read off, so an operation whose input declares no such collection has
-/// nothing to look up and is absent. Source: the model, as the crate root's `OPERATIONS.md`
-/// lists each operation's input members and the crate's `src/ops/types/` renders them.
+/// the element (or value) set is read off, so an operation whose input declares no such
+/// collection has nothing to look up and is absent. Source: the model, as the crate root's
+/// `OPERATIONS.md` lists each operation's input members and the crate's `src/ops/types/`
+/// renders them.
 ///
 /// Sorted by operation, which [`collection_input_shape`] relies on for `binary_search`.
 const COLLECTION_INPUT_SHAPES: &[(&str, &Schema)] = &[
@@ -49,6 +68,11 @@ const COLLECTION_INPUT_SHAPES: &[(&str, &Schema)] = &[
     (
         "CreateLogAnomalyDetector",
         crate::ops::types::CREATE_LOG_ANOMALY_DETECTOR_INPUT_SCHEMA,
+    ),
+    ("CreateLogGroup", crate::ops::types::CREATE_LOG_GROUP_INPUT_SCHEMA),
+    (
+        "CreateLookupTable",
+        crate::ops::types::CREATE_LOOKUP_TABLE_INPUT_SCHEMA,
     ),
     (
         "CreateScheduledQuery",
@@ -99,7 +123,17 @@ const COLLECTION_INPUT_SHAPES: &[(&str, &Schema)] = &[
         crate::ops::types::LIST_AGGREGATE_LOG_GROUP_SUMMARIES_INPUT_SCHEMA,
     ),
     ("ListLogGroups", crate::ops::types::LIST_LOG_GROUPS_INPUT_SCHEMA),
+    (
+        "PutDeliveryDestination",
+        crate::ops::types::PUT_DELIVERY_DESTINATION_INPUT_SCHEMA,
+    ),
+    (
+        "PutDeliverySource",
+        crate::ops::types::PUT_DELIVERY_SOURCE_INPUT_SCHEMA,
+    ),
+    ("PutDestination", crate::ops::types::PUT_DESTINATION_INPUT_SCHEMA),
     ("PutIntegration", crate::ops::types::PUT_INTEGRATION_INPUT_SCHEMA),
+    ("PutLogEvents", crate::ops::types::PUT_LOG_EVENTS_INPUT_SCHEMA),
     ("PutMetricFilter", crate::ops::types::PUT_METRIC_FILTER_INPUT_SCHEMA),
     (
         "PutQueryDefinition",
@@ -112,6 +146,8 @@ const COLLECTION_INPUT_SHAPES: &[(&str, &Schema)] = &[
     ("PutTransformer", crate::ops::types::PUT_TRANSFORMER_INPUT_SCHEMA),
     ("StartLiveTail", crate::ops::types::START_LIVE_TAIL_INPUT_SCHEMA),
     ("StartQuery", crate::ops::types::START_QUERY_INPUT_SCHEMA),
+    ("TagLogGroup", crate::ops::types::TAG_LOG_GROUP_INPUT_SCHEMA),
+    ("TagResource", crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA),
     (
         "TestMetricFilter",
         crate::ops::types::TEST_METRIC_FILTER_INPUT_SCHEMA,
@@ -130,8 +166,10 @@ const COLLECTION_INPUT_SHAPES: &[(&str, &Schema)] = &[
 ];
 
 /// The structures this service's inputs NEST that declare a collection of constrained
-/// scalars: the transformer processors that name the keys they apply to, and the tag filter
-/// of the log-group listing.
+/// scalars: the transformer processors that name the keys they apply to, the tag filter of the
+/// log-group listing, the entity a log-event put attributes its events to, the metric
+/// transformation of a metric-filter put, and the OpenSearch configuration of an integration
+/// put.
 ///
 /// A member schema carries its own traits and not the members of the shape it targets, so a
 /// collection declared inside one of these is looked up here by its own name — the last
@@ -143,6 +181,9 @@ const NESTED_COLLECTION_SHAPES: &[&Schema] = &[
     crate::ops::types::UPPER_CASE_STRING_SCHEMA,
     crate::ops::types::DATE_TIME_CONVERTER_SCHEMA,
     crate::ops::types::TAG_FILTER_SCHEMA,
+    crate::ops::types::ENTITY_SCHEMA,
+    crate::ops::types::METRIC_TRANSFORMATION_SCHEMA,
+    crate::ops::types::OPEN_SEARCH_RESOURCE_CONFIG_SCHEMA,
 ];
 
 /// The input shape an element constraint set is read off for `operation`, or `None` for one
@@ -167,14 +208,112 @@ pub(super) fn element_set_requirement_at(
     input_schema: Option<&'static Schema>,
     collection: &str,
 ) -> Option<String> {
-    let declared = input_schema
-        .and_then(|schema| element_constraint_set(&[schema], collection))
-        .or_else(|| element_constraint_set(NESTED_COLLECTION_SHAPES, declaring_member(collection)))?;
-    let requirements: Vec<String> = declared
+    Some(element_set_requirement(&contents_requirements(
+        input_schema,
+        collection,
+    )?))
+}
+
+/// The requirement a clause stated at the MAP member `map` nests: every requirement the VALUE
+/// shape of that member declares, inside `Map value must satisfy constraint: [ … ]`.
+///
+/// The map counterpart of [`element_set_requirement_at`], over the same reading of the same
+/// schemas: codegen attaches a map member's VALUE constraints to that member in the one
+/// element-constraint trait a list member's element constraints arrive in, and a map's KEY
+/// constraints reach no refusal seam at all (the walk treats a key as a path segment).
+pub(super) fn map_value_set_requirement_at(
+    input_schema: Option<&'static Schema>,
+    map: &str,
+) -> Option<String> {
+    Some(map_value_set_requirement(&contents_requirements(
+        input_schema,
+        map,
+    )?))
+}
+
+/// What every element of the list member, or every value of the map member, at `collection`
+/// has to satisfy: one requirement sentence per constraint of that member's set, in the order
+/// a clause states them.
+///
+/// The set AWS publishes for the member comes first ([`published_contents`]), and otherwise it
+/// is the set the MODEL declares, read off the served operation's input and then off the
+/// structures its inputs nest.
+fn contents_requirements(
+    input_schema: Option<&'static Schema>,
+    collection: &str,
+) -> Option<Vec<String>> {
+    let declared = contents_set(input_schema, collection)?;
+    declared
         .iter()
         .map(super::requirement)
-        .collect::<Option<Vec<String>>>()?;
-    Some(element_set_requirement(&requirements))
+        .collect::<Option<Vec<String>>>()
+}
+
+/// The constraints the contents of `collection` are held to: the set AWS publishes for that
+/// member where it publishes one of its own
+/// (`super::element_constraint_clauses::published_contents`), and otherwise the set the model
+/// declares, through the shared reading.
+fn contents_set(
+    input_schema: Option<&'static Schema>,
+    collection: &str,
+) -> Option<Vec<ViolationKind>> {
+    super::element_constraint_clauses::published_contents(declaring_member(collection)).or_else(
+        || {
+            input_schema
+                .and_then(|schema| element_constraint_set(&[schema], collection))
+                .or_else(|| {
+                    element_constraint_set(NESTED_COLLECTION_SHAPES, declaring_member(collection))
+                })
+        },
+    )
+}
+
+/// How many leading segments of a violation path this module reads as the MODEL's own before
+/// the rest is taken to be the caller's map key.
+///
+/// The walk spells a path as the model's member names, plus two segments per list step it
+/// descended through (`<list>.<position>.member`), plus — for a map entry — the KEY the caller
+/// chose, which is that caller's own text and may itself carry a dot
+/// (`aws_smithy_schema_server::constraints::path`). So the holder of a map entry is a PREFIX of
+/// the path whose length is a property of THIS MODEL's nesting, while everything after it is
+/// one request's text: reading at most this many prefixes keeps the work of wording a clause a
+/// constant of this crate rather than something a caller's key chooses. The deepest map member
+/// of this model sits three segments in
+/// (`resourceConfig.openSearchResourceConfig.<member>`), well inside the bound; a map entry
+/// deeper than it keeps the clause the walk's own position earns.
+const MAX_HOLDER_SEGMENTS: usize = 12;
+
+/// The MAP member a violation's path steps into, or `None` when no model-side prefix of that
+/// path names a map member of the shapes in hand.
+///
+/// The holder is read from the LEFT, prefix by prefix, because the model's own segments come
+/// first and the caller's key last ([`MAX_HOLDER_SEGMENTS`]): the first prefix naming a map
+/// member answers, and whatever follows it is that entry's key. Which members are MAPS is read
+/// off the model and not off the shape of the path, since a key can be spelled like a list
+/// element's position.
+pub(super) fn map_of_entry<'p>(
+    input_schema: Option<&'static Schema>,
+    path: &'p str,
+) -> Option<&'p str> {
+    path.match_indices('.')
+        .take(MAX_HOLDER_SEGMENTS)
+        .map(|(at, _separator)| &path[..at])
+        .find(|holder| is_map_member(input_schema, declaring_member(holder)))
+}
+
+/// Whether `member` is declared a MAP by the served operation's input, or by one of the
+/// structures this service's inputs nest.
+fn is_map_member(input_schema: Option<&'static Schema>, member: &str) -> bool {
+    input_schema
+        .into_iter()
+        .chain(NESTED_COLLECTION_SHAPES.iter().copied())
+        .flat_map(Schema::members)
+        .any(|declared| {
+            declared.shape_type() == ShapeType::Map
+                && declared.member_name().is_some_and(|name| {
+                    ::aws_smithy_schema_server::constraints::path::member(name) == member
+                })
+        })
 }
 
 /// The name the member `path` is DECLARED under: its last segment, which is how the shape
@@ -298,6 +437,92 @@ mod tests {
             assert_eq!(
                 stated, None,
                 "case {case:?}: expected no element set, got {stated:?}"
+            );
+        }
+    }
+
+    /// A constraint one of a MAP's VALUES broke is stated at the MAP MEMBER, with the value
+    /// shape's whole declared set — and the member a violation path steps into is read off the
+    /// MODEL, not off the shape of the path: a key the caller spelled like a list element's
+    /// position, or one carrying dots of its own, is still that map's entry.
+    #[test]
+    fn a_map_entry_is_stated_at_the_map_member() {
+        let tag_values = "Map value must satisfy constraint: [Member must have length less than \
+                          or equal to 256, Member must have length greater than or equal to 0, \
+                          Member must satisfy regular expression pattern: \
+                          ^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$]";
+        // (case, the operation, the path the walk reported, the map member it is stated at)
+        let rows = [
+            (
+                "a tag value of a tagging call",
+                "TagResource",
+                "tags.owner",
+                "tags",
+            ),
+            (
+                "a tag value under a key the caller spelled like a list step",
+                "TagResource",
+                "tags.1.member",
+                "tags",
+            ),
+            (
+                "a tag value under a key carrying dots of its own",
+                "TagResource",
+                "tags.owner.team.region",
+                "tags",
+            ),
+        ];
+        for (case, operation, path, map) in rows {
+            let input_schema = collection_input_shape(operation);
+            let stated = map_of_entry(input_schema, path);
+            assert_eq!(
+                stated,
+                Some(map),
+                "case {case:?}: expected the clause stated at {map:?}, got {stated:?}"
+            );
+            let requirement = map_value_set_requirement_at(input_schema, map);
+            assert_eq!(
+                requirement.as_deref(),
+                Some(tag_values),
+                "case {case:?}: expected {tag_values:?}, got {requirement:?}"
+            );
+        }
+        // A LIST member's element path is no map entry, and neither is a path that steps into
+        // a structure.
+        for (case, operation, path) in [
+            ("a list element", "DescribeLogGroups", "accountIdentifiers.1.member"),
+            ("a structure member", "PutLogEvents", "entity.keyAttributes"),
+            ("a scalar member", "TagResource", "resourceArn"),
+        ] {
+            let stated = map_of_entry(collection_input_shape(operation), path);
+            assert_eq!(
+                stated, None,
+                "case {case:?}: expected no map member, got {stated:?}"
+            );
+        }
+    }
+
+    /// A member AWS publishes a set of its own for has that set STATED by this module's
+    /// clause renderer as well, so the sentence a refusal carries is the one its handler
+    /// judges the member by (`super::element_constraint_clauses`, which owns the set and the
+    /// admitting half).
+    #[test]
+    fn a_published_contents_set_is_the_set_a_clause_states() {
+        for published in super::super::element_constraint_clauses::PUBLISHED_CONTENTS {
+            let member = published.member;
+            let expected = format!(
+                "Member must satisfy constraint: [Member must have length less than or equal \
+                 to {max}, Member must have length greater than or equal to {min}, Member must \
+                 satisfy regular expression pattern: {pattern}]",
+                max = published.max_length,
+                min = published.min_length,
+                pattern = published.pattern,
+            );
+            let stated = element_set_requirement_at(collection_input_shape("ListLogGroups"), member);
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {member}: expected the published set, got {stated:?}"
             );
         }
     }

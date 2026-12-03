@@ -93,20 +93,28 @@
 //!   the recorded refusal for an ABSENT `@required` member states
 //!   `Value at 'storageTier' failed to satisfy constraint: Member must not be null`,
 //!   with no `null` in the subject, exactly as a present-but-invalid value's clause reads.
-//!   The ONE exception is a member the newer S3-table-source surface requires and the
-//!   BOUNDARY walk cannot see, because the model leaves it optional: the recorded refusal
-//!   of an associate carrying a data source with no type states
-//!   `Value null at 'sourceType' failed to satisfy constraint: Member must not be null`,
-//!   so that absent-member subject is worded by [`absent_member_clause`] and belongs to
-//!   that surface alone;
+//!   Two sets of members are the exceptions, each named by the recordings that state it:
+//!   a member the newer S3-table-source surface requires and the BOUNDARY walk cannot see,
+//!   because the model leaves it optional (the recorded refusal of an associate carrying a
+//!   data source with no type states
+//!   `Value null at 'sourceType' failed to satisfy constraint: Member must not be null`, so
+//!   that absent-member subject is worded by [`absent_member_clause`]), and the members whose
+//!   BLANK value is reported as the null the service treats one as
+//!   ([`BLANK_AS_NULL_MEMBERS`]); and the members whose clause quotes the value it rejected
+//!   ([`VALUE_STATING_MEMBERS`], worded by [`quoted_value_clause_at`]);
 //! * a clause about a COLLECTION member states the collection the request submitted —
-//!   `Value '[<element>, …]' at '<member path>'` ([`collection_clause_at`]) — because a
+//!   `Value '[<element>, …]' at '<member path>'` ([`quoted_value_clause_at`]) — because a
 //!   collection has no scalar rendering and the elements it held are the only report a
 //!   caller gets of what it sent there. A collection whose elements are not in hand when
 //!   the clause is worded, and one that carries no element at all, keep the subject above;
-//! * a constraint broken by one ELEMENT of a collection is stated ONCE at the collection
-//!   member, carrying every requirement the element shape declares rather than the one that
-//!   element missed ([`element_constraints`]);
+//! * a constraint broken by one ELEMENT of a collection, or by one VALUE of a map, is stated
+//!   ONCE at the collection member rather than at the element or entry the walk reported it
+//!   at, carrying every requirement the element (or value) shape declares rather than the one
+//!   that element missed — nested inside `Member must satisfy constraint: [ … ]` for a list
+//!   and `Map value must satisfy constraint: [ … ]` for a map ([`element_constraints`]);
+//! * the clauses of one refusal are stated in ASCENDING order of the member path each names,
+//!   rather than in the order the validating walk reached the violations, which is the input
+//!   shape's own member order;
 //! * an enum's admissible set is listed as the SET AND ORDER AWS PUBLISHES for that enum
 //!   ([`PUBLISHED_ENUM_SETS`]) — the values its own validator states, in the order it
 //!   states them, which for most of this service's enums is neither the model's
@@ -238,9 +246,15 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
-/// WHERE a constraint broken by an ELEMENT of a collection is stated, and what it states:
-/// the collection member, carrying the element shape's whole declared constraint set.
-mod element_constraints;
+/// WHERE a constraint broken by an ELEMENT of a collection, or by a VALUE of a map, is
+/// stated, and what it states: the collection member, carrying the element (or value) shape's
+/// whole declared constraint set.
+pub(crate) mod element_constraints;
+
+/// The element constraint set this service PUBLISHES for a collection member whose live
+/// validator holds its elements to something the model does not declare: the set a clause
+/// states for it, and the set the member's own handler admits at it.
+pub(crate) mod element_constraint_clauses;
 
 /// Whether IAM lets the principal that signed a request perform the action it asked for,
 /// which is decided in front of every operation this service serves
@@ -865,6 +879,11 @@ const PUBLISHED_PATTERNS: &[(&str, &str)] = &[
     // `AnomalyDetectorArn`). Published UNANCHORED, as the recorded `logGroupIdentifier`
     // refusal states it — the same way the log group name beside it is published.
     (r"^[\w#+=/:,.@-]*$", r"[\w#+=/:,.@-]*"),
+    // `LogType` (`@length` 1..255, `@pattern ^[\w]*$`), reached by the `logType` member of
+    // the delivery-source put and by the `logTypes` list of the configuration-template
+    // listing. Published UNANCHORED, as the recorded refusal of a configuration-template
+    // listing states it inside the constraint set of that list's elements.
+    (r"^[\w]*$", r"[\w]*"),
     // `MetricName` and `MetricNamespace` (`@length` 0..255, `@pattern ^[^:*$]*$` on each),
     // reached by the `metricName` and `metricNamespace` members of the metric-filter reads.
     // Published UNANCHORED, as the recorded `metricName` refusal states it.
@@ -1124,8 +1143,13 @@ pub(crate) type SubmittedCollections = std::collections::HashMap<String, String>
 
 /// Render one constraint violation the way this service states it: the input position and
 /// the constraint it failed, over the subject the member's own kind earns — the collection
-/// it held where one of `submitted` restores it ([`collection_clause_at`]), and otherwise
-/// nothing of the value that was rejected ([`clause_at`]).
+/// it held where `stated` restores it ([`collection_clause_at`]), and otherwise nothing of
+/// the value that was rejected ([`clause_at`]).
+///
+/// A constraint one of a collection's ELEMENTS, or one of a map's VALUES, broke is not a
+/// clause about the position the walk reported at all: it is stated at the COLLECTION MEMBER,
+/// with the whole set that member's contents have to satisfy ([`element_constraints`], which
+/// owns that rule), so those two arms are asked first.
 ///
 /// WHETHER a violation's stored value is the walk's SUMMARY of a collection, and so whether
 /// the clause about it states the collection the request carried instead, is the shared
@@ -1148,6 +1172,24 @@ fn constraint_clause(violation: &Violation, stated: &StatedClauses<'_>) -> Optio
             });
         }
     }
+    // A constraint one of a MAP's VALUES broke is the same rule over the other collection
+    // kind: the walk reports it at the ENTRY, under the key the caller chose, and this
+    // service states it at the MAP MEMBER with the value shape's whole set
+    // ([`element_constraints::map_of_entry`]).
+    if let Some(map) = element_constraints::map_of_entry(stated.input_schema, &violation.path) {
+        if let Some(requirement) =
+            element_constraints::map_value_set_requirement_at(stated.input_schema, map)
+        {
+            return Some(clause_at(map, &requirement));
+        }
+    }
+    // A member whose BLANK value this service reports as the null it treats one as
+    // ([`BLANK_AS_NULL_MEMBERS`]): the requirement is the absent member's, not the bound the
+    // empty value failed.
+    if is_blank_stated_as_null(violation) {
+        let absent = requirement(&ViolationKind::MissingRequiredMember)?;
+        return Some(absent_member_clause(&violation.path, &absent));
+    }
     let requirement = requirement(&violation.kind)?;
     // The submitted collections are keyed by COLLECTION member paths only — they are built
     // out of the positions a collection's elements were read at — so a scalar member, and a
@@ -1164,6 +1206,17 @@ fn constraint_clause(violation: &Violation, stated: &StatedClauses<'_>) -> Optio
         Some(collection) if restored.value != violation.value => {
             collection_clause_at(&violation.path, collection, &requirement)
         }
+        // The members this service states the REJECTED VALUE at ([`VALUE_STATING_MEMBERS`]),
+        // for a value the walk stored in FULL: what it ELIDED past its own echo cap is no
+        // value a caller sent (`service_common::validation::named_byte_count` reads that
+        // marker), so such a clause keeps the value-less subject rather than stating the
+        // elision.
+        Some(value)
+            if VALUE_STATING_MEMBERS.contains(&violation.path.as_str())
+                && ::service_common::validation::named_byte_count(value).is_none() =>
+        {
+            quoted_clause_at(&violation.path, value, &requirement)
+        }
         // The operations that state the value the request submitted at a SCALAR member
         // ([`StatedClauses::quotes_submitted_values`]): the value the walk recorded, which is
         // already held to the framework's own echo ceiling. A collection the walk rendered as
@@ -1175,6 +1228,48 @@ fn constraint_clause(violation: &Violation, stated: &StatedClauses<'_>) -> Optio
         }
         _ => clause_at(&violation.path, &requirement),
     })
+}
+
+/// The members whose clause states the VALUE the request submitted —
+/// `Value '<value>' at '<member path>'` — where every other member of the operations that
+/// state no value of their own ([`StatedClauses::quoting_submitted_values`]) states the
+/// position alone ([`SUBJECT`]).
+///
+/// `filterLogGroupArn` (`ListLogAnomalyDetectors`' log-group filter, `LogGroupArn`): the
+/// recorded refusals of a value outside that member's `@pattern` quote the ARN the request
+/// sent, while the recorded refusals of this service's other members — a delivery id, a log
+/// group identifier, a log group name, a page size — state no value, which is why this is a
+/// per-member fact rather than the subject rule. Keyed on the member, so it holds wherever
+/// that member is carried, and stated only for a value the walk stored in full: an ELIDED
+/// echo is not the value the caller sent.
+const VALUE_STATING_MEMBERS: &[&str] = &["filterLogGroupArn"];
+
+/// The members whose BLANK value this service reports as the NULL it treats one as, rather
+/// than as the `@length` minimum the empty value failed.
+///
+/// `destinationArn` (`PutSubscriptionFilter`'s destination, `DestinationArn` `@length` 1..):
+/// a blank value names no destination for the filter to deliver to, and the recorded refusal
+/// of a subscription-filter put carrying one states the absent-member sentence
+/// (`Value null at 'destinationArn' … Member must not be null`) rather than the bound. It is
+/// the same reading the delivery surface applies to a BLANK identifier
+/// ([`BLANK_RESOURCE_ID_MESSAGE`]) — a blank value is no value — worded as this member's own
+/// surface words it.
+const BLANK_AS_NULL_MEMBERS: &[&str] = &["destinationArn"];
+
+/// The `@length` minimum a member holding NO characters at all fails, which is the violation
+/// a blank value raises at a member whose minimum is one character.
+const BLANK_VALUE_MIN_CHARS: i64 = 1;
+
+/// Whether `violation` is a BLANK value at one of [`BLANK_AS_NULL_MEMBERS`] — the condition
+/// those members state the absent-member clause for. A value that is there and outside
+/// another constraint keeps its own clause.
+fn is_blank_stated_as_null(violation: &Violation) -> bool {
+    BLANK_AS_NULL_MEMBERS.contains(&violation.path.as_str())
+        && matches!(violation.kind, ViolationKind::MinLength(min) if min == BLANK_VALUE_MIN_CHARS)
+        && violation
+            .value
+            .as_deref()
+            .is_some_and(|value| value.is_empty())
 }
 
 /// How one refusal's clauses are stated: what of the REQUEST they may quote, and the input
@@ -1242,21 +1337,25 @@ pub(crate) fn clause_at(path: &str, requirement: &str) -> String {
     format!("{SUBJECT} '{path}' failed to satisfy constraint: {requirement}")
 }
 
-/// How this service names the subject of a clause about a COLLECTION member: the collection
-/// the request submitted, quoted at the member it was submitted at.
+/// How this service names the subject of a clause that QUOTES what the request submitted:
+/// the value, at the member it was submitted at.
 ///
-/// A collection has no scalar rendering, and the framework's validating walk has none of it
+/// Two kinds of clause state one. A clause about a COLLECTION member states the collection
+/// ITSELF — a list as `[<element>, …]`, the elements in the order the request sent them,
+/// rendered by the shared walk that collects them ([`SubmittedCollections`]) — because a
+/// collection has no scalar rendering and the framework's validating walk has none of it
 /// beyond the element count it checked the `@length` against (`<n> items`,
-/// `vendor/smithy-schema-server/src/constraints.rs`), which is no value any caller sent. So
-/// a clause about one states the collection ITSELF — a list as `[<element>, …]`, the
-/// elements in the order the request sent them, rendered by the shared walk that collects
-/// them ([`SubmittedCollections`]) — which is the only report a caller gets of what it
-/// submitted there. Nothing else of the request is interpolated.
+/// `vendor/smithy-schema-server/src/constraints.rs`), which is no value any caller sent, so
+/// the elements it held are the only report a caller gets of what it sent there. And a clause
+/// about one of the few SCALAR members this service states the rejected value at
+/// ([`VALUE_STATING_MEMBERS`]), or about any scalar member of an operation that states them
+/// ([`StatedClauses::quoting_submitted_values`]), states that value. Nothing else of the
+/// request is interpolated.
 ///
-/// This is the one subject this service quotes a value in: a SCALAR member's clause states
-/// the position alone ([`SUBJECT`]), and so does a collection the shared rule restores
-/// nothing for — one whose elements that walk could not collect in full, one the walk
-/// withheld as `@sensitive`, and an empty one, which has no element to state.
+/// This is the one subject this service quotes a value in: every other clause states the
+/// position alone ([`SUBJECT`]) — a scalar member off those two rules, and a collection the
+/// shared rule restores nothing for: one whose elements that walk could not collect in full,
+/// one the walk withheld as `@sensitive`, and an empty one, which has no element to state.
 fn collection_clause_at(path: &str, collection: &str, requirement: &str) -> String {
     quoted_clause_at(path, collection, requirement)
 }
@@ -1265,26 +1364,31 @@ fn collection_clause_at(path: &str, collection: &str, requirement: &str) -> Stri
 /// AWS's own subject, `Value '<value>' at '<member path>'`.
 ///
 /// The one place that subject is spelled, so the collection a clause quotes
-/// ([`collection_clause_at`]) and the value the operations that state one quote
-/// ([`StatedClauses::quoting_submitted_values`]) read alike.
+/// ([`collection_clause_at`]) and the value the operations and members that state one quote
+/// ([`StatedClauses::quoting_submitted_values`], [`VALUE_STATING_MEMBERS`]) read alike.
 fn quoted_clause_at(path: &str, value: &str, requirement: &str) -> String {
     format!("{COLLECTION_SUBJECT} '{value}' at '{path}' failed to satisfy constraint: {requirement}")
 }
 
-/// The subject of a clause that quotes the value a member held ([`collection_clause_at`]).
+/// The subject of a clause that quotes the value a member held ([`quoted_clause_at`]).
 const COLLECTION_SUBJECT: &str = "Value";
 
-/// How the newer S3-table-source surface names the subject of a clause about a member the
-/// request did not carry: `Value null at '<member path>'`, the ONE place this service states
-/// a `null` in the subject (see "How this service words a refusal" for the recording).
+/// How this service names the subject of a clause about a member that carried NO value: the
+/// `Value null at '<member path>'` form, which it states for the members whose absence — or
+/// whose blank value — is reported as the null it is (see "How this service words a
+/// refusal" for the recordings).
 const ABSENT_MEMBER_SUBJECT: &str = "Value null at";
 
-/// The clause a member the request did NOT carry is refused with on that surface: the
-/// position, the `null` subject it states there, and the requirement.
+/// The clause a member that carried no value is refused with: the position, the `null`
+/// subject, and the requirement.
 ///
-/// `pub(crate)` for the same reason [`clause_at`] is: the handler words the refusal, because
-/// the member is modelled optional and the validating walk has nothing to report at it
-/// ([`crate::state::missing_data_source_type_message`]).
+/// Stated for the newer S3-table-source surface's data-source type, which the BOUNDARY walk
+/// cannot see because the model leaves that member optional, and for a member whose BLANK
+/// value this service reports as the null it treats one as ([`BLANK_AS_NULL_MEMBERS`]).
+///
+/// `pub(crate)` for the same reason [`clause_at`] is: on that surface the handler words the
+/// refusal, because the member is modelled optional and the validating walk has nothing to
+/// report at it ([`crate::state::missing_data_source_type_message`]).
 pub(crate) fn absent_member_clause(path: &str, requirement: &str) -> String {
     format!("{ABSENT_MEMBER_SUBJECT} '{path}' failed to satisfy constraint: {requirement}")
 }
@@ -1441,12 +1545,21 @@ pub(crate) fn constraint_envelope_stating(
     if violations.iter().any(is_log_name_length_breach) {
         return Some(log_name_length_message());
     }
+    // The clauses in the order AWS states them: ascending by the member path each names
+    // (`service_common::validation_message::in_member_path_order`, the home for that order),
+    // rather than in the order the walk REACHED the violations, which is the input shape's
+    // own member order — a fact about the model and not about the request. The recorded
+    // refusal of a configuration-template listing that breaks two members' constraints states
+    // `limit` before `logTypes`, where the shape declares `logTypes` first; it is the order
+    // the handler-side refusal in `crate::state` states its own clauses in as well
+    // ([`crate::state::config_constraint_envelope`]), so both refusal paths read alike.
+    let ordered = ::service_common::validation_message::in_member_path_order(violations);
     let mut clauses: Vec<String> = Vec::new();
-    for violation in violations {
+    for violation in ordered {
         let clause = constraint_clause(violation, stated)?;
         // One clause per member and requirement: a member named by two of a collection's
-        // elements, or by one element breaking two of the element shape's constraints, is one
-        // validation error about that member.
+        // elements, by one element breaking two of the element shape's constraints, or by two
+        // entries of one map, is one validation error about that member.
         if !clauses.contains(&clause) {
             clauses.push(clause);
         }
@@ -1743,15 +1856,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     use super::{
-        clause_at, constraint_clause, constraint_envelope, enum_value_set,
-        enum_value_set_requirement, outside_published_enum_set, published_enum_order,
-        published_pattern, refusal_code, refusal_wording, served_refusal, served_refusal_message,
-        served_refusal_wording, StatedClauses, SubmittedCollections, ADDRESSED_DELIVERY_RESOURCES,
-        BLANK_RESOURCE_ID_MESSAGE, IDENTIFIER_PREFLIGHT_OPERATIONS, INVALID_PARAMETER_EXCEPTION,
-        INVALID_RESOURCE_ARN_MESSAGE, NO_REFUSAL_ERROR_OPERATIONS, PUBLISHED_ENUM_SETS,
-        PUBLISHED_PATTERNS, QUERY_ID_SENTENCE_OPERATIONS, SERVED_REFUSAL_WORDING,
-        STATED_MEMBER_NAMES, UNPARSABLE_ARN_MESSAGE, VALIDATION_EXCEPTION,
-        VALIDATION_EXCEPTION_OPERATIONS,
+        clause_at, constraint_clause, constraint_envelope, constraint_envelope_stating,
+        enum_value_set, enum_value_set_requirement, outside_published_enum_set,
+        published_enum_order, published_pattern, refusal_code, refusal_wording, served_refusal,
+        served_refusal_message, served_refusal_wording, StatedClauses, SubmittedCollections,
+        ADDRESSED_DELIVERY_RESOURCES, BLANK_AS_NULL_MEMBERS, BLANK_RESOURCE_ID_MESSAGE,
+        IDENTIFIER_PREFLIGHT_OPERATIONS, INVALID_PARAMETER_EXCEPTION, INVALID_RESOURCE_ARN_MESSAGE,
+        NO_REFUSAL_ERROR_OPERATIONS, PUBLISHED_ENUM_SETS, PUBLISHED_PATTERNS,
+        QUERY_ID_SENTENCE_OPERATIONS, SERVED_REFUSAL_WORDING, STATED_MEMBER_NAMES,
+        UNPARSABLE_ARN_MESSAGE, VALIDATION_EXCEPTION, VALIDATION_EXCEPTION_OPERATIONS,
+        VALUE_STATING_MEMBERS,
     };
     use smithy_server_runtime::{Violation, ViolationKind};
 
@@ -2287,6 +2401,12 @@ mod tests {
             value: Some("nope:*".to_string()),
             sensitive: false,
         };
+        let other_element = Violation {
+            path: "logGroupIdentifiers.2.member".to_string(),
+            kind: ViolationKind::MinLength(1),
+            value: Some(String::new()),
+            sensitive: false,
+        };
         assert_eq!(
             constraint_clause(&element, &StatedClauses::default().quoting(&submitted)).as_deref(),
             Some(
@@ -2294,6 +2414,29 @@ mod tests {
                  must satisfy regular expression pattern: [\\w#+=/:,.@-]*"
             ),
             "an element's clause with no element set in hand states its own position"
+        );
+        // With the served operation's input shape in hand, the clause is stated at the
+        // COLLECTION member with the whole set its elements have to satisfy — and the second
+        // offending element of the same collection states that same clause, which the
+        // envelope states, and counts, once.
+        let element_clause = "Value at 'logGroupIdentifiers' failed to satisfy constraint: \
+             Member must satisfy constraint: [Member must have length less than or equal to \
+             2048, Member must have length greater than or equal to 1, Member must satisfy \
+             regular expression pattern: [\\w#+=/:,.@-]*]";
+        let reading = StatedClauses::of(super::element_constraints::collection_input_shape(
+            "DescribeLogGroups",
+        ));
+        assert_eq!(
+            constraint_clause(&element, &reading).as_deref(),
+            Some(element_clause),
+            "an element's clause is stated at the collection, with the element set"
+        );
+        let expected = format!("1 validation error detected: {element_clause}");
+        let stated = constraint_envelope_stating(&[element, other_element], &reading);
+        assert_eq!(
+            stated.as_deref(),
+            Some(expected.as_str()),
+            "two offending elements of one collection are one validation error, got {stated:?}"
         );
         assert_eq!(constraint_envelope(&[]), None, "nothing to state");
         assert_eq!(
@@ -2312,6 +2455,88 @@ mod tests {
                  'storageTier' failed to satisfy constraint: Member must not be null"
             ),
             "several violations are counted and joined"
+        );
+    }
+
+    /// The two member-keyed subject rules: the members whose clause QUOTES the value it
+    /// rejected, and the members whose BLANK value is reported as the null the service treats
+    /// one as — each holding for that member and for no other, whichever constraint the value
+    /// broke.
+    #[test]
+    fn a_member_keyed_subject_holds_for_that_member_alone() {
+        let outside_pattern = |member: &str, value: &str| Violation {
+            path: member.to_string(),
+            kind: ViolationKind::Pattern("^[\\w#+=/:,.@-]*$".to_string()),
+            value: Some(value.to_string()),
+            sensitive: false,
+        };
+        let blank = |member: &str| Violation {
+            path: member.to_string(),
+            kind: ViolationKind::MinLength(1),
+            value: Some(String::new()),
+            sensitive: false,
+        };
+        let arn = "arn:aws:logs:eu-west-2:000000000000:log-group:probe:*";
+
+        for member in VALUE_STATING_MEMBERS {
+            let stated =
+                constraint_clause(&outside_pattern(member, arn), &StatedClauses::default());
+            let expected = format!(
+                "Value '{arn}' at '{member}' failed to satisfy constraint: Member must \
+                 satisfy regular expression pattern: [\\w#+=/:,.@-]*"
+            );
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {member}: expected {expected:?}, got {stated:?}"
+            );
+        }
+        // Another member carrying the same shape states the position alone.
+        let stated = constraint_clause(
+            &outside_pattern("logGroupIdentifier", arn),
+            &StatedClauses::default(),
+        );
+        assert_eq!(
+            stated.as_deref(),
+            Some(
+                "Value at 'logGroupIdentifier' failed to satisfy constraint: Member must \
+                 satisfy regular expression pattern: [\\w#+=/:,.@-]*"
+            ),
+            "case a member off the value-stating list: expected no value, got {stated:?}"
+        );
+
+        for member in BLANK_AS_NULL_MEMBERS {
+            let stated = constraint_clause(&blank(member), &StatedClauses::default());
+            let expected = format!(
+                "Value null at '{member}' failed to satisfy constraint: Member must not be \
+                 null"
+            );
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {member}: expected {expected:?}, got {stated:?}"
+            );
+            // A value that IS there and breaks another constraint keeps its own clause.
+            let stated = constraint_clause(
+                &outside_pattern(member, "not:an:arn"),
+                &StatedClauses::default(),
+            );
+            assert!(
+                stated
+                    .as_deref()
+                    .is_some_and(|said| said.starts_with(&format!("Value at '{member}'"))),
+                "case {member} with a value: expected the clause, got {stated:?}"
+            );
+        }
+        // A blank value at every other member states the bound it failed.
+        let stated = constraint_clause(&blank("deliverySourceName"), &StatedClauses::default());
+        assert_eq!(
+            stated.as_deref(),
+            Some(
+                "Value at 'deliverySourceName' failed to satisfy constraint: Member must have \
+                 length greater than or equal to 1"
+            ),
+            "case a member off the blank-as-null list: expected the bound, got {stated:?}"
         );
     }
 

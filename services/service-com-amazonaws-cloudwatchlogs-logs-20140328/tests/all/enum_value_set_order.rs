@@ -429,11 +429,15 @@ async fn a_nested_enum_clause_states_the_same_published_set() {
         let clause = format!("Member must satisfy enum value set: [{value_set}]");
         // A clause about one ELEMENT of a list is stated at the LIST member, with the element
         // shape's whole set nested inside `Member must satisfy constraint: [ … ]` — so the
-        // requirement these rows assert is nested there rather than closing the message. What
-        // the clause names as its subject is the collection-rendering rule's own
-        // ([`crate::validation_message_rendering`]).
+        // requirement these rows assert closes that wrapper rather than the message, while a
+        // row whose member is a nested SCALAR closes the message itself. What the clause names
+        // as its subject is the collection-rendering rule's own
+        // ([`crate::validation_message_rendering`]); the rule under test here is WHICH values
+        // the set lists and in which order, which both forms state once.
+        let nested = format!("Member must satisfy constraint: [{clause}]");
         assert!(
-            message.starts_with("1 validation error detected: ") && message.contains(&clause),
+            message.starts_with("1 validation error detected: ")
+                && (message.ends_with(&clause) || message.ends_with(&nested)),
             "case {name:?}: expected one clause stating {clause:?}, got {message:?}"
         );
     }

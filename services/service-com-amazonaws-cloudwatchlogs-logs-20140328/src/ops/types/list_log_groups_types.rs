@@ -15,15 +15,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 // itself. `LogGroupNameRegexPattern`'s `@pattern` decomposes the value into up to five
 // `|`-separated alternatives of 3..24 characters, and the service does NOT apply that
 // 24-character per-alternative maximum: it answers 200 for a pattern naming a log group
-// whose name is longer than that, which is most of them. `skip_validation` drops only
-// this member's constraint traits, so `crate::state::check_log_group_name_pattern` can
-// apply the rest of them (the `@length(min: 3, max: 129)` on the whole value, the
-// documented five-pattern ceiling, the per-alternative minimum and the character class)
-// and refuse with this operation's own modelled `InvalidParameterException`; every other
-// member of this shape is still validated at the boundary.
+// whose name is longer than that, which is most of them. `fieldIndexNames` is the other:
+// the live service holds a field index name to a WIDER character class than the snapshot
+// declares, so the boundary walk would refuse a name it serves
+// (`crate::service::element_constraint_clauses::PUBLISHED_CONTENTS`, which the handler
+// judges the member against). `skip_validation` drops only these members' constraint
+// traits, so `crate::state::check_log_group_name_pattern` can apply the rest of the
+// pattern's (the `@length(min: 3, max: 129)` on the whole value, the documented
+// five-pattern ceiling, the per-alternative minimum and the character class) and
+// `crate::ops::list_log_groups` the field-index names' own, each refusing with this
+// operation's own modelled `InvalidParameterException`; every other member of this shape is
+// still validated at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#ListLogGroupsRequest",
-    skip_validation = ["logGroupNamePattern"]
+    skip_validation = ["logGroupNamePattern", "fieldIndexNames"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListLogGroupsInput {

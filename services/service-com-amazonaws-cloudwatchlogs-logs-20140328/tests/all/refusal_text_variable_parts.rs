@@ -362,12 +362,14 @@ async fn a_value_outside_a_pattern_states_the_published_expression() {
             None => {
                 // A constraint one ELEMENT of a list broke is stated at the LIST member,
                 // with the element shape's whole declared set nested inside
-                // `Member must satisfy constraint: [ … ]` — so the requirement sits inside
-                // that set rather than closing the message.
+                // `Member must satisfy constraint: [ … ]` — the expression last, so the
+                // nested form closes that wrapper after it. The rule under test is the
+                // EXPRESSION, which the set states once.
+                let tail = format!("{requirement}]");
                 assert!(
                     message.starts_with("1 validation error detected: Value at '")
                         && message.contains("Member must satisfy constraint: [")
-                        && message.contains(&requirement),
+                        && message.ends_with(&tail),
                     "case {name:?}: expected one clause nesting {requirement:?}, got {message:?}"
                 );
             }

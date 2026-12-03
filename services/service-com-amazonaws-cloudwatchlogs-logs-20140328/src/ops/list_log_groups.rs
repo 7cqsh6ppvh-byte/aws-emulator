@@ -152,6 +152,17 @@ impl From<ListLogGroupsErrorModeled> for ListLogGroupsError {
 /// another paginated operation is refused rather than misread.
 const CURSOR_KIND: &str = "ListLogGroups";
 
+/// The member this operation's field-index filter arrives on, as a clause names the position.
+const FIELD_INDEX_NAMES_MEMBER: &str = "fieldIndexNames";
+
+/// The `@length` the model declares on `FieldIndexNames`
+/// (`smithy_query(query="shape",shape="FieldIndexNames")`): how many field indexes one
+/// listing may require. The member carries `skip_validation` (see
+/// `types::list_log_groups_types`), so this operation holds the list to that bound itself.
+const MIN_FIELD_INDEX_NAMES: i64 = 1;
+/// See [`MIN_FIELD_INDEX_NAMES`].
+const MAX_FIELD_INDEX_NAMES: i64 = 20;
+
 /// Where the next page resumes: the last log group name returned, plus the filters of
 /// the scan it belongs to. A continuation that changes a filter is refused, because the
 /// token is only a position within one filtered enumeration.
@@ -314,6 +325,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(pattern) = input.log_group_name_pattern.as_deref() {
             crate::state::check_log_group_name_pattern(pattern).map_err(invalid)?;
         }
+
+        // `fieldIndexNames` carries `skip_validation` for the same reason (see
+        // `types::list_log_groups_types`): the live service admits a field index name the
+        // snapshot's character class does not. So this operation applies the member's own
+        // constraints — the list's modelled `@length`, then the PUBLISHED constraint set of
+        // its elements, which is the set a refusal states as well.
+        if let Some(names) = input.field_index_names.as_deref() {
+            let names_length = i64::try_from(names.len()).unwrap_or(i64::MAX);
+            let bound = if names_length > MAX_FIELD_INDEX_NAMES {
+                Some(format!(
+                    "Member must have length less than or equal to {MAX_FIELD_INDEX_NAMES}"
+                ))
+            } else if names_length < MIN_FIELD_INDEX_NAMES {
+                Some(format!(
+                    "Member must have length greater than or equal to {MIN_FIELD_INDEX_NAMES}"
+                ))
+            } else {
+                None
+            };
+            if let Some(requirement) = bound {
+                return Err(invalid(crate::service::one_violation_message(
+                    FIELD_INDEX_NAMES_MEMBER,
+                    &requirement,
+                )));
+            }
+            if let Some(message) =
+                crate::service::element_constraint_clauses::outside_published_contents(
+                    FIELD_INDEX_NAMES_MEMBER,
+                    names,
+                )
+            {
+                return Err(invalid(message));
+            }        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListLogGroupsError::from(ListLogGroupsErrorModeled::ServiceUnavailableException(
