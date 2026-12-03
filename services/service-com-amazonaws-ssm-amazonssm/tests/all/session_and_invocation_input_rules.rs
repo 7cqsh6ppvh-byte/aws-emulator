@@ -15,8 +15,9 @@
 //!    target's connectivity, so a value outside the expression the service publishes for that
 //!    parameter is `ValidationException` naming the member and the expression, and
 //!    `TargetNotConnected` is left for a well-formed target nothing answers for.
-//! 3. `GetConnectionStatus` is asked about "the managed node ID", so a value that is no
-//!    managed-node id is refused rather than answered a connection status it cannot have.
+//! 3. `GetConnectionStatus` is asked about "the managed node ID", so a value the expression
+//!    the service publishes for that parameter ADMITS but that is no managed-node id is
+//!    refused rather than answered a connection status it cannot have.
 //! 4. `TerminateSession` PERFORMS the end, so it is served only for a session this endpoint
 //!    holds in a state an end still applies to, and the answer echoes the session it ended.
 //!
@@ -400,9 +401,14 @@ async fn a_connection_report_answers_only_about_a_managed_node_id() {
         );
     }
 
-    // (case, a value that is no managed-node id at all)
+    // (case, a value that is no managed-node id at all, and that the expression the service
+    // publishes for this parameter ADMITS — a value outside that expression is refused at the
+    // boundary instead, which `all/document_and_session_refusal_contents.rs` holds)
     let not_node_ids: Vec<(&str, String)> = vec![
-        ("a host name", "node.example.invalid".to_string()),
+        (
+            "a colon-separated address the expression admits",
+            "ecs:cluster:task:container".to_string(),
+        ),
         ("an EC2 id one character short of either width", "i-0abcdef".to_string()),
         ("an EC2 id one character past the shorter width", "i-0abcdef01".to_string()),
         ("a hybrid id one character short", "mi-0123456789012345".to_string()),

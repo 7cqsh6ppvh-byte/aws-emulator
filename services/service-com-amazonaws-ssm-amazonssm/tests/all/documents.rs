@@ -473,6 +473,18 @@ async fn create_then_describe_reports_what_was_persisted() {
 #[tokio::test]
 async fn the_optional_members_of_a_create_round_trip() {
     let router = router();
+    // The document the `Requires` entry below is ON: a requirement names a document this
+    // endpoint holds, so the schema is created first.
+    create_ok(
+        &router,
+        "the required schema",
+        &json!({
+            "Name": "MyAppConfigSchema",
+            "Content": APPCONFIG_SCHEMA_JSON,
+            "DocumentType": "ApplicationConfigurationSchema",
+        }),
+    )
+    .await;
     let body = json!({
         "Name": "FullyDescribedDocument",
         "Content": COMMAND_JSON,

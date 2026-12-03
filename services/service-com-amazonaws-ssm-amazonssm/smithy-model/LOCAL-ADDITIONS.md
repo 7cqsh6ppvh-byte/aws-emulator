@@ -9,6 +9,7 @@ next refresh.
 What the live service enforces for some members is not what the snapshot
 declares: the `Filters` of the two Run Command history reads, the `Filters` of
 the automation execution report, the `Type` of the compliance reads' filter, the
+`Name` of a requirement a document declares,
 `key` of the association listing's filter, and
 the attribute
 and the data type name a node summary groups its counts by. Those shapes are
@@ -153,6 +154,30 @@ a refusal of it states.
   extensions, so an extension aggregation counts nothing instead of counting
   nodes under another type's name.
 
+## `DocumentRequires$Name` — the expression the service applies
+
+- **What AWS does**: the `Name` of a `Requires` entry addresses a document, and the
+  expression the service publishes for it admits a name of up to 200 characters:
+  `^[a-zA-Z0-9_\-.:/]{3,200}$`. A name outside it is refused with that expression quoted,
+  and a name of 129 to 200 characters names a document — the create is then answered about
+  the DOCUMENT (the sentence a read answers a miss with) rather than about the name.
+  RECORDED BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixture
+  `create-document-requires-name-grammar`, steps `task#3` to `task#6`.
+- **What the snapshot declares**: `com.amazonaws.ssm#DocumentARN` with
+  `^[a-zA-Z0-9_\-.:/]{3,128}$`, so every name between 129 and 200 characters was refused as
+  a value outside the expression, and the refusal of any other name quoted an expression the
+  service does not publish.
+- **Where it is declared**: `src/ops/types/shared_types.rs` (`DocumentRequires`, the
+  structure a `DocumentRequiresList` element is, whose `Name` targets that shape). Which
+  expression a REFUSAL of one quotes is not a property of the model and lives where every
+  other published expression of this service does, in
+  `src/service/refusal/stated_constraints.rs`; whether the document a requirement names
+  EXISTS is the create's own (`src/state/documents.rs`'s `unresolved_requirement`).
+- The overlay restates the three other shapes that structure's members target
+  (`DocumentVersion`, `RequireType`, `DocumentVersionName`) exactly as the snapshot spells
+  them, because a restated structure's targets have to resolve in the overlay it is declared
+  from.
+
 ## `AssociationFilter$key` — the value set the service accepts
 
 - **What AWS does**: `ListAssociations` accepts a filter key naming the step of a
@@ -224,8 +249,9 @@ element name, all restated exactly as the snapshot spells them.
 `tests/all/command_filter_local_additions.rs`,
 `tests/all/node_attribute_local_addition.rs`,
 `tests/all/automation_execution_filter_local_addition.rs`,
-`tests/all/compliance_filter_local_addition.rs` and
-`tests/all/association_filter_local_addition.rs` pin both halves of
+`tests/all/compliance_filter_local_addition.rs`,
+`tests/all/association_filter_local_addition.rs` and
+`tests/all/document_requires_local_addition.rs` pin both halves of
 each: the
 overlay against the snapshot, declaration for declaration, so a restatement that
 drops a member, a bound or a value fails and only the divergences above are
@@ -237,8 +263,8 @@ is pinned by exactly one of those suites, which each name the shapes the others
 own, so a shape added to the overlay that no suite pins fails. If the snapshot is
 ever refreshed with
 those keys, that wider list, the three extension attributes, the extension
-type name, the two scheduled-time filter keys, the plugin-name filter key or the
-five comparison names, the
+type name, the two scheduled-time filter keys, the plugin-name filter key, the
+five comparison names or the wider document-name expression, the
 suite that pins it fails —
 and the local declaration should then
 give way to the modelled shape.

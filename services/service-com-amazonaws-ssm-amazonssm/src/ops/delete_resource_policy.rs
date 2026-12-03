@@ -205,6 +205,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The FORM of the ARN is read before any resource is: a value that can be the ARN of
+        // no Systems Manager resource at all names nothing to look up, so it is refused as
+        // the malformed input it is rather than reported as a resource that does not exist
+        // ([`policies::invalid_arn`]).
+        if policies::invalid_arn(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                policies::invalid_arn_message(&input.resource_arn),
+            ));
+        }
+
         // The same reading of a `ResourceArn` the write goes through: a value naming no
         // resource that can hold a policy is a bad parameter, and an ARN naming another
         // account or another Region names nothing reachable here.

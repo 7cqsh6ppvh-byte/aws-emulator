@@ -266,6 +266,37 @@
         }
       }
     },
+    "com.amazonaws.ssm#DocumentRequires": {
+      "type": "structure",
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.ssm#DocumentARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Version": { "target": "com.amazonaws.ssm#DocumentVersion" },
+        "RequireType": { "target": "com.amazonaws.ssm#RequireType" },
+        "VersionName": { "target": "com.amazonaws.ssm#DocumentVersionName" }
+      }
+    },
+    "com.amazonaws.ssm#DocumentARN": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^[a-zA-Z0-9_\\-.:/]{3,200}$" }
+    },
+    "com.amazonaws.ssm#DocumentVersion": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^([$]LATEST|[$]DEFAULT|^[1-9][0-9]*$)$" }
+    },
+    "com.amazonaws.ssm#RequireType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 128 },
+        "smithy.api#pattern": "^[a-zA-Z0-9_\\-.]{1,128}$"
+      }
+    },
+    "com.amazonaws.ssm#DocumentVersionName": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^[a-zA-Z0-9_\\-.]{1,128}$" }
+    },
     "com.amazonaws.ssm#AssociationFilter": {
       "type": "structure",
       "members": {

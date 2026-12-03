@@ -56,8 +56,8 @@ pub(crate) fn clause(value: &str, path: &str, requirement: &str) -> String {
 
 /// One clause about `path` with no value at all, which the operations whose refusals state
 /// none report — and which every clause stated at a collection member of a member those
-/// recordings cover reports.
-fn valueless_clause(path: &str, requirement: &str) -> String {
+/// recordings cover reports. Shared, as [`detected`] is.
+pub(crate) fn valueless_clause(path: &str, requirement: &str) -> String {
     format!("Value at '{path}' failed to satisfy constraint: {requirement}")
 }
 

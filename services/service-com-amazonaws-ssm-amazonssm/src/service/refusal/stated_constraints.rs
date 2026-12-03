@@ -115,11 +115,26 @@ const INVENTORY_ITEM_TYPE_NAME_PATTERN: &str = "^(AWS|Custom):.*$";
 const INVENTORY_ITEM_CAPTURE_TIME_PATTERN: &str =
     "^(20)[0-9][0-9]-(0[1-9]|1[012])-([12][0-9]|3[01]|0[1-9])(T)(2[0-3]|[0-1][0-9])(:[0-5][0-9])(:[0-5][0-9])(Z)$";
 
-/// The name a document is addressed by, as the live service publishes it for the execution
-/// preview: wider than the shape this checkout's model declares
-/// (`smithy_query(query="shape",shape="DocumentName")` is `^[a-zA-Z0-9_\-.]{3,128}$`), since
-/// the service admits the ARN punctuation and a longer name, and published as declared.
-const PREVIEW_DOCUMENT_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.:/]{3,200}$";
+/// The name a document is ADDRESSED by, as the live service publishes it: wider than the
+/// shapes this checkout's model declares for one
+/// (`smithy_query(query="shape",shape="DocumentName,DocumentARN")` are
+/// `^[a-zA-Z0-9_\-.]{3,128}$` and `^[a-zA-Z0-9_\-.:/]{3,128}$`), since the service admits the
+/// ARN punctuation and a name of up to 200 characters, and published as declared.
+///
+/// ONE text, published at every parameter a document is addressed by at that width, which is
+/// why publishing it belongs to the text rather than to one of them: the execution preview's
+/// own `DocumentName` ([`PREVIEW_DOCUMENT_NAME`]) and the `Name` of each `Requires` entry a
+/// document declares ([`DOCUMENT_REQUIRES_NAME`]).
+const ADDRESSED_DOCUMENT_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.:/]{3,200}$";
+
+/// The version NAME a document's version carries, and the require TYPE a requirement names:
+/// ONE text, which two shapes of this model declare alike
+/// (`smithy_query(query="shape",shape="DocumentVersionName,RequireType")`), published as the
+/// model declares it — the whole-value pair included, the way this service publishes the other
+/// name expression of the document plane ([`MAINTENANCE_WINDOW_NAME_PATTERN`], which the
+/// document NAME declares too). Publishing it belongs to the text rather than to one of them,
+/// as it does for every other entry of [`PUBLISHED_AS_DECLARED`].
+const DOCUMENT_VERSION_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.]{1,128}$";
 
 /// `com.amazonaws.ssm#DocumentName`'s expression as the model declares it
 /// (`smithy_query(query="shape",shape="DocumentName")`).
@@ -171,8 +186,8 @@ const MAINTENANCE_WINDOW_UUID_PATTERN: &str =
 /// AssociationName")`), so publishing it belongs to the text rather than to one of them, as
 /// it does for every other entry of [`PUBLISHED_AS_DECLARED`]. It is NOT the text
 /// `DocumentARN` declares (`^[a-zA-Z0-9_\-.:/]{3,128}$`, which this service publishes without
-/// the pair) nor the one the execution preview publishes for its own document name
-/// ([`PREVIEW_DOCUMENT_NAME_PATTERN`]).
+/// the pair) nor the one the service publishes for a document name it ADDRESSES one by
+/// ([`ADDRESSED_DOCUMENT_NAME_PATTERN`]).
 ///
 /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
 /// `ssm-maintenance-window-name-length-bounds` step `task#1`): a `CreateMaintenanceWindow`
@@ -262,6 +277,27 @@ const CHOSEN_NAME_PATTERN: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
 /// which is the other condition that operation refuses and a different claim about the
 /// request.
 const SESSION_TARGET_PATTERN: &str = "^[a-zA-Z0-9_:-]{1,400}$";
+
+/// The reason a session is opened for, as the model declares it and as the service publishes
+/// it — the whole-value pair included (`smithy_query(query="shape",shape="SessionReason")`:
+/// `length 1..256` with this pattern, which is that band written as an expression).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-start-session-reason-length-bounds` step `task#2`): a `Reason` past the band is
+/// refused for the ceiling AND for this expression, which is quoted with the anchors.
+const SESSION_REASON_PATTERN: &str = "^.{1,256}$";
+
+/// The value a SESSION filter carries, as the live service publishes it for
+/// `SessionFilter$value`: this checkout's model bounds the shape by its length alone and
+/// declares no expression (`smithy_query(query="shape",shape="SessionFilterValue")`:
+/// `length 1..400`), while the service holds the value to that band written as the expression
+/// it publishes, the whole-value pair included — the form this model itself declares for the
+/// length-bounded strings it does publish an expression for ([`SESSION_REASON_PATTERN`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-sessions-filter-value-length-bounds` step `task#2`): a filter `value` past
+/// the band is refused for the ceiling AND for this expression.
+const SESSION_FILTER_VALUE_PATTERN: &str = "^.{1,400}$";
 
 /// The step name a per-node Run Command read asks about, as the live service publishes it for
 /// `GetCommandInvocation`'s own `PluginName` parameter: this checkout's model bounds
@@ -377,12 +413,15 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     COMMAND_ID_PATTERN,
     INVENTORY_ITEM_TYPE_NAME_PATTERN,
     INVENTORY_ITEM_CAPTURE_TIME_PATTERN,
-    PREVIEW_DOCUMENT_NAME_PATTERN,
+    ADDRESSED_DOCUMENT_NAME_PATTERN,
+    DOCUMENT_VERSION_NAME_PATTERN,
     CONFIG_CONNECTOR_ARN_PATTERN,
     CLOUD_CONNECTOR_IAM_ROLE_ARN_PATTERN,
     CLOUD_CONNECTOR_ID_PATTERN,
     CHOSEN_NAME_PATTERN,
     SESSION_TARGET_PATTERN,
+    SESSION_REASON_PATTERN,
+    SESSION_FILTER_VALUE_PATTERN,
     COMMAND_PLUGIN_NAME_PATTERN,
     COMMAND_FILTER_VALUE_PATTERN,
     MAINTENANCE_WINDOW_ID_PATTERN,
@@ -691,7 +730,28 @@ const PATCH_COMPLIANCE_PAGE_SIZE: &[Constraint] =
 /// publishes for that parameter, which is wider than the shape this checkout's model gives
 /// it (recorded behaviour — fixture `ssm-execution-preview-invalid-document-error` step
 /// `task#1`).
-const PREVIEW_DOCUMENT_NAME: &[Constraint] = &[Constraint::Pattern(PREVIEW_DOCUMENT_NAME_PATTERN)];
+const PREVIEW_DOCUMENT_NAME: &[Constraint] =
+    &[Constraint::Pattern(ADDRESSED_DOCUMENT_NAME_PATTERN)];
+
+/// The `Name` of one `Requires` entry a document declares: the expression the live service
+/// publishes for a document a request ADDRESSES ([`ADDRESSED_DOCUMENT_NAME_PATTERN`]), which
+/// is wider than the shape this checkout's model gives that member
+/// (`smithy_query(query="shape",shape="DocumentRequires")`: the `Name` targets `DocumentARN`).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `create-document-requires-name-grammar`): a `CreateDocument` whose required document's
+/// `Name` carries a character the expression does not admit is refused with that expression
+/// quoted, the anchors included and the upper bound of 200 in it (step `task#3`), a name
+/// SHORTER than the three characters the expression spells is refused for the expression
+/// alone (step `task#4`), and one past the 200 it spells is refused for the expression AND
+/// for that ceiling (step `task#5`) — so the band the service holds the name to is one
+/// character to 200, where the expression's own floor of three is stated by the expression
+/// alone.
+const DOCUMENT_REQUIRES_NAME: &[Constraint] = &[
+    Constraint::Pattern(ADDRESSED_DOCUMENT_NAME_PATTERN),
+    Constraint::MaxLength(200),
+    Constraint::MinLength(1),
+];
 
 /// `com.amazonaws.ssm#SessionTarget` at the `target` a session START names: the expression the
 /// live service publishes for that parameter ([`SESSION_TARGET_PATTERN`]), then the length
@@ -706,6 +766,53 @@ const SESSION_TARGET: &[Constraint] = &[
     Constraint::Pattern(SESSION_TARGET_PATTERN),
     Constraint::MaxLength(400),
     Constraint::MinLength(1),
+];
+
+/// `com.amazonaws.ssm#SessionTarget` at the `target` the CONNECTION report asks about: the
+/// length band the model declares for the shape, then the expression the live service
+/// publishes for that parameter ([`SESSION_TARGET_PATTERN`]) — the LENGTH FIRST, where the
+/// session START states the same two clauses the other way round ([`SESSION_TARGET`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-connection-status-target-length-bounds` step `task#2`): a `GetConnectionStatus` whose
+/// `Target` is EMPTY breaks the floor and the expression at once and is refused with TWO
+/// clauses about that one member, the floor first and the expression second.
+///
+/// What this report makes of a target the expression ADMITS is the OPERATION's own and not a
+/// shape-level constraint: it asks about "the managed node ID", so a value inside the
+/// expression that is no node id is refused in its own sentence
+/// ([`crate::state::sessions::INVALID_TARGET_ID_FORMAT`]) after this boundary let it through.
+const CONNECTION_STATUS_TARGET: &[Constraint] = &[
+    Constraint::MaxLength(400),
+    Constraint::MinLength(1),
+    Constraint::Pattern(SESSION_TARGET_PATTERN),
+];
+
+/// `com.amazonaws.ssm#SessionReason`: the band the model declares for the reason a session is
+/// opened for, then the expression it declares beside it ([`SESSION_REASON_PATTERN`]) — the
+/// LENGTH FIRST, the ceiling before the floor, which is the order the other member of the
+/// session plane stated as a band and an expression states them in
+/// ([`CONNECTION_STATUS_TARGET`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-start-session-reason-length-bounds` step `task#2`): a `Reason` past the band is
+/// refused with TWO clauses about that one member, the ceiling first and the expression
+/// second. The model declares both halves, so the row only fixes which clauses are stated
+/// and in which order.
+const SESSION_REASON: &[Constraint] = &[
+    Constraint::MaxLength(256),
+    Constraint::MinLength(1),
+    Constraint::Pattern(SESSION_REASON_PATTERN),
+];
+
+/// `com.amazonaws.ssm#SessionFilterValue`: the band the model declares for a session filter's
+/// value, then the expression the live service publishes for it
+/// ([`SESSION_FILTER_VALUE_PATTERN`]) — the same order the two other members of the session
+/// plane are stated in ([`CONNECTION_STATUS_TARGET`], [`SESSION_REASON`]).
+const SESSION_FILTER_VALUE: &[Constraint] = &[
+    Constraint::MaxLength(400),
+    Constraint::MinLength(1),
+    Constraint::Pattern(SESSION_FILTER_VALUE_PATTERN),
 ];
 
 /// `com.amazonaws.ssm#CommandPluginName`: the expression the live service publishes for the
@@ -925,6 +1032,23 @@ const STATED_SHAPES: &[StatedShape] = &[
         constraints: PATCH_COMPLIANCE_PAGE_SIZE,
     },
     StatedShape {
+        // The CONNECTION report states this shape's two clauses the other way round
+        // ([`CONNECTION_STATUS_TARGET`]), so it is matched before the session START's row
+        // below: the lookup takes the first row whose signature, member and operation all
+        // hold.
+        shapes: &["com.amazonaws.ssm#SessionTarget"],
+        declared: Declared {
+            pattern: None,
+            min_length: Some(1),
+            max_length: Some(400),
+            min_value: None,
+            max_value: None,
+        },
+        members: &["target"],
+        operations: &["GetConnectionStatus"],
+        constraints: CONNECTION_STATUS_TARGET,
+    },
+    StatedShape {
         shapes: &["com.amazonaws.ssm#SessionTarget"],
         declared: Declared {
             pattern: None,
@@ -936,6 +1060,22 @@ const STATED_SHAPES: &[StatedShape] = &[
         members: &["target"],
         operations: &["StartSession"],
         constraints: SESSION_TARGET,
+    },
+    StatedShape {
+        // The one parameter of this model that carries a session's reason, named because
+        // another shape of this model could declare the same band and the same expression
+        // without being the same id.
+        shapes: &["com.amazonaws.ssm#SessionReason"],
+        declared: Declared {
+            pattern: Some(SESSION_REASON_PATTERN),
+            min_length: Some(1),
+            max_length: Some(256),
+            min_value: None,
+            max_value: None,
+        },
+        members: &["reason"],
+        operations: &["StartSession"],
+        constraints: SESSION_REASON,
     },
     StatedShape {
         shapes: &["com.amazonaws.ssm#CommandPluginName"],
@@ -1166,6 +1306,28 @@ const PARAMETERS_FILTER_VALUE: &[Constraint] =
 /// Every NESTED member of this service whose stated constraint set is its own.
 const STATED_PATHS: &[StatedPath] = &[
     StatedPath {
+        // The one read whose `Filters` are a `SessionFilterList`
+        // (`smithy_query(query="shape",shape="SessionFilter")`). Named because a path is not
+        // a shape: the member sits inside a structure inside a list, whose target shape no
+        // schema here can read, and other reads of this service spell a filter's `value`
+        // over value shapes of their own.
+        operations: &["DescribeSessions"],
+        member: "filters.member.value",
+        shape: "com.amazonaws.ssm#SessionFilterValue",
+        constraints: SESSION_FILTER_VALUE,
+    },
+    StatedPath {
+        // The one operation that declares what a document REQUIRES
+        // (`smithy_query(query="operation",operation="CreateDocument,UpdateDocument")`: only
+        // the create carries `Requires`). Named because the expression is this PARAMETER's
+        // rather than the shape's, and because the member sits inside a structure inside a
+        // list, whose target shape no schema here can read.
+        operations: &["CreateDocument"],
+        member: "requires.member.name",
+        shape: "com.amazonaws.ssm#DocumentARN",
+        constraints: DOCUMENT_REQUIRES_NAME,
+    },
+    StatedPath {
         // The two parameter reads whose `ParameterFilters` are a `ParameterStringFilterList`
         // (`smithy_query(query="shape",shape="ParameterStringFilter")` lists them), each of
         // which spells this path over that filter's key. Named because a path is not a
@@ -1215,8 +1377,33 @@ const STATED_PATHS: &[StatedPath] = &[
     },
 ];
 
+/// `com.amazonaws.ssm#DocumentKeyValuesFilterValue`: the band the model declares for the
+/// elements of a document filter's values
+/// (`smithy_query(query="shape",shape="DocumentKeyValuesFilterValues")`: the member targets
+/// `DocumentKeyValuesFilterValue`, `length 1..256`), stated at the VALUES member that holds
+/// them rather than at the element that broke the band — the grouping every other filter's
+/// values of this service is stated with ([`PARAMETER_STRING_FILTER_VALUE`],
+/// [`MAINTENANCE_WINDOW_FILTER_VALUE`]), the ceiling before the floor.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-list-documents-tag-filter-value-length-bounds` step `task#5`): a value past the
+/// ceiling is stated at `filters.<n>.member.values` with the band nested inside it.
+const DOCUMENT_FILTER_VALUE: &[Constraint] =
+    &[Constraint::MaxLength(256), Constraint::MinLength(1)];
+
 /// Every COLLECTION member of this service whose element set a clause states itself.
 const STATED_ELEMENTS: &[StatedElements] = &[
+    StatedElements {
+        // `DocumentKeyValuesFilter$Values` on the document listing, whose elements sit inside
+        // a structure inside a list, so the set they have to satisfy is reachable from no
+        // schema here. Named for the listing whose `Filters` are a
+        // `DocumentKeyValuesFilterList`; the other reads of this service spell
+        // `filters.member.values` over value shapes of their own.
+        operations: &["ListDocuments"],
+        collection: "filters.member.values",
+        shape: "com.amazonaws.ssm#DocumentKeyValuesFilterValue",
+        constraints: DOCUMENT_FILTER_VALUE,
+    },
     StatedElements {
         // `ParameterStringFilter$Values` on the metadata describe, whose elements sit inside a
         // structure inside a list, so the set they have to satisfy is reachable from no schema

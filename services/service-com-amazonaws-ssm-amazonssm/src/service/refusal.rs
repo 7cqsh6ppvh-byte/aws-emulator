@@ -51,7 +51,10 @@
 //!    belongs to the OPERATION: the same `Contains` is withheld by the managed-node
 //!    describe and quoted back by the inventory read, and in one of those operations a
 //!    value outside an enumerated type, an absent member and a number above its maximum are
-//!    all stated without a value.
+//!    all stated without a value. One of them words a REQUIREMENT of its own as well: the tag
+//!    WRITE judges the KIND of resource it addresses itself, so a type outside the set it
+//!    admits is stated as no resource type rather than against the schema's value set
+//!    ([`stated_in_the_operations_own_words`]).
 //!
 //! 4. WHICH CONSTRAINTS of a member a refusal states, and WHICH EXPRESSION a
 //!    regular-expression clause names. A clause names the expression the live service
@@ -384,6 +387,22 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   `Value at 'filters.1.member.key' …`), so the execution report withholds the value the
 ///   sibling step report (`DescribeAutomationStepExecutions`, above) withholds too.
 ///
+/// * The five operations below, each recorded in corpus `simparity-wire-aws-v1` and each
+///   over a member of its own: the `Requires` entry a `CreateDocument` declares
+///   (`create-document-requires-name-grammar` step `task#3`, a `Name` outside the expression
+///   the service publishes stated `Value at 'requires.1.member.name' …`), the target a
+///   `GetConnectionStatus` reports on (`ssm-connection-status-target-length-bounds` step
+///   `task#2`, an empty `Target` stated `Value at 'target' …` for the floor and the
+///   expression alike), the page size a `DescribeDocumentPermission` asks for
+///   (`ssm-document-permission-max-results-range` step `task#4`, stated
+///   `Value at 'maxResults' …`), the account list a `ModifyDocumentPermission` withdraws a
+///   share from (`ssm-document-permission-remove-list-bound` step `task#4`, a list past its
+///   modelled ceiling stated `Value at 'accountIdsToRemove' …` with no collection quoted
+///   either) and the filter list a `ListDocuments` narrows by
+///   (`ssm-list-documents-filters-count-bound` step `task#4`, stated `Value at 'filters' …`
+///   with no collection quoted either) — so the document plane's listing, sharing and
+///   create withhold the value the tag write and the session plane withhold too.
+///
 /// So the decision belongs to the OPERATION rather than to one member, one list position
 /// or one constraint class — and every OTHER operation quotes the value the framework
 /// recorded: the same `Contains` is withheld by the managed-node describe and quoted back
@@ -418,6 +437,11 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "ResumeSession",
     "UpdateDocumentDefaultVersion",
     "AddTagsToResource",
+    "CreateDocument",
+    "GetConnectionStatus",
+    "DescribeDocumentPermission",
+    "ModifyDocumentPermission",
+    "ListDocuments",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of
@@ -556,8 +580,8 @@ pub(super) fn validation_refusal(
         .iter()
         .map(|violation| stated(violation, valueless))
         .collect();
-    aws_validation_refusal_over_elements_stating(
-        &Refusal::Invalid(stated),
+    let refused = aws_validation_refusal_over_elements_stating(
+        &Refusal::Invalid(stated.clone()),
         stated_constraints::quoted_pattern,
         |collection| {
             if valueless {
@@ -566,8 +590,78 @@ pub(super) fn validation_refusal(
             submitted.lists.get(collection).cloned()
         },
         |collection| stated_constraints::element_requirement(operation, collection, submitted.schema),
-    )
+    )?;
+    // One clause of that envelope is the OPERATION's own judgement rather than the schema's
+    // ([`stated_in_the_operations_own_words`]); everything else about the message — the
+    // envelope, the count, the other clauses and their order — is untouched.
+    Some(stated_in_the_operations_own_words(
+        operation, &stated, refused,
+    ))
 }
+
+/// The operation that judges the KIND of resource it addresses itself.
+const ADD_TAGS_TO_RESOURCE: &str = "AddTagsToResource";
+
+/// The member that kind is named at, as a violation path spells it (lowerCamel,
+/// `aws_smithy_schema_server::constraints::path`): the resource type a tag write names the
+/// resource it is tagging by (`smithy_query(query="operation",operation="AddTagsToResource")`:
+/// `ResourceType` targets `ResourceTypeForTagging`).
+const RESOURCE_TYPE_MEMBER: &str = "resourceType";
+
+/// The requirement the tag WRITE states for a resource type outside the set it admits: that
+/// the member is no resource type, naming neither the value submitted nor the set.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `add-tags-resource-type-outside-enum-rejected` step `task#2`): an `AddTagsToResource`
+/// whose `ResourceType` is outside the enumerated type is refused
+/// `1 validation error detected: Value at 'resourceType' failed to satisfy constraint: Member
+/// is not a valid resourceType` — the write judges the type itself, where the schema clause
+/// would have listed the value set, and the sibling tag REMOVE's refusal does list it, so the
+/// decision belongs to the OPERATION exactly as rule 3 above does.
+fn resource_type_requirement() -> String {
+    format!("Member is not a valid {RESOURCE_TYPE_MEMBER}")
+}
+
+/// `refused` with the clause about a member the OPERATION judges ITSELF restated in that
+/// operation's own words ([`resource_type_requirement`]), or `refused` unchanged when no
+/// clause of it is about one.
+///
+/// The clause is replaced rather than the whole message rewritten, so a request that also
+/// broke something else is still refused with every clause the envelope carried, in the order
+/// it carried them: what the operation words is one REQUIREMENT, not the whole refusal. The
+/// clause being replaced is the framework's own rendering of the violation as this service
+/// states it ([`stated`]), which is the exact text the envelope put in the message.
+fn stated_in_the_operations_own_words(
+    operation: Option<&str>,
+    stated: &[Violation],
+    refused: Refused,
+) -> Refused {
+    if operation != Some(ADD_TAGS_TO_RESOURCE) {
+        return refused;
+    }
+    let Some(violation) = stated.iter().find(|violation| {
+        violation.path == RESOURCE_TYPE_MEMBER
+            && matches!(violation.kind, ViolationKind::EnumValue(_))
+    }) else {
+        return refused;
+    };
+    let schema_clause = violation.message();
+    let Some((member_half, _)) = schema_clause.split_once(CLAUSE_SEPARATOR) else {
+        return refused;
+    };
+    let stated_clause =
+        format!("{member_half}{CLAUSE_SEPARATOR}{}", resource_type_requirement());
+    Refused {
+        message: refused.message.replace(&schema_clause, &stated_clause),
+        ..refused
+    }
+}
+
+/// How a clause separates the member half the framework words from the requirement half — the
+/// one this service words for the member above. The framework's own text, read back out of a
+/// clause rather than spelled twice (`service_common::validation_message::requirement` splits
+/// a clause at the same point).
+const CLAUSE_SEPARATOR: &str = "failed to satisfy constraint: ";
 
 /// The error code this service answers a refused request with, whichever layer worded it:
 /// the code the shared envelope travels with

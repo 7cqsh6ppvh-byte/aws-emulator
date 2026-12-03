@@ -1275,6 +1275,82 @@ impl ComAmazonawsSsmAmazonssmState {
     }
 }
 
+/// The `Requires` entry that names a document this endpoint does not hold, as the request
+/// spelled that name — or `None` when every requirement names a document there is one of.
+///
+/// A requirement is ON a document: "an SSM document required by the current document"
+/// (`DocumentRequires`), so a name no document of this endpoint answers for names no
+/// requirement that could hold, which is a bad request rather than a requirement recorded
+/// against nothing. The reading of the name is [`recorded_requires`]'s own
+/// ([`parse_document_query`], so the name and the ARN spelling of it are the same document),
+/// and only a name that names THIS endpoint is resolved: an ARN of another account or another
+/// Region names no document of this store to resolve either way, and is recorded as submitted.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `create-document-requires-name-grammar` step `task#6`): a `CreateDocument` whose `Requires`
+/// names a document no Region of the account holds is refused 400 `ValidationException` with
+/// the sentence a document read answers a miss with
+/// ([`super::document_not_found_message`]) — so the create reports the missing document rather
+/// than recording a requirement on it.
+#[must_use]
+pub fn unresolved_requirement<'submitted>(
+    store: &ComAmazonawsSsmAmazonssmState,
+    region: &str,
+    submitted: Option<&'submitted [DocumentRequires]>,
+) -> Option<&'submitted str> {
+    submitted?.iter().find_map(|entry| {
+        let query = parse_document_query(&entry.name)?;
+        if !query.names_this_endpoint(region) {
+            return None;
+        }
+        // The document is resolved by the version in force for it, which is the reading
+        // [`recorded_requires`] fills a requirement's version from and answers a number
+        // rather than a copy of the document: the work one request buys here is one map
+        // lookup per entry, which is what `DocumentRequiresList` carrying no upper bound
+        // makes the bound that matters.
+        store
+            .default_document_version(region, query.name)
+            .is_none()
+            .then_some(entry.name.as_str())
+    })
+}
+
+/// What a create whose `Requires` entry carries a `VersionName` is refused with: fixed text
+/// around the document TYPE the create asked for, which is the one value of the request the
+/// sentence names.
+///
+/// A requirement is against a document VERSION, which `DocumentRequires$Version` names by its
+/// number ("the document version required by the current document"), so the version NAME an
+/// entry may also carry names no requirement the service records — whatever document the
+/// create is of.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-document-requires-version-name-pattern` step `task#5`): a `CreateDocument` of an
+/// `ApplicationConfiguration` document whose `Requires` entry carries a `VersionName` is
+/// refused 400 `ValidationException` with this sentence, where the entry would otherwise have
+/// been stored.
+#[must_use]
+pub fn version_name_under_requires_unsupported(document_type: &str) -> String {
+    format!("VersionName under Requires is not supported for {document_type} document.")
+}
+
+/// Whether any `Requires` entry carries a `VersionName` — the member no requirement of any
+/// document type may name ([`version_name_under_requires_unsupported`]).
+///
+/// A member sent EMPTY names nothing, which is how every other version selector of this
+/// service reads one ([`DocumentRecord::select_requested`]), so an empty value is not a name.
+#[must_use]
+pub fn requirement_names_a_version_name(submitted: Option<&[DocumentRequires]>) -> bool {
+    submitted.is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            entry
+                .version_name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty())
+        })
+    })
+}
+
 /// ONE version of a stored SSM document: what the call that minted it supplied, what the
 /// service derived from that version's content, and the status move the clock still owes
 /// it.

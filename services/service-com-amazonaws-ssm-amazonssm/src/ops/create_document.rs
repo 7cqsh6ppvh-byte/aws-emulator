@@ -338,6 +338,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A requirement is against a document VERSION, named by its number: a `Requires`
+        // entry carrying a `VersionName` names no requirement this service records, which is
+        // a rule about the REQUEST and is read before the store is asked anything
+        // ([`crate::state::version_name_under_requires_unsupported`]).
+        if crate::state::requirement_names_a_version_name(input.requires.as_deref()) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::version_name_under_requires_unsupported(&document_type),
+            ));
+        }
+
+        // A requirement is ON a document, so a `Requires` entry naming a document this
+        // endpoint does not hold names no requirement that could hold: it is refused naming
+        // that document ([`crate::state::unresolved_requirement`]) rather than recorded
+        // against nothing, in the words a document READ answers the same miss with.
+        if let Some(missing) =
+            crate::state::unresolved_requirement(&store, &region, input.requires.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::document_not_found_message(missing),
+            ));
+        }
+
         // The documents this one requires, as the request named them, with the version of
         // a requirement that named none resolved to the version in force for it
         // ([`crate::state::recorded_requires`]) — read off the store before the record

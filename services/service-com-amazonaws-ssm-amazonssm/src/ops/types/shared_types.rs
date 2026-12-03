@@ -322,7 +322,17 @@ pub struct ServiceQuotaExceededException {
     pub service_code: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#DocumentRequires")]
+/// One SSM document another document REQUIRES, declared from the OVERLAY model
+/// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`): the `name`'s
+/// target is the one shape of this structure whose published expression is not the one the
+/// service applies — the service admits a name of up to 200 characters where the snapshot's
+/// `DocumentARN` stops at 128 — and a nested structure is validated against its OWN schema,
+/// so declaring this one structure from the overlay carries both halves of that member's
+/// behaviour: which names it admits, and which expression a refusal of one states.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#DocumentRequires",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DocumentRequires {
     pub name: String,

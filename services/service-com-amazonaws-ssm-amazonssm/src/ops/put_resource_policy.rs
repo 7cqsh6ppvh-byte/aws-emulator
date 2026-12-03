@@ -296,6 +296,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The FORM of the ARN is read before any resource is, the same reading the read and
+        // the delete go through ([`policies::invalid_arn`]).
+        if policies::invalid_arn(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                policies::invalid_arn_message(&input.resource_arn),
+            ));
+        }
+
         // A policy is attached to the resource its ARN names, and only the resources this
         // service documents as supporting a resource policy can hold one: a value naming
         // anything else names no resource a policy could be attached to, which is a bad

@@ -309,6 +309,52 @@ pub fn parse_policy_resource(resource_arn: &str) -> Option<PolicyResource<'_>> {
     })
 }
 
+/// The greatest number of characters a PARAMETER's fully qualified name may have, the ARN
+/// prefix that precedes it included: "the reported maximum length of 2048 characters for a
+/// parameter name includes 1037 characters that are reserved for internal use by Systems
+/// Manager. The maximum length for a parameter name that you specify is 1011 characters. This
+/// count of 1011 characters includes the characters in the ARN that precede the name you
+/// specify" (`smithy_query(query="doc",shape="PutParameterRequest",member="Name")`).
+///
+/// So a `ResourceArn` naming a parameter is only an ARN at all up to that length: past it
+/// there is no parameter it could name, whatever this account holds, which is what
+/// [`invalid_arn`] reads it as.
+pub const MAX_PARAMETER_ARN_CHARACTERS: usize = 1011;
+
+/// What a `ResourceArn` that is not an ARN of a resource this service can hold a policy for
+/// is refused with: fixed text followed by the ARN the request carried, which is the one
+/// value of the request it names.
+#[must_use]
+pub fn invalid_arn_message(resource_arn: &str) -> String {
+    format!("Invalid arn: {resource_arn}")
+}
+
+/// Whether `resource_arn` cannot be an ARN of a Systems Manager resource at all, so that no
+/// lookup of it could answer anything: the FORM is read before the resource is, and a value
+/// outside the form is a malformed input rather than a resource that happens not to exist.
+///
+/// The one form read here is the one the model publishes a bound for: a parameter's fully
+/// qualified name, ARN prefix included, is at most [`MAX_PARAMETER_ARN_CHARACTERS`]
+/// characters, so a longer parameter ARN names no parameter Parameter Store could ever hold.
+/// Every other resource type keeps its own reading — an ARN naming no supported resource type
+/// at all is the bad PARAMETER the three operations already refuse
+/// ([`parse_policy_resource`]), and an ARN that is well formed but names nothing this account
+/// holds is the not-found they already answer ([`resource_not_found_message`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-delete-resource-policy-resource-arn-length-bounds` step `task#2`): a
+/// `DeleteResourcePolicy` whose `ResourceArn` is a parameter ARN inside the modelled length
+/// of `ResourceArnString` but past that published maximum is refused 400 `ValidationException`
+/// with [`invalid_arn_message`], where reading it as a parameter that does not exist would
+/// have told the caller to create one.
+#[must_use]
+pub fn invalid_arn(resource_arn: &str) -> bool {
+    parse_policy_resource(resource_arn).is_some_and(|resource| {
+        resource.kind == PolicyResourceKind::Parameter
+            && resource_arn.chars().count() > MAX_PARAMETER_ARN_CHARACTERS
+    })
+}
+
 /// The key a policy names an ACCOUNT principal under — the `AWS` type of a
 /// `Principal`/`NotPrincipal` map, as opposed to the `Service`, `Federated` and
 /// `CanonicalUser` types, whose values name no account and are reported as they were

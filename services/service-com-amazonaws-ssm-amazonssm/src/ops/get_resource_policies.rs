@@ -185,6 +185,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The FORM of the ARN is read before any resource is, the same reading the delete
+        // and the write go through ([`policies::invalid_arn`]).
+        if policies::invalid_arn(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                policies::invalid_arn_message(&input.resource_arn),
+            ));
+        }
+
         // The same reading of a `ResourceArn` the write goes through: a value naming no
         // resource that can hold a policy is a bad parameter, not a resource holding none,
         // and an ARN naming another account or another Region names nothing reachable

@@ -179,8 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::document_listing::{
             document_page_size, invalid_owner_message, is_document_filter_key, is_document_owner,
-            page_cursor, page_token, unknown_document_filter_key_message, DocumentListingFilter,
-            FILTER_KEY_OWNER, ONE_OWNER_PER_REQUEST, ONE_TAG_KEY_PER_REQUEST,
+            page_cursor, page_token, repeated_filter_key, repeated_filter_key_message,
+            unknown_document_filter_key_message, DocumentListingFilter, FILTER_KEY_OWNER,
+            ONE_OWNER_PER_REQUEST,
         };
         use crate::state::{request_region, UNISSUED_NEXT_TOKEN};
 
@@ -260,6 +261,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             filters.push(DocumentListingFilter::new(key, values.to_vec()));
         }
 
+        // No key narrows one listing twice, which is a rule about the filter LIST and is read
+        // before any key's own values are: a request naming one key more than once is refused
+        // naming that key ([`repeated_filter_key_message`]). Every `tag:<tagName>` entry
+        // counts under the one `tag:` key the filter plane takes, so two tag keys are that key
+        // named twice ("this API operation only supports filtering documents by using a single
+        // tag key and one or more tag values").
+        if let Some(repeated) = repeated_filter_key(&filters) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                repeated_filter_key_message(repeated),
+            ));
+        }
+
         // "Note that only one Owner can be specified in a request": one request selects
         // one owner class, however many filter members name it, and each value it names has
         // to BE one of the classes that doc publishes for the key — anything else names no
@@ -279,18 +292,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if owners > 1 {
             return Err(crate::scaffolded::Scaffolded::validation(
                 ONE_OWNER_PER_REQUEST,
-            ));
-        }
-
-        // "This API operation only supports filtering documents by using a single tag key
-        // and one or more tag values": two different tag keys cannot narrow one listing.
-        let mut tag_keys: Vec<&str> =
-            filters.iter().filter_map(|filter| filter.tag_key()).collect();
-        tag_keys.sort_unstable();
-        tag_keys.dedup();
-        if tag_keys.len() > 1 {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                ONE_TAG_KEY_PER_REQUEST,
             ));
         }
 

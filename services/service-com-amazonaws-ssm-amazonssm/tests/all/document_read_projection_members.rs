@@ -284,10 +284,14 @@ async fn the_schema_version_and_platforms_are_read_off_the_content_and_the_type(
 /// The rows differ along the shape of the submitted list: one entry named by its plain
 /// document name, one named by the ARN spelling the member's `DocumentARN` target admits,
 /// one carrying a require type beside the version, one naming NO version (so the version in
-/// force is filled in), one naming a required document that does not exist (so there is no
-/// version to fill in), one naming an ARN of another Region (which names no document of this
+/// force is filled in), one naming an ARN of another Region (which names no document of this
 /// endpoint) and two entries, so an entry's position in the list is not what is being
 /// reported.
+///
+/// A requirement naming a document this endpoint DOES NOT hold is refused rather than
+/// recorded, which `all/document_requires_local_addition.rs` holds; every row here therefore
+/// names a document the create can resolve, or an ARN that names no document of this
+/// endpoint to resolve either way.
 #[tokio::test]
 async fn a_required_document_is_recorded_by_its_name_and_version() {
     let router = router();
@@ -356,12 +360,6 @@ async fn a_required_document_is_recorded_by_its_name_and_version() {
             "RequiresNoVersion",
             json!([{ "Name": "RequiredSchemaOne" }]),
             json!([{ "Name": "RequiredSchemaOne", "Version": "1" }]),
-        ),
-        (
-            "an entry naming no version, whose required document does not exist",
-            "RequiresUnknownDocument",
-            json!([{ "Name": "RequiredSchemaMissing" }]),
-            json!([{ "Name": "RequiredSchemaMissing" }]),
         ),
         (
             "two entries",

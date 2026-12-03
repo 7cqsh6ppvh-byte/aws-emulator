@@ -129,11 +129,55 @@ pub fn invalid_owner_message(value: &str) -> String {
     )
 }
 
-/// How this service states a request filtering on more than one tag key, the sentence
-/// `ListDocumentsRequest$Filters` states the rule in.
-pub const ONE_TAG_KEY_PER_REQUEST: &str =
-    "This API operation only supports filtering documents by using a single tag key and one \
-     or more tag values.";
+/// The key one `Filters` entry is COUNTED under when a listing checks that no key narrows it
+/// twice: `tag` for every tag filter, whatever tag it names, and the key itself for each of
+/// the Amazon Web Services-provided ones ([`DOCUMENT_KEY_VALUES_FILTER_KEYS`]).
+///
+/// A tag filter counts under the PREFIX's own name — the prefix without the separator it
+/// spells a tag's name after — because the filter plane takes one of them: "this API
+/// operation only supports filtering documents by using a single tag key and one or more tag
+/// values" (`ListDocumentsRequest$Filters`), so two `tag:<tagName>` entries are the one tag
+/// key named twice rather than two keys named once.
+#[must_use]
+pub fn counted_filter_key(key: &str) -> &str {
+    if key.starts_with(TAG_FILTER_KEY_PREFIX) {
+        return TAG_FILTER_KEY_PREFIX.trim_end_matches(':');
+    }
+    key
+}
+
+/// How this service states a `Filters` key the request names more than once: the key as a
+/// listing counts one ([`counted_filter_key`]), then the fixed sentence Systems Manager words
+/// a repeated filter key with.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-list-documents-filters-count-bound` step `task#5`): a `ListDocuments` narrowed by two
+/// `tag:<tagName>` filters is refused 400 `ValidationException` with
+/// `tag: should not be specified more than one time.` — the one key the two entries count
+/// under, and the sentence stating that it was named twice, rather than the rule's own
+/// documented wording ("this API operation only supports filtering documents by using a
+/// single tag key and one or more tag values").
+#[must_use]
+pub fn repeated_filter_key_message(key: &str) -> String {
+    format!("{key}: should not be specified more than one time.")
+}
+
+/// The key `filters` names more than once, as a listing counts one ([`counted_filter_key`]),
+/// or `None` when every key narrows the listing at most once.
+///
+/// The FIRST such key in the order the request listed them, so a request repeating two keys
+/// is refused for the one it repeated first — a request is refused for one thing, and which
+/// one cannot depend on the order a set happened to be walked in.
+#[must_use]
+pub fn repeated_filter_key(filters: &[DocumentListingFilter]) -> Option<&str> {
+    filters.iter().enumerate().find_map(|(at, filter)| {
+        let counted = counted_filter_key(&filter.key);
+        filters[..at]
+            .iter()
+            .any(|earlier| counted_filter_key(&earlier.key) == counted)
+            .then_some(counted)
+    })
+}
 
 /// The lower bound the modelled `MaxResults` of a document listing carries — the same
 /// range 1..50 for both of this slice's listings (`ListDocumentsRequest$MaxResults` and
