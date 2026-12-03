@@ -3,7 +3,13 @@
 //! @op UpdateBillingTransferPreference
 //!
 //! IMPLEMENTED: this operation records the auto billing group creation preference of the
-//! billing transfer the request names and answers with what it stored. It is implemented
+//! billing transfer the request names, creates the indirect billing transfer billing
+//! groups an enabled preference brings into being (one per account of the consolidated
+//! billing family that transfers its bill to the transfer's bill source account, with the
+//! pricing plan the preference names — the rule lives in
+//! [`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::create_due_transfer_billing_groups`],
+//! beside the settle path that applies it to an account joining the family later), and
+//! answers with what it stored. It is implemented
 //! here beside `GetBillingTransferPreference` (whose stub issue this change closes)
 //! because it is the only writer of that preference, so the reader has something to read
 //! back; see `issues/.../billingconductor-updatebillingtransferpreference-stub.md`.
@@ -182,11 +188,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // Which account is the family's PAYER is the standing a transfer's ownership is
         // decided against, and the organization's management account is that payer;
-        // WHICH transfers the organization has is Organizations state too. Both are read
-        // from that store BEFORE this service's guard is taken — one lock at a time, in
-        // one direction.
+        // WHICH transfers the organization has, and WHICH accounts its consolidated
+        // billing family holds, is Organizations state too. All three are read from that
+        // store BEFORE this service's guard is taken — one lock at a time, in one
+        // direction.
         let organization_payer = crate::state::organization_management_account_id(&*self.engine);
         let organization_transfers = crate::state::organization_billing_transfers(&*self.engine);
+        let organization = crate::state::organization_linked_accounts(&*self.engine);
         let mut state = state.lock();
         let transfer_arn = input.responsibility_transfer_arn;
         let requested = input.auto_billing_transfer_billing_group_creation;
@@ -294,10 +302,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::BillingTransferPreferenceRecord::holds_same_preference_as`]).
         //
         // Anything else REPLACES whatever the transfer held: the whole preference is one
-        // required member, so there is no member to carry over. Nothing is created here —
-        // "the preference applies only to billing groups that are created after you
-        // enable it", and the accounts that transfer their bill to the bill source
-        // account are Organizations state this service does not hold.
+        // required member, so there is no member to carry over.
         let restated = state
             .billing_transfer_preference(&transfer_arn)
             .filter(|held| held.holds_same_preference_as(requested.enabled, plan_arn.as_deref()))
@@ -314,6 +319,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         state.record_idempotent_arn(Self::NAME, input.client_token.as_deref(), &transfer_arn);
 
+        // The documented EFFECT of enabling the preference: "Billing Conductor
+        // automatically creates an indirect billing transfer billing group in your
+        // account, with the pricing plan that you specify, for each account that transfers
+        // its bill to the bill source account of this billing transfer." The accounts that
+        // do so are the consolidated billing family's, which is AWS Organizations state
+        // read above, so the one rule that decides and writes those groups
+        // ([`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::create_due_transfer_billing_groups`])
+        // is what this call applies — the same rule the settle path in front of every
+        // operation applies for an account that joins the family LATER
+        // ([`crate::state::settle_automatic_transfer_billing_groups`]), so a group is
+        // created exactly once per account and transfer, whichever of the two looks first.
+        // A disabled preference creates nothing, and the preference "applies only to
+        // billing groups that are created after you enable it", so no group that already
+        // exists is touched.
+        let created = state.create_due_transfer_billing_groups(
+            organization.as_ref(),
+            organization_payer.as_deref(),
+            organization_transfers.as_ref(),
+        );
+
         // The audit record for a state-changing call: who asked, what changed and that it
         // succeeded — only the access key id the caller presented and the resources it
         // addressed.
@@ -322,6 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             akid = %::engine::extract_akid(&ctx.parts().headers),
             responsibility_transfer_arn = %stored.responsibility_transfer_arn,
             enabled = stored.enabled,
+            created_billing_groups = created.len(),
             outcome = if changed { "updated" } else { "unchanged" },
             "billing transfer preference update served"
         );

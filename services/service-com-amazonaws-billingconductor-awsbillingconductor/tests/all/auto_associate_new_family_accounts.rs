@@ -329,7 +329,11 @@ impl Emulator {
 /// service's own store — the state its handlers answer from — and is DERIVED from the
 /// management account's record, so nothing beside the id is invented here. The same seam
 /// `tests/all/organization_linked_account_roster.rs` arranges its family through.
-fn record_member_account(engine: &Arc<engine::InMemoryEngine>, account_id: &str) {
+///
+/// `pub(crate)` because the suite that owns the sibling materialisation rule
+/// (`tests/all/transfer_billing_group_auto_creation.rs`) puts accounts in the family the
+/// same way.
+pub(crate) fn record_member_account(engine: &Arc<engine::InMemoryEngine>, account_id: &str) {
     let organizations =
         service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(
             &**engine,

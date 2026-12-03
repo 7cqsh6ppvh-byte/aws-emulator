@@ -492,8 +492,21 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for PreHandlerCh
             // control plane is closed to asks for reaches it; the operations it does not
             // gate are the tagging surface, which addresses a resource by ARN and reads no
             // membership at all ([`PAYER_UNGATED_OPERATIONS`]).
+            // The indirect billing transfer billing groups an ENABLED auto billing group
+            // creation preference has made due, settled the same way and for the same
+            // reason (see
+            // [`crate::state::settle_automatic_transfer_billing_groups`]): the accounts
+            // that transfer their bill to a transfer's bill source account are the
+            // consolidated billing family's, so a group the preference owes such an
+            // account is owed from the instant that account joined the family in AWS
+            // Organizations, with no request of this service involved. Settled AFTER the
+            // associations above, so an account the group electing
+            // `AccountGrouping.AutoAssociate` is owed stays that group's: an account
+            // belongs to at most one billing group, and the rule that settles first is
+            // the one that was elected by a caller's own request.
             if self.payer_gated {
                 crate::state::settle_automatic_account_associations(&*self.engine);
+                crate::state::settle_automatic_transfer_billing_groups(&*self.engine);
             }
             // Nothing to reword and nobody to deny: the request is served by the
             // generated operation, which runs the whole framework sequence (deserialize,

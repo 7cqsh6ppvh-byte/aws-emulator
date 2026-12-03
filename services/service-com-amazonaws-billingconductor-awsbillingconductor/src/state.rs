@@ -23,8 +23,10 @@ mod pricing_plan_periods;
 mod tagging;
 mod charges;
 mod account_memberships;
+mod transfer_billing_groups;
 pub use association_periods::*;
 pub use auto_association::*;
+pub use transfer_billing_groups::*;
 pub use deleted_records::*;
 pub use period_history::*;
 pub use tagging::*;
@@ -2865,6 +2867,12 @@ const TRANSFER_DIRECTIONS: &[&str] = &["inbound", "outbound"];
 ///   one, so a transfer past the cap is refused rather than recorded. The transfers the
 ///   organization itself records are read from its own store
 ///   ([`organization_billing_transfers`]) and bounded by whatever minted them.
+/// * `transfer_billing_groups` holds one entry per billing group an enabled preference
+///   created — at most one per billing transfer holding a preference and account of the
+///   consolidated billing family — so it is bounded by
+///   [`MAX_BILLING_TRANSFER_PREFERENCES`] and by the family's own roster, which no
+///   request of this API grows, and the groups themselves are bounded by
+///   [`MAX_BILLING_GROUPS`] like every other billing group.
 /// * `billing_transfer_preferences` holds one entry per billing transfer whose
 ///   preference was set, at most [`MAX_BILLING_TRANSFER_PREFERENCES`]; nothing in this
 ///   API deletes a billing transfer, so that store evicts the oldest-set preference
@@ -3003,6 +3011,19 @@ pub struct ComAmazonawsBillingconductorAwsbillingconductorState {
     /// The keys of `billing_transfer_preferences` in first-set order, so the cap evicts
     /// the oldest-set preference rather than an arbitrary one.
     billing_transfer_preference_order: VecDeque<String>,
+    /// The indirect billing transfer billing group an enabled preference has already
+    /// created, keyed by the billing transfer's ARN and, under it, the account that
+    /// transfers its bill through that transfer.
+    ///
+    /// The record of what the preference has MATERIALISED, so the group one account is
+    /// owed under one transfer comes into being exactly once however many operations
+    /// settle the rule, and a group a caller deleted is not created again by the next read
+    /// — "the preference applies only to billing groups that are created after you enable
+    /// it". Nested by transfer so the already-materialised answer every settle asks for
+    /// needs no key to be built. Private so the rule stays in one place: reach it through
+    /// [`Self::transfer_billing_group_for`] and
+    /// [`Self::create_due_transfer_billing_groups`].
+    transfer_billing_groups: BTreeMap<String, BTreeMap<String, String>>,
     /// The bounded tail of linked accounts that belong to no billing group: the ones
     /// a delete released, and a primary account that is not a member of its own
     /// group. They are what `UNMONITORED` reports. Private so the cap below cannot
