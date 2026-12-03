@@ -478,7 +478,8 @@ async fn a_delete_removes_exactly_the_build_version_it_names() {
         let router = emulator();
 
         // Two build versions of one stage+name+version triple, so the delete has a sibling
-        // it must leave alone.
+        // it must leave alone. Each repeat changes the configuration, which is what mints the
+        // next build version of one triple.
         for build in 1..=2u32 {
             let case = format!("{}: build {build}", row.case);
             let (status, created) = create_build(&router, &row, build).await;

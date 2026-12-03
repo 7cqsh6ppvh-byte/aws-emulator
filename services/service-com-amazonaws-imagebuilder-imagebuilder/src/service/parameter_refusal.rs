@@ -22,13 +22,14 @@
 //! ## Which requirement it states
 //!
 //! The one the value broke, for the constraint classes this service's recorded refusals
-//! establish a clause for: a `@pattern`, a `@range` bound, an enumerated value set, and both
-//! `@length` bounds of a COLLECTION ([`StatedCollectionLength`]). A class they do not — a
-//! `@length` bound on a STRING, a repeated element of a `@uniqueItems` list — is left to the
-//! framework's own refusal rather than being given a clause this service has never been seen
-//! to state. Three of them, the `@range` MINIMUM and a collection's two bounds, this service
-//! words its own way ([`must_be_at_least`], [`StatedCollectionLength`]); every other clause is
-//! the shared statement of it.
+//! establish a clause for: a `@pattern`, a `@range` bound, an enumerated value set, both
+//! `@length` bounds of a COLLECTION ([`StatedCollectionLength`]) and the `@length` MINIMUM of
+//! a STRING ([`must_be_longer_than`]). A class they do not — a `@length` MAXIMUM on a string,
+//! a repeated element of a `@uniqueItems` list — is left to the framework's own refusal rather
+//! than being given a clause this service has never been seen to state. Four of them, the
+//! `@range` MINIMUM, a string's length minimum and a collection's two bounds, this service
+//! words its own way ([`must_be_at_least`], [`must_be_longer_than`],
+//! [`StatedCollectionLength`]); every other clause is the shared statement of it.
 //!
 //! A collection's `@length` bound is the class two of this service's listings word
 //! differently from each other, so which clause is stated is a property of the operation the
@@ -66,8 +67,8 @@
 
 use service_common::validation::SubmittedEcho;
 use service_common::validation_message::{
-    api_parameter_path, list_item_count, must_be_at_most, must_be_one_of, must_match_pattern,
-    parameter_value_mismatch, pattern_requirement_unstated,
+    api_parameter_path, blob_byte_count, list_item_count, map_entry_count, must_be_at_most,
+    must_be_one_of, must_match_pattern, parameter_value_mismatch, pattern_requirement_unstated,
 };
 use smithy_server_runtime::{Refused, Violation, ViolationKind};
 
@@ -160,6 +161,19 @@ fn must_be_at_least(member: &str, bound: &str) -> String {
     format!("{member} must be bigger than or equal to {bound}")
 }
 
+/// The requirement clause this service states for a STRING shorter than its member's
+/// `@length` minimum: the length the value had to reach, counted in characters.
+///
+/// A string's length is stated in the unit `@length` counts it in — characters — which is
+/// what makes this clause a different sentence from a COLLECTION's
+/// ([`StatedCollectionLength`], which states a count of items) and from a `@range` bound
+/// ([`must_be_at_least`], which states a number the value itself had to reach), so it is
+/// stated here rather than taken from `service_common::validation_message`. The bound is
+/// quoted as the model declares it, so a minimum of one reads the same way a longer one does.
+fn must_be_longer_than(member: &str, bound: i64) -> String {
+    format!("{member} must be longer than or equal to {bound} characters")
+}
+
 /// How a refusal of this service states the requirement a COLLECTION member whose `@length`
 /// bound was broken had to satisfy.
 ///
@@ -222,16 +236,27 @@ fn requirement(
         ViolationKind::MaxValue(bound) => Some(must_be_at_most(member, bound)),
         ViolationKind::MinValue(bound) => Some(must_be_at_least(member, bound)),
         ViolationKind::EnumValue(values) => Some(must_be_one_of(member, values)),
-        // A `@length` minimum is stated for a LIST and left to the framework for a string:
-        // which one broke it is read from the validating walk's own rendering of the size it
-        // checked (`<n> items`), through this tree's one reading of that rendering, so a
-        // string whose minimum was broken — and an absent member, which the walk renders no
-        // size for — keeps the framework's wording.
-        ViolationKind::MinLength(bound) => violation
-            .value
-            .as_deref()
-            .and_then(list_item_count)
-            .map(|_| length.at_least(member, *bound)),
+        // A `@length` minimum is stated for a LIST as the items it had to carry and for a
+        // STRING as the characters it had to reach: which one broke it is read from the
+        // validating walk's own rendering of the size it checked (`<n> items` for a list,
+        // `<n> entries` for a map, `<n> bytes` for a blob), through this tree's one reading of
+        // those renderings, so a value that renders none of them is the string it is. A member
+        // the walk rendered no value for at all — one that was absent, one whose value this
+        // service withholds — states no length requirement, since there is no value whose
+        // length a clause could be about, and neither does a map or a blob, whose words this
+        // service has not been seen to state.
+        ViolationKind::MinLength(bound) => match violation.value.as_deref() {
+            Some(rendered) if list_item_count(rendered).is_some() => {
+                Some(length.at_least(member, *bound))
+            }
+            Some(rendered)
+                if map_entry_count(rendered).is_some() || blob_byte_count(rendered).is_some() =>
+            {
+                None
+            }
+            Some(_) => Some(must_be_longer_than(member, *bound)),
+            None => None,
+        },
         // A `@length` MAXIMUM is read the same way and for the same reason: the clause is
         // stated for a LIST, whose size the walk renders, and a string's keeps the
         // framework's wording.
@@ -515,7 +540,7 @@ mod tests {
                 ),
             ),
             (
-                "a length bound on a string, which this service has not been seen to state",
+                "a length maximum on a string, which this service has not been seen to state",
                 violation("description", ViolationKind::MaxLength(1024)),
                 None,
             ),
@@ -552,7 +577,7 @@ mod tests {
                 ),
             ),
             (
-                "a string under its minimum, which keeps the framework's wording",
+                "a string under its minimum, stated in the characters it had to reach",
                 (
                     Violation {
                         path: "nextToken".to_owned(),
@@ -561,6 +586,41 @@ mod tests {
                         sensitive: false,
                     },
                     SubmittedEcho::Rendered(String::new()),
+                ),
+                Some(
+                    "The value supplied for parameter 'nextToken' is not valid. nextToken \
+                     must be longer than or equal to 1 characters",
+                ),
+            ),
+            (
+                "a longer string minimum, inside a structure member",
+                (
+                    Violation {
+                        path: "imageScanningConfiguration.ecrConfiguration.repositoryName"
+                            .to_owned(),
+                        kind: ViolationKind::MinLength(4),
+                        value: Some("ab".to_owned()),
+                        sensitive: false,
+                    },
+                    SubmittedEcho::Rendered("ab".to_owned()),
+                ),
+                Some(
+                    "The value supplied for parameter \
+                     'imageScanningConfiguration.ecrConfiguration.repositoryName' is not \
+                     valid. imageScanningConfiguration.ecrConfiguration.repositoryName must \
+                     be longer than or equal to 4 characters",
+                ),
+            ),
+            (
+                "an empty map under its entry minimum, whose words this service states none of",
+                (
+                    Violation {
+                        path: "tags".to_owned(),
+                        kind: ViolationKind::MinLength(1),
+                        value: Some("0 entries".to_owned()),
+                        sensitive: false,
+                    },
+                    SubmittedEcho::Rendered("{}".to_owned()),
                 ),
                 None,
             ),
@@ -633,8 +693,8 @@ mod tests {
     }
 
     /// RULE: a COLLECTION whose `@length` bound was broken states the count that bound sets,
-    /// in the wording the operation that was addressed states; a STRING whose own was broken
-    /// keeps the framework's.
+    /// in the wording the operation that was addressed states; a STRING whose own MAXIMUM was
+    /// broken keeps the framework's.
     #[test]
     fn a_collection_whose_length_bound_was_broken_states_the_count_that_bound_sets() {
         /// One list `@length` violation of `member`, carrying `found` items against `kind`, as

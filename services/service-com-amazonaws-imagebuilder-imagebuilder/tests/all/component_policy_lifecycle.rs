@@ -498,16 +498,21 @@ async fn a_document_outside_the_modelled_length_is_refused_and_leaves_the_stored
         );
     }
 
-    // One character past either bound is refused by the modelled-constraint walk, and the
-    // document stored by the last accepted write — the maximum-length one — survives.
-    for (case, document) in [
+    // One character past either bound is refused, and the document stored by the last
+    // accepted write — the maximum-length one — survives. A value SHORTER than the member's
+    // `@length` minimum is refused in this service's own parameter sentence, naming the
+    // characters the value had to reach; the maximum is a class this service has not been
+    // seen to word, so it keeps the modelled-constraint walk's own refusal.
+    for (case, document, code) in [
         (
             "an empty document, one character short of the modelled minimum",
             String::new(),
+            "InvalidParameterValueException",
         ),
         (
             "a document one character past the modelled maximum",
             padded_document(MAX_POLICY_LENGTH + 1),
+            "ValidationException",
         ),
     ] {
         let (status, body) = put_policy(&router, region, &arn, &document).await;
@@ -515,10 +520,10 @@ async fn a_document_outside_the_modelled_length_is_refused_and_leaves_the_stored
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with {body}"
         );
-        let code = error_code(case, &body);
+        let actual = error_code(case, &body);
         assert_eq!(
-            code, "ValidationException",
-            "case {case:?}: expected the modelled-constraint refusal, got {code:?} with {body}"
+            actual, code,
+            "case {case:?}: expected {code:?}, got {actual:?} with {body}"
         );
         let reported = reported_policy(&router, region, case, &arn).await;
         assert_eq!(
