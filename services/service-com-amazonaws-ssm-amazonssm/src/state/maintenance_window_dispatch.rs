@@ -49,7 +49,10 @@
 //! calls, and only while it has [`STARTS_CALL_CEILING`] left — so a request's cost does not
 //! grow with what the Region holds; the rest stay owed for the next one. A call one request
 //! TOOK is not taken by another until that request has recorded it or its claim has lapsed
-//! ([`START_CLAIM_LEASE`]), so one dispatch performs one piece of work.
+//! ([`START_CLAIM_LEASE`]), so one dispatch performs one piece of work — and a claim nothing was
+//! established about, because the call was not made at all, is GIVEN BACK as the dispatch is
+//! recorded, so the next request that reports the run makes it rather than the run waiting out a
+//! claim no call came of.
 //!
 //! # The two kinds of call, and which of them a request waits for
 //!
@@ -513,8 +516,9 @@ impl ComAmazonawsSsmAmazonssmState {
     /// reports from now on; a refused one fails the invocation at `now`, carrying that
     /// service's own sentence, and the levels above it read their status off what they hold
     /// ([`super::maintenance_window_runs`]). A call that was NOT MADE leaves the dispatch owed
-    /// — the claim lapses and a later request makes it — so nothing is recorded for work
-    /// nothing performed.
+    /// and GIVES THE CLAIM BACK — the next request that reports the run makes it, rather than
+    /// the dispatch waiting out a claim no call came of ([`START_CLAIM_LEASE`]) — so nothing is
+    /// recorded for work nothing performed and nothing waits on a span for it either.
     ///
     /// For a call that RAN the work ([`StartKind::Awaited`]) this is also the instant the work
     /// itself ENDED, which is what carries the dispatch — and the levels above it — out of
@@ -575,6 +579,14 @@ impl ComAmazonawsSsmAmazonssmState {
                         claimed_at: None,
                         ..claimed.owed.clone()
                     });
+                } else if let Some(owed) = record.owed_start.as_mut() {
+                    // A SUBMITTED call nothing established anything about leaves the claim with
+                    // nothing to record, so the claim is GIVEN BACK here: the dispatch is
+                    // takeable by the next request that reports the run rather than waiting out
+                    // the span a claim is held for ([`START_CLAIM_LEASE`]), which is longer than
+                    // a caller waiting for the run would wait. A dispatch a cancel gave the call
+                    // up owes none and is left exactly as the cancel left it.
+                    owed.claimed_at = None;
                 }
             }
         }
@@ -684,9 +696,19 @@ pub async fn advance_maintenance_window_dispatches<Eng: Send + Sync + 'static>(
             "a maintenance window task's dispatch was performed"
         );
         let now = SystemTime::now();
+        let established_nothing = matches!(outcome, StartOutcome::NotMade);
         state
             .lock()
             .record_maintenance_window_start(&claimed, outcome, now);
+        if established_nothing {
+            // The call was attempted and nothing was established about it, so it is owed again
+            // from this instant, with the claim given back
+            // ([`ComAmazonawsSsmAmazonssmState::record_maintenance_window_start`]). It is left
+            // to the next request that reports the run rather than made again inside this one,
+            // so what ONE request spends on a dispatch nothing came of stays bounded by one
+            // call's own ceiling ([`START_CEILING`]).
+            break;
+        }
     }
     // The statuses the clock carried this Region's runs to while the calls above were made are
     // owed to EventBridge ([`super::maintenance_window_events`]), published here with no guard

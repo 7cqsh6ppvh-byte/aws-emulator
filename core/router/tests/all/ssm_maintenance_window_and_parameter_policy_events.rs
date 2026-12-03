@@ -34,8 +34,11 @@
 //!
 //! Nothing here sleeps for a transition: a window's `CreatedDate` is moved BACK through the
 //! engine so an occurrence its own schedule names has already passed, a policy is given an
-//! instant a short way ahead, and every read that waits looks AGAIN until the condition holds
-//! or a generous deadline passes.
+//! instant a short way ahead, and every read that waits looks AGAIN — on a bounded interval
+//! ([`LOOK_AGAIN_AFTER`]) — until the condition holds or a generous deadline passes. What a case
+//! waits for is carried by the CLOCK, so looking again at once rather than after a pause would
+//! only make the host serve more of this suite's own reads per second of the span waited for,
+//! which is what would decide the outcome on a loaded host.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
