@@ -10,9 +10,12 @@
 //! A daemon-revision ARN carries the daemon whose history the revision belongs to
 //! (`daemon-revision/<cluster>/<daemon>/<id>`), so what the required member can identify is
 //! settled before any revision is reported: a member that holds no usable identifier — an entry
-//! that is not shaped like such an ARN and could name no revision of any account, no entry at
-//! all, or more entries than one call may ask about — asks about no revision and is refused as
-//! the invalid revision ARN it is (`InvalidParameterException`). An entry of that shape IS a
+//! that is not shaped like such an ARN and could name no revision of any account, one that
+//! carries another Region's or another account's segment, one under which this endpoint holds
+//! neither the cluster nor a daemon of the name its path carries, no entry at all, or more
+//! entries than one call may ask about — asks about
+//! no revision and is refused as the invalid revision ARN it is (`InvalidParameterException`).
+//! An entry that does name a cluster or a daemon of this endpoint IS a
 //! usable identifier however much of what it names this store holds nothing under — an id
 //! nothing was minted for, a daemon the cluster does not hold, a cluster this account holds no
 //! record of — so each such entry is reported on the modelled `failures` channel as its own
@@ -163,7 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeDaemonRevisionsErrorModeled::ServerException(ServerException {
@@ -176,16 +179,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Each entry is "the ARN of the daemon revision" and nothing else, so what this
         // member can IDENTIFY is settled before any revision is looked up: a member that
-        // holds no usable identifier — an entry that is not shaped like a revision's ARN and
-        // so could name no revision of ANY account, or no entry at all — asks about nothing
-        // and is refused as the unusable ARN the member was given, as is one that names more
-        // revisions than a call may ask about
+        // holds no usable identifier — an entry that could name no revision of this endpoint,
+        // because it is not shaped like a revision's ARN, because it carries another Region's
+        // or another account's segment, or because this endpoint holds neither the cluster nor
+        // a daemon of the name its path carries — asks about nothing and is refused as the
+        // unusable ARN the member was given, as is a member with no entry at all and one that
+        // names more revisions than a call may ask about
         // ([`crate::state::DaemonArnListRead::refusal`]).
-        // The `failures` channel answers for every entry of that shape that resolves to no
-        // stored revision, whichever part of what it names this store holds nothing under.
-        if let Some(message) =
-            crate::state::DaemonArnListRead::REVISIONS.refusal(&input.daemon_revision_arns)
-        {
+        // The `failures` channel answers for every entry that does name a daemon or a cluster
+        // of this endpoint and resolves to no stored revision, whichever part of what it names
+        // this store holds nothing under.
+        if let Some(message) = crate::state::DaemonArnListRead::REVISIONS.refusal(
+            &guard,
+            &crate::state::request_region(ctx),
+            &input.daemon_revision_arns,
+        ) {
             return Err(
                 DescribeDaemonRevisionsErrorModeled::InvalidParameterException(
                     InvalidParameterException {

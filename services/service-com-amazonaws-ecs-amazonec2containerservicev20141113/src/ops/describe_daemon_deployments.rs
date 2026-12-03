@@ -9,10 +9,13 @@
 //! A daemon-deployment ARN carries the daemon whose rollout it is
 //! (`daemon-deployment/<cluster>/<daemon>/<id>`), so what the required member can identify is
 //! settled before any rollout is reported: a member that holds no usable identifier — an entry
-//! that is not shaped like such an ARN and could name no rollout of any account, no entry at
-//! all, or more entries than one call may ask about — asks about no rollout and is refused as
-//! the unusable parameter the member was given (`InvalidParameterException`). An entry of that
-//! shape IS a usable identifier however much of what it names this store holds nothing under —
+//! that is not shaped like such an ARN and could name no rollout of any account, one that
+//! carries another Region's or another account's segment, one under which this endpoint holds
+//! neither the cluster nor a daemon of the name its path carries, no entry at all, or more
+//! entries than one call may ask about — asks about no rollout and is refused as the unusable
+//! parameter the member was given (`InvalidParameterException`). An entry that does name a
+//! cluster or a daemon of this endpoint IS a usable identifier however much of what it names
+//! this store holds nothing under —
 //! an id nothing was minted for, a daemon the cluster does not hold, a cluster this account
 //! holds no record of — so each such entry is reported on the modelled `failures` channel as
 //! its own `MISSING` report naming the ARN the caller sent, with the rollouts the request did
@@ -184,15 +187,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Each entry is "the ARN of the daemon deployment" and nothing else, so what this
         // member can IDENTIFY is settled before any rollout is reported: a member that holds no
-        // usable identifier — an entry that could name no rollout of ANY account, or no entry at
-        // all — asks about nothing and is refused for what it IS, as is one that names more
-        // rollouts than a call may ask about
-        // ([`crate::state::DaemonArnListRead::refusal`]). What an entry of that shape RESOLVES
-        // to is a different question, and it is the per-entry `failures` channel's below —
-        // whichever part of the identifier this store holds nothing under.
-        if let Some(message) =
-            crate::state::DaemonArnListRead::DEPLOYMENTS.refusal(&input.daemon_deployment_arns)
-        {
+        // usable identifier — an entry that could name no rollout of this endpoint, because it
+        // is not shaped like such an ARN, because it carries another Region's or another
+        // account's segment, or because this endpoint holds neither the cluster nor a daemon of
+        // the name its path carries — asks about nothing and is refused for what it IS, as is a
+        // member with no entry at all and one that names more rollouts than a call may ask
+        // about ([`crate::state::DaemonArnListRead::refusal`]). What an entry that DOES name a
+        // daemon or a cluster of this endpoint resolves to is a different question, and it is
+        // the per-entry `failures` channel's below — whichever part of the identifier this
+        // store holds nothing under.
+        let region = crate::state::request_region(ctx);
+        if let Some(message) = crate::state::DaemonArnListRead::DEPLOYMENTS.refusal(
+            &guard,
+            &region,
+            &input.daemon_deployment_arns,
+        ) {
             return Err(
                 DescribeDaemonDeploymentsErrorModeled::InvalidParameterException(
                     InvalidParameterException {

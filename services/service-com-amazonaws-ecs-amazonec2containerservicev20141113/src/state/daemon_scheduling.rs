@@ -310,31 +310,111 @@ impl DaemonArnListRead {
     };
 
     /// `InvalidParameterException$message` for the `entries` this member was given, and `None`
-    /// when the read can be asked about every one of them.
+    /// when the read can be asked about every one of them. `request_region` is the Region the
+    /// request was addressed to ([`super::request_region`]) and `store` the records this
+    /// endpoint holds.
     ///
     /// A required list of resource ARNs is WHAT the read is asked about, so a member that holds
     /// no usable IDENTIFIER asks about nothing and is refused before any lookup: an entry that
-    /// is not shaped like such an ARN could name no resource of ANY account
-    /// ([`is_daemon_scoped_arn`]), and a member present and empty names none either. A member
-    /// holding more entries than one call may ask about is refused for that count instead,
-    /// since it is the number rather than any one entry that is wrong with it.
+    /// could name no resource of this endpoint at all
+    /// ([`Self::identifies_a_resource_here`]) asks about nothing, and a member present and
+    /// empty names none either. A member holding more entries than one call may ask about is
+    /// refused for that count instead, since it is the number rather than any one entry that is
+    /// wrong with it.
     ///
-    /// WHAT an entry of that shape resolves to is NOT asked here: whichever part of what an
-    /// entry names this store holds nothing under — an id nothing was minted for, a daemon the
-    /// cluster does not hold, a cluster this account holds no record of — it still names a
-    /// resource of that shape, so the read answers it on the modelled per-entry `failures`
-    /// channel its output declares ([`missing_failure`]), with the resources the request did
-    /// resolve beside it, rather than losing the whole batch to a refusal.
+    /// WHICH resource an entry that does name one of this endpoint's RESOLVES to is not asked
+    /// here: whichever part of what it names this store holds nothing under — an id nothing was
+    /// minted for, a daemon the cluster does not hold, a cluster this account holds no record of
+    /// — the read answers it on the modelled per-entry `failures` channel its output declares
+    /// ([`missing_failure`]), with the resources the request did resolve beside it, rather than
+    /// losing the whole batch to a refusal.
     #[must_use]
-    pub fn refusal(&self, entries: &[String]) -> Option<String> {
+    pub fn refusal(
+        &self,
+        store: &ComAmazonawsEcsAmazonec2containerservicev20141113State,
+        request_region: &str,
+        entries: &[String],
+    ) -> Option<String> {
         if entries.len() > self.max_entries {
             return Some(arn_count_message(self.counted_as, self.max_entries));
         }
         let holds_no_usable_arn = entries.is_empty()
             || entries
                 .iter()
-                .any(|entry| !is_daemon_scoped_arn(entry, self.resource_type));
+                .any(|entry| !self.identifies_a_resource_here(store, request_region, entry));
         holds_no_usable_arn.then(|| self.unusable_message.to_string())
+    }
+
+    /// Whether `entry` could name a resource of THIS endpoint — the question the member is
+    /// judged by, asked of the identifier alone and of the records this endpoint holds, never
+    /// of the resource the entry names.
+    ///
+    /// Three conditions, each of which makes the value name no resource of this endpoint:
+    ///
+    /// * it is not SHAPED like the ARN of this read's resource below a daemon
+    ///   ([`is_daemon_scoped_arn`]), so it names no such resource of any account;
+    /// * its Region is not the one the request was addressed to, or its account is not the one
+    ///   this emulator serves ([`names_another_region`], [`names_another_account`]) — an ARN is
+    ///   a WHOLE identifier and Amazon ECS is regional ("Amazon ECS clusters are Region
+    ///   specific"), so an endpoint resolves the resources of its own Region and account and of
+    ///   nothing else, which is the question every other reference member of this service asks
+    ///   of an ARN it is given ([`request_arn_violation`]);
+    /// * neither of the resources its path names ABOVE the resource itself is one this endpoint
+    ///   holds a record of: the cluster it carries is no cluster of this Region
+    ///   ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::holds_cluster`]) and the
+    ///   daemon segment names no daemon this account holds
+    ///   ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::holds_daemon_named`]). A
+    ///   daemon-scoped ARN identifies a rollout OF a daemon OF a cluster, so a value under
+    ///   which this endpoint holds neither of the two could name no rollout of it whatever the
+    ///   id it carries — it is a value a caller built rather than one this service handed out.
+    ///   An entry naming either of them IS a usable identifier, and what this store holds under
+    ///   the rest of it is the `failures` channel's question.
+    fn identifies_a_resource_here(
+        &self,
+        store: &ComAmazonawsEcsAmazonec2containerservicev20141113State,
+        request_region: &str,
+        entry: &str,
+    ) -> bool {
+        let entry = entry.trim();
+        if !is_daemon_scoped_arn(entry, self.resource_type)
+            || names_another_region(entry, request_region)
+            || names_another_account(entry)
+        {
+            return false;
+        }
+        // Shaped like such an ARN, so its resource path is the cluster, the daemon and the
+        // resource's own id ([`is_daemon_scoped_arn`]); read totally all the same, so a value
+        // that is not reaches no index.
+        let path = daemon_scoped_arn_path(entry, self.resource_type);
+        let Some([cluster_name, daemon_name, _]) = path.as_deref() else {
+            return false;
+        };
+        store.holds_cluster(request_region, cluster_name) || store.holds_daemon_named(daemon_name)
+    }
+}
+
+impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// Whether this account holds a record of a daemon called `daemon_name`, in any cluster:
+    /// a daemon it created and has not deleted, or one whose DELETE it carried out
+    /// ([`Self::deleted_daemons`], where all that is left of such a daemon is its ARN).
+    ///
+    /// Asked of the NAME rather than of the whole daemon ARN, because it answers whether a
+    /// daemon-scoped identifier a caller supplied names a daemon of this account at all — the
+    /// cluster segment of such an identifier is resolved per entry beside the id, so an ARN
+    /// whose cluster segment names another cluster still names this account's daemon by name.
+    ///
+    /// Asked of the ACCOUNT rather than of one Region for the same reason: the Region of such
+    /// an identifier is its ARN's own Region segment, which is judged before this question is
+    /// ever asked ([`names_another_region`], so every entry that reaches it carries the
+    /// Region the request was addressed to), and what is left to answer is whether the name is
+    /// one of this account's daemons rather than which Region holds it.
+    pub fn holds_daemon_named(&self, daemon_name: &str) -> bool {
+        self.daemons
+            .values()
+            .any(|daemon| daemon.name == daemon_name)
+            || self.deleted_daemons.keys().any(|arn| {
+                Self::daemon_arn_parts(arn).is_some_and(|(_, name)| name == daemon_name)
+            })
     }
 }
 

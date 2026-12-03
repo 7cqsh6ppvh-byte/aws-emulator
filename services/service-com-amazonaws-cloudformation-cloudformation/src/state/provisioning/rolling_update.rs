@@ -76,6 +76,12 @@ pub(super) async fn settle_rolling_updates(
     };
     for (stack_id, plans) in open {
         for plan in plans {
+            // WHEN this pass's account of the group was taken, so the decision below can tell
+            // whether it still says anything about the group: the read is made with this
+            // service's store released, and every operation that reports a stack's progress
+            // drives a pass of its own, so another pass may claim and take out a batch while
+            // this read is in flight.
+            let read_at = SystemTime::now();
             // BOXED, like every other owning-service call a pass of this module's parent
             // makes: the read is another service's whole handler, and this function holds its
             // state while the rest of the pass runs
@@ -115,24 +121,39 @@ pub(super) async fn settle_rolling_updates(
                 stack.record_rolling_update_start(&plan.logical_id, &found, desired_capacity);
                 let signals = stack.recorded_signals(&plan.logical_id);
                 let withheld = stack.withholds_group_launch(&plan.physical_resource_id);
-                let step = stack
+                let open = stack
                     .open_rolling_updates()
                     .into_iter()
-                    .find(|open| open.logical_id == plan.logical_id)
-                    .map(|open| open.next_step(&reported, &signals, withheld, now));
-                // A batch is CLAIMED in the very lock its step was decided in, before the
-                // lock is released and before any call: a pass of this module runs beside
-                // every other one (every operation that reports a stack's progress drives
-                // one), so a claim taken any later leaves a window in which a second pass
-                // decides a batch of its own over the same group — and two batches taken out
-                // of service at once breach the floor the policy states, whatever
-                // `MaxBatchSize` is. With the claim recorded here, the next pass reads a
-                // batch in flight ([`RollingUpdate::next_step`]) and holds.
-                if let Some(BatchStep::Replace(batch)) = step.as_ref() {
-                    stack.withhold_group_launch(&plan.physical_resource_id);
-                    stack.record_rolling_update_batch(&plan.logical_id, batch.clone(), now);
+                    .find(|open| open.logical_id == plan.logical_id);
+                // An account of the group taken BEFORE another pass claimed a batch says
+                // nothing about the group since: it was taken while that batch's instances
+                // were still in service, so reading it as the batch's progress would let this
+                // pass find the batch through and take a batch of its own — two batches out of
+                // service at once, below the floor the policy states, whatever `MaxBatchSize`
+                // is. The claim is taken in the lock its step was decided in (below), so a
+                // claim this read cannot have seen is exactly one made since it began: this
+                // pass holds, and the next one asks the owning service again.
+                if open.as_ref().is_some_and(|open| {
+                    !open.batch.is_empty() && open.batch_started_at >= read_at
+                }) {
+                    None
+                } else {
+                    let step = open
+                        .map(|open| open.next_step(&reported, &signals, withheld, now));
+                    // A batch is CLAIMED in the very lock its step was decided in, before the
+                    // lock is released and before any call: a pass of this module runs beside
+                    // every other one (every operation that reports a stack's progress drives
+                    // one), so a claim taken any later leaves a window in which a second pass
+                    // decides a batch of its own over the same group — and two batches taken
+                    // out of service at once breach the floor the policy states, whatever
+                    // `MaxBatchSize` is. With the claim recorded here, the next pass reads a
+                    // batch in flight ([`RollingUpdate::next_step`]) and holds.
+                    if let Some(BatchStep::Replace(batch)) = step.as_ref() {
+                        stack.withhold_group_launch(&plan.physical_resource_id);
+                        stack.record_rolling_update_batch(&plan.logical_id, batch.clone(), now);
+                    }
+                    step
                 }
-                step
             };
             let Some(step) = decided else {
                 continue;
