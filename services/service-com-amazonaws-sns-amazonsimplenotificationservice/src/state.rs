@@ -348,12 +348,17 @@ pub fn is_topic_attribute(name: &str) -> bool {
 /// topic is minted and is never changed afterwards, so `FifoTopic` is carried in
 /// `CreateTopic`'s `Attributes` map alone and is NOT among the names
 /// `SetTopicAttributesInput$AttributeName` documents as settable.
+///
+/// Every name in this set is the topic's KIND, which is why one reason serves them all
+/// ([`TOPIC_TYPE_NOT_MODIFIABLE`]): a creation-only attribute that is NOT the kind would need
+/// a reason of its own, so it belongs with its own sentence rather than in this set.
 pub const CREATE_ONLY_TOPIC_ATTRIBUTES: &[&str] = &[FIFO_TOPIC_ATTRIBUTE];
 
 /// Whether `name` is an attribute a write of ONE topic attribute BY NAME sets: a topic
 /// attribute SNS defines ([`is_topic_attribute`]) that the create call does not keep to
-/// itself ([`CREATE_ONLY_TOPIC_ATTRIBUTES`]). Any other name is a name that write does
-/// not accept, and is refused with [`INVALID_ATTRIBUTE_NAME_REFUSAL`].
+/// itself ([`CREATE_ONLY_TOPIC_ATTRIBUTES`]). A create-only name is refused against the
+/// topic it was aimed at ([`topic_attributes::create_only_attribute_refusal`]); any other
+/// name outside the set is refused with [`INVALID_ATTRIBUTE_NAME_REFUSAL`].
 pub fn is_settable_topic_attribute(name: &str) -> bool {
     is_topic_attribute(name) && !CREATE_ONLY_TOPIC_ATTRIBUTES.contains(&name)
 }
@@ -4547,12 +4552,37 @@ pub const RESOURCE_DOES_NOT_EXIST: &str = "Resource does not exist";
 
 /// The sentence SNS refuses an attribute name it does not write with: `Invalid
 /// parameter:` and the member the name was carried in, whether the name is none SNS
-/// defines for that resource, one only the create call sets, or one the service
-/// computes. Shared by the operations that write ONE attribute by name — whose input
-/// member IS `AttributeName` — so the sentence does not depend on which of them
-/// carried it; a call carrying an attribute MAP names its own member and the key it
-/// did not recognise instead (see [`unknown_attribute_refusal`]).
+/// defines for that resource or one the service computes. Shared by the operations that
+/// write ONE attribute by name — whose input member IS `AttributeName` — so the sentence
+/// does not depend on which of them carried it; a call carrying an attribute MAP names its
+/// own member and the key it did not recognise instead (see [`unknown_attribute_refusal`]).
+///
+/// A name SNS DOES define for the resource and fixes when the resource is minted is a
+/// different condition and is stated differently ([`topic_type_not_modifiable_refusal`]):
+/// the caller named an attribute that exists, so the refusal names it.
 pub const INVALID_ATTRIBUTE_NAME_REFUSAL: &str = "Invalid parameter: AttributeName";
+
+/// The reason SNS gives for a write of a topic's KIND: the topic type is not something a
+/// write of an attribute changes.
+///
+/// `FifoTopic` is provided "only during topic creation" — a topic's type is decided when it
+/// is minted — so the write is refused as a change the service does not support rather than
+/// as an attribute it has never heard of. The counterpart for an Amazon SQS queue's own kind
+/// is worded the same way about a queue.
+pub const TOPIC_TYPE_NOT_MODIFIABLE: &str = "Modifying topic type is not supported";
+
+/// The sentence SNS refuses a write of a topic attribute it fixes at CREATION with, where
+/// the topic HAS that attribute: the attribute the request named, and
+/// [`TOPIC_TYPE_NOT_MODIFIABLE`].
+///
+/// The attribute is named because the caller named one SNS defines for this topic
+/// ([`CREATE_ONLY_TOPIC_ATTRIBUTES`]); what it cannot do is move it. That is what tells a
+/// caller the topic has to be replaced, rather than that the name was a typo — which is what
+/// [`INVALID_ATTRIBUTE_NAME_REFUSAL`] says, and which is also the refusal a topic that has no
+/// such attribute at all takes ([`topic_attributes::create_only_attribute_refusal`]).
+pub fn topic_type_not_modifiable_refusal(name: &str) -> String {
+    format!("Invalid parameter: {name}: {TOPIC_TYPE_NOT_MODIFIABLE}")
+}
 
 /// The input member an attribute MAP reaches SNS in — the member `CreateTopic` and
 /// `Subscribe` carry their attributes in, as against the `AttributeName` member of the

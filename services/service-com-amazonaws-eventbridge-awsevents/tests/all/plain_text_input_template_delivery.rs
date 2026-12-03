@@ -21,8 +21,10 @@
 //! suite for that one).
 //!
 //! The tables span the class rather than the one recorded case: the rows differ
-//! along the FORM of the template (a quoted string, a structured object), along how
-//! many LINES the message is written over, along how many placeholders it carries
+//! along the FORM of the template (a quoted string, the quoted lines a message is
+//! written as, a structured object), along how
+//! many LINES the message is written over and how the break between them is written,
+//! along how many placeholders it carries
 //! and WHERE they stand, and along the kind of target the rendering is handed to (a
 //! topic read through its subscription, a queue read directly).
 //!
@@ -128,6 +130,20 @@ fn rows() -> Vec<Row> {
             case: "a quoted message over three lines carrying two placeholders",
             template: "\"Order: <order>\\nAmount: <amount>\\n--\"",
             rendered: || format!("\"Order: {ORDER}\\nAmount: {AMOUNT}\\n--\""),
+        },
+        Row {
+            // The multi-line notification a template delivers as the quoted LINES it
+            // is written as: JSON text is a sequence of values, so each line is one
+            // of them, and what the target receives is those lines with their own
+            // quotes and the break between them.
+            case: "a message written as the quoted lines it delivers",
+            template: "\"Order <order> is <amount>\"\n\"Matched by <aws.events.rule-name>\"",
+            rendered: || format!("\"Order {ORDER} is {AMOUNT}\"\n\"Matched by {RULE}\""),
+        },
+        Row {
+            case: "two quoted lines carrying no placeholder",
+            template: "\"first\"\n\"second\"",
+            rendered: || "\"first\"\n\"second\"".to_string(),
         },
         Row {
             // A placeholder EventBridge fills from the DELIVERY stands in a

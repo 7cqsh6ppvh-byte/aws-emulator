@@ -3,15 +3,16 @@
 //! The attribute NAMES a write of one topic attribute by name accepts.
 //!
 //! `SetTopicAttributes` writes the closed set of names its own `AttributeName` member
-//! documents. Every other name — one SNS defines for no topic attribute, one it computes
-//! rather than stores, one it defines for a subscription, and one only `CreateTopic`
-//! writes (the topic's kind) — is outside that set and is refused the same way: HTTP 400,
-//! `InvalidParameter`, and the bare sentence naming the request MEMBER the name arrived
-//! in, with nothing of the request echoed back. The topic keeps every attribute it held.
+//! documents. A name SNS defines for NO topic attribute of that topic — one it defines for
+//! nothing, one it computes rather than stores, one it defines for a subscription — is
+//! outside that set and is refused the same way: HTTP 400, `InvalidParameter`, and the bare
+//! sentence naming the request MEMBER the name arrived in, with nothing of the request
+//! echoed back. The topic keeps every attribute it held.
 //!
-//! The attribute-framed `Invalid parameter: <Name>: <reason>` form belongs to the other
-//! condition — a VALUE a settable attribute does not take — and the controls below pin
-//! that it stays there.
+//! The attribute-framed `Invalid parameter: <Name>: <reason>` form belongs to the two other
+//! conditions — a VALUE a settable attribute does not take, and a name SNS DOES define and
+//! fixes when the topic is minted (`unsettable_topic_kind.rs` is the suite for the second)
+//! — and the controls below pin that it stays there.
 //!
 //! Every call goes over the wire through the router the emulator serves in production, so
 //! nothing but persisted state carries information between calls.
@@ -32,17 +33,6 @@ type UnsettableCase<'a> = (&'a str, &'a str, &'a str);
 /// counters, `EffectiveDeliveryPolicy`), which reports them though no caller writes them;
 /// the subscription names come from `SetSubscriptionAttributesInput$AttributeName`.
 const UNSETTABLE_NAMES: &[UnsettableCase<'_>] = &[
-    ("the creation-only topic kind, turned on", "FifoTopic", "true"),
-    (
-        "the creation-only topic kind, turned off",
-        "FifoTopic",
-        "false",
-    ),
-    (
-        "the creation-only topic kind, with a value no flag takes",
-        "FifoTopic",
-        "perhaps",
-    ),
     (
         "a name SNS defines for no topic attribute",
         "NotAnAttribute",
@@ -138,7 +128,9 @@ async fn set_topic_attributes_refuses_every_name_it_does_not_write() {
 }
 
 /// A standard topic reports NO `FifoTopic` at all — absence is how SNS reports a topic
-/// that is not ordered — and a refused write of it leaves that absence in place.
+/// that is not ordered — and a refused write of it leaves that absence in place. WHICH
+/// sentence that write is refused with is `unsettable_topic_kind.rs`'s question; what is
+/// asserted here is that the refusal leaves the topic standard.
 #[tokio::test]
 async fn a_standard_topic_reports_no_topic_kind_before_or_after_the_refusal() {
     let sns = Sns::new();

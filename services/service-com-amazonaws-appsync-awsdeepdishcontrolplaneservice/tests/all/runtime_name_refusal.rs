@@ -8,9 +8,12 @@
 //! > `APPSYNC_JS` (`smithy_query(query="shape", shape="AppSyncRuntime,RuntimeName")`), and
 //! > no operation that takes a runtime models `ValidationException` — the one client-input
 //! > error they model is `BadRequestException` (400). So a `runtime.name` outside that value
-//! > set is refused under `BadRequestException` carrying AppSync's own sentence for it,
-//! > which diagnoses the runtime as unsupported and names neither the member path, nor the
-//! > permitted set, nor the rejected value — whichever operation the runtime was named on.
+//! > set is refused under `BadRequestException`, worded as AppSync words that member ON THAT
+//! > OPERATION: an operation that STORES a definition states the service's own diagnosis of
+//! > the runtime, naming neither the member path, nor the permitted set, nor the rejected
+//! > value, while the data-plane operation that EVALUATES code states the validating layer's
+//! > constraint report, which names the member path and recites the permitted set and
+//! > withholds the rejected value.
 //!
 //! The rows span what the rule generalises over: the operation the runtime is named on
 //! (every one whose input carries an `AppSyncRuntime`) and the rejected value.
@@ -26,10 +29,17 @@ use super::functions::create_data_source;
 /// The one value `RuntimeName` declares.
 const APPSYNC_JS: &str = "APPSYNC_JS";
 
-/// The sentence AppSync states a runtime outside that value set in. Written out here rather
-/// than read off the service's own table, so a change of wording is caught rather than
-/// followed.
+/// The sentence AppSync states a runtime outside that value set in, on the operations that
+/// STORE a definition. Written out here rather than read off the service's own table, so a
+/// change of wording is caught rather than followed.
 const RUNTIME_REFUSAL: &str = "The provided runtime is not supported.";
+
+/// The report the data-plane operation that EVALUATES code states the same value set in:
+/// the validating layer's own clause, naming the member path and reciting the permitted set
+/// with the rejected value withheld.
+const RUNTIME_REPORT: &str = "1 validation error detected: Value at 'runtime.name' failed to \
+                              satisfy constraint: Member must satisfy enum value set: \
+                              [APPSYNC_JS]";
 
 /// The only `runtimeVersion` the runtime has: "Currently, the only allowed version is
 /// `1.0.0`" (`AppSyncRuntime$runtimeVersion`).
@@ -51,6 +61,8 @@ struct Named {
     method: &'static str,
     path: String,
     body: Value,
+    /// The message this operation states a runtime outside the value set in.
+    refusal: &'static str,
 }
 
 /// Every operation whose input carries an `AppSyncRuntime`, each as a request that is
@@ -104,6 +116,7 @@ async fn requests_naming_a_runtime(router: &MultiServiceRouter) -> Vec<Named> {
             method: "POST",
             path: "/v1/dataplane-evaluatecode".to_string(),
             body: json!({"code": CODE, "context": "{}", "function": "request"}),
+            refusal: RUNTIME_REPORT,
         },
         Named {
             label: "CreateFunction",
@@ -114,6 +127,7 @@ async fn requests_naming_a_runtime(router: &MultiServiceRouter) -> Vec<Named> {
                 "dataSourceName": "ds_runtime",
                 "code": CODE,
             }),
+            refusal: RUNTIME_REFUSAL,
         },
         Named {
             label: "UpdateFunction",
@@ -124,6 +138,7 @@ async fn requests_naming_a_runtime(router: &MultiServiceRouter) -> Vec<Named> {
                 "dataSourceName": "ds_runtime",
                 "code": CODE,
             }),
+            refusal: RUNTIME_REFUSAL,
         },
         Named {
             label: "CreateResolver",
@@ -134,12 +149,14 @@ async fn requests_naming_a_runtime(router: &MultiServiceRouter) -> Vec<Named> {
                 "dataSourceName": "ds_runtime",
                 "code": CODE,
             }),
+            refusal: RUNTIME_REFUSAL,
         },
         Named {
             label: "UpdateResolver",
             method: "POST",
             path: format!("/v1/apis/{api_id}/types/Query/resolvers/field"),
             body: json!({"dataSourceName": "ds_runtime", "code": CODE}),
+            refusal: RUNTIME_REFUSAL,
         },
     ]
 }
@@ -156,7 +173,7 @@ async fn with_runtime_name(
 }
 
 /// A `runtime.name` outside the value set is the service's own `BadRequestException`,
-/// carrying AppSync's sentence for an unsupported runtime.
+/// carrying the message that operation words the member in.
 #[tokio::test]
 async fn a_runtime_name_outside_the_value_set_is_a_bad_request() {
     let router = router();
@@ -172,23 +189,40 @@ async fn a_runtime_name_outside_the_value_set_is_a_bad_request() {
                 "case {case:?}: expected 400 BadRequestException, got {answer:?}"
             );
             assert_eq!(
-                answer.message, RUNTIME_REFUSAL,
-                "case {case:?}: expected {RUNTIME_REFUSAL:?}, got {answer:?}"
+                answer.message, request.refusal,
+                "case {case:?}: expected {:?}, got {answer:?}",
+                request.refusal
             );
             assert!(
-                !answer.message.contains("runtime.name")
-                    && !answer.message.contains(APPSYNC_JS)
-                    && (rejected.is_empty() || !answer.message.contains(rejected)),
-                "case {case:?}: expected the sentence to name neither the member, nor the \
-                 permitted set, nor the rejected value, got {answer:?}"
+                rejected.is_empty() || !answer.message.contains(rejected),
+                "case {case:?}: expected the refusal to withhold the rejected value, got \
+                 {answer:?}"
             );
+            // A SENTENCE of the service's own diagnoses the runtime and recites nothing of
+            // the model; the data-plane REPORT recites the member path and the permitted set
+            // by construction, which is what makes the two voices distinguishable.
+            if request.refusal == RUNTIME_REFUSAL {
+                assert!(
+                    !answer.message.contains("runtime.name")
+                        && !answer.message.contains(APPSYNC_JS),
+                    "case {case:?}: expected the sentence to name neither the member nor the \
+                     permitted set, got {answer:?}"
+                );
+            } else {
+                assert!(
+                    answer.message.contains("runtime.name")
+                        && answer.message.contains(APPSYNC_JS),
+                    "case {case:?}: expected the report to name the member and recite the \
+                     permitted set, got {answer:?}"
+                );
+            }
         }
 
         // The same request with the one value the set holds is not refused for its
         // runtime: whatever each operation then answers, it is not this refusal.
         let answer = with_runtime_name(&router, request, APPSYNC_JS).await;
         assert_ne!(
-            answer.message, RUNTIME_REFUSAL,
+            answer.message, request.refusal,
             "case {}: expected the accepted runtime name not to be refused, got {answer:?}",
             request.label
         );

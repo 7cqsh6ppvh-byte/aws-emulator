@@ -253,7 +253,8 @@ async fn the_query_is_reported_verbatim_and_decoded_and_header_names_arrive_lowe
 ///
 /// The address itself is the emulator's to choose (it is the one the URL is SERVED at), so
 /// what every row asserts is the relation between the published value and the event: the
-/// endpoint the event reports is the host of the published authority, and the url id is
+/// endpoint the event reports is the published address — its NAME under `domainName` and the
+/// address a request states it addressed under the host header — and the url id is
 /// reported where the format reports the endpoint's identity. The rows span the addressings a
 /// client reaches the endpoint by, because the answer is the URL's own however it was
 /// addressed. The forms an address itself takes — a name, a literal, a bracketed IPv6 literal
@@ -301,9 +302,10 @@ async fn the_event_names_the_published_endpoint_and_the_url_id() {
             answer.summary()
         );
         let document = answer.json();
-        // (the member the event reports the endpoint's host in, the value it carries)
-        let reported: &[(&str, String)] = &[
-            ("domainName", text(case, &document, "domainName")),
+        // (the member the event reports the endpoint in, the value it carries, what it must
+        // be: the domain NAME alone, and the ADDRESS a request states it addressed)
+        let reported: &[(&str, String, &str)] = &[
+            ("domainName", text(case, &document, "domainName"), host),
             (
                 "the host header",
                 document
@@ -314,13 +316,15 @@ async fn the_event_names_the_published_endpoint_and_the_url_id() {
                     .unwrap_or_else(|| {
                         panic!("case {case:?}: the event must carry a host header, got {document}")
                     }),
+                published.as_str(),
             ),
         ];
-        for (member, value) in reported {
+        for (member, value, expected) in reported {
             assert_eq!(
-                value.as_str(), host,
-                "case {case:?}: expected {member} to name the host of the published endpoint \
-                 {host:?}, got {value:?}"
+                value.as_str(),
+                *expected,
+                "case {case:?}: expected {member} to name the published endpoint as \
+                 {expected:?}, got {value:?}"
             );
         }
         for member in ["apiId", "domainPrefix"] {

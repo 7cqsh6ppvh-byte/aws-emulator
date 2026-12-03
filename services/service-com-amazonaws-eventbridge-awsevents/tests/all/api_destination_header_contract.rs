@@ -116,15 +116,6 @@ fn authority_of(url: &str) -> String {
         .unwrap_or_else(|| panic!("the endpoint {url:?} names a scheme and an authority"))
 }
 
-/// The HOST of `authority`: the name alone, without the port the dialable address carries.
-/// The workspace's one reading of that (`service_common::data_plane_addressing::host_only`),
-/// which is what a function URL reports to its handler as the request's `host` — a function
-/// URL is published as an HTTPS endpoint, reached on that scheme's own port, so the endpoint
-/// its handler is told about is a bare host whatever port this emulator answers it on.
-fn host_of(authority: &str) -> &str {
-    ::service_common::data_plane_addressing::host_only(authority)
-}
-
 /// Every default above, as the expectations of a row that changes none of them.
 const DEFAULTS: [Expected; 5] = [
     (CONTENT_TYPE.0, Some(CONTENT_TYPE.1)),
@@ -372,9 +363,10 @@ async fn an_api_destination_request_carries_eventbridges_own_headers_and_the_tar
         assert_headers(case, &echoed, row.expected);
         // The length the request declares is the length of the entity it carries, and the
         // endpoint it names is the destination's own: the invocation is addressed at the
-        // endpoint's whole authority — a function URL's address admits a request naming no
-        // other, so a delivery that arrived at all was addressed there — while what the
-        // handler is TOLD is that endpoint's host, which carries no port.
+        // endpoint's whole AUTHORITY — the host together with the port the
+        // `InvocationEndpoint` declares — which is what `Host` names and what the handler
+        // reads it back as, so a destination that dispatches on `Host` can tell which
+        // endpoint of a shared front door it was called on.
         let declared = echoed["headers"]["content-length"].as_str().unwrap_or_default();
         let carried = echoed["length"].as_i64().unwrap_or_default();
         assert_eq!(
@@ -385,9 +377,9 @@ async fn an_api_destination_request_carries_eventbridges_own_headers_and_the_tar
         );
         assert_eq!(
             echoed["headers"]["host"].as_str(),
-            Some(host_of(&authority)),
-            "case {case:?}: expected the request to name the endpoint's host {:?}, got {echoed}",
-            host_of(&authority)
+            Some(authority.as_str()),
+            "case {case:?}: expected the request to name the endpoint's authority \
+             {authority:?}, got {echoed}"
         );
         // The request that carried those headers carried the EVENT: a header the invocation
         // could not carry costs the delivery nothing else.

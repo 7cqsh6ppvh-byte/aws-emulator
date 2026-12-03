@@ -352,7 +352,20 @@ async fn a_refused_condition_answers_the_services_sentence_for_it() {
             message: "Invalid parameter: AttributeName",
         },
         Refusal {
-            case: "SetTopicAttributes with a name only CreateTopic sets",
+            case: "SetTopicAttributes with the kind a FIFO topic has, which only CreateTopic \
+                   sets",
+            action: "SetTopicAttributes",
+            params: params(&[
+                ("TopicArn", &fifo),
+                ("AttributeName", "FifoTopic"),
+                ("AttributeValue", "false"),
+            ]),
+            status: 400,
+            code: "InvalidParameter",
+            message: "Invalid parameter: FifoTopic: Modifying topic type is not supported",
+        },
+        Refusal {
+            case: "SetTopicAttributes with a kind a standard topic has no attribute of",
             action: "SetTopicAttributes",
             params: params(&[
                 ("TopicArn", &topic),

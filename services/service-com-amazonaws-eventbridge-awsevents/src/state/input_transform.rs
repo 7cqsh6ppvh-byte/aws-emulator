@@ -531,13 +531,16 @@ fn quoted_source(read: &str) -> String {
 /// Why `template` states no JSON document — the parser's own account of the text it read
 /// and where in it the reading stopped — or `None` when it states one.
 ///
-/// What an `InputTransformer` delivers is the JSON text a target is handed, and a
-/// template is that document with holes in it ([`as_a_parser_reads_it`]): an
+/// What an `InputTransformer` delivers is the JSON TEXT a target is handed, and a
+/// template is that text with holes in it ([`as_a_parser_reads_it`]): an
 /// object or array carrying placeholders states one, a QUOTED string states the
-/// string it is, a template that is nothing but one placeholder states the value
-/// that placeholder will carry (`<aws.events.event.json>` is the event), and a
-/// bare unquoted sentence, a structure never closed, a placeholder standing where
-/// an object's KEY does and a raw line break inside a string literal state none.
+/// string it is, several quoted strings one after another state the lines of text they
+/// are ([`parse_account`] reads a sequence of values), a template that is nothing but one
+/// placeholder states the value that placeholder will carry
+/// (`<aws.events.event.json>` is the event), and a bare unquoted sentence, a structure
+/// never closed, a placeholder standing where an object's KEY does, a raw line break
+/// inside a string literal and text that is no value where a value has to begin state
+/// none.
 ///
 /// The account is the parser's, so a caller reads WHERE its template stopped
 /// being a document: the text that was read, bounded ([`quoted_source`]), and the line
@@ -552,10 +555,18 @@ pub fn not_a_json_document(template: &str) -> Option<String> {
 
 /// The parser's own account of `read` — the text it read, bounded
 /// ([`quoted_source`]), and the line and column the reading stopped at — or `None`
-/// when `read` IS a JSON document.
+/// when `read` IS JSON text.
 ///
-/// The one account this service reports for every member it reads a JSON document
-/// out of: the `InputTemplate` a target renders its input with (read with each
+/// JSON TEXT is read as the SEQUENCE OF VALUES it is: the reading takes value
+/// after value from the head of the text until the text is exhausted, so a text
+/// written as several values one after another — the quoted lines a template is
+/// written as to deliver several lines of text — is read whole, while a text that
+/// stops being a value anywhere in it is not. What a caller has to know is WHERE
+/// that happened, which is why the account carries the line and column of the
+/// first value that could not be read.
+///
+/// The one account this service reports for every member it reads JSON text out
+/// of: the `InputTemplate` a target renders its input with (read with each
 /// placeholder standing for what fills it, [`not_a_json_document`]) and the
 /// constant `Input` a target is handed (read as it was submitted,
 /// `crate::state::request_validation`). What a caller has to know is the same in
@@ -563,13 +574,40 @@ pub fn not_a_json_document(template: &str) -> Option<String> {
 /// two refusals carry one account, under the lead-in the service words each member
 /// with.
 pub fn parse_account(read: &str) -> Option<String> {
-    let error = ::serde_json::from_str::<Value>(read).err()?;
+    let error = unread_value(read)?;
     Some(format!(
         "[Source: (String){}; line: {}, column: {}]",
         quoted_source(read),
         error.line(),
         error.column()
     ))
+}
+
+/// The first value of `read` a JSON reading could not take, or `None` when `read` is a
+/// sequence of JSON values and nothing else.
+///
+/// A text holding NO value at all is no JSON text either, and the reading of a
+/// sequence reports that by having nothing to yield; the account such a text carries
+/// is the one a reading of a single value gives, so a caller is told where the text
+/// ran out.
+fn unread_value(read: &str) -> Option<::serde_json::Error> {
+    let mut taken = false;
+    for value in ::serde_json::Deserializer::from_str(read).into_iter::<Value>() {
+        match value {
+            Ok(_) => taken = true,
+            Err(error) => return Some(error),
+        }
+    }
+    if taken {
+        return None;
+    }
+    ::serde_json::from_str::<Value>(read).err()
+}
+
+/// Whether `read` IS JSON text — a sequence of JSON values and nothing else
+/// ([`parse_account`]) — which is what a target may be handed.
+pub fn states_json_text(read: &str) -> bool {
+    unread_value(read).is_none()
 }
 
 /// Whether `template` states a JSON document at all ([`not_a_json_document`]).
@@ -947,6 +985,19 @@ mod tests {
                 "a quoted string written over two lines",
                 "\"line one <order>\nline two\"",
                 false,
+            ),
+            // Several quoted strings one after another are the LINES of text the
+            // template delivers: JSON text is a sequence of values, so the reading
+            // takes each of them.
+            (
+                "two quoted strings on two lines",
+                "\"line one <order>\"\n\"line two <amount>\"",
+                true,
+            ),
+            (
+                "three quoted strings on three lines",
+                "\"a\"\n\"b <order>\"\n\"c\"",
+                true,
             ),
             (
                 "an object written over two lines",

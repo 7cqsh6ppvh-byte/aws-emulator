@@ -153,6 +153,25 @@ pub fn reported_topic_attribute(topic: &TopicRecord, name: &str) -> Option<Strin
     }
 }
 
+/// The sentence a write of the create-only attribute `name` to `topic` is refused with.
+///
+/// Which of the two refusals it takes is a property of the TOPIC, because a create-only
+/// attribute is one SNS fixes when the topic is minted and reports only where the topic's
+/// kind gives it meaning ([`reported_topic_attribute`]): a topic that REPORTS the attribute
+/// has one, so the write is refused by naming that attribute and the change SNS does not
+/// support ([`super::topic_type_not_modifiable_refusal`]) — the caller named a real
+/// attribute of this topic and what it cannot do is move it. A topic that reports it NOT has
+/// no such attribute at all, which is the condition SNS refuses the way it refuses any name
+/// this call does not write: the bare sentence naming the request member
+/// ([`super::INVALID_ATTRIBUTE_NAME_REFUSAL`]), the same one a name it defines only for the
+/// other kind of topic takes ([`kind_refusal`]).
+pub fn create_only_attribute_refusal(topic: &TopicRecord, name: &str) -> String {
+    if reported_topic_attribute(topic, name).is_some() {
+        return super::topic_type_not_modifiable_refusal(name);
+    }
+    super::INVALID_ATTRIBUTE_NAME_REFUSAL.to_string()
+}
+
 /// The topic a write is judged against: what the attribute map the write would leave
 /// has to be consistent WITH, as against the value's own domain.
 ///

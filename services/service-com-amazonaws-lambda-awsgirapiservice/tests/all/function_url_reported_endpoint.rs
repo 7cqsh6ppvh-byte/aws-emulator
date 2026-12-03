@@ -3,14 +3,13 @@
 //! WHICH endpoint a function URL invocation tells its handler about, driven end to end over
 //! this service's own data plane through the production `MultiServiceRouter`.
 //!
-//! RULE under test: the endpoint the payload-format-2.0 event reports — `headers.host` and
-//! `requestContext.domainName` beside it — is the HOST of the address this service announced
-//! for that function URL: "the HTTP URL endpoint for your function"
-//! (`smithy_query(query="doc",shape="FunctionUrlConfig",member="FunctionUrl")`), the name
-//! alone and never a port. A function URL is published as an HTTPS endpoint, reached on that
-//! scheme's own port, so its authority is a bare host: a client that takes the host out of
-//! the announced value and a handler that reads the event therefore read ONE string, whatever
-//! port this emulator happens to answer that host on.
+//! RULE under test: the endpoint the payload-format-2.0 event reports is the address this
+//! service announced for that function URL — "the HTTP URL endpoint for your function"
+//! (`smithy_query(query="doc",shape="FunctionUrlConfig",member="FunctionUrl")`) — read two
+//! ways: `requestContext.domainName` is its DOMAIN NAME, the name alone and never a port,
+//! and `headers.host` is what a request states as the endpoint it addressed, which is that
+//! endpoint's AUTHORITY — the name together with the port a client dials. On AWS's own
+//! published form, whose authority is a bare host, the two are ONE string.
 //!
 //! The rows differ along what the rule generalises over: the address the URL is PUBLISHED at
 //! (the emulator's own loopback endpoint and the documented AWS host), the addressing a
@@ -139,13 +138,18 @@ async fn the_event_reports_the_host_the_url_is_published_at() {
         ];
         for (addressed_case, host, uri) in addressings {
             let document = reported(&router, &addressed_case, &host, &uri).await;
-            for member in ["host", "domainName"] {
-                let value = document.get(member).and_then(Value::as_str);
+            // (the member, the reading of the published address it reports)
+            let expected: &[(&str, &str)] = &[
+                ("domainName", reported_host.as_str()),
+                ("host", published.as_str()),
+            ];
+            for (member, want) in expected {
+                let value = document.get(*member).and_then(Value::as_str);
                 assert_eq!(
                     value,
-                    Some(reported_host.as_str()),
-                    "case {addressed_case:?}: expected {member} to name the published endpoint's \
-                     host {reported_host:?}, got {value:?}"
+                    Some(*want),
+                    "case {addressed_case:?}: expected {member} to name the published endpoint \
+                     as {want:?}, got {value:?}"
                 );
             }
         }

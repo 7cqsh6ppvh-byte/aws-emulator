@@ -18,6 +18,13 @@
 //! nothing serves at all. Both services are mounted on this suite's own engine, and the
 //! backend's answer is read back through what the HANDLER reported about the request it was
 //! handed, so a row that answered without the request reaching the function fails here.
+//!
+//! The request passed on ADDRESSES the endpoint the `uri` names, so its `Host` is that
+//! endpoint's AUTHORITY — the host plus the port the `uri` carries — and not the host alone
+//! or the client's own: the api opens the connection to the integration endpoint, and a
+//! backend that routes or signs on `Host` has to see the authority it is served on. Every
+//! row that reaches the handler asserts it, read out of the published endpoint rather than
+//! written down, because which address this emulator binds is not the test's to choose.
 
 use std::io::Write as _;
 use std::time::Duration;
@@ -81,6 +88,7 @@ def lambda_handler(event, context):
                 "rawQueryString": event.get("rawQueryString"),
                 "method": context_http.get("method"),
                 "sent": (event.get("headers") or {}).get("x-sent"),
+                "host": (event.get("headers") or {}).get("host"),
                 "apiId": (event.get("headers") or {}).get("x-amzn-apigateway-api-id"),
             }
         ),
@@ -435,6 +443,13 @@ async fn an_http_proxy_method_answers_with_the_function_urls_own_response() {
     // The endpoint ends in `/`, the path a function URL's own root is addressed by, so the
     // onward path is what follows it.
     let base = endpoint.trim_end_matches('/').to_string();
+    // The AUTHORITY the integration `uri` names — the host together with the port the
+    // published endpoint carries — which is the address the api opens the connection to and
+    // so what the request it passes on states as its `Host`.
+    let backend_authority = base
+        .split_once("://")
+        .map(|(_scheme, rest)| rest.split('/').next().unwrap_or(rest).to_string())
+        .unwrap_or_else(|| panic!("setup: the published endpoint {base:?} names an authority"));
     given_proxy_resource(
         &router,
         &api,
@@ -616,6 +631,9 @@ async fn an_http_proxy_method_answers_with_the_function_urls_own_response() {
                 "rawQueryString": raw_query,
                 "method": "GET",
                 "sent": SENT_VALUE,
+                // The endpoint the request was ADDRESSED at: the authority of the
+                // integration `uri`, which is what the api opens the connection to.
+                "host": backend_authority.clone(),
                 // The api names ITSELF to the endpoint it passes the request on to, in the
                 // header API Gateway adds to an integration request.
                 "apiId": api.clone(),

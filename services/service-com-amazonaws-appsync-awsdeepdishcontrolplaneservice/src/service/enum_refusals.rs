@@ -73,6 +73,22 @@ const GRAPHQL_API_LISTING: &[&str] = &["ListGraphqlApis"];
 /// carries no such member).
 const GRAPHQL_API_CREATE: &[&str] = &["CreateGraphqlApi"];
 
+/// The operations that STORE a definition and so carry an `AppSyncRuntime` for it
+/// (`smithy_query(query="operation", operation="CreateFunction,UpdateFunction,
+/// CreateResolver,UpdateResolver")`), which diagnose the runtime in the service's own
+/// words.
+///
+/// The data-plane operation that carries one instead states the validating layer's own
+/// constraint report under its own modelled client error
+/// (`super::EVALUATING_OPERATIONS`), which is the voice that surface refuses a member's
+/// value set in.
+const RUNTIME_WRITES: &[&str] = &[
+    "CreateFunction",
+    "UpdateFunction",
+    "CreateResolver",
+    "UpdateResolver",
+];
+
 /// Every member whose enum refusal AppSync words itself, with the sentence it states.
 ///
 /// The members are the model's (`smithy_query(query="shape",
@@ -89,11 +105,13 @@ const WORDED: &[Worded] = &[
         operations: &[],
         sentence: "Invalid relational database source type",
     },
-    // The runtime a request names for the code it carries (`RuntimeName`: `APPSYNC_JS`):
-    // the service diagnoses the runtime as unsupported rather than reciting the set.
+    // The runtime a request names for the code it STORES (`RuntimeName`: `APPSYNC_JS`):
+    // the service diagnoses the runtime as unsupported rather than reciting the set. The
+    // data-plane operation that EVALUATES code recites the set instead
+    // ([`RUNTIME_WRITES`]).
     Worded {
         path: "runtime.name",
-        operations: &[],
+        operations: RUNTIME_WRITES,
         sentence: "The provided runtime is not supported.",
     },
     // A sync configuration's two strategies, each stated as a value that has to be of that

@@ -2812,25 +2812,27 @@ fn transformed(
 }
 
 /// Why the input this delivery built is not one a target may be handed, as the
-/// invocation outcome that records it — or `None` when it is a JSON document.
+/// invocation outcome that records it — or `None` when it is JSON text.
 ///
 /// The rule AWS follows: what a target receives is JSON text, whether it is the
 /// event envelope, the target's own constant ("Input: valid JSON text passed to
-/// the target") or what its `InputPath` or `InputTransformer` rendered. A
-/// rendering is NOT guaranteed to be one: a placeholder carries the selected
-/// value as it reads and nothing escapes it for the place it lands in
+/// the target") or what its `InputPath` or `InputTransformer` rendered. The reading
+/// of JSON text is the one this service reads every such member by
+/// ([`crate::state::input_transform::states_json_text`]: the sequence of values the
+/// text is). A rendering is NOT guaranteed to be one: a placeholder carries the
+/// selected value as it reads and nothing escapes it for the place it lands in
 /// ([`crate::state::input_transform::render`]), so a template may render text
-/// that is no JSON document — a sentence, or a quoted string a substituted quote
+/// that is no JSON text — a sentence, or a quoted string a substituted quote
 /// broke in half. Such an input is an invocation that FAILS: nothing is handed to
 /// the target, the event goes to the target's dead-letter queue and the rule
 /// counts it on `FailedInvocations`, like any other refused invocation (see
 /// [`deliver`]).
 ///
 /// The condition is [`crate::state::INVALID_JSON`]: what the delivery had to send
-/// is not a JSON document, which is a fact about the input rather than about the
+/// is not JSON text, which is a fact about the input rather than about the
 /// target's identity or existence.
 fn invalid_input_refusal(body: &str) -> Option<crate::state::InvocationOutcome> {
-    if ::serde_json::from_str::<&::serde_json::value::RawValue>(body).is_ok() {
+    if crate::state::input_transform::states_json_text(body) {
         return None;
     }
     Some(crate::state::InvocationOutcome::Failed {

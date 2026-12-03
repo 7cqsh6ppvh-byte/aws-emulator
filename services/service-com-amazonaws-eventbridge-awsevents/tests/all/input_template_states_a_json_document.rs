@@ -24,10 +24,10 @@
 //! `ManagedRuleException` and `ResourceNotFoundException`), so the code and the
 //! wording are the recorded refusal's: clients discriminate this one by message.
 //!
-//! The tables span the class rather than the one recorded case: the rows differ
-//! along the FORM of the template (an object, an array, a quoted string, a bare
-//! placeholder, bare text, a structure never closed, a placeholder as an object
-//! key), along WHERE its placeholders stand, along how many LINES it is written
+//! The tables span the class rather than the one recorded case: the rows differ along the
+//! FORM of the template (an object, an array, a quoted string, quoted lines one after
+//! another, a bare placeholder, bare text, a structure never closed, a placeholder as an
+//! object key), along WHERE its placeholders stand, along how many LINES it is written
 //! over and how the break between them is written, along whether the placeholder is
 //! the caller's own or one of the reserved namespace, and along the KIND of target
 //! the template is written for (an Amazon SQS queue, an Amazon Kinesis stream).
@@ -193,6 +193,19 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a document carrying no placeholder at all",
             template: "{\"fixed\": true}",
+            states_a_document: true,
+        },
+        Row {
+            // Several quoted strings one after another are the LINES of text the
+            // template delivers: JSON text is a sequence of values, so a message
+            // written over two lines states one line per value.
+            case: "two quoted lines, each carrying a placeholder",
+            template: "\"Order <who> is <amount>\"\n\"Matched by <aws.events.rule-name>\"",
+            states_a_document: true,
+        },
+        Row {
+            case: "three quoted lines carrying no placeholder",
+            template: "\"first\"\n\"second\"\n\"third\"",
             states_a_document: true,
         },
         // Each of these states no document, so no target is written for it.

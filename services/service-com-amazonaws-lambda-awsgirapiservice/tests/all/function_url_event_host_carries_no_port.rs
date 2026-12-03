@@ -5,22 +5,25 @@
 //!
 //! RULE under test:
 //!
-//! > A function URL is published as an HTTPS endpoint, reached on that scheme's own port, so
-//! > the authority of the announced `FunctionUrl` is a bare HOST — and that host, carrying no
-//! > port, is what the event reports as `headers.host` and as `requestContext.domainName`. A
-//! > client that takes the host out of the announced value and a handler that reads the
-//! > event's `host` therefore read ONE string, whatever port this emulator happens to answer
-//! > that host on; the port of the hop the front door terminated is stated separately, as the
-//! > `x-forwarded-port` of the scheme the endpoint is published under.
+//! > The two members a function URL's payload-format-2.0 event reports its endpoint in are
+//! > two readings of the address the URL was PUBLISHED at.
+//! > `requestContext.domainName` is a DOMAIN NAME, so it is the name alone and carries no
+//! > port, whatever port this emulator answers that name on; the port of the hop the front
+//! > door terminated is stated separately, as the `x-forwarded-port` of the scheme the
+//! > endpoint is published under. `headers.host` is what a request STATES as the endpoint it
+//! > addressed, which is that endpoint's AUTHORITY — the name together with the port a
+//! > client dials — so it carries the port when the published address names one. On AWS's
+//! > own published form, whose authority is a bare host, the two are ONE string.
 //!
 //! The rows span what the rule generalises over: the address the URL is PUBLISHED at (a
 //! create addressed at the emulator's own loopback endpoint and one addressed at this
 //! service's own host), the addressing a client reaches the endpoint BY (the published
 //! authority a consumer dials, the reserved local-endpoint path, and the url id as the first
 //! path segment), and the path within the URL (its own root, a path below it, a path with a
-//! query). The host a client reads out of the announced value comes from the shared harness's
-//! one reading of it (`Endpoint::announced_host`) rather than being written down, because
-//! which address this emulator can bind is not the test's to choose.
+//! query). The values a client reads out of the announced address come from the shared
+//! harness's own readings of it (`Endpoint::announced_host`, `Endpoint::announced_authority`)
+//! rather than being written down, because which address this emulator can bind is not the
+//! test's to choose.
 //!
 //! The harness (`Endpoint`, `addressed`, `given_configured_url_at`, `given_function`,
 //! `grant_public_access`, `router_on`, `send`) is the one `function_url_data_plane` builds;
@@ -118,7 +121,7 @@ fn text(case: &str, document: &Value, member: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_event_reports_the_published_host_and_never_a_port() {
+async fn the_event_reports_the_published_endpoint_as_a_name_and_as_an_address() {
     // (case, the endpoint the create was addressed at, the function's name)
     let published_at: &[(&str, &str, &str)] = &[
         (
@@ -150,34 +153,38 @@ async fn the_event_reports_the_published_host_and_never_a_port() {
         let router = router_on(&engine);
         given_function(&router, function, &reporting_handler()).await;
         let endpoint = given_public_url(&router, function, created_at).await;
-        // What a client reads out of the announced value, through the harness's one reading
-        // of it.
-        let expected = endpoint.announced_host().to_string();
+        // What a client reads out of the announced value, through the harness's own readings
+        // of it: the name alone, and the address it dials.
+        let name = endpoint.announced_host().to_string();
+        let address = endpoint.announced_authority().to_string();
         assert!(
-            !expected.is_empty(),
-            "case {published_case:?}: the announced address must name a host, got {:?}",
-            endpoint.announced_authority()
+            !name.is_empty(),
+            "case {published_case:?}: the announced address must name a host, got {address:?}"
         );
 
         for (addressing_case, addressing) in addressings {
             for (path_case, within) in paths {
                 let case = format!("{published_case}, reached by {addressing_case}, at {path_case}");
                 let document = reported(&router, &case, &endpoint, *addressing, within).await;
-                for member in ["host", "domainName"] {
+                // (the member, the reading of the published address it reports)
+                let expected: &[(&str, &str)] =
+                    &[("domainName", name.as_str()), ("host", address.as_str())];
+                for (member, want) in expected {
                     let value = text(&case, &document, member);
                     assert_eq!(
-                        value, expected,
-                        "case {case:?}: expected {member} to be the host a client reads out of \
-                         the announced {:?}, which is {expected:?}, got {value:?}",
-                        endpoint.announced_authority()
-                    );
-                    assert_eq!(
-                        value,
-                        ::service_common::data_plane_addressing::host_only(&value),
-                        "case {case:?}: the host a function URL is published under carries \
-                         neither port nor userinfo, got {member} = {value:?}"
+                        value, *want,
+                        "case {case:?}: expected {member} to be the {} a client reads out of \
+                         the announced {address:?}, which is {want:?}, got {value:?}",
+                        if *member == "domainName" { "name" } else { "address" }
                     );
                 }
+                let reported_name = text(&case, &document, "domainName");
+                assert_eq!(
+                    reported_name,
+                    ::service_common::data_plane_addressing::host_only(&reported_name),
+                    "case {case:?}: the domain name a function URL is published under carries \
+                     neither port nor userinfo, got {reported_name:?}"
+                );
                 let port = text(&case, &document, "forwardedPort");
                 assert_eq!(
                     port, ENDPOINT_PORT,

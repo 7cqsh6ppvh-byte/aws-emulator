@@ -759,23 +759,29 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
         trace_header: &str,
     ) -> Vec<u8> {
         let req = incoming.req;
-        // The endpoint the handler is told about is the function URL's OWN — the HOST of the
-        // address this service PUBLISHED for it, which is the host of the address a client
-        // was handed and dialed and the one `requestContext.domainName` names — rather than
-        // the authority the request happened to reach this process at. It is the NAME alone,
-        // carrying no port: a function URL is published as an HTTPS endpoint, reached on that
-        // scheme's own port, so its authority is a bare host, and the port of the hop this
-        // front door terminated is stated on its own among the `x-forwarded-*` headers
-        // ([`event`]). So a client that takes the host out of the announced `FunctionUrl` and
-        // a handler that reads this value read one string, and a host allow-list written for
-        // the published form matches (`crate::state::function_url`).
+        // The endpoint the handler is told about is the function URL's OWN — the address
+        // this service PUBLISHED for it, rather than the authority the request happened to
+        // reach this process at — so a client that takes the endpoint out of the announced
+        // `FunctionUrl` and a handler that reads the event read ONE endpoint, whichever of
+        // this URL's addressings the request arrived by.
+        //
+        // The two members report two readings of it. `requestContext.domainName` is a
+        // DOMAIN NAME, so it is the name alone, carrying no port, and the port of the hop
+        // this front door terminated is stated on its own among the `x-forwarded-*` headers
+        // ([`event`]); a host allow-list written for the published form matches it
+        // (`crate::state::function_url`). `headers.host` is what a request STATES as the
+        // endpoint it addressed, which is that endpoint's AUTHORITY — the host together with
+        // the port a client dials, which is what a client of the announced URL and a service
+        // fronting this endpoint both write — so it carries the port when the published
+        // address names one. On AWS's own published form the two are one string.
         let domain_name = &target.announced_host;
+        let addressed_authority = &target.announced_authority;
         let headers: Vec<(String, String)> = req
             .headers()
             .iter()
             .map(|(name, value)| {
                 if name.eq_ignore_ascii_case(HOST_HEADER) {
-                    return (name.to_string(), domain_name.clone());
+                    return (name.to_string(), addressed_authority.clone());
                 }
                 (name.to_string(), value.to_string())
             })
@@ -964,7 +970,7 @@ fn raw_query(uri: &str) -> &str {
 }
 
 /// The header a request names the host it addressed in, which the event reports as the
-/// endpoint's own ([`FunctionUrlPlane::event_for`]).
+/// endpoint's own authority ([`FunctionUrlPlane::event_for`]).
 const HOST_HEADER: &str = "host";
 
 /// One served response: the status, headers and body the handler's result described.

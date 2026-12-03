@@ -183,12 +183,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
         // This call writes a closed set of attribute names — the names its own input member
-        // documents — and refuses every other name the same way: the member the name
-        // arrived in, with nothing of the request in the sentence. A name SNS defines for
-        // no topic attribute at all and one it defines but only the CREATE call writes are
-        // both outside that set, so neither is reported as a complaint about the VALUE
-        // ([`state::INVALID_ATTRIBUTE_NAME_REFUSAL`]), and the topic keeps what it holds.
-        if !state::is_settable_topic_attribute(&input.attribute_name) {
+        // documents. A name outside that set which is not an attribute of the TOPIC at all —
+        // one SNS defines for no topic attribute, one it computes rather than stores, one it
+        // defines for a subscription — is refused by naming the member the name arrived in,
+        // with nothing of the request in the sentence
+        // ([`state::INVALID_ATTRIBUTE_NAME_REFUSAL`]). A name SNS DOES define for a topic and
+        // fixes when the topic is MINTED is the other condition, and which of the two it is
+        // depends on the topic's kind — a topic reports its kind only when that kind gives
+        // the attribute meaning — so such a name is judged against the topic below. Either
+        // way the topic keeps what it holds.
+        if !state::is_settable_topic_attribute(&input.attribute_name)
+            && !state::CREATE_ONLY_TOPIC_ATTRIBUTES.contains(&input.attribute_name.as_str())
+        {
             return Err(invalid_parameter(
                 state::INVALID_ATTRIBUTE_NAME_REFUSAL.to_string(),
             ));
@@ -238,6 +244,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            // A name SNS fixes when the topic is minted is refused against THIS topic: the
+            // caller named an attribute of it, or a name that topic has no attribute of at
+            // all ([`state::topic_attributes::create_only_attribute_refusal`]).
+            if state::CREATE_ONLY_TOPIC_ATTRIBUTES.contains(&input.attribute_name.as_str()) {
+                return Err(invalid_parameter(
+                    state::topic_attributes::create_only_attribute_refusal(
+                        &topic,
+                        &input.attribute_name,
+                    ),
+                ));
+            }
             // The value is judged against the attribute's own domain AND against the topic
             // the write lands on — its kind, and the subscriptions a message of the size it
             // would allow has to be deliverable to — under the rule every write of a topic

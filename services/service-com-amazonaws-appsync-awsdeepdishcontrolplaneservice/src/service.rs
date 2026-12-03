@@ -483,6 +483,42 @@ fn recited_value_set(allowed: &[String]) -> Option<&'static [&'static str]> {
 /// The text replaced is built from the SAME two fields the framework interpolated
 /// (`Violation::message`), so it matches the echo exactly whatever the value holds.
 fn without_rejected_enum_values(violations: &[Violation]) -> Option<Refused> {
+    Some(Refused {
+        code: FRAMEWORK_REFUSAL_CODE.to_string(),
+        message: enum_constraint_report(violations)?,
+    })
+}
+
+/// The v1 DATA-PLANE operations that evaluate a definition or a template, which state the
+/// validating layer's own constraint report under their OWN modelled client error rather
+/// than a sentence of this service's
+/// (`crate::state::stated_constraints` carries the same reading for the members those
+/// operations check themselves).
+///
+/// Source: `smithy_query(query="operation", operation="EvaluateCode,
+/// EvaluateMappingTemplate")` — each models `AccessDeniedException`,
+/// [`BAD_REQUEST_CODE`] and `InternalFailureException`, so the report cannot travel
+/// under a shape they do not declare.
+const EVALUATING_OPERATIONS: &[&str] = &["EvaluateCode", "EvaluateMappingTemplate"];
+
+/// The constraint REPORT for a value outside an enumerated value set, under the modelled
+/// client error of an operation that states the report rather than a sentence of its own
+/// ([`EVALUATING_OPERATIONS`]) — `None` for every other operation, and for a refusal that
+/// recites no value set.
+fn reported_enum_refusal(operation: Option<&str>, violations: &[Violation]) -> Option<Refused> {
+    if !operation.is_some_and(|named| EVALUATING_OPERATIONS.contains(&named)) {
+        return None;
+    }
+    Some(Refused {
+        code: BAD_REQUEST_CODE.to_string(),
+        message: enum_constraint_report(violations)?,
+    })
+}
+
+/// The framework's aggregated constraint report with the rejected value lifted out of every
+/// ENUM clause, or `None` when no clause echoes one — the MESSAGE both voices of that
+/// refusal carry ([`without_rejected_enum_values`], [`reported_enum_refusal`]).
+fn enum_constraint_report(violations: &[Violation]) -> Option<String> {
     let echoes_enum_value = violations
         .iter()
         .any(|v| matches!(v.kind, ViolationKind::EnumValue(_)) && v.value.is_some());
@@ -503,10 +539,7 @@ fn without_rejected_enum_values(violations: &[Violation]) -> Option<Refused> {
             &format!("Value at '{}'", violation.path),
         );
     }
-    Some(Refused {
-        code: FRAMEWORK_REFUSAL_CODE.to_string(),
-        message,
-    })
+    Some(message)
 }
 
 /// The member every tagging operation addresses its resource by.
@@ -753,11 +786,14 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
 ///   models;
 /// * a value outside an enumerated type's value set at a member whose refusal AppSync
 ///   WORDS ITSELF is its own `BadRequestException` carrying that sentence
-///   ([`enum_refusals`]), which for a few members is the operation's own; a `format` is
-///   refused by naming the member and the rejected value ([`format_refusal`]); and every
-///   OTHER enumerated member names the member path and the permitted values WITHOUT
-///   echoing the rejected value ([`without_rejected_enum_values`]), under the validating
-///   layer's own code, which is what this service's recordings show for them;
+///   ([`enum_refusals`]), which for a few members is the operation's own; the v1
+///   data-plane operations that EVALUATE a definition or a template recite the value set
+///   instead, under their own modelled client error ([`reported_enum_refusal`]); a
+///   `format` is refused by naming the member and the rejected value
+///   ([`format_refusal`]); and every OTHER enumerated member names the member path and the
+///   permitted values WITHOUT echoing the rejected value
+///   ([`without_rejected_enum_values`]), under the validating layer's own code, which is
+///   what this service's recordings show for them;
 /// * a tag whose VALUE carries a character tags may not hold is its own
 ///   `BadRequestException` stating the tag grammar ([`tag_value_refusal`]), the way the
 ///   service states the grammar of a tag key;
@@ -778,6 +814,7 @@ pub(crate) fn stated_refusal(operation: Option<&str>, violations: &[Violation]) 
         .or_else(|| authorizer_ttl_refusal(violations))
         .or_else(|| member_refusal(violations))
         .or_else(|| format_refusal(violations))
+        .or_else(|| reported_enum_refusal(operation, violations))
         .or_else(|| enum_refusals::stated(operation, violations))
         .or_else(|| without_rejected_enum_values(violations))
         .or_else(|| tag_value_refusal(violations))

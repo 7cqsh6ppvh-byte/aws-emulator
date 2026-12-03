@@ -871,8 +871,9 @@ async fn the_event_carries_the_request_as_payload_format_two_states_it() {
     );
     assert_eq!(
         headers.get("host"),
-        Some(&json!(endpoint.announced_host())),
-        "case \"the host header\": expected the function URL's own endpoint host, got {headers:?}"
+        Some(&json!(endpoint.announced_authority())),
+        "case \"the host header\": expected the authority of the function URL's own published \
+         endpoint, got {headers:?}"
     );
 
     // The endpoint the handler is told about is the URL's own, whichever addressing the
@@ -894,17 +895,25 @@ async fn the_event_carries_the_request_as_payload_format_two_states_it() {
         by_path.summary()
     );
     let reached = by_path.json();
-    for (case, member) in [
-        ("the host header", "/headers/host"),
-        ("the domain name", "/domainName"),
+    // (case, the member, the reading of the URL's own published address it reports)
+    for (case, member, expected) in [
+        (
+            "the host header",
+            "/headers/host",
+            endpoint.announced_authority().to_string(),
+        ),
+        (
+            "the domain name",
+            "/domainName",
+            endpoint.announced_host().to_string(),
+        ),
     ] {
         let reported = reached.pointer(member).cloned().unwrap_or(Value::Null);
         assert_eq!(
             reported,
-            json!(endpoint.announced_host()),
-            "case {case:?}: expected the URL's own endpoint host {:?} however it was reached, \
-             got {reported}",
-            endpoint.announced_host()
+            json!(expected),
+            "case {case:?}: expected the URL's own published endpoint {expected:?} however it \
+             was reached, got {reported}"
         );
     }
 

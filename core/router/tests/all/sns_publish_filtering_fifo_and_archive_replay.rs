@@ -1041,9 +1041,12 @@ async fn a_body_scoped_policy_traverses_an_array_of_objects() {
 }
 
 /// RULE: a topic's TYPE is decided when the topic is created, so it is not among the names
-/// `SetTopicAttributes` writes: the write is refused the way every name that call does not
-/// accept is — the bare sentence naming the request MEMBER the name arrived in, with nothing
-/// of the request in it — and the topic keeps the type it has.
+/// `SetTopicAttributes` writes: the write is refused `400 InvalidParameter` and the topic keeps
+/// the type it has. WHICH sentence it is refused with follows from whether the topic HAS an
+/// attribute of that name: a FIFO topic reports its type, so it is told the attribute it named
+/// cannot be modified, while a standard topic reports none at all — absence is how the service
+/// reports a topic that is not ordered — so it is told the call does not write that name, the
+/// bare sentence naming the request MEMBER that every name the call does not accept takes.
 ///
 /// The rows differ along what the rule generalises over: the kind of topic written to, the
 /// value the write asks for (the other type and the type the topic already has) and, as the
@@ -1054,18 +1057,21 @@ async fn set_topic_attributes_refuses_the_topic_type_as_immutable() {
     let fifo = given_fifo_topic(&router, "setup", "immutable-type").await;
     let standard = given_topic(&router, "setup", "immutable-type-standard", &[]).await;
 
-    let immutable = "Invalid parameter: AttributeName";
+    // The sentence a topic that HAS the attribute takes, and the one a topic that has no
+    // attribute of that name takes.
+    let immutable = "Invalid parameter: FifoTopic: Modifying topic type is not supported";
+    let unwritten = "Invalid parameter: AttributeName";
     // (case, the topic, the attribute, the value, the sentence the write is refused with)
     let rows: &[(&str, &str, &str, &str, &str)] = &[
         ("a FIFO topic converted to standard", &fifo, "FifoTopic", "false", immutable),
         ("a FIFO topic given the type it has", &fifo, "FifoTopic", "true", immutable),
-        ("a standard topic converted to FIFO", &standard, "FifoTopic", "true", immutable),
+        ("a standard topic converted to FIFO", &standard, "FifoTopic", "true", unwritten),
         (
             "a name the service defines for no topic",
             &fifo,
             "NotAnAttribute",
             "true",
-            "Invalid parameter: AttributeName",
+            unwritten,
         ),
     ];
 
