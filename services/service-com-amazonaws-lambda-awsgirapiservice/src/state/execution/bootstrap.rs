@@ -516,7 +516,106 @@ _RUNTIME_ROOT = "/var/runtime"
 # ([_main_library]) — before there is a function to serve in it, because nothing of them
 # reads a function's configuration — and the INIT phase then mounts them where that
 # function's own runtime names ([_prepare]).
-_RUNTIME_LIBRARY = {"runtimeStdlib": {}, "runtimeModules": {}}
+_RUNTIME_LIBRARY = {"runtimeStdlib": {}, "runtimeModules": {}, "supplied": {}}
+
+
+# WHICH copy of a module BOTH a mount of the function's own files and the runtime's own library
+# hold ends up imported.
+#
+# The mount's own copy is tried first, because that is the order a managed runtime resolves
+# them in and because a client library a package pins is the one the function asked for. What
+# this runtime supplies for such a name, though, is an IMPLEMENTATION of that module written
+# over this emulator's own seams rather than the published source, so a copy shipped beside the
+# handler is the only copy of it whose own source has to be compiled and run in this
+# interpreter. Where it cannot be — it raises, or its import is not done inside the span one is
+# given (`span`, stated by the host) — the name resolves to the runtime's own copy instead, at
+# the path the mount's copy occupies, so a function that ships its own copy of a library this
+# runtime supplies is served by one that works rather than failing to be served at all.
+#
+# The fallback is for the ENVIRONMENT, not for the one import (`supplanted`): from the first
+# copy that could not be imported here, every module both sides hold is the runtime's, so a
+# handler never holds half a shipped library and half this runtime's.
+_SUPPLANT = {"span": 0.0, "deadline": None, "depth": 0, "supplanted": False}
+
+
+def _supplant_begin():
+    """Begin the import of a MOUNT's own copy of a module the runtime also supplies, and start
+    the span that import is given where this is the outermost one."""
+    if _SUPPLANT["depth"] == 0 and _SUPPLANT["span"] > 0:
+        _SUPPLANT["deadline"] = time.monotonic() + _SUPPLANT["span"]
+    _SUPPLANT["depth"] += 1
+
+
+def _supplant_end():
+    """That import is over: the span is the outermost one's, so it ends with it."""
+    _SUPPLANT["depth"] = _SUPPLANT["depth"] - 1 if _SUPPLANT["depth"] > 0 else 0
+    if _SUPPLANT["depth"] == 0:
+        _SUPPLANT["deadline"] = None
+
+
+def _supplant_spent():
+    """Whether the span such an import was given has run out."""
+    deadline = _SUPPLANT["deadline"]
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _runtime_supplies(top):
+    """Whether the runtime's own library holds a module under the top-level name `top`."""
+    library = _RUNTIME_LIBRARY["supplied"]
+    return (top + "/__init__.py") in library or (top + ".py") in library
+
+
+def _refuse_mount_import(name):
+    """Refuse the import of a module of a MOUNT this environment no longer imports one from.
+
+    Two refusals, and both of them are the fallback above. A module of a library whose own
+    shipped copy could not be imported here: the runtime's copy is serving that library now, and
+    importing a module of the shipped copy beside it would leave the handler holding half of
+    each. And any module of a mount while the span a shipped copy's import is given is spent,
+    which is what ENDS that import so the fallback can happen — the handler's own modules are
+    imported outside such a span and are never refused by it.
+    """
+
+    top = name.partition(".")[0]
+    if _SUPPLANT["supplanted"] and _runtime_supplies(top):
+        raise ImportError(
+            "this runtime's own copy of %s is serving the function, so %s is not imported from "
+            "the copy shipped with it" % (top, name)
+        )
+    if _supplant_spent():
+        raise ImportError(
+            "%s was not imported inside the span the copy shipped with the function is given"
+            % name
+        )
+
+
+def _supplant_purge(name):
+    """Take out of `sys.modules` every module already imported from a MOUNT for a library the
+    runtime also supplies, and every submodule of `name`.
+
+    What is imported again then comes from ONE library rather than from two: a module of the
+    shipped copy that imported before the fallback is dropped — whether the runtime holds a copy
+    of that module itself or only of others of its library, because a submodule of the shipped
+    copy left standing is one the runtime's own copy of the library would go on binding. A
+    module whose own import is still IN FLIGHT is left alone — the import machinery is holding
+    it and will answer for it itself, and its own loader falls back for it the way this one is
+    falling back now.
+    """
+
+    for held in list(sys.modules):
+        if held == name:
+            continue
+        module = sys.modules.get(held)
+        if getattr(getattr(module, "__spec__", None), "_initializing", False):
+            continue
+        loader = getattr(module, "__loader__", None)
+        of_a_mount = isinstance(loader, _SupplantingLoader) or getattr(
+            loader, "_of_a_mount", False
+        )
+        if held.startswith(name + ".") or (
+            of_a_mount and _runtime_supplies(held.partition(".")[0])
+        ):
+            del sys.modules[held]
 
 
 class _PackageLoader:
@@ -525,17 +624,25 @@ class _PackageLoader:
     `root` is the directory that mount is mounted at, so the file the module reports — and
     the file a frame of it names — is its own path under the directory it was resolved
     from, exactly as it is on a real runtime.
+
+    `of_a_mount` says whether the entries are the FUNCTION's own files — the deployment
+    package's or a layer's — which is what makes an import of this module one the fallback
+    above can end (`_refuse_mount_import`); the runtime's own library is loaded by loaders that
+    carry none of that.
     """
 
-    def __init__(self, path, sources, root):
+    def __init__(self, path, sources, root, of_a_mount=False):
         self._path = path
         self._sources = sources
         self._root = root
+        self._of_a_mount = of_a_mount
 
     def create_module(self, spec):
         return None
 
     def exec_module(self, module):
+        if self._of_a_mount:
+            _refuse_mount_import(module.__name__)
         filename = self._root + "/" + self._path
         source = self._source(filename)
         module.__dict__["__file__"] = filename
@@ -581,6 +688,84 @@ class _PackageLoader:
         """
         directory = self._path.rpartition("/")[0]
         return _PackageResources(self._sources, directory, self._root)
+
+
+class _SupplantingLoader:
+    """Imports the copy a MOUNT ships of a module the runtime also supplies, and falls back to
+    the runtime's own copy of that module where the shipped one cannot be imported here
+    (`_SUPPLANT`).
+
+    `own` loads the mount's copy and `supplied` the runtime's, and BOTH report the path the
+    mount's copy occupies: a package that ships its own copy of a library resolved the import
+    in its own directory whichever copy answered it, so that is the file the module reports and
+    the file a frame of it names.
+
+    The fallback keeps the module's own identity: what the import machinery put in the module
+    before this loader ran — its name, its spec, its loader and, for a package, its search
+    path — is restored before the runtime's copy is executed, so what changes is only which
+    source ran.
+
+    The library is served WHOLE: a module whose own shipped copy ran while ANOTHER module of
+    the library was falling back is served by the runtime's copy too, because half a shipped
+    library over half this runtime's is a library neither side wrote.
+    """
+
+    def __init__(self, own, supplied):
+        self._own = own
+        self._supplied = supplied
+
+    def _reading(self):
+        """WHICH copy answers a question about this module's source and its files: the
+        runtime's once this environment has fallen back to it, and the mount's until then."""
+        return self._supplied if _SUPPLANT["supplanted"] else self._own
+
+    def create_module(self, spec):
+        return None
+
+    def is_package(self, name):
+        return self._own.is_package(name)
+
+    def get_source(self, name):
+        return self._reading().get_source(name)
+
+    def get_resource_reader(self, name):
+        return self._reading().get_resource_reader(name)
+
+    def exec_module(self, module):
+        if _SUPPLANT["supplanted"]:
+            self._supplied.exec_module(module)
+            return
+        held = dict(module.__dict__)
+        _supplant_begin()
+        try:
+            try:
+                self._own.exec_module(module)
+                if not _SUPPLANT["supplanted"]:
+                    return
+                reason = (
+                    "the copy of another module of the same library could not be imported in "
+                    "this runtime"
+                )
+            except BaseException as error:
+                reason = "it raised in this runtime (%s: %s)" % (
+                    type(error).__name__,
+                    error,
+                )
+            _SUPPLANT["supplanted"] = True
+            _supplant_purge(module.__name__)
+            module.__dict__.clear()
+            module.__dict__.update(held)
+            # WHY the module a handler imported is not the one its package ships, written
+            # where the function's own output goes so a client can read it: silence is what
+            # leaves such a function unexplainable.
+            sys.stderr.write(
+                "[WARNING] the copy of %s shipped with this function is not serving it, because "
+                "%s; this runtime's own copy is serving it instead\n"
+                % (module.__name__, reason)
+            )
+            self._supplied.exec_module(module)
+        finally:
+            _supplant_end()
 
 
 # The prefix the host keys a DATA entry of the deployment package under, which is where the
@@ -765,18 +950,33 @@ class _PackageFinder:
 
     `spec_from_loader` is handed in rather than imported here: this runs INSIDE the
     import machinery, so an import of its own would re-enter the machinery.
+
+    `supplied` is the runtime's OWN library, handed to the finder of a mount of the FUNCTION's
+    files: a module this mount ships under a path that library also holds is imported through
+    the loader that falls back to the runtime's copy of it ([_SupplantingLoader]), which is what
+    keeps a function that ships its own copy of such a library served. A finder OF that library
+    carries none, because there is nothing behind it to fall back to.
     """
 
-    def __init__(self, sources, spec_from_loader, root):
+    def __init__(self, sources, spec_from_loader, root, supplied=None, of_a_mount=False):
         self._sources = sources
         self._spec_from_loader = spec_from_loader
         self._root = root
+        self._supplied = supplied or {}
+        self._of_a_mount = of_a_mount
 
     def find_spec(self, name, path=None, target=None):
         key = name.replace(".", "/")
         for candidate, is_package in ((key + "/__init__.py", True), (key + ".py", False)):
             if candidate in self._sources:
-                loader = _PackageLoader(candidate, self._sources, self._root)
+                loader = _PackageLoader(
+                    candidate, self._sources, self._root, self._of_a_mount
+                )
+                if candidate in self._supplied:
+                    loader = _SupplantingLoader(
+                        loader,
+                        _PackageLoader(candidate, self._supplied, self._root),
+                    )
                 return self._spec_from_loader(name, loader, is_package=is_package)
         return None
 
@@ -907,10 +1107,11 @@ class _LayerFinder:
     and only the function's own package wins over a layer's.
     """
 
-    def __init__(self, sources, roots, spec_from_loader):
+    def __init__(self, sources, roots, spec_from_loader, supplied=None):
         self._sources = sources
         self._roots = roots
         self._spec_from_loader = spec_from_loader
+        self._supplied = supplied or {}
 
     def find_spec(self, name, path=None, target=None):
         key = name.replace(".", "/")
@@ -918,7 +1119,16 @@ class _LayerFinder:
             for tail, is_package in ((key + "/__init__.py", True), (key + ".py", False)):
                 candidate = root + "/" + tail
                 if candidate in self._sources:
-                    loader = _PackageLoader(candidate, self._sources, _LAYER_ROOT)
+                    loader = _PackageLoader(candidate, self._sources, _LAYER_ROOT, True)
+                    if tail in self._supplied:
+                        # The runtime's own copy, reported at the path the LAYER's copy
+                        # occupies: the import resolved in the layer's own directory.
+                        loader = _SupplantingLoader(
+                            loader,
+                            _PackageLoader(
+                                tail, self._supplied, _LAYER_ROOT + "/" + root
+                            ),
+                        )
                     return self._spec_from_loader(name, loader, is_package=is_package)
         return None
 
@@ -1345,13 +1555,27 @@ def _prepare(request, library):
     # socket interface a Python program expects of its operating system, and the HTTP client
     # built on one — which are resolved ahead of the frozen standard library and behind the
     # two above, so a package or a layer shipping its own copy of one of them wins.
-    mounts = [_PackageFinder(sources, importlib.util.spec_from_loader, _TASK_ROOT)]
+    #
+    # A copy a mount ships of a module the runtime also supplies is tried first for that reason
+    # and falls back to the runtime's own copy where it cannot be imported in this interpreter
+    # ([_SupplantingLoader]), so a function that ships its own copy of such a library is served
+    # either way.
+    mounts = [
+        _PackageFinder(
+            sources,
+            importlib.util.spec_from_loader,
+            _TASK_ROOT,
+            _RUNTIME_LIBRARY["supplied"],
+            True,
+        )
+    ]
     if layer_sources:
         mounts.append(
             _LayerFinder(
                 layer_sources,
                 layer_roots,
                 importlib.util.spec_from_loader,
+                _RUNTIME_LIBRARY["supplied"],
             )
         )
     if runtime_stdlib:
@@ -1674,6 +1898,13 @@ def _main_library(payload):
         return json.dumps(_raised("Runtime.InternalError", str(error), []))
     _RUNTIME_LIBRARY["runtimeStdlib"] = held.get("runtimeStdlib") or {}
     _RUNTIME_LIBRARY["runtimeModules"] = held.get("runtimeModules") or {}
+    # The library as ONE reading, which is what a mount's own copy of a module is resolved
+    # against ([_SupplantingLoader]): a module the runtime supplies is one it supplies whether
+    # it keeps it in its own directory or in the language installation's.
+    supplied = dict(_RUNTIME_LIBRARY["runtimeStdlib"])
+    supplied.update(_RUNTIME_LIBRARY["runtimeModules"])
+    _RUNTIME_LIBRARY["supplied"] = supplied
+    _SUPPLANT["span"] = held.get("suppliedCopySpanSeconds") or 0.0
     return ""
 
 

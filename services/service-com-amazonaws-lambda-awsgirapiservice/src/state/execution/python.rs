@@ -203,6 +203,24 @@ pub(super) const TASK_ROOT: &str = "/var/task";
 /// See [`TASK_ROOT`].
 pub(super) const LAYER_ROOT: &str = "/opt";
 
+/// How long the import of the copy a MOUNT ships of a module this runtime also supplies is
+/// given before the runtime's own copy serves that name instead (`super::bootstrap`'s
+/// `_SUPPLANT`).
+///
+/// What the runtime supplies under such a name is an IMPLEMENTATION of the module written over
+/// this emulator's own seams, not the published source, so a copy shipped beside the handler is
+/// the only copy of it this interpreter has to compile and run. That is why its import is
+/// given a span: a copy this interpreter can really import is imported — this runtime's own
+/// library is of the same order of size and imports in a small fraction of this — and one whose
+/// own source cannot be compiled and run inside it does not spend the rest of the
+/// initialization, which the handler's own module and the modules it imports need.
+///
+/// A FIFTH of the span an initialization is allowed ([`super::INIT_PHASE_LIMIT`]), so what is
+/// left of that span after a shipped copy has been tried and the runtime's own has served the
+/// name is the greater part of it.
+const SUPPLIED_COPY_SPAN: Duration =
+    Duration::from_millis(super::INIT_PHASE_LIMIT.as_millis() as u64 / 5);
+
 /// The path inside its mount of the entry keyed `key`: the key with the prefix a DATA or a
 /// BINARY entry is keyed under taken off, because every one of them is a FILE of the mount at
 /// its own path ([`RESOURCE_ID_PREFIX`], [`BINARY_ID_PREFIX`]).
@@ -1205,6 +1223,9 @@ fn library_input() -> String {
     ::serde_json::json!({
         "runtimeStdlib": runtime_stdlib(),
         "runtimeModules": runtime_modules(),
+        // How long the copy a mount ships of one of those modules is given to import before
+        // the runtime's own copy serves it ([`SUPPLIED_COPY_SPAN`]).
+        "suppliedCopySpanSeconds": SUPPLIED_COPY_SPAN.as_secs_f64(),
     })
     .to_string()
 }
