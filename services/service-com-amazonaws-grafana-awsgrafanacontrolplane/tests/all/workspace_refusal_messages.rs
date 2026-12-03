@@ -60,6 +60,15 @@ use smithy_server_runtime::MultiServiceRouter;
 #[path = "workspace_refusal_messages/pagination_token_refusals.rs"]
 mod pagination_token_refusals;
 
+/// The same question asked of the CLASSIFICATION those refusals carry: the one
+/// `ValidationExceptionReason` this service states for a refusal of the values a request's
+/// own members carried, across the operations that raise one.
+///
+/// A child module of this suite for the same reason as the one above, and sharing the same
+/// `emulator`, `call` and `Answer`.
+#[path = "workspace_refusal_messages/validation_exception_reason.rs"]
+mod validation_exception_reason;
+
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \

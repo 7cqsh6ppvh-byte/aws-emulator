@@ -142,6 +142,16 @@ use super::types::*;
 /// may be used with.
 const PERMISSION_TYPE_CUSTOMER_MANAGED: &str = "CUSTOMER_MANAGED";
 
+/// `ValidationExceptionReason$FIELD_VALIDATION_FAILED`, one of the four values
+/// [`super::types::VALIDATION_EXCEPTION_REASON_VALUES`] carries: the
+/// classification every refusal of this request's own member VALUES answers with,
+/// whichever rule it breaks. A refusal that can name the members at fault in
+/// `fieldList` is a failure to validate those members, so each of this handler's
+/// refusals states the same `reason` and a client that branches on it reads one
+/// answer from all of them; `OTHER` is left for a failure no request member is
+/// answerable for.
+const FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -217,10 +227,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         /// A `ValidationException` for a request that both sets and removes the
         /// same member: the two instructions cannot both be applied.
+        ///
+        /// Both members are named in `fieldList`, so the refusal is classified
+        /// [`FIELD_VALIDATION_FAILED`] like every other refusal of a member value
+        /// this service answers.
         fn conflicting_members(set: &str, remove: &str) -> UpdateWorkspaceError {
             UpdateWorkspaceErrorModeled::ValidationException(ValidationException {
                 message: format!("{set} and {remove} cannot both be specified"),
-                reason: "OTHER".to_string(),
+                reason: FIELD_VALIDATION_FAILED.to_string(),
                 field_list: Some(vec![
                     ValidationExceptionField {
                         name: set.to_string(),
@@ -307,7 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: "workspaceOrganizationalUnits must name at least one \
                               organizational unit when accountAccessType is ORGANIZATION"
                         .to_string(),
-                    reason: "FIELD_VALIDATION_FAILED".to_string(),
+                    reason: FIELD_VALIDATION_FAILED.to_string(),
                     field_list: Some(vec![ValidationExceptionField {
                         name: "workspaceOrganizationalUnits".to_string(),
                         message: "required when accountAccessType is ORGANIZATION".to_string(),
@@ -344,7 +358,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "workspaceRoleArn is required when permissionType is \
                          {PERMISSION_TYPE_CUSTOMER_MANAGED}"
                     ),
-                    reason: "FIELD_VALIDATION_FAILED".to_string(),
+                    reason: FIELD_VALIDATION_FAILED.to_string(),
                     field_list: Some(vec![ValidationExceptionField {
                         name: "workspaceRoleArn".to_string(),
                         message: format!(
@@ -371,7 +385,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "organizationRoleName can only be used with a workspace whose \
                          permissionType is {PERMISSION_TYPE_CUSTOMER_MANAGED}"
                     ),
-                    reason: "FIELD_VALIDATION_FAILED".to_string(),
+                    reason: FIELD_VALIDATION_FAILED.to_string(),
                     field_list: Some(vec![ValidationExceptionField {
                         name: "organizationRoleName".to_string(),
                         message: format!(
