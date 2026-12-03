@@ -11,9 +11,9 @@
 //!    THAT STORE: the path id, the scoping accounts and ARNs and the tags the request sets
 //!    round-trip, and the members the service owns (the analysis id, its ARN, its status and
 //!    its start date) are derived rather than taken;
-//! 2. the CLOCK, not a caller, ends an analysis — `running` -> `failed`, carrying the reason
-//!    this emulator traced no path, and never a reachability verdict, a path component or an
-//!    explanation that nothing computed;
+//! 2. the CLOCK, not a caller, ends an analysis — `running` -> `failed` for a path nothing
+//!    traced, which reports no reachability verdict, no path component, no explanation and no
+//!    status message of this service's own;
 //! 3. one `ClientToken` names one analysis, and reusing it for a different request is
 //!    refused with `IdempotentParameterMismatch`;
 //! 4. `NetworkInsightsAnalysisIds`, `NetworkInsightsPathId`, the
@@ -43,7 +43,7 @@ use ec2::state::{
     IDEMPOTENT_PARAMETER_MISMATCH, INVALID_FILTER, INVALID_NETWORK_INSIGHTS_ANALYSIS_ID_NOT_FOUND,
     INVALID_NETWORK_INSIGHTS_PATH_ID_NOT_FOUND, INVALID_PARAMETER_VALUE,
     MAX_ANALYSIS_SCOPING_ENTRIES, MAX_NETWORK_INSIGHTS_ANALYSES,
-    NETWORK_INSIGHTS_ANALYSIS_ID_PREFIX, PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE,
+    NETWORK_INSIGHTS_ANALYSIS_ID_PREFIX,
     RESOURCE_COUNT_EXCEEDED, RESOURCE_TYPE_NETWORK_INSIGHTS_ANALYSIS, TRANSITION_DELAY,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -522,10 +522,11 @@ async fn a_path_carries_every_analysis_started_on_it() {
 
 /// RULE 2: an analysis is `running` when the start answers — the span is never zero, so a
 /// caller reading straight after the call still sees it — and the CLOCK moves it to the
-/// terminal `failed` status, carrying why no path was traced. Nothing reports a reachability
-/// verdict, a path component or an explanation that nothing computed.
+/// terminal `failed` status for a path nothing traced. Nothing reports a reachability
+/// verdict, a path component or an explanation that nothing computed, and nothing puts a
+/// status message of this emulator's own in a caller's hands.
 #[tokio::test]
-async fn the_clock_ends_the_analysis_with_the_reason_nothing_traced_the_path() {
+async fn the_clock_ends_the_analysis_of_a_path_nothing_traced() {
     let case = "the clock ends the analysis";
     let (router, engine) = super::ec2_query::emulator();
     let path_id = seed_path(&engine);
@@ -555,9 +556,9 @@ async fn the_clock_ends_the_analysis_with_the_reason_nothing_traced_the_path() {
          {ANALYSIS_STATUS_VALUES:?}, got {ended:?}"
     );
     assert_eq!(
-        ended.status_message.as_deref(),
-        Some(PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE),
-        "case {case:?}: expected the reason no reachability result was produced, got {ended:?}"
+        ended.status_message, None,
+        "case {case:?}: \"the status message, if the status is failed\" is AWS's to word, so an \
+         analysis this service traced nothing for reports none at all, got {ended:?}"
     );
     assert_eq!(
         ended.network_path_found, None,

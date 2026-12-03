@@ -1593,19 +1593,20 @@ async fn the_policy_document_is_reported_as_the_bytes_the_endpoint_carries() {
 
 /// "Indicates whether the service supports endpoint policies"
 /// (`ServiceDetail$VpcEndpointPolicySupported`): an endpoint to a service that supports none
-/// allows full access to it whatever document is attached, so a document granting LESS is
-/// refused — and one granting full access, however it is written, is not.
+/// carries the full-access document that service installs and nothing else, so a request that
+/// supplies a `PolicyDocument` is refused whatever it grants — and the same documents are
+/// served for a service that DOES support one.
 #[tokio::test]
-async fn a_service_without_endpoint_policy_support_refuses_a_narrowing_document() {
+async fn a_service_without_endpoint_policy_support_refuses_a_supplied_document() {
     let router = emulator();
     let built = network("the policy support table", &router, &["us-east-1a"]).await;
     // The one service of the catalogue that supports no endpoint policy, and one that does.
     let unsupported = "com.amazonaws.us-east-1.iot.data";
     let supported = "com.amazonaws.us-east-1.logs";
 
-    // Rows: two documents that grant less than full access, two spellings of the full-access
-    // document — one pretty-printed, one with each grant as a single-entry list — and the same
-    // narrowing document on a service that DOES support endpoint policies.
+    // Rows: two documents that grant less than full access and two spellings of the
+    // full-access document, each on the service that supports none — all four refused — and the
+    // narrowing one on a service that does, which is served.
     let rows: [(&str, &str, &str, bool); 5] = [
         (
             "a document that denies everything",
@@ -1623,13 +1624,13 @@ async fn a_service_without_endpoint_policy_support_refuses_a_narrowing_document(
             "the full-access document, pretty-printed by the caller",
             unsupported,
             INTERFACE_DEFAULT_POLICY,
-            true,
+            false,
         ),
         (
             "the full-access document, each grant a single-entry list",
             unsupported,
             r#"{"Statement":[{"Effect":"Allow","Principal":["*"],"Action":["*"],"Resource":["*"]}]}"#,
-            true,
+            false,
         ),
         (
             "a narrowing document on a service that supports endpoint policies",

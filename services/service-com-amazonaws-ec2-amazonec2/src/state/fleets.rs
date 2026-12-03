@@ -2309,6 +2309,11 @@ pub const IPAM_ROUTING_POLICY_REGISTRATION_DELTA_ID_PREFIX: &str = "ipam-rpr-del
 /// `crate::ops::types::IPAM_ROUTING_POLICY_REGISTRATION_STATE_VALUES`).
 pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_COMPLETE: &str = "create-complete";
 
+/// A registration whose publication has been asked for and is not finished: that catalog's
+/// `create-in-progress` member, the TRANSIENT state a create answers with before the clock
+/// owes it [`IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_COMPLETE`].
+pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_IN_PROGRESS: &str = "create-in-progress";
+
 /// A registration whose deletion has been asked for and is not finished: that catalog's
 /// `delete-in-progress` member, the TRANSIENT state a delete answers with.
 pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_DELETE_IN_PROGRESS: &str = "delete-in-progress";
@@ -2407,6 +2412,30 @@ pub fn require_known_ipam_internet_registry_association<E>(
     Ok(())
 }
 
+/// The `IpamInternetRegistryAssociationState` a routing policy registration may be made
+/// from: the catalog's `enable-complete` member, reached once the delegated RPKI setup of the
+/// association has been enabled (`EnableIpamInternetRegistryAssociation` — "after enabling,
+/// you can create Route Origin Authorizations (ROAs) for prefixes registered with the
+/// internet registry").
+pub const IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_ENABLE_COMPLETE: &str = "enable-complete";
+
+/// Refuse a request whose IPAM internet registry association exists but is in a state that
+/// does not admit it: HTTP 400 [`INCORRECT_STATE`], naming the association the request named
+/// and the state the store holds it in.
+///
+/// The ONE wording of that refusal for this resource, so every operation on an association —
+/// the routing policy registrations made under it included — refuses an association that is
+/// not ready the same way, with the state read from the store rather than from the request.
+pub fn ipam_internet_registry_association_incorrect_state<E>(
+    association_id: &str,
+    state: &str,
+) -> Scaffolded<E> {
+    incorrect_state(format!(
+        "The specified action is not valid. The Internet Registry association \
+         {association_id} is in an invalid state {state}."
+    ))
+}
+
 /// Refuse a request that named a CIDR prefix the association holds no routing policy
 /// registration for: HTTP 400 `InvalidCidr.NotFound`, which is EC2's code for an address
 /// range a request named that there is nothing stored under
@@ -2503,6 +2532,14 @@ impl IpamInternetRegistryAssociationRecord {
     pub fn is_deleting(&self) -> bool {
         self.state() == IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_DELETE_IN_PROGRESS
             || self.state() == IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_DELETE_COMPLETE
+    }
+
+    /// Whether this association's delegated RPKI setup has been enabled
+    /// ([`IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_ENABLE_COMPLETE`]) — the one state a
+    /// Route Origin Authorization may be published from, every other state being one where
+    /// the registry has not handed the account the certificate hierarchy to publish under.
+    pub fn is_enable_complete(&self) -> bool {
+        self.state() == IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_ENABLE_COMPLETE
     }
 
     /// The prefixes this association still holds a routing policy registration for, in the

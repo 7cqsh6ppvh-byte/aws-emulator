@@ -876,19 +876,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Indicates whether the service supports endpoint policies"
-        // (`ServiceDetail$VpcEndpointPolicySupported`): the same refusal the create answers
-        // for a document that grants less than full access on a service that supports no
-        // endpoint policy — such an endpoint allows full access whatever is attached to it, so
-        // a narrowing document is refused rather than stored as a restriction nothing applies.
-        // Asked after the dry-run probe for the reason the create's own arm gives: it refuses
-        // the attachment this call would carry out rather than the request as read.
-        if let (Some(false), Some(requested)) = (
+        // (`ServiceDetail$VpcEndpointPolicySupported`): the same refusal the create answers for
+        // a request that supplies a document on a service that supports no endpoint policy —
+        // such an endpoint carries the full-access policy the service installs and nothing
+        // else, so a document of the caller's is refused rather than stored as a policy nothing
+        // applies. A `ResetPolicy` supplies no document of its own and asks for exactly that
+        // default, so it is served. Asked after the dry-run probe for the reason the create's
+        // own arm gives: it refuses the attachment this call would carry out rather than the
+        // request as read.
+        if let (Some(false), Some(_)) = (
             state::endpoint_service_supports_endpoint_policy(&store, &service_name),
             requested_policy.as_deref(),
         ) {
-            if !state::policy_document_grants_full_access(requested) {
-                return Err(state::endpoint_policy_unsupported(&service_name));
-            }
+            return Err(state::endpoint_policy_unsupported(&service_name));
         }
 
         // ------------------------------------------------------------------

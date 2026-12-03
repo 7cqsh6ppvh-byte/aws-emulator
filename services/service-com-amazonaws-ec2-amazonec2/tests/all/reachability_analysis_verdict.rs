@@ -16,13 +16,12 @@
 //! The rows span what the rule generalises over: which protocol and port the path analyses,
 //! how the admitting rule names its source (another security group, or an address range), and
 //! which component on the path is the one that stops the packet (a security group, a network
-//! ACL). A path this emulator traces no components for — one whose ends are not two resources
-//! of one VPC — still ends `failed` carrying the reason, which is the last test here: nothing
-//! reports a verdict about components nothing walked.
+//! ACL). A path this emulator traces no components for — one neither end of which is a
+//! resource this account holds — still ends `failed` reporting no result at all, which is the
+//! last test here: nothing reports a verdict about components nothing walked.
 
 use ec2::state::{
-    ANALYSIS_STATUS_FAILED, ANALYSIS_STATUS_RUNNING, ANALYSIS_STATUS_SUCCEEDED,
-    PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE, TRANSITION_DELAY,
+    ANALYSIS_STATUS_FAILED, ANALYSIS_STATUS_RUNNING, ANALYSIS_STATUS_SUCCEEDED, TRANSITION_DELAY,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -492,21 +491,26 @@ async fn a_network_acl_on_the_path_decides_the_verdict_too() {
     );
 }
 
-/// A path whose ends are not two resources of one VPC is traced by no component of this
-/// emulator, so the analysis still ends `failed` carrying the reason rather than a verdict
-/// nothing computed.
+/// A path neither end of which this account holds is traced by no component of this emulator,
+/// so the analysis ends `failed` reporting no result — no verdict, and no status message of
+/// this service's own, "the status message, if the status is `failed`" being AWS's to word.
+///
+/// An end given as an ARN names its own account and Region ("if the resource is in another
+/// account, you must specify an ARN", `CreateNetworkInsightsPathRequest$Source`), which is
+/// the one way a path this emulator holds no end of is created.
 #[tokio::test]
-async fn a_path_this_emulator_traces_no_components_for_still_fails_with_its_reason() {
-    let case = "a path from an internet gateway";
+async fn a_path_this_emulator_traces_no_components_for_reports_no_result() {
+    let case = "a path between two interfaces of another account";
     let router = super::ec2_query::emulator().0;
-    let network = network(case, &router, "untraced").await;
-    let gateway = ok(case, &router, "CreateInternetGateway", &[]).await;
-    let internet_gateway_id = member(case, &gateway, "internetGatewayId");
+    let other_account = "999999999999";
+    let arn = |interface: &str| {
+        format!("arn:aws:ec2:{REGION}:{other_account}:network-interface/{interface}")
+    };
     let path_id = path(
         case,
         &router,
-        &internet_gateway_id,
-        &network.destination_instance,
+        &arn("eni-0123456789abcdef0"),
+        &arn("eni-0fedcba9876543210"),
         "tcp",
         443,
         "untraced-path",
@@ -516,11 +520,16 @@ async fn a_path_this_emulator_traces_no_components_for_still_fails_with_its_reas
     assert_eq!(
         (ended.status.as_str(), ended.network_path_found.as_deref()),
         (ANALYSIS_STATUS_FAILED, None),
-        "case {case:?}: expected the honest failure for a path nothing traced, got {ended:?}"
+        "case {case:?}: expected the modelled failure for a path nothing traced, got {ended:?}"
     );
     assert_eq!(
-        ended.status_message.as_deref(),
-        Some(PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE),
-        "case {case:?}: expected the reason no result was produced, got {ended:?}"
+        ended.status_message, None,
+        "case {case:?}: expected no status message of this service's own, got {ended:?}"
+    );
+    assert_eq!(
+        (ended.explanations, ended.components),
+        (0, 0),
+        "case {case:?}: nothing walked the path, so no component and no explanation is \
+         reported"
     );
 }

@@ -306,8 +306,9 @@ pub const ANALYSIS_STATUS_RUNNING: &str = "running";
 
 /// An analysis that did not produce a result: the `AnalysisStatus` enum's `failed` member.
 ///
-/// The terminal status an analysis of a path this emulator does not trace reaches — see
-/// [`PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE`].
+/// The terminal status an analysis reaches when nothing traced its path — a path neither end
+/// of which this account holds, or one scoped by a filter
+/// ([`ComAmazonawsEc2Amazonec2State::trace_network_insights_path`] says which those are).
 pub const ANALYSIS_STATUS_FAILED: &str = "failed";
 
 /// An analysis that produced its result: the `AnalysisStatus` enum's `succeeded` member
@@ -1004,17 +1005,6 @@ pub fn require_network_insights_endpoint<E>(
     }
 }
 
-/// "The status message, if the status is `failed`"
-/// (`NetworkInsightsAnalysis$StatusMessage`) of an analysis this emulator could not run.
-///
-/// A path analysis traces the account's real network from the source to the destination;
-/// this emulator runs no such trace, so the analysis ends in [`ANALYSIS_STATUS_FAILED`]
-/// carrying this reason rather than reporting a reachability verdict, path components or
-/// explanations that nothing computed.
-pub const PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE: &str =
-    "This emulator does not perform Reachability Analyzer path tracing, so no reachability \
-     result was produced for this path.";
-
 /// The code EC2 answers for a path id the account holds no path under.
 ///
 /// The same `Invalid<Resource>Id.NotFound` convention as
@@ -1374,7 +1364,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// [`TRANSITION_DELAY`] later: [`ANALYSIS_STATUS_SUCCEEDED`] for a path this emulator
     /// traces — the verdict is read off the stored network when the end falls due
     /// ([`Self::trace_stored_network_insights_path`]) — and [`ANALYSIS_STATUS_FAILED`] for one
-    /// it does not, which ends carrying the reason it has no result.
+    /// it does not, which ends reporting no result at all.
     ///
     /// What comes back is the stored view itself, so a start answers exactly what a later
     /// `DescribeNetworkInsightsAnalyses` will report.

@@ -160,12 +160,11 @@ async fn available(case: &str, router: &MultiServiceRouter, endpoint_id: &str) -
 /// (`CreateVpcEndpointRequest$PolicyDocument`) asserts about the installed default, read off
 /// the parsed document rather than off one spelling of it.
 ///
-/// Deliberately INDEPENDENT of the crate's own reading of that question
-/// (`state::policy_document_grants_full_access`, which the create and the modify judge a
-/// caller's document with): a test that asked the implementation whether its own default
-/// satisfies it would re-assert the implementation. Only the grant is asked here — the crate's
-/// reading goes further and admits no member beside the ones that MAKE the grant — so this
-/// predicate is the weaker of the two and cannot pass a document that one would refuse.
+/// Written out here rather than asked of the crate: a test that asked the implementation
+/// whether its own default satisfies the sentence would re-assert the implementation. Only the
+/// GRANT is asked — every statement allows every action, by every principal, on every resource
+/// — so a default that stated anything further would still pass this, which is as much as the
+/// sentence promises.
 fn grants_full_access(document: &str) -> bool {
     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(document) else {
         return false;

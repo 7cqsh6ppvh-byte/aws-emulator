@@ -12,10 +12,13 @@
 //! EC2 does issue is the path resource's own `InvalidNetworkInsightsPathId.NotFound`.
 //!
 //! Nothing here traces the path: "If the path is reachable, the operation returns the
-//! shortest feasible path" is a computation over the account's real network, which this
-//! emulator does not perform, so the analysis the clock ends reports the modelled failure
-//! status with the reason why ([`crate::state::PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE`])
-//! rather than a reachability verdict, path components or explanations nothing computed.
+//! shortest feasible path" is a computation over the account's network, which the store
+//! performs when the analysis ENDS
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::trace_stored_network_insights_path`]) — the
+//! verdict, the components the packet crossed and the explanation of where it stopped are all
+//! read off the security groups, network ACLs and routes the account holds at that instant. A
+//! path nothing traced — one neither end of which this account holds — ends in the modelled
+//! failure status reporting no result, rather than a verdict nothing computed.
 //!
 //! ## Shape of an operation
 //!

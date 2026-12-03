@@ -31,11 +31,12 @@
 //! another Region is reached across Regions, which only an interface endpoint does, so a type
 //! that cannot reach it is refused with `InvalidParameter` naming the requested type and the
 //! types available ([`crate::state::endpoint_type_mismatch`]). It decides TWO more things about the endpoint:
-//! whether an endpoint to it takes a policy that narrows access at all — a service that
-//! supports no endpoint policy allows full access to itself whatever document were attached,
-//! so a document granting less is refused with `InvalidParameter`
-//! ([`crate::state::endpoint_policy_unsupported`]) rather than stored as a restriction nothing
-//! applies — and which DNS names private DNS resolves for it
+//! whether an endpoint to it takes a policy document of the CALLER's at all — a service that
+//! supports no endpoint policy carries the full-access document that service installs and
+//! nothing else, so a request supplying a `PolicyDocument` is refused with `InvalidParameter`
+//! ([`crate::state::endpoint_policy_unsupported`]) rather than answered with an endpoint
+//! reporting a document the service would not apply — and which DNS names private DNS resolves
+//! for it
 //! ([`crate::state::intercepted_private_dns_names`]), which is one DNS entry each after the
 //! endpoint's own ([`dns_entries`], where every entry announces the host this emulator is
 //! reached at). A request that names no policy gets the
@@ -1006,29 +1007,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Indicates whether the service supports endpoint policies"
         // (`ServiceDetail$VpcEndpointPolicySupported`): an endpoint to a service that supports
-        // none allows full access to that service whatever document were attached to it, so a
-        // document granting LESS than full access is refused rather than stored as a
-        // restriction nothing would apply — a caller must not be told it has locked an endpoint
-        // down to a policy the service would ignore. A document that grants full access asks
-        // for what such an endpoint already has, so it is accepted
-        // ([`crate::state::policy_document_grants_full_access`] answers that question about the
-        // document's GRANT rather than about its spelling). Asked off the one catalogue the
-        // describe reports the capability from, so the two cannot disagree, and a service whose
-        // capabilities this emulator cannot know — one another account or a Marketplace partner
-        // offers — is held to nothing here.
+        // none carries the full-access policy that service installs and nothing else, so a
+        // request that supplies a `PolicyDocument` at all is refused rather than answered with
+        // an endpoint reporting a document the service would not apply — whatever the document
+        // grants, since a caller told its own document was installed would believe the endpoint
+        // is governed by it. Asked off the one catalogue the describe reports the capability
+        // from, so the two cannot disagree, and a service whose capabilities this emulator
+        // cannot know — one another account or a Marketplace partner offers — is held to
+        // nothing here.
         //
         // Asked AFTER the dry-run probe above, because this is a refusal of the attachment
         // this call would carry out rather than a reading of the request: a recorded `DryRun`
         // probe carrying such a document is answered `DryRunOperation` rather than this
         // refusal, so the probe tells a caller about its permissions and the real call tells it
         // about the service's policy support.
-        if let (Some(false), Some(requested)) = (
+        if let (Some(false), Some(_)) = (
             state::endpoint_service_supports_endpoint_policy(&store, service_name),
             requested_policy.as_deref(),
         ) {
-            if !state::policy_document_grants_full_access(requested) {
-                return Err(state::endpoint_policy_unsupported(service_name));
-            }
+            return Err(state::endpoint_policy_unsupported(service_name));
         }
 
         // "An endpoint network interface is created … in an Availability Zone"

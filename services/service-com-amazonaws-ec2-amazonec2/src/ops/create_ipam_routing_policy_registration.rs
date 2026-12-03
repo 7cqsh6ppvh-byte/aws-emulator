@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateIpamRoutingPolicyRegistration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateIpamRoutingPolicyRegistration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: publishes the Route Origin Authorization (ROA) the request asks for — a
+//! routing policy registration of one IPAM internet registry association for one CIDR prefix
+//! and the ASNs authorized to originate it — by storing it in the transient
+//! `create-in-progress` state with the clock owing it `create-complete`, and answers the
+//! delta that records the change. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateIpamRoutingPolicyRegistration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The refusals, in the order the service answers them: something that is not an
+//! `IpamInternetRegistryAssociationId` at all is
+//! `InvalidIpamInternetRegistryAssociationId.Malformed`, a `Cidr` that is not an address
+//! prefix is `InvalidParameterValue`, so is an `Asns` entry that is no ASN and a `MaxLength`
+//! shorter than the prefix ("must be greater than or equal to the prefix length of the
+//! CIDR", `MaxLength`) — all before there is anything to look up; a `DryRun` request a caller
+//! holds the permissions for is `DryRunOperation` and writes nothing; then a well-formed
+//! association id this account holds no association for is
+//! `InvalidIpamInternetRegistryAssociationId.NotFound`, and an association whose delegated
+//! RPKI setup has not been enabled — any state but `enable-complete`, the state
+//! `EnableIpamInternetRegistryAssociation` leaves one in, which is what "after enabling, you
+//! can create Route Origin Authorizations (ROAs)" makes the precondition — is refused with
+//! `IncorrectState` naming the state the store holds it in.
+//!
+//! "Forces the creation of the routing policy registration even if it conflicts with an
+//! announced route. Default: false" (`Force`): the announced routes this emulator knows about
+//! are the account's own BYOIP address ranges in the `advertised` state, announced under the
+//! ASNs those ranges hold an association for, so authorizing the prefix for a set of ASNs
+//! that leaves one of those out is exactly the conflict that sentence names and is refused
+//! with `OperationNotPermitted` unless `Force` is set.
+
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +103,49 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
+
+/// The `action` a create records in the delta's JSON specification.
+///
+/// "The JSON specification describing the changes applied in this delta"
+/// (`IpamRoutingPolicyRegistrationDelta$DeltaJson`) carries no documented schema, so the one
+/// this crate writes is the registration's own members under the change that was applied —
+/// built from the registration as it is STORED and the request's `Force`, never from a
+/// recording, exactly as `crate::ops::delete_ipam_routing_policy_registration` builds its
+/// own.
+const DELTA_ACTION_CREATE: &str = "create";
+
+/// The JSON specification of the change this create applies: the prefix being authorized as
+/// the registration stores it, the ASNs authorized to originate it, and whether the caller
+/// forced the registration.
+fn create_delta_json(view: &IpamRoutingPolicyRegistration, force: bool) -> String {
+    let mut change = ::serde_json::Map::new();
+    change.insert(
+        "action".to_string(),
+        ::serde_json::Value::from(DELTA_ACTION_CREATE),
+    );
+    if let Some(cidr) = view.cidr.as_deref() {
+        change.insert("cidr".to_string(), ::serde_json::Value::from(cidr));
+    }
+    if let Some(asns) = view.asns.as_deref() {
+        change.insert("asns".to_string(), ::serde_json::Value::from(asns.to_vec()));
+    }
+    if let Some(max_length) = view.max_length {
+        change.insert(
+            "maxLength".to_string(),
+            ::serde_json::Value::from(max_length),
+        );
+    }
+    if let Some(permit) = view.permit_more_specific_announcements {
+        change.insert(
+            "permitMoreSpecificAnnouncements".to_string(),
+            ::serde_json::Value::from(permit),
+        );
+    }
+    change.insert("force".to_string(), ::serde_json::Value::from(force));
+    ::serde_json::Value::Object(change).to_string()
+}
+
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -153,18 +214,263 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateIpamRoutingPolicyRegistration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateIpamRoutingPolicyRegistrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateIpamRoutingPolicyRegistration"))
+        // `ctx` carries request metadata only; this operation reads none of it — the
+        // association and the prefix are both named in the request, and a registration
+        // carries no Region member of its own. The store is reached through the engine held
+        // on `self`.
+        let _ = ctx;
+
+        let association_id = input.ipam_internet_registry_association_id.as_str();
+        // The request's own FORM first, before anything is resolved: "not an id of this
+        // kind", "not an address prefix" and "not an ASN" are malformed requests rather than
+        // missing resources, and none of them is answered by the DryRun arm below.
+        if !state::ipam_internet_registry_association_id_is_well_formed(association_id) {
+            return Err(state::invalid_ipam_internet_registry_association_id_malformed(
+                association_id,
+            ));
+        }
+        // "The IP address prefix in CIDR notation to authorize in the ROA" (`Cidr`):
+        // canonicalised by the one reader of a publicly routable prefix of either family, so
+        // a caller that names one prefix two ways ("192.0.2.0/24", "192.0.2.5/24") reaches
+        // the one registration.
+        let cidr = state::canonical_byoip_cidr(&input.cidr).map_err(|_| {
+            state::invalid_parameter_value(format!(
+                "Invalid value '{cidr}' for Cidr. It must be an address range in CIDR notation",
+                cidr = input.cidr,
+            ))
+        })?;
+        // "The Autonomous System Numbers (ASNs) authorized to originate the prefix" (`Asns`,
+        // required): a ROA authorizes at least one ASN, and each entry is held to the form
+        // every ASN-taking member of this crate is held to.
+        if input.asns.is_empty() {
+            return Err(state::invalid_parameter_value(
+                "Invalid value '' for Asn. It must name at least one public 2-byte or 4-byte ASN",
+            ));
+        }
+        for asn in &input.asns {
+            state::require_well_formed_byoasn("Asn", asn)?;
+        }
+        // "The maximum prefix length that the ASNs are authorized to announce. Must be
+        // greater than or equal to the prefix length of the CIDR. If not specified, defaults
+        // to the prefix length of the CIDR (exact match only)" (`MaxLength`): the modelled
+        // 0..48 range is refused before this handler runs, so what is left is the relation to
+        // the prefix the request named.
+        let prefix_length = state::cidr_block_prefix_length(&cidr).ok_or_else(|| {
+            state::internal_error(format!(
+                "the canonical prefix '{cidr}' carries no prefix length"
+            ))
+        })?;
+        let prefix_length = i32::try_from(prefix_length).unwrap_or(i32::MAX);
+        if input.max_length.is_some_and(|max| max < prefix_length) {
+            return Err(state::invalid_parameter_value(format!(
+                "Invalid value '{max}' for MaxLength. It must be greater than or equal to the \
+                 prefix length of the CIDR ({cidr})",
+                max = input.max_length.unwrap_or_default(),
+            )));
+        }
+        // "A unique, case-sensitive identifier to ensure that the operation completes no
+        // more than one time" (`ClientToken`): the token is retained for the process's
+        // lifetime, so its length is held to the bound every client token in this crate is.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > state::MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "clientToken accepts at most {} characters",
+                state::MAX_CLIENT_TOKEN_CHARS
+            )));
+        }
+
+        // "Checks whether you have the required permissions for the operation, without
+        // actually making the request" (`DryRun`): a question about the CALLER, answered
+        // once the request's own form has been checked and before anything is resolved or
+        // written; every caller of this emulator is permitted.
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock first: an association whose `pending-enable`, a registration whose
+        // terminal state or a delta whose `published` has fallen due is already there, so
+        // every question below is asked of the state the store is ACTUALLY in. Each move was
+        // owed at this instant whether or not anybody called.
+        store.materialize_due_transitions();
+
+        // Idempotency: "If this token matches a previous request, the operation ignores the
+        // request, but does not return an error" (`ClientToken`) — one token names the one
+        // delta its call minted, so a replay answers that delta and changes nothing.
+        if let Some(delta_id) = input.client_token.as_deref().and_then(|token| {
+            store
+                .ipam_routing_policy_registration_delta_client_tokens
+                .get(token)
+                .cloned()
+        }) {
+            return store
+                .ipam_routing_policy_registration_delta(&delta_id)
+                .map(|record| CreateIpamRoutingPolicyRegistrationOutput {
+                    ipam_routing_policy_registration_delta: Some(record.view.clone()),
+                })
+                .ok_or_else(|| {
+                    state::internal_error(format!(
+                        "a client token names the routing policy registration delta \
+                         '{delta_id}', which is not stored"
+                    ))
+                });
+        }
+
+        // The association the registration would belong to: an id this account holds no
+        // association for is refused with the association's own `NotFound` code.
+        state::require_known_ipam_internet_registry_association(&store, association_id)?;
+        let association_state = store
+            .ipam_internet_registry_association(association_id)
+            .map(|record| {
+                (
+                    record.is_enable_complete(),
+                    record.state().to_string(),
+                )
+            });
+        let Some((enabled, association_state)) = association_state else {
+            return Err(state::invalid_ipam_internet_registry_association_id_not_found(
+                association_id,
+            ));
+        };
+        // "After enabling, you can create Route Origin Authorizations (ROAs) for prefixes
+        // registered with the internet registry" (`EnableIpamInternetRegistryAssociation`):
+        // publishing a ROA needs the certificate hierarchy the registry hands back when the
+        // association is enabled, so an association in any other state is refused for the
+        // STATE it is in rather than answered with a registration nothing could publish.
+        if !enabled {
+            return Err(state::ipam_internet_registry_association_incorrect_state(
+                association_id,
+                &association_state,
+            ));
+        }
+
+        // "Forces the creation of the routing policy registration even if it conflicts with
+        // an announced route. Default: false" (`Force`): the announcements this emulator
+        // knows of are the account's own BYOIP address ranges in the `advertised` state,
+        // announced under the ASNs those ranges hold an association for, so a ROA that does
+        // not authorize one of those ASNs would invalidate a live announcement — the
+        // conflict that sentence names.
+        let announced_asns: Vec<String> = store
+            .byoip_cidrs
+            .get(&cidr)
+            .filter(|range| range.state() == state::BYOIP_CIDR_STATE_ADVERTISED)
+            .map(|range| {
+                range
+                    .byoip_cidr
+                    .asn_associations
+                    .iter()
+                    .flatten()
+                    .filter(|association| {
+                        association
+                            .state
+                            .as_deref()
+                            .is_some_and(state::asn_association_is_held)
+                    })
+                    .filter_map(|association| association.asn.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unauthorized: Vec<String> = announced_asns
+            .into_iter()
+            .filter(|asn| !input.asns.contains(asn))
+            .collect();
+        if !unauthorized.is_empty() && !input.force.unwrap_or(false) {
+            return Err(crate::scaffolded::Scaffolded::operation_not_permitted(format!(
+                "The address range ({cidr}) is advertised from Amazon Web Services under the \
+                 ASN(s) {asns}, so a routing policy registration that does not authorize them \
+                 conflicts with an announced route. Set Force to create it anyway.",
+                asns = unauthorized.join(", "),
+            )));
+        }
+
+        // The registration as it will be STORED: the prefix in canonical form, the ASNs the
+        // request authorized, and the two defaults the model documents — "Default: false"
+        // (`PermitMoreSpecificAnnouncements`) and the prefix's own length for a request that
+        // named no maximum ("defaults to the prefix length of the CIDR (exact match only)").
+        let view = IpamRoutingPolicyRegistration {
+            cidr: Some(cidr.clone()),
+            asns: Some(input.asns.clone()),
+            permit_more_specific_announcements: Some(
+                input.permit_more_specific_announcements.unwrap_or(false),
+            ),
+            max_length: Some(input.max_length.unwrap_or(prefix_length)),
+            description: input.description.clone(),
+            latest_delta_id: None,
+            state: None,
+        };
+
+        // The delta that RECORDS the change comes first, so the registration can name it:
+        // "The ID of the most recent delta that modified this registration"
+        // (`IpamRoutingPolicyRegistration$LatestDeltaId`).
+        let delta = store
+            .insert_ipam_routing_policy_registration_delta(
+                state::IpamRoutingPolicyRegistrationDeltaSpec {
+                    ipam_internet_registry_association_id: association_id.to_string(),
+                    cidr: cidr.clone(),
+                    delta_json: create_delta_json(&view, input.force.unwrap_or(false)),
+                },
+            )
+            .ok_or_else(|| {
+                state::resource_limit_exceeded(format!(
+                    "This emulator holds {held} routing policy registration deltas, which is \
+                     as many as it stores",
+                    held = store.ipam_routing_policy_registration_deltas.len(),
+                ))
+            })?;
+        let delta_id = delta.delta_id.clone().ok_or_else(|| {
+            state::internal_error(
+                "the routing policy registration delta just minted carries no DeltaId",
+            )
+        })?;
+
+        // Now the registration itself. "Creates a routing policy registration and publishes
+        // Route Origin Authorizations (ROAs) to the RPKI" is work AWS reports as under way —
+        // the registration state catalog carries both `create-in-progress` and
+        // `create-complete` — so it is stored in the TRANSIENT state with the clock owing it
+        // the terminal one: the span is never zero, so a caller acting straight after this
+        // call still sees `create-in-progress`.
+        let stored = state::IpamRoutingPolicyRegistrationRecord {
+            view: IpamRoutingPolicyRegistration {
+                latest_delta_id: Some(delta_id.clone()),
+                state: Some(
+                    state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_IN_PROGRESS.to_string(),
+                ),
+                ..view
+            },
+            pending: Some(state::PendingStateMove::starting_now(
+                state::IPAM_ROUTING_POLICY_REGISTRATION_STATE_CREATE_COMPLETE,
+            )),
+        };
+        if store
+            .insert_ipam_routing_policy_registration(association_id, stored)
+            .is_none()
+        {
+            return Err(state::resource_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied data, so \
+                 it cannot store the routing policy registration for ({cidr})",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+        if let Some(token) = input.client_token.clone() {
+            // The token's own bytes, charged for the reason every byte a caller chose the
+            // length of is charged: nothing this store retains is stored uncharged.
+            store.add_stored_bytes(token.len());
+            store
+                .ipam_routing_policy_registration_delta_client_tokens
+                .insert(token, delta_id);
+        }
+
+        // "Information about the routing policy registration delta created by this
+        // operation" (`IpamRoutingPolicyRegistrationDelta`): the delta as it was STORED, so
+        // the caller sees what a later report of the deltas will see rather than a value
+        // built here.
+        Ok(CreateIpamRoutingPolicyRegistrationOutput {
+            ipam_routing_policy_registration_delta: Some(delta),
+        })
     }
 }

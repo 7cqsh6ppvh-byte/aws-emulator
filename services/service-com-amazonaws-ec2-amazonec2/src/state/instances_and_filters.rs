@@ -1839,12 +1839,13 @@ impl ComAmazonawsEc2Amazonec2State {
                     record.view.explanations = Some(trace.explanations);
                 }
                 None => {
-                    // A path this emulator does not trace: the analysis ends carrying the
-                    // reason it has no result rather than a verdict nothing computed, and the
-                    // path components, the explanations and the hints stay absent with it.
+                    // A path this emulator traces no components for: the analysis ends in the
+                    // modelled failure status rather than reporting a verdict, path components
+                    // or explanations nothing computed, and "the status message, if the status
+                    // is `failed`" (`$StatusMessage`) stays absent — there is nothing AWS says
+                    // about such an analysis for this service to put in a caller's hands.
                     record.view.status = Some(ANALYSIS_STATUS_FAILED.to_string());
-                    record.view.status_message =
-                        Some(PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE.to_string());
+                    record.view.status_message = None;
                 }
             }
             record.pending = None;

@@ -955,11 +955,13 @@
 //! on the same [`TRANSITION_DELAY`] as every other transition this module records, and
 //! [`ComAmazonawsEc2Amazonec2State::materialize_due_transitions`] applies it.
 //!
-//! That end is `failed`, carrying [`PATH_ANALYSIS_UNSUPPORTED_STATUS_MESSAGE`]: a path
-//! analysis is a reachability computation over the account's real network, which this
-//! emulator does not perform, so the analysis ends in the `AnalysisStatus` catalog's own
-//! failure member with a message saying why, and never reports a `NetworkPathFound`, a path
-//! component or an explanation that nothing computed.
+//! That end is `succeeded`, carrying the verdict the trace of the path read off the stored
+//! network ([`ComAmazonawsEc2Amazonec2State::trace_stored_network_insights_path`]) — whether
+//! the destination is reachable, the components the packet crossed and the explanation of
+//! where it stopped. A path neither end of which this account holds is traced by nothing, so
+//! such an analysis ends in the `AnalysisStatus` catalog's own failure member reporting no
+//! result at all, rather than a `NetworkPathFound`, a path component or an explanation that
+//! nothing computed.
 //!
 //! [`ComAmazonawsEc2Amazonec2State::network_insights_analysis_client_tokens`] maps one
 //! start's `ClientToken` to the analysis it started, so a replay of the same request answers

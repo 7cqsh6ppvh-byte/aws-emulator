@@ -2353,72 +2353,15 @@ pub fn default_vpc_endpoint_policy(endpoint_type: &str) -> &'static str {
     }
 }
 
-/// Whether `document` grants FULL ACCESS to the service — every action, by every principal, on
-/// every resource, and nothing else stated — whatever whitespace, key order or statement form
-/// it is written in.
-///
-/// "we attach a default policy that allows full access to the service"
-/// (`CreateVpcEndpointRequest$PolicyDocument`) is a question about what a document GRANTS, so it
-/// is answered by reading the parsed document rather than by comparing it to one spelling of it:
-/// a caller that writes the full-access policy out itself has written the full-access policy.
-/// A statement's `Action`, `Principal` and `Resource` may each be the string `*` or a list whose
-/// only entry is, which are the same grant.
-///
-/// A statement that states anything BESIDE that grant grants less than full access, however
-/// wide its three members are — a `Condition` lets the grant through only for the requests it
-/// matches, a `Not…` member grants everything EXCEPT what it names, and a member this reader
-/// does not know is not one it may ignore — so only the keys that MAKE the grant, and the `Sid`
-/// that merely names the statement, are admitted. Either way such a document is a restriction,
-/// which is what a service supporting no endpoint policy would ignore.
-pub fn policy_document_grants_full_access(document: &str) -> bool {
-    let Ok(parsed) = ::serde_json::from_str::<::serde_json::Value>(document) else {
-        return false;
-    };
-    let Some(statement) = parsed.get("Statement") else {
-        return false;
-    };
-    let statements: Vec<&::serde_json::Value> = match statement.as_array() {
-        Some(entries) => entries.iter().collect(),
-        None => vec![statement],
-    };
-    if statements.is_empty() {
-        return false;
-    }
-    let grants_everything = |value: Option<&::serde_json::Value>| -> bool {
-        match value {
-            Some(::serde_json::Value::String(text)) => text == "*",
-            Some(::serde_json::Value::Array(entries)) => {
-                entries.len() == 1 && entries[0].as_str() == Some("*")
-            }
-            _ => false,
-        }
-    };
-    statements.iter().all(|statement| {
-        let Some(members) = statement.as_object() else {
-            return false;
-        };
-        statement.get("Effect").and_then(::serde_json::Value::as_str) == Some("Allow")
-            && grants_everything(statement.get("Action"))
-            && grants_everything(statement.get("Principal"))
-            && grants_everything(statement.get("Resource"))
-            // Nothing else is stated: the keys that make the grant, and the name a statement
-            // may carry. Anything further narrows it.
-            && members.keys().all(|member| {
-                matches!(
-                    member.as_str(),
-                    "Sid" | "Effect" | "Action" | "Principal" | "Resource"
-                )
-            })
-    })
-}
-
-/// Refuse a narrowing endpoint policy for a service that supports no endpoint policy: HTTP 400
+/// Refuse an endpoint policy document for a service that supports no endpoint policy: HTTP 400
 /// [`INVALID_PARAMETER`], naming the service the request asked for.
 ///
 /// "Indicates whether the service supports endpoint policies"
 /// (`ServiceDetail$VpcEndpointPolicySupported`): an endpoint to a service that supports none
-/// allows full access to it whatever document were attached, so a document that grants less is
-/// refused rather than stored as a restriction nothing would apply.
+/// carries the full-access policy that service installs and nothing else, so a request that
+/// supplies a `PolicyDocument` of its own is refused rather than answered with an endpoint
+/// carrying a document the service would not apply — whatever that document grants, since a
+/// caller told its own document was installed would believe this endpoint is governed by it.
 pub fn endpoint_policy_unsupported<E>(service_name: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_PARAMETER,

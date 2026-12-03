@@ -3,15 +3,15 @@
 //! Which endpoint policy documents may be ATTACHED to a VPC endpoint, driven over `ec2Query`
 //! (README.md / OPERATIONS.md "Wire protocol").
 //!
-//! The rule under test: a `PolicyDocument` that grants LESS than full access is refused with
-//! HTTP 400 `InvalidParameter` whenever the endpoint service it would be attached to is one
-//! `DescribeVpcEndpointServices` reports `VpcEndpointPolicySupported` `false` for — such an
-//! endpoint allows full access to the service whatever document were attached to it
-//! ("indicates whether the service supports endpoint policies",
+//! The rule under test: a `PolicyDocument` is refused with HTTP 400 `InvalidParameter`
+//! whenever the endpoint service it would be attached to is one `DescribeVpcEndpointServices`
+//! reports `VpcEndpointPolicySupported` `false` for — such an endpoint carries the full-access
+//! policy that service installs and nothing else ("indicates whether the service supports
+//! endpoint policies",
 //! `smithy_query(query="doc",shape="ServiceDetail",member="VpcEndpointPolicySupported")`), so a
-//! narrowing document is refused rather than stored as a restriction nothing applies — and the
-//! store is left exactly as it was. A document that GRANTS full access, however it is spelled,
-//! asks for what such an endpoint already has and is served, as is a reset back to the default.
+//! document of the caller's is refused whatever it grants rather than stored as a policy
+//! nothing applies — and the store is left exactly as it was. A request that supplies NO
+//! document asks for that installed default and is served, as is a reset back to it.
 //!
 //! The rows differ along what the rule generalises over: which call attaches the document
 //! (`CreateVpcEndpoint` on an endpoint being created, `ModifyVpcEndpoint` on one that already
@@ -154,8 +154,8 @@ async fn stored_policy(case: &str, router: &MultiServiceRouter, endpoint_id: &st
     unescaped(&member(case, &body, "policyDocument"))
 }
 
-/// The refusal a narrowing document on such a service is answered with, asserted whole: the
-/// status, the EC2 code and the message naming the service the request asked for.
+/// The refusal a document on such a service is answered with, asserted whole: the status, the
+/// EC2 code and the message naming the service the request asked for.
 fn assert_refused(case: &str, status: u16, body: &str, service_name: &str) {
     assert_eq!(
         status, 400,
@@ -174,12 +174,10 @@ fn assert_refused(case: &str, status: u16, body: &str, service_name: &str) {
     );
 }
 
-/// One policy document a row attaches, and whether it grants full access — every action, by
-/// every principal, on every resource, and nothing else stated.
+/// One policy document a row attaches.
 struct PolicyCase {
     case: &'static str,
     document: &'static str,
-    grants_full_access: bool,
 }
 
 /// The documents, differing in FORM rather than only in value: three that narrow what the
@@ -187,43 +185,38 @@ struct PolicyCase {
 /// string — and by effect), one that grants everything but only for the requests a `Condition`
 /// matches, and three spellings of the full-access grant (compact with a policy-grammar date,
 /// each grant a single-entry list, and one statement written as a structure rather than a list,
-/// carrying the `Sid` that only names it).
+/// carrying the `Sid` that only names it) — which a service supporting no endpoint policy
+/// refuses too, the rule being about supplying a document of one's own rather than about what
+/// it grants.
 fn policy_cases() -> Vec<PolicyCase> {
     vec![
         PolicyCase {
             case: "a grant of one action",
             document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"iot:Connect","Resource":"*"}]}"#,
-            grants_full_access: false,
         },
         PolicyCase {
             case: "a grant to one named principal",
             document: r#"{"Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"*","Resource":"*"}]}"#,
-            grants_full_access: false,
         },
         PolicyCase {
             case: "a deny of everything",
             document: r#"{"Statement":[{"Effect":"Deny","Principal":"*","Action":"*","Resource":"*"}]}"#,
-            grants_full_access: false,
         },
         PolicyCase {
             case: "a full grant narrowed only by a condition",
             document: r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*","Condition":{"StringEquals":{"aws:PrincipalAccount":"123456789012"}}}]}"#,
-            grants_full_access: false,
         },
         PolicyCase {
             case: "the full-access grant, written compactly",
             document: r#"{"Version":"2008-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*"}]}"#,
-            grants_full_access: true,
         },
         PolicyCase {
             case: "the full-access grant, each member a single-entry list",
             document: r#"{"Statement":[{"Effect":"Allow","Principal":["*"],"Action":["*"],"Resource":["*"]}]}"#,
-            grants_full_access: true,
         },
         PolicyCase {
             case: "the full-access grant, one named statement rather than a list",
             document: r#"{"Statement":{"Sid":"FullAccess","Effect":"Allow","Principal":"*","Action":"*","Resource":"*"}}"#,
-            grants_full_access: true,
         },
     ]
 }
@@ -263,9 +256,9 @@ fn assert_both_answers_covered(supported: usize, unsupported: usize) {
     );
 }
 
-/// `CreateVpcEndpoint`: a document that grants less than full access is refused for a service
-/// the catalogue reports no endpoint-policy support for, and nothing is stored; every other
-/// row is served and the endpoint carries the document as supplied.
+/// `CreateVpcEndpoint`: a document is refused for a service the catalogue reports no
+/// endpoint-policy support for, and nothing is stored; every other row is served and the
+/// endpoint carries the document as supplied.
 #[tokio::test]
 async fn a_create_may_attach_only_what_the_service_supports() {
     let router = emulator();
@@ -296,7 +289,7 @@ async fn a_create_may_attach_only_what_the_service_supports() {
             params.extend(indexed("SubnetId", &[built.subnet_id.as_str()]));
             let (status, body) = call(&router, "CreateVpcEndpoint", &params).await;
 
-            if supported || row.grants_full_access {
+            if supported {
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected the create to be served, got {status} with body \
@@ -333,10 +326,10 @@ async fn a_create_may_attach_only_what_the_service_supports() {
     assert_both_answers_covered(supported_services, unsupported_services);
 }
 
-/// `ModifyVpcEndpoint`: the same rule on an endpoint that already exists — a narrowing document
-/// is refused for a service with no endpoint-policy support and the endpoint keeps the document
-/// it carried, a full-access document is served, and a reset back to the default is served too,
-/// the rule being about what the document GRANTS rather than about touching the policy at all.
+/// `ModifyVpcEndpoint`: the same rule on an endpoint that already exists — a document is
+/// refused for a service with no endpoint-policy support and the endpoint keeps the document it
+/// carried, and a reset back to the default is served, the rule being about supplying a
+/// document of one's own rather than about touching the policy at all.
 #[tokio::test]
 async fn a_modify_may_attach_only_what_the_service_supports() {
     let router = emulator();
@@ -377,7 +370,7 @@ async fn a_modify_may_attach_only_what_the_service_supports() {
                 ],
             )
             .await;
-            if supported || row.grants_full_access {
+            if supported {
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected the modify to be served, got {status} with body \
@@ -408,9 +401,9 @@ async fn a_modify_may_attach_only_what_the_service_supports() {
         // "(Gateway endpoint) Specify true to reset the policy document to the default policy.
         // The default policy allows full access to the service"
         // (`smithy_query(query="doc",shape="ModifyVpcEndpointRequest",member="ResetPolicy")`):
-        // the default grants full access, which is what an endpoint to a service supporting no
-        // endpoint policy already has, so a reset is served whatever that support — the refusal
-        // above is about what a document GRANTS rather than about touching the policy at all.
+        // a reset supplies no document of the caller's and asks for exactly the default such an
+        // endpoint already carries, so it is served whatever that support — the refusal above
+        // is about supplying a document rather than about touching the policy at all.
         let reset_case = format!("{service_case}, a reset back to the default policy");
         let reset = ok(
             &reset_case,
