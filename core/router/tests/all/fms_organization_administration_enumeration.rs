@@ -55,7 +55,11 @@ const DELEGATED_ACCOUNTS: [&str; 2] = ["222222222222", "7"];
 /// of the service that OWNS that fact: membership is Organizations' per-account state, and
 /// an account belongs to at most one organization, so the membership it holds is replaced
 /// rather than added to.
-fn join_an_organization_managed_by_another_account(engine: &Arc<engine::InMemoryEngine>) {
+///
+/// `pub(crate)` here and below so the sibling suite pinning the WRITE side of the same rule
+/// moves the caller between organizations, and reads Firewall Manager's administration back,
+/// through these helpers rather than keeping a second copy of them.
+pub(crate) fn join_an_organization_managed_by_another_account(engine: &Arc<engine::InMemoryEngine>) {
     use service_com_amazonaws_organizations_awsorganizationsv20161128::state;
     let handle = state::service_state(&**engine).expect("the AWS Organizations store");
     let mut store = handle.lock();
@@ -65,7 +69,7 @@ fn join_an_organization_managed_by_another_account(engine: &Arc<engine::InMemory
 
 /// Record that the caller belongs to NO organization, so the organization it manages can be
 /// created over the Organizations wire again.
-fn leave_every_organization(engine: &Arc<engine::InMemoryEngine>) {
+pub(crate) fn leave_every_organization(engine: &Arc<engine::InMemoryEngine>) {
     use service_com_amazonaws_organizations_awsorganizationsv20161128::state;
     let handle = state::service_state(&**engine).expect("the AWS Organizations store");
     handle.lock().clear_membership();
@@ -74,7 +78,7 @@ fn leave_every_organization(engine: &Arc<engine::InMemoryEngine>) {
 /// Make the caller the management account of an organization of its own, over the
 /// Organizations wire: "the account whose user is calling the CreateOrganization operation
 /// automatically becomes the management account of the new organization".
-async fn become_the_management_account(router: &MultiServiceRouter) -> String {
+pub(crate) async fn become_the_management_account(router: &MultiServiceRouter) -> String {
     let (status, body) = organizations(router, "CreateOrganization", &json!({})).await;
     assert_eq!(
         status, 200,
@@ -127,7 +131,7 @@ fn management_account_only_calls() -> Vec<(&'static str, &'static str, Value)> {
 /// Onboard the organization to Firewall Manager with the caller as its default
 /// administrator. `AssociateAdminAccount` is not reserved to the management account, so a
 /// member caller may make this call.
-async fn associate_default_administrator(router: &MultiServiceRouter, case: &str) {
+pub(crate) async fn associate_default_administrator(router: &MultiServiceRouter, case: &str) {
     let (status, body) = fms(
         router,
         "AssociateAdminAccount",
@@ -144,7 +148,7 @@ async fn associate_default_administrator(router: &MultiServiceRouter, case: &str
 
 /// The administrator accounts `ListAdminAccountsForOrganization` reports, walked across
 /// every page so the set does not depend on the page bound.
-async fn enumerated_administrators(
+pub(crate) async fn enumerated_administrators(
     router: &MultiServiceRouter,
     region: &str,
     case: &str,
