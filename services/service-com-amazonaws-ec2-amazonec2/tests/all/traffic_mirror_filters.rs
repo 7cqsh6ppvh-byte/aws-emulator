@@ -1568,9 +1568,25 @@ async fn the_rule_create_holds_every_published_bound_before_it_writes() {
             None,
         ),
         (
-            "a rule number of 0, which is also what a request naming none carries".to_string(),
+            "a rule number of 0, which is a value outside the published range".to_string(),
             base(0),
-            Some("MissingParameter"),
+            Some("InvalidParameterValue"),
+        ),
+        (
+            format!(
+                "a rule number above the published ceiling of {}",
+                ec2::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER
+            ),
+            base(ec2::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER + 1),
+            Some("InvalidParameterValue"),
+        ),
+        (
+            format!(
+                "the published ceiling of {}",
+                ec2::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER
+            ),
+            base(ec2::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER),
+            None,
         ),
         (
             "a negative rule number".to_string(),

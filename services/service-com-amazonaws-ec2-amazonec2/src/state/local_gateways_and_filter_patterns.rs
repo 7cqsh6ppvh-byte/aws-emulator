@@ -1506,6 +1506,27 @@ pub fn invalid_filter_parameter_value<E>(name: &str) -> crate::scaffolded::Scaff
     ))
 }
 
+/// Refuse a `Filters` entry naming a filter the operation does not support, in the OTHER
+/// wording EC2 words that code with: HTTP 400 [`INVALID_FILTER`], `'<name>' for filter is not
+/// valid.`
+///
+/// EC2 does not word this code the same way everywhere, and WHICH sentence an operation
+/// answers is a fact of that operation rather than of the name — exactly as the two
+/// malformed-id wordings are ([`invalid_id_parameter_value`] states that rule): the describes
+/// that enumerate their supported names answer [`invalid_filter`]'s catalog sentence, while
+/// the surfaces recorded answering about the NAME itself answer this one, which names the
+/// value the request sent and no catalog at all. The echo is held to
+/// [`MAX_ECHOED_PAGE_TOKEN_CHARS`], the crate's one ceiling for repeating a caller-chosen
+/// value of unbounded length back.
+pub fn invalid_filter_name<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
+    let echoed: String = name.chars().take(MAX_ECHOED_PAGE_TOKEN_CHARS).collect();
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_FILTER,
+        400,
+        format!("'{echoed}' for filter is not valid."),
+    )
+}
+
 /// The most characters of a caller-chosen value a refusal of this crate repeats back.
 ///
 /// The crate's ceiling for echoing a value the caller chose the length of — a filter name, or

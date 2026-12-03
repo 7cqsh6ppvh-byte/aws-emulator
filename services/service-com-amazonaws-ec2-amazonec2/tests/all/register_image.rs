@@ -745,7 +745,7 @@ async fn a_register_refuses_a_description_this_account_cannot_back() {
                 .collect(),
             REFUSAL_STATUS,
             INVALID_PARAMETER_COMBINATION,
-            "Either imageLocation or rootDeviceName must be specified".to_string(),
+            "Either imageLocation or rootDeviceName must be set.".to_string(),
         ),
         (
             "the Amazon S3 manifest of an instance store-backed AMI, which nothing here holds",

@@ -412,6 +412,24 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             })
         }
         ViolationKind::EnumValue(allowed)
+            if crate::state::is_traffic_mirror_filter_rule_field_catalog(allowed) =>
+        {
+            // A property outside the `TrafficMirrorFilterRuleField` catalog is EC2's own
+            // `InvalidParameterValue` rather than a validation clause, in the sentence EC2
+            // words for that parameter
+            // ([`crate::state::traffic_mirror_filter_rule_field_refusal_message`], which the
+            // handler that resolves the member answers with too, so a caller reads one code
+            // and one wording whichever side of dispatch refused the value). The value it
+            // names is already elided to the framework's `MAX_ECHOED_VALUE`, so echoing it
+            // cannot amplify a request into an arbitrarily long response.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::traffic_mirror_filter_rule_field_refusal_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
             if crate::state::is_subscription_parameter_catalog(allowed) =>
         {
             // A value outside the catalog a network-performance metric subscription names

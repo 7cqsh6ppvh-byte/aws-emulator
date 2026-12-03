@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UnlockSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UnlockSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UnlockSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -67,6 +58,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -135,18 +127,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UnlockSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UnlockSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UnlockSnapshot"))
+        // `ctx` carries request metadata only; this operation reads none of it — the snapshot
+        // is named by the request and its lock is a fact of that snapshot rather than of the
+        // Region the call was made in. The store is reached through the engine held on
+        // `self`.
+        let _ = ctx;
+
+        // The `@required` member is modelled `clientOptional`, so a request that left it out
+        // reaches this handler as an empty string rather than being refused at the boundary.
+        // A parameter the request did not carry is EC2's `MissingParameter`.
+        if input.snapshot_id.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter snapshotId",
+            ));
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST" (`DryRun`): a question about the CALLER, answered once the
+        // request's own form has been read and before anything is resolved or written.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owes a record of this store fell due whether or not
+        // anybody called, so those moves are applied before this write reads it.
+        store.materialize_due_transitions();
+
+        // "The ID of the snapshot to unlock" (`SnapshotId`): a value that is no snapshot id
+        // at all and a readable id the account holds no snapshot for are both refused, in
+        // that order, through the crate's one classification of an unresolvable snapshot id —
+        // which is a different answer from "this snapshot is not locked" below.
+        if !store.snapshots.contains_key(input.snapshot_id.as_str()) {
+            return Err(state::unresolvable_snapshot_id(&input.snapshot_id));
+        }
+
+        // "Unlocks a snapshot that is locked in governance mode or that is locked in
+        // compliance mode but still in the cooling-off period": a snapshot NO LOCK holds has
+        // nothing to unlock, which EC2 answers with its own code for that cause — not with
+        // the code for a snapshot that does not exist, and not with a success that unlocked
+        // nothing.
+        let now = ::std::time::SystemTime::now();
+        let Some(lock) = store.snapshot_lock(&input.snapshot_id) else {
+            return Err(state::snapshot_lock_not_found(&input.snapshot_id));
+        };
+        // "You can't unlock a snapshot that is locked in compliance mode after the
+        // cooling-off period has expired": the one reading of that rule
+        // ([`crate::state::SnapshotLockRecord::can_be_unlocked_at`]), so the state a report
+        // of the lock shows and the answer this call gives cannot disagree.
+        if !lock.can_be_unlocked_at(now) {
+            return Err(state::snapshot_lock_cannot_be_unlocked(&input.snapshot_id));
+        }
+
+        // The ONE way a lock leaves the store on a caller's say-so: the record is dropped, so
+        // the snapshot stops being reported as locked for every reader at once and can be
+        // deleted again.
+        store.unlock_snapshot(&input.snapshot_id);
+
+        // "The ID of the snapshot" (`SnapshotId`), which is the only member this result
+        // carries.
+        Ok(UnlockSnapshotOutput {
+            snapshot_id: Some(input.snapshot_id.clone()),
+        })
     }
 }

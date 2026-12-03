@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetImageFindings
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetImageFindings`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetImageFindings::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this reports
+//!
+//! "Amazon Inspector returns findings ONLY for AMIs that it has SCANNED"
+//! (`GetImageFindings`): a finding is a fact of a scan Amazon Inspector ran, which is that
+//! service's own resource and not one any operation of this service creates — so the
+//! findings of an AMI are the ones recorded against it, and an AMI nothing has scanned
+//! reports NONE. This emulator records no Inspector scan, so every AMI the caller can
+//! resolve reports an empty finding set and no further page; what this operation decides is
+//! WHICH AMIs can be asked about at all, which is what the two refusals in the handler are.
 //!
 //! ## Shape of an operation
 //!
@@ -74,6 +75,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{
+    account_can_see_image, decode_page_token, dry_run_operation, invalid_ami_id_not_found,
+    invalid_pagination_token_for, require_service_state, unresolvable_image_id,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -142,18 +147,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetImageFindings` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetImageFindingsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetImageFindings"))
+        // `ctx` carries request metadata only; this operation reads none of it — the AMI is
+        // named by the request and a finding is a fact of that AMI rather than of the Region
+        // the call was made in. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request" (`DryRun`): a question about the CALLER, answered before
+        // anything of the account is resolved — the same order the sibling report of an AMI
+        // answers the flag in (`crate::ops::get_image_ancestry`).
+        if input.dry_run == Some(true) {
+            return Err(dry_run_operation());
+        }
+
+        // "The token returned from a previous paginated request" (`NextToken`): a token this
+        // service did not mint is refused rather than read, and it is refused before the
+        // store is read, so whether a bogus token is caught never depends on what the store
+        // holds. Only the FORM is judged here: a token naming a finding this report does not
+        // hold selects nothing, exactly as a cursor past the end of any other paged report
+        // does.
+        if let Some(token) = input.next_token.as_deref() {
+            decode_page_token(token).ok_or_else(|| invalid_pagination_token_for(token))?;
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        // A read, and only a read: the guard is taken to report what the store holds for the
+        // AMI, so two calls answer the same findings and reporting them cannot change what a
+        // later caller sees.
+        let store = state.lock();
+
+        // "The ID of the AMI" (`ImageId`): a value this service could never have ISSUED as an
+        // AMI id is `InvalidAMIID.Malformed` BEFORE anything is looked up — EC2's long id form
+        // is an obfuscated identifier the service decodes first
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::image_id_was_issued`]), so the
+        // retired short form and the `ami-0123456789abcdef0` shape a probe reaches for name no
+        // AMI it could ever have held. Which reading an operation takes is a fact of that
+        // operation's validator, and this report takes the strictest: a readable id the
+        // account can see no image for is `InvalidAMIID.NotFound`, the order EC2 answers the
+        // two causes in.
+        if !store.image_id_was_issued(&input.image_id) {
+            return Err(unresolvable_image_id(&input.image_id));
+        }
+        if !account_can_see_image(&store, &input.image_id) {
+            return Err(invalid_ami_id_not_found(&input.image_id));
+        }
+
+        // The findings recorded for that AMI. An Amazon Inspector scan is not a resource this
+        // service holds, so an AMI this emulator can resolve has none and the report is EMPTY
+        // rather than invented: "this value is null when there are no more items to return"
+        // (`NextToken`), and a page nothing follows carries none.
+        Ok(GetImageFindingsOutput {
+            image_findings: Some(Vec::new()),
+            next_token: None,
+        })
     }
 }

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeLockedSnapshots
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeLockedSnapshots`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeLockedSnapshots::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -75,6 +66,14 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+use crate::state::{
+    CompiledFilter, MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
+    MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -143,18 +142,230 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeLockedSnapshots` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeLockedSnapshotsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // `ctx` carries request metadata only; this operation reads none of it — a lock is a
+        // fact of the snapshot it holds rather than of the Region the call was made in. The
+        // store is reached through the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request" (`DryRun`): every caller of this emulator is permitted, so a
+        // dry run reports that outcome and reads nothing — not even the snapshot ids the
+        // request names.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+
+        // "The token returned from a previous paginated request" (`NextToken`) — a token this
+        // service did not mint is refused rather than read as an id, and it is refused before
+        // the store is read, so whether a bogus token is caught never depends on what the
+        // store holds.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_page_token(token)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // Matching cost is filters x values x value length x stored locks, and the model
+        // bounds none of them (`FilterList` and `Filter$Values` carry no `@length`), so every
+        // request-controlled factor is capped HERE, before any work proportional to it is
+        // done and before the store is locked — the same ceilings every other describe of this
+        // crate enforces, from `crate::state`.
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        if filters.len() > MAX_FILTERS {
+            return Err(state::invalid_parameter_value(format!(
+                "The request carries {} filters, above the maximum of {MAX_FILTERS}",
+                filters.len()
+            )));
+        }
+        let mut compiled: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            // A filter name this operation does not serve is refused whether or not any lock
+            // would have matched it, so an unsupported filter can never read as "no results".
+            // This surface words that code about the NAME the request sent rather than by
+            // enumerating the catalog ([`crate::state::invalid_filter_name`]).
+            if !LOCKED_SNAPSHOT_FILTERS.contains(&name) {
+                return Err(state::invalid_filter_name(name));
+            }
+            let values: &[String] = filter.values.as_deref().unwrap_or_default();
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(state::invalid_parameter_value(format!(
+                    "The filter '{name}' carries {} values, above the maximum of \
+                     {MAX_FILTER_VALUES}",
+                    values.len()
+                )));
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so a value's size is bounded
+            // here too.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(state::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {} bytes, above the maximum of \
+                     {MAX_FILTER_VALUE_BYTES}",
+                    oversize.len()
+                )));
+            }
+            compiled.push(CompiledFilter::new(name.to_string(), values.to_vec()));
+        }
+
+        // "The IDs of the snapshots for which to view the lock status" (`SnapshotIds`):
+        // caller-sized, and every entry is resolved against the store, so it is capped the
+        // way every other EC2 operation of this crate caps a resource-id list.
+        let requested: &[String] = input.snapshot_ids.as_deref().unwrap_or_default();
+        if requested.len() > MAX_RESOURCE_IDS {
+            return Err(state::invalid_parameter_value(format!(
+                "SnapshotIds carries {} ids, above the maximum of {MAX_RESOURCE_IDS}",
+                requested.len()
+            )));
+        }
+
+        // "The maximum number of items to return for this request" (`MaxResults`). A request
+        // that names none gets the largest page the model publishes, so the `NextToken` path
+        // behaves the same whether or not a page size was asked for; the model's
+        // `range 5..1000` refuses anything outside that range before this handler runs.
+        let limit = match input.max_results {
+            None => DEFAULT_MAX_RESULTS,
+            Some(max_results) => usize::try_from(max_results)
+                .ok()
+                .filter(|limit| (MIN_MAX_RESULTS..=DEFAULT_MAX_RESULTS).contains(limit))
+                .ok_or_else(|| {
+                    state::invalid_parameter_value(format!(
+                        "MaxResults must be between {MIN_MAX_RESULTS} and \
+                         {DEFAULT_MAX_RESULTS}, not {max_results}"
+                    ))
+                })?,
+        };
+
+        // A READ: the lock state every row reports is DERIVED from the instants the lock was
+        // created with ([`crate::state::SnapshotLockRecord::lock_state_at`]), so this handler
+        // observes the move the clock already owed without writing anything and two calls
+        // report the same locks.
+        let store = handle.lock();
+        let now = ::std::time::SystemTime::now();
+
+        // "The IDs of the snapshots": an id that is not a snapshot id at all and one this
+        // account holds no snapshot for are both REFUSED, in that order, rather than reported
+        // as an absent row — "this account holds no such snapshot" is not the same answer as
+        // "this snapshot holds no lock".
+        for snapshot_id in requested {
+            if !store.snapshots.contains_key(snapshot_id.as_str()) {
+                return Err(state::unresolvable_snapshot_id(snapshot_id));
+            }
+        }
+        // A set, so narrowing below costs one lookup per lock rather than a scan of the
+        // asked-for list.
+        let wanted: HashSet<&str> = requested.iter().map(String::as_str).collect();
+
+        // The default is to describe every LOCKED snapshot of the account: a snapshot nothing
+        // has locked has no lock status to report, so the lock store is what this walks.
+        // `SnapshotIds` narrows it to the ids named, and every filter must then hold ("if you
+        // specify multiple filters, the filters are joined with an AND" — `Filter`).
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeLockedSnapshots"))
+        // Every comparison is charged to ONE budget, so the product of stored locks, ids,
+        // filters, values and value length is bounded however the caller combines them — which
+        // is also what bounds how long this holds the store's lock.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<LockedSnapshotsInfo> = Vec::new();
+        for (snapshot_id, lock) in &store.snapshot_locks {
+            if budget.exhausted() {
+                break;
+            }
+            if !wanted.is_empty() && !wanted.contains(snapshot_id.as_str()) {
+                continue;
+            }
+            let view = lock.view_at(snapshot_id, now);
+            if state::matches_every_filter(&compiled, &mut budget, &|name| {
+                filter_values(&view, name)
+            }) {
+                selected.push(view);
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result: the request asked for more filtering than one call will do, and is told so
+        // rather than given a silently truncated page.
+        if budget.exhausted() {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                format!(
+                    "The request's filters would take more than {MAX_FILTER_MATCH_STEPS} \
+                     comparisons to evaluate; narrow them or page with MaxResults"
+                ),
+            ));
+        }
+
+        // The lock store is keyed by `SnapshotId` and ordered by it, which is both the stable
+        // paging order and the cursor — so a token naming the id the next page starts at
+        // always advances.
+        let from = match start_at.as_deref() {
+            None => 0,
+            Some(cursor) => selected.partition_point(|row| {
+                row.snapshot_id.as_deref().unwrap_or_default() < cursor
+            }),
+        };
+        let page = selected.get(from..).unwrap_or_default();
+
+        // "This value is null when there are no more items to return" (`NextToken`): a token
+        // only when a locked snapshot follows this page.
+        let next_token = page
+            .get(limit)
+            .and_then(|row| row.snapshot_id.as_deref())
+            .map(state::encode_page_token);
+
+        Ok(DescribeLockedSnapshotsOutput {
+            snapshots: Some(page.iter().take(limit).cloned().collect()),
+            next_token,
+        })
+    }
+}
+
+/// The page size a request that names no `MaxResults` gets: the largest the model publishes
+/// (`DescribeLockedSnapshotsMaxResults`, `range 5..1000`), which is also the most EC2 returns
+/// in one page.
+const DEFAULT_MAX_RESULTS: usize = 1000;
+
+/// The smallest page this operation will serve: the minimum of the same published range. The
+/// boundary validator refuses anything below it, so this is the floor that keeps a page of
+/// zero — which would mint a token for a page carrying nothing — unreachable however the
+/// request is read.
+const MIN_MAX_RESULTS: usize = 5;
+
+/// The filter names this operation serves.
+///
+/// Its own documentation names exactly one, from `DescribeLockedSnapshotsRequest$Filters`:
+///
+/// ```text
+/// smithy_query(query="doc",shape="DescribeLockedSnapshotsRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+///
+/// "lock-state - The state of the snapshot lock (compliance-cooloff | governance | compliance
+/// | expired)". A lock carries no tags of its own — the modelled `LockedSnapshotsInfo` has no
+/// tag member — so the tag filter family is not served here, unlike the describes of a
+/// taggable resource. Every entry must be answered by [`filter_values`].
+const LOCKED_SNAPSHOT_FILTERS: [&str; 1] = ["lock-state"];
+
+/// The values the EC2 filter `name` compares against this locked snapshot.
+///
+/// A filter naming an attribute the row does not carry compares against NO values, so it
+/// selects nothing — the same answer AWS gives for any attribute a resource holds no value
+/// for. `name` is one of [`LOCKED_SNAPSHOT_FILTERS`].
+fn filter_values<'a>(row: &'a LockedSnapshotsInfo, name: &str) -> Vec<Cow<'a, str>> {
+    match name {
+        "lock-state" => row
+            .lock_state
+            .as_deref()
+            .map(Cow::Borrowed)
+            .into_iter()
+            .collect(),
+        // Unreachable: the handler has already refused every other name. An undefined name
+        // compares against nothing, so it could never widen a result even if that check were
+        // bypassed.
+        _ => Vec::new(),
     }
 }

@@ -2777,6 +2777,15 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// caller asks for one. [`Self::begin_snapshot_archival`] is the writer and
     /// [`Self::forget_snapshot_tiering`] the one way an entry goes.
     pub snapshot_tiering: BTreeMap<String, SnapshotTieringRecord>,
+    /// The LOCK one snapshot of the account is held by, by `SnapshotId` — see
+    /// [`snapshot_locks`]. Ordered by id, which is the order a report of the account's locked
+    /// snapshots walks and pages over.
+    ///
+    /// Empty for a fresh account, and for every snapshot nobody has locked: a snapshot is
+    /// created unlocked, so there is no lock to report until a caller asks for one.
+    /// [`Self::lock_snapshot`] is the one writer and [`Self::unlock_snapshot`] the one way an
+    /// entry goes, beside the removal of the snapshot it belongs to.
+    pub snapshot_locks: BTreeMap<String, SnapshotLockRecord>,
     /// Every EBS snapshot of the account that is currently in the Recycle Bin, by
     /// `SnapshotId`, as a [`RecycledSnapshotRecord`]: the modelled
     /// [`crate::ops::types::SnapshotRecycleBinInfo`] entry `ListSnapshotsInRecycleBin`
@@ -4438,6 +4447,8 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             snapshot_create_volume_permissions: BTreeMap::new(),
             // A fresh account has archived no snapshot, so no snapshot has a tiering action.
             snapshot_tiering: BTreeMap::new(),
+            // A fresh account has locked no snapshot, so no snapshot is held by a lock.
+            snapshot_locks: BTreeMap::new(),
             // A fresh account has deleted no snapshot, so the Recycle Bin is keeping none.
             snapshots_in_recycle_bin: BTreeMap::new(),
             import_snapshot_tasks: BTreeMap::new(),

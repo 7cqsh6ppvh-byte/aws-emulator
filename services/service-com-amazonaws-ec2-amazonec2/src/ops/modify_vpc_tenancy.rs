@@ -164,16 +164,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can change the instance tenancy attribute of a VPC to DEFAULT only. You
         // cannot change the instance tenancy attribute to dedicated" — which is why
         // `VpcTenancy` publishes exactly one member
-        // ([`crate::ops::types::VPC_TENANCY_VALUES`]). The boundary validator refuses a
-        // spelling outside the enum; this is the backstop that keeps a tenancy this
-        // operation may not set from reaching the store whatever reaches the handler.
+        // ([`crate::ops::types::VPC_TENANCY_VALUES`]). AWS takes any tenancy on the WIRE
+        // here and refuses the ones it will not set with its own code for that class, so the
+        // member is admitted past the boundary walk
+        // ([`crate::ops::types::ModifyVpcTenancyInput`]'s `skip_validation`) and judged
+        // here: a tenancy outside the one this operation may set is
+        // [`crate::state::unsupported_tenancy`] rather than a value the shape rejected.
         if !VPC_TENANCY_VALUES.contains(&input.instance_tenancy.as_str()) {
-            return Err(state::invalid_parameter_value(format!(
-                "Invalid value '{tenancy}' for instanceTenancy. The instance tenancy of a \
-                 VPC can only be changed to '{allowed}'",
-                tenancy = input.instance_tenancy,
-                allowed = VPC_TENANCY_VALUES.join("', '"),
-            )));
+            return Err(state::unsupported_tenancy(&input.instance_tenancy));
         }
 
         // "Checks whether you have the required permissions for the action, WITHOUT

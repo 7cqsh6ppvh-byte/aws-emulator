@@ -99,9 +99,9 @@ fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>) {
 /// scaffold rather than being refused for its form.
 fn unwritten_operation_rows() -> Vec<Row> {
     vec![(
-        "unlocking a snapshot",
-        "UnlockSnapshot",
-        vec![param("SnapshotId", "snap-0fedcba987654321f")],
+        "disabling an AMI",
+        "DisableImage",
+        vec![param("ImageId", "ami-0fedcba987654321f")],
     )]
 }
 

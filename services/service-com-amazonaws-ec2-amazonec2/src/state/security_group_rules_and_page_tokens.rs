@@ -8,6 +8,10 @@
 //! other primitive there.
 
 use super::*;
+// The modelled shape a stored interface reports each delegated IPv4 prefix as. Named here
+// because this module reaches the service's shapes through `super::*`, which re-exports the
+// ones the store's own records are built from.
+use crate::ops::types::Ipv4PrefixSpecification;
 
 /// The marker every token this service mints carries, ahead of the checksum and the
 /// cursor itself: a token a caller assembled carries neither, so it is detectable rather
@@ -1387,6 +1391,12 @@ pub struct NetworkInterfaceSpec {
     /// The IPv6 prefixes delegated to the interface (`NetworkInterface$Ipv6Prefixes`), empty
     /// for one that asked for none.
     pub ipv6_prefixes: Vec<String>,
+    /// The IPv4 prefixes delegated to the interface (`NetworkInterface$Ipv4Prefixes`), empty
+    /// for one that asked for none. Each one is a range OF the interface's subnet, so the
+    /// addresses it covers leave that subnet's in-use pool with the interface and are handed
+    /// back when it is deleted ([`crate::state::interface_ipv4_prefix_addresses`] is the one
+    /// expansion both halves read).
+    pub ipv4_prefixes: Vec<String>,
     /// Whether the interface's first IPv6 address is its PRIMARY one
     /// (`NetworkInterfaceIpv6Address$IsPrimaryIpv6`), which only a request that asked for it
     /// gets.
@@ -1541,6 +1551,16 @@ impl ComAmazonawsEc2Amazonec2State {
             })
             .collect();
         let assigned_addresses = private_ip_addresses.len();
+        // Every address the interface's DELEGATED IPv4 PREFIXES cover: a prefix is a range OF
+        // the subnet, so its addresses leave that subnet's pool and its count with the
+        // interface, exactly as the addresses listed one by one do. The ONE expansion of a
+        // prefix ([`interface_ipv4_prefix_addresses`]), which is what
+        // [`Self::remove_network_interface`] hands back.
+        let prefix_addresses: Vec<String> = spec
+            .ipv4_prefixes
+            .iter()
+            .flat_map(|prefix| interface_ipv4_prefix_addresses(prefix))
+            .collect();
         // The VPC this interface belongs to, read off the spec before it is taken apart: a
         // private address is held inside ITS VPC, so the pool records it under this id.
         let interface_vpc_id = spec.vpc_id.clone();
@@ -1612,7 +1632,14 @@ impl ComAmazonawsEc2Amazonec2State {
             ),
             ipv6_address: None,
             ipv6_native: Some(false),
-            ipv4_prefixes: Some(Vec::new()),
+            ipv4_prefixes: Some(
+                spec.ipv4_prefixes
+                    .iter()
+                    .map(|prefix| Ipv4PrefixSpecification {
+                        ipv4_prefix: Some(prefix.clone()),
+                    })
+                    .collect(),
+            ),
             ipv6_prefixes: Some(
                 spec.ipv6_prefixes
                     .iter()
@@ -1682,8 +1709,17 @@ impl ComAmazonawsEc2Amazonec2State {
         for address in &spec.private_ip_addresses {
             self.take_private_ip(&interface_vpc_id, address);
         }
+        // The addresses of each delegated IPv4 prefix leave the same pool and for the same
+        // reason: nothing else in the VPC may be handed an address inside a prefix this
+        // interface holds. A writer that already took them (the create resolves its prefixes
+        // before it stores anything) takes them again for nothing — the pool is a set — so a
+        // prefix is held whichever path stored the interface.
+        for address in &prefix_addresses {
+            self.take_private_ip(&interface_vpc_id, address);
+        }
         if let Some(subnet) = self.subnets.get_mut(&spec.subnet_id) {
-            let taken = i32::try_from(assigned_addresses).unwrap_or(i32::MAX);
+            let taken = i32::try_from(assigned_addresses.saturating_add(prefix_addresses.len()))
+                .unwrap_or(i32::MAX);
             subnet.available_ip_address_count = Some(
                 subnet
                     .available_ip_address_count
@@ -1741,11 +1777,44 @@ pub fn invalid_subnet_conflict<E>(cidr_block: &str) -> Scaffolded<E> {
 /// stands for, and neither the published size nor the VPC whose block it is outside of is
 /// part of the message ([`invalid_vpc_range`], the same class one resource up, words it the
 /// same way).
+///
+/// The address FAMILY is named in the sentence where the block refused is an IPv6 one
+/// ([`invalid_subnet_ipv6_range`]): EC2 words that refusal `The IPv6 CIDR '<block>' is
+/// invalid.`, so the two families are two sentences around one code and one code site.
 pub fn invalid_subnet_range<E>(cidr_block: &str) -> Scaffolded<E> {
+    subnet_range_refusal(SUBNET_RANGE_IPV4_FAMILY, cidr_block)
+}
+
+/// Refuse an IPv6 CIDR block the subnet's range rules do not admit: HTTP 400
+/// `InvalidSubnet.Range`, `The IPv6 CIDR '<block>' is invalid.`
+///
+/// The IPv6 half of [`invalid_subnet_range`], and the same rule: a block of a size an IPv6
+/// subnet block may not have ([`SUBNET_IPV6_PREFIX_LENGTH`]) and one outside the IPv6 block
+/// of the VPC the subnet would sit in both earn it. EC2 names the FAMILY of the block it
+/// refused here, where the IPv4 sentence names none, so every operation that admits an IPv6
+/// block for a subnet — the create and the later association — answers this one.
+pub fn invalid_subnet_ipv6_range<E>(ipv6_cidr_block: &str) -> Scaffolded<E> {
+    subnet_range_refusal(SUBNET_RANGE_IPV6_FAMILY, ipv6_cidr_block)
+}
+
+/// How EC2 names the address family of a block in an `InvalidSubnet.Range` sentence: the
+/// IPv4 one is named by the bare `CIDR`, so the family word is empty for it.
+const SUBNET_RANGE_IPV4_FAMILY: &str = "";
+
+/// The family word of the IPv6 half of the same sentence, `The IPv6 CIDR …`.
+const SUBNET_RANGE_IPV6_FAMILY: &str = "IPv6 ";
+
+/// The one site that words and codes an `InvalidSubnet.Range`, taking the family word the
+/// sentence names the block's address family with ([`SUBNET_RANGE_IPV4_FAMILY`] /
+/// [`SUBNET_RANGE_IPV6_FAMILY`]) and the block the REQUEST sent.
+fn subnet_range_refusal<E>(family: &str, cidr_block: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_SUBNET_RANGE,
         400,
-        format!("The CIDR '{cidr_block}' is invalid."),
+        format!(
+            "The {family}CIDR '{block}' is invalid.",
+            block = echoed_resource_id(cidr_block),
+        ),
     )
 }
 

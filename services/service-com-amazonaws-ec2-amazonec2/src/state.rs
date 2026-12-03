@@ -2079,6 +2079,13 @@ pub use snapshot_recycle_bin::{
     snapshot_recycle_bin_entry_payload_bytes,
 };
 
+// The LOCK one EBS snapshot of the account is held by — what a lock is stored as, the state
+// the clock moves it through, and the two writers it enters and leaves the store by — in a
+// module of its own, re-exported so a handler reaches them as `crate::state::<item>` like
+// every other primitive of this module.
+mod snapshot_locks;
+pub use snapshot_locks::*;
+
 // The RETENTION RULES a delete of an EBS resource is decided by, which are the `rbin`
 // service's resources and are read out of that service's own store.
 mod recycle_bin_rules;
@@ -2418,6 +2425,13 @@ pub use interface_private_ips::*;
 /// declares is re-exported below.
 mod interface_ipv6;
 pub use interface_ipv6::*;
+
+/// The IPv4 PREFIXES ONE network interface is delegated, beside the IPv6 space above: the two
+/// members' documented combination rules, the one size AWS delegates, the resolution of a
+/// prefix out of a subnet's own block, and the take that makes the addresses it covers leave
+/// that subnet's pool. Everything it declares is re-exported below.
+mod interface_ipv4_prefixes;
+pub use interface_ipv4_prefixes::*;
 
 /// The SECONDARY private IPv4 addresses an interface that ALREADY EXISTS holds — who holds
 /// an address, and the two writers that record one on an interface and take it off again —

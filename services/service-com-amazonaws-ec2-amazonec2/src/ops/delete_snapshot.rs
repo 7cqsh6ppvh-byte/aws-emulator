@@ -171,7 +171,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             RECYCLE_BIN_RESOURCE_TYPE_SNAPSHOT, delete_direct_api_snapshot,
             direct_api_snapshot_exists, dry_run_operation, internal_error,
             recycle_bin_retention_period, request_region, require_service_state,
-            snapshot_in_use, snapshot_limit_exceeded, unresolvable_snapshot_id,
+            snapshot_in_use, snapshot_limit_exceeded, snapshot_lock_prevents_deletion,
+            unresolvable_snapshot_id,
         };
 
         // A snapshot is named by id alone, so WHICH snapshot this deletes does not depend on
@@ -207,6 +208,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // device from is refused, and the refusal names the image to deregister first.
         if let Some(image_id) = store.image_using_snapshot(&input.snapshot_id) {
             return Err(snapshot_in_use(&input.snapshot_id, &image_id));
+        }
+
+        // "A locked snapshot can't be deleted" (`LockSnapshot`): a snapshot a lock still
+        // holds is refused, which is the whole point of the lock. Whether a lock still holds
+        // it is the one reading of that question
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::snapshot_is_locked`]), so a lock the
+        // clock has expired blocks nothing and a report of the lock and this delete cannot
+        // disagree.
+        if store.snapshot_is_locked(&input.snapshot_id, SystemTime::now()) {
+            return Err(snapshot_lock_prevents_deletion(&input.snapshot_id));
         }
 
         // The request is one that would have succeeded, so a dry run stops HERE: "If you

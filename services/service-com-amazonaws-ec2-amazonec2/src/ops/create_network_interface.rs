@@ -205,22 +205,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state;
 
         // Members that name state this slice does not hold. Each one CONTRADICTS what the
-        // interface would otherwise report — an IPv4 prefix comes out of the subnet's
-        // delegated IPv4 prefixes, a connection tracking configuration and an operator are
-        // resources of their own — so a request that carries one is refused as unwritten
-        // rather than answered with an interface that silently lacks what was asked for. The
-        // IPv6 members are NOT among them: an IPv6 address or prefix comes out of the
-        // subnet's own associated IPv6 CIDR block, which this store holds.
-        if input
-            .ipv4_prefixes
-            .as_ref()
-            .is_some_and(|prefixes| !prefixes.is_empty())
-            || input.ipv4_prefix_count.is_some_and(|count| count > 0)
-        {
-            return Err(Scaffolded::not_implemented(
-                "CreateNetworkInterface with assigned IPv4 prefixes",
-            ));
-        }
+        // interface would otherwise report — a connection tracking configuration and an
+        // operator are resources of their own — so a request that carries one is refused as
+        // unwritten rather than answered with an interface that silently lacks what was asked
+        // for. Neither the IPv6 nor the IPv4 PREFIX members are among them: an IPv6 address
+        // or prefix comes out of the subnet's own associated IPv6 CIDR block, and a delegated
+        // IPv4 prefix is a range of the subnet's IPv4 block, both of which this store holds.
         if input.connection_tracking_specification.is_some() {
             return Err(Scaffolded::not_implemented(
                 "CreateNetworkInterface with a connection tracking specification",
@@ -290,6 +280,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.ipv6_prefixes.as_deref().unwrap_or_default(),
             input.ipv6_prefix_count.unwrap_or(0),
             input.enable_primary_ipv6.unwrap_or(false),
+            efa_only,
+        )?;
+        // The IPv4 PREFIX members' own documented combination rules and the prefixes they ask
+        // for, read through the ONE reading of those members this crate has
+        // ([`crate::state::requested_interface_ipv4_prefixes`]): "you can't specify IPv4
+        // prefixes if you've specified one of the following: a count of IPv4 prefixes,
+        // specific private IPv4 addresses, or a count of private IPv4 addresses"
+        // (`Ipv4Prefixes`) — the members `PrivateIpAddresses` and
+        // `SecondaryPrivateIpAddressCount` state the same rule from their own side, and the
+        // PRIMARY address member (`PrivateIpAddress`) names no prefix in its own rule, so a
+        // prefix-delegated interface may still be given its primary address by name. Asked
+        // before any prefix is resolved, so the answer never depends on which member was
+        // looked at first.
+        let requested_ipv4_prefixes = state::requested_interface_ipv4_prefixes(
+            input.ipv4_prefixes.as_deref().unwrap_or_default(),
+            input.ipv4_prefix_count.unwrap_or(0),
+            !specified.is_empty() || secondary_count > 0,
             efa_only,
         )?;
 
@@ -418,6 +425,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .flatten()
                 .filter_map(|prefix| prefix.ipv6_prefix.as_deref())
                 .collect();
+            // The prefix space the request asked for is part of what it asked for, on exactly
+            // the same terms as the IPv6 space above: the ASK, never the ranges the service
+            // chose, which a repeat could not have asked for.
+            let stored_ipv4_prefixes: Vec<&str> = stored
+                .ipv4_prefixes
+                .iter()
+                .flatten()
+                .filter_map(|prefix| prefix.ipv4_prefix.as_deref())
+                .collect();
             let same_request = stored.subnet_id.as_deref() == Some(subnet_id.as_str())
                 && stored.description.as_deref().unwrap_or_default()
                     == input.description.as_deref().unwrap_or_default()
@@ -437,6 +453,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 && requested_ipv6.named_prefixes.iter().all(|prefix| {
                     state::canonical_ipv6_cidr(prefix).is_ok_and(|canonical| {
                         stored_ipv6_prefixes.contains(&canonical.as_str())
+                    })
+                })
+                && stored_ipv4_prefixes.len() == requested_ipv4_prefixes.wanted
+                && requested_ipv4_prefixes.named.iter().all(|prefix| {
+                    state::canonical_ipv4_cidr(prefix).is_ok_and(|canonical| {
+                        stored_ipv4_prefixes.contains(&canonical.as_str())
                     })
                 });
             if !same_request {
@@ -527,6 +549,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             addresses.push(free);
         }
 
+        // The IPv4 PREFIXES the interface will be delegated: each one a range OF this
+        // subnet's block, chosen through the ONE resolution of those members
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::resolve_requested_ipv4_prefixes`]) —
+        // judged against the same assignable window and the same in-use pool the addresses
+        // above were, so a prefix can cover neither an address AWS reserves in the subnet nor
+        // one anything else in the VPC holds, this request's own included. Resolved AFTER
+        // those addresses were taken, so the pool it reads already holds them.
+        let assigned_ipv4_prefixes = match store.resolve_requested_ipv4_prefixes(
+            &vpc_id,
+            &subnet_id,
+            &cidr_block,
+            &requested_ipv4_prefixes,
+        ) {
+            Ok(prefixes) => prefixes,
+            Err(refusal) => {
+                store.release_private_ips(&vpc_id, &addresses);
+                return Err(refusal);
+            }
+        };
+        // And TAKEN, which is what makes the delegation real: every address the prefixes
+        // cover leaves the VPC's in-use pool now, so nothing else can be handed one of them —
+        // and every path below that stores no interface hands them back with the addresses
+        // ([`addresses_taken`]).
+        let prefix_addresses = store.take_interface_ipv4_prefixes(&vpc_id, &assigned_ipv4_prefixes);
+
         // The interface this request asks for, built BEFORE the store's ceilings are asked
         // so the byte budget is asked for exactly what the insert will charge: the record's
         // own bytes are `network_interface_spec_bytes` of this spec plus the per-record
@@ -555,6 +602,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The IPv6 space resolved above, in the order the interface holds it.
             ipv6_addresses: assigned_ipv6.addresses,
             ipv6_prefixes: assigned_ipv6.prefixes,
+            // The IPv4 prefixes resolved and taken above, in the order the interface holds
+            // them.
+            ipv4_prefixes: assigned_ipv4_prefixes,
             primary_ipv6: requested_ipv6.primary,
             tags,
         };
@@ -562,8 +612,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .saturating_add(state::STORED_RECORD_OVERHEAD_BYTES)
             .saturating_add(input.client_token.as_deref().map_or(0, str::len));
         // The addresses the selection took, as the release path reads them: every refusal
-        // below hands them back, and the spec itself moves into the store.
-        let addresses_taken = spec.private_ip_addresses.clone();
+        // below hands them back, and the spec itself moves into the store. The addresses the
+        // delegated prefixes cover are among them, so a refusal gives the whole prefix back
+        // to the subnet.
+        let mut addresses_taken = spec.private_ip_addresses.clone();
+        addresses_taken.extend(prefix_addresses);
 
         // A count ceiling first, then the byte budget: a record count on its own admits
         // gigabytes, because each record holds strings the caller chose the length of. Both

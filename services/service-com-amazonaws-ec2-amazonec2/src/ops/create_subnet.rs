@@ -190,11 +190,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "CreateSubnet on an Outpost",
             ));
         }
-        if input.ipv6_cidr_block.is_some() || input.ipv6_native.unwrap_or(false) {
+        // "Indicates whether to create an IPv6 only subnet" (`Ipv6Native`): such a subnet
+        // carries NO IPv4 CIDR block at all, and `insert_subnet` writes a subnet's IPv4 block
+        // as a fact of every record it stores — so an IPv6-only subnet would be answered with
+        // an IPv4 range it does not have, which is a 501 ("nobody has written this yet")
+        // rather than a refusal that blames the caller. A DUAL-STACK subnet is written below:
+        // its IPv6 block is one of its VPC's, through the same association every other IPv6
+        // block of a subnet is held by.
+        if input.ipv6_native.unwrap_or(false) {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "CreateSubnet with an IPv6 CIDR block",
+                "CreateSubnet with an IPv6 only subnet",
             ));
         }
+
+        // "The IPv6 network range for the subnet, in CIDR notation" (`Ipv6CidrBlock`), read
+        // for its FORM here — before the store is asked anything — at the one published size
+        // an IPv6 subnet block has ([`crate::state::SUBNET_IPV6_PREFIX_LENGTH`]), by the same
+        // reader the later association of one uses. Whether the VPC HOLDS a block it can be
+        // cut out of is asked further down, where the VPC is resolved.
+        let requested_ipv6_cidr = input
+            .ipv6_cidr_block
+            .as_deref()
+            .filter(|cidr| !cidr.is_empty());
+        let ipv6_cidr_block = match requested_ipv6_cidr {
+            None => None,
+            Some(requested) => match state::canonical_subnet_ipv6_cidr(requested) {
+                Ok(canonical) => Some(canonical),
+                Err(state::CidrProblem::Malformed) => {
+                    // The value is the caller's and the member carries no `@length`, so the
+                    // echo is held to the crate's one bound on repeating a caller-chosen
+                    // value back.
+                    return Err(state::invalid_parameter_value(format!(
+                        "Value ({value}) for parameter ipv6CidrBlock is invalid. \
+                         This is not a valid IPv6 CIDR block.",
+                        value = state::echoed_resource_id(requested),
+                    )))
+                }
+                // A block of a size an IPv6 subnet block may not have is a RANGE violation,
+                // worded at the one site for that code — which names the address family of
+                // the block it refused.
+                Err(state::CidrProblem::PrefixLength) => {
+                    return Err(state::invalid_subnet_ipv6_range(requested))
+                }
+            },
+        };
 
         // "For an IPv4 only subnet, specify an IPv4 CIDR block" — no IPv6 block was named
         // and no IPAM pool either, so the request has to carry the block itself.
@@ -231,7 +270,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state::RESOURCE_TYPE_SUBNET,
             Self::NAME,
         )?;
-        let payload_bytes = state::tag_list_bytes(&tags);
+        // The bytes the record will retain: its tags, plus the IPv6 association a dual-stack
+        // subnet is written with — counted by the ONE definition of that charge, so this gate
+        // and the writes below cannot disagree.
+        let payload_bytes = state::tag_list_bytes(&tags).saturating_add(
+            ipv6_cidr_block
+                .as_deref()
+                .map_or(0, state::subnet_ipv6_association_payload_bytes),
+        );
 
         let region = state::request_region(ctx.parts());
         let zones = state::availability_zones_in_region(&region);
@@ -323,6 +369,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::invalid_subnet_conflict(requested_cidr));
         }
 
+        // The IPv6 block, on exactly the terms a later association of one is held to
+        // ([`crate::ops::associate_subnet_cidr_block`]): a subnet's block is a block OF its
+        // VPC's, so it has to sit inside an IPv6 block the VPC still HOLDS — which a VPC with
+        // no IPv6 association has none of, so there is nothing to cut the subnet's block out
+        // of and the block is refused as the range violation it is. Where the block comes
+        // from and whether it is advertised on the internet are facts of THAT VPC block, so
+        // they are read off its association rather than invented here.
+        let vpc_ipv6_block: Option<(Option<String>, Option<String>)> = match ipv6_cidr_block
+            .as_deref()
+        {
+            None => None,
+            Some(block) => {
+                let Some(association) = vpc
+                    .ipv6_cidr_block_association_set
+                    .iter()
+                    .flatten()
+                    .filter(|association| {
+                        state::cidr_association_holds_its_block(
+                            association
+                                .ipv6_cidr_block_state
+                                .as_ref()
+                                .and_then(|state| state.state.as_deref()),
+                        )
+                    })
+                    .find(|association| {
+                        association
+                            .ipv6_cidr_block
+                            .as_deref()
+                            .is_some_and(|associated| {
+                                state::ipv6_cidr_block_contains(associated, block)
+                            })
+                    })
+                else {
+                    // The block the REQUEST asked for, named with its address family the way
+                    // EC2 words this refusal for an IPv6 block.
+                    return Err(state::invalid_subnet_ipv6_range(
+                        requested_ipv6_cidr.unwrap_or(block),
+                    ));
+                };
+                Some((
+                    association.ipv6_address_attribute.clone(),
+                    association.ip_source.clone(),
+                ))
+            }
+        };
+        // "A subnet CIDR block must not overlap the CIDR block of an existing subnet in the
+        // VPC" (`CreateSubnet`) — per VPC and per family, so the IPv6 blocks the VPC's other
+        // subnets still hold are what this one is compared against.
+        if let Some(block) = ipv6_cidr_block.as_deref() {
+            let overlaps = store
+                .subnets
+                .values()
+                .filter(|subnet| subnet.vpc_id.as_deref() == Some(input.vpc_id.as_str()))
+                .any(|subnet| {
+                    subnet
+                        .ipv6_cidr_block_association_set
+                        .iter()
+                        .flatten()
+                        .filter(|association| {
+                            state::cidr_association_holds_its_block(
+                                association
+                                    .ipv6_cidr_block_state
+                                    .as_ref()
+                                    .and_then(|state| state.state.as_deref()),
+                            )
+                        })
+                        .filter_map(|association| association.ipv6_cidr_block.as_deref())
+                        .any(|held| state::ipv6_cidr_blocks_overlap(held, block))
+                });
+            if overlaps {
+                return Err(state::invalid_subnet_conflict(
+                    requested_ipv6_cidr.unwrap_or(block),
+                ));
+            }
+        }
+
         // A count ceiling first, then the byte budget: a record count on its own admits
         // gigabytes, because each record holds strings the caller chose the length of.
         if !store.has_subnet_capacity() {
@@ -367,6 +489,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             map_public_ip_on_launch: false,
             tags,
         });
+        // The IPv6 block the request asked for, through the ONE writer of a subnet's
+        // association set — the one `AssociateSubnetCidrBlock` uses — so a dual-stack subnet
+        // created in one call and one associated afterwards hold their block the same way and
+        // report it identically. Both of the writer's own ceilings were answered above, so
+        // `None` here is the store losing the subnet between two reads of the same lock.
+        if let Some((ipv6_address_attribute, ip_source)) = vpc_ipv6_block {
+            let block = ipv6_cidr_block.clone().unwrap_or_default();
+            if store
+                .associate_subnet_ipv6_cidr_block(
+                    &subnet_id,
+                    block,
+                    ipv6_address_attribute,
+                    ip_source,
+                )
+                .is_none()
+            {
+                return Err(state::internal_error(format!(
+                    "the subnet '{subnet_id}' could not be read back to associate its IPv6 \
+                     CIDR block"
+                )));
+            }
+        }
 
         // The answer is the record as it was stored, so `CreateSubnet` and
         // `DescribeSubnets` cannot drift apart.

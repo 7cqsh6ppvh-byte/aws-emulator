@@ -199,22 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The number of the Traffic Mirror rule" (`$RuleNumber`), the number the rule is
         // processed in ascending order by: the filter's rules are NUMBERED, and a numbered
-        // rule set starts at 1, so a number below that names no rule of the filter. The member
-        // is `@required` but modelled `clientOptional`, so a request that left it out reaches
-        // this handler as a ZERO — indistinguishable from one that sent zero — which is the
-        // missing parameter it is, while a number below the floor is a value the parameter
-        // cannot take.
-        if input.rule_number == 0 {
-            return Err(state::missing_parameter(
-                "The request must contain the parameter ruleNumber",
-            ));
-        }
-        if input.rule_number < MIN_RULE_NUMBER {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({rule_number}) for parameter ruleNumber is invalid. A rule number \
-                 must be at least {MIN_RULE_NUMBER}",
-                rule_number = input.rule_number,
-            )));
+        // rule set runs from [`MIN_RULE_NUMBER`] to
+        // [`crate::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER`], so a number outside those
+        // bounds names no rule of the filter. That is a fact of the VALUE the request sent —
+        // the zero a `clientOptional` integer carries included — so it is refused as the
+        // parameter value it is rather than as a parameter the request left out, through the
+        // one wording site both this create and the modify of a rule share.
+        if !(MIN_RULE_NUMBER..=state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER)
+            .contains(&input.rule_number)
+        {
+            return Err(state::traffic_mirror_filter_rule_number_out_of_range());
         }
 
         // "The destination CIDR block to assign to the Traffic Mirror rule"

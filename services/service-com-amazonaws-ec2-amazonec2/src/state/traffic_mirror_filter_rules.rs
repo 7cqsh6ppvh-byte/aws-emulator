@@ -56,6 +56,68 @@ pub const TRAFFIC_DIRECTION_EGRESS: &str = "egress";
 /// declared here rather than in one operation.
 pub const MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER: i32 = 1;
 
+/// The highest `RuleNumber` a Traffic Mirror filter rule may carry: 32766, the largest
+/// priority Traffic Mirroring publishes for a rule ("Enter a priority between 1 and 32766",
+/// the Traffic Mirroring filter-rule parameters in the Amazon VPC Traffic Mirroring guide) —
+/// the same ceiling a numbered VPC rule set has.
+///
+/// The model puts no `@range` on the member, so a handler is the only place the published
+/// ceiling can be enforced, and it is the same ceiling whichever call writes the number.
+pub const MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER: i32 = 32_766;
+
+/// Refuse a `RuleNumber` outside the numbers a Traffic Mirror filter rule may carry: HTTP
+/// 400 `InvalidParameterValue`, the code an EC2 client branches on for a parameter whose
+/// VALUE the service cannot use.
+///
+/// A rule number is a VALUE, including the zero a request can send for it: "the rules are
+/// processed in ascending order by rule number"
+/// (`CreateTrafficMirrorFilterRuleRequest$RuleNumber`) and a numbered rule set runs from
+/// [`MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER`] to
+/// [`MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER`], so anything outside those bounds names no rule
+/// of the filter — which is a parameter error and never a parameter the request left out.
+///
+/// EC2's sentence for it names the MEMBER and the range it publishes rather than echoing the
+/// number the request sent — `RuleNumber is outside the allowed range of <min>-<max>` — so
+/// nothing of the request reaches the message and the bounds come from the constants above.
+/// ONE wording site, so the create and the modify of a rule refuse the same number in the
+/// same words.
+pub fn traffic_mirror_filter_rule_number_out_of_range<E>() -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "RuleNumber is outside the allowed range of \
+         {MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}-{MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}"
+    ))
+}
+
+/// Is `allowed` the `TrafficMirrorFilterRuleField` catalog — the value set the model
+/// declares for the properties a modify can remove from a Traffic Mirror filter rule
+/// (`crate::ops::types::TRAFFIC_MIRROR_FILTER_RULE_FIELD_VALUES`)?
+///
+/// Keyed to the TYPE's value set, the way every catalog-keyed refusal of this crate is
+/// ([`super::is_modelled_catalog`] records that rule), so a value outside it is refused in
+/// the same words wherever the model names the type.
+pub fn is_traffic_mirror_filter_rule_field_catalog(allowed: &[String]) -> bool {
+    super::is_modelled_catalog(
+        allowed,
+        crate::ops::types::TRAFFIC_MIRROR_FILTER_RULE_FIELD_VALUES,
+    )
+}
+
+/// How EC2 states a Traffic Mirror filter rule FIELD the catalog does not hold: `No Field
+/// exists with name: <value>` — a service-level parameter refusal that names the value it
+/// could not read as a field, and neither the parameter nor the catalog.
+///
+/// The ONE wording site for it, shared by the boundary wording
+/// ([`crate::service::parameter_refusals`]) and by the handler that resolves the member, so
+/// a caller reads one code and one sentence whichever side of dispatch refused the value.
+/// The echo is bounded the way every refusal of this crate bounds a value the caller chose
+/// the length of.
+pub fn traffic_mirror_filter_rule_field_refusal_message(value: &str) -> String {
+    format!(
+        "No Field exists with name: {value}",
+        value = super::echoed_resource_id(value),
+    )
+}
+
 /// The `TrafficMirrorFilterRuleField` naming a rule's destination port range, as the modelled
 /// enum spells it (`crate::ops::types::TRAFFIC_MIRROR_FILTER_RULE_FIELD_VALUES`).
 pub const TRAFFIC_MIRROR_FILTER_RULE_FIELD_DESTINATION_PORT_RANGE: &str = "destination-port-range";

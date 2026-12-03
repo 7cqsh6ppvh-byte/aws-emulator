@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ModifyVpcTenancyRequest")]
+// `skip_validation = ["InstanceTenancy"]`: the member targets the modelled `VpcTenancy`
+// enum, whose value set holds only `default`, while AWS ACCEPTS any tenancy on the wire
+// here and refuses the ones it cannot set with its own `UnsupportedTenancy` code — a
+// service-level refusal rather than a shape error, so a client handling that code reads it
+// instead of a constraint report. The refusal is `crate::state::unsupported_tenancy`, which
+// the handler answers for every value outside `crate::ops::types::VPC_TENANCY_VALUES`.
+// `skip_validation` drops only this member's constraint traits; every other member of the
+// input is still judged at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#ModifyVpcTenancyRequest",
+    skip_validation = ["InstanceTenancy"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ModifyVpcTenancyInput {
     pub vpc_id: String,

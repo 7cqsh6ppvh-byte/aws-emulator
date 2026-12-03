@@ -452,7 +452,10 @@ async fn a_subnet_block_refusal_names_the_requested_block_and_no_stored_subnet()
                 p("Ipv6CidrBlock", block.clone()),
             ],
             code: INVALID_SUBNET_RANGE,
-            message: format!("The CIDR '{block}' is invalid."),
+            // EC2 names the address FAMILY of the block it refused where that block is an
+            // IPv6 one, which is the one part of this sentence that differs between the two
+            // families.
+            message: format!("The IPv6 CIDR '{block}' is invalid."),
             withheld: block_size_withheld(),
         });
     }

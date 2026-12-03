@@ -218,10 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )))
             }
             // A block of a size this service does not permit is a RANGE violation, the
-            // same answer `CreateSubnet` gives an IPv4 block outside the published subnet
-            // block size — and it is worded at the one site for that code.
+            // same answer `CreateSubnet` gives an IPv6 block outside the published subnet
+            // block size — and it is worded at the one site for that code, which names the
+            // address family of the block it refused.
             Err(state::CidrProblem::PrefixLength) => {
-                return Err(state::invalid_subnet_range(requested_cidr))
+                return Err(state::invalid_subnet_ipv6_range(requested_cidr))
             }
         };
 
@@ -270,7 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
             })
         else {
-            return Err(state::invalid_subnet_range(requested_cidr));
+            return Err(state::invalid_subnet_ipv6_range(requested_cidr));
         };
         let ipv6_address_attribute = vpc_association.ipv6_address_attribute.clone();
         let ip_source = vpc_association.ip_source.clone();

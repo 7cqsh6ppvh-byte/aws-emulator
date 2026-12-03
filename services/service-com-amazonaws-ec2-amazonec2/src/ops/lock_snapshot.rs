@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op LockSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `LockSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`LockSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What a lock is
+//!
+//! A lock is a record OF a snapshot rather than a resource of its own, so it lives in the
+//! lock store beside the snapshot it holds ([`crate::state::snapshot_locks`]) and the state
+//! it reports is derived from the instants this call fixes — see that module.
 //!
 //! ## Shape of an operation
 //!
@@ -122,6 +119,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -190,18 +188,155 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `LockSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(LockSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("LockSnapshot"))
+        // `ctx` carries request metadata only; this operation reads none of it — the snapshot
+        // is named by the request and a lock is a fact of that snapshot rather than of the
+        // Region the call was made in. The store is reached through the engine held on
+        // `self`.
+        let _ = ctx;
+
+        // Both `@required` members are modelled `clientOptional`, so a request that left one
+        // out reaches this handler as an empty string rather than being refused at the
+        // boundary. A parameter the request did not carry is EC2's `MissingParameter`.
+        for (parameter, value) in [
+            ("snapshotId", input.snapshot_id.as_str()),
+            ("lockMode", input.lock_mode.as_str()),
+        ] {
+            if value.is_empty() {
+                return Err(state::missing_parameter(format!(
+                    "The request must contain the parameter {parameter}"
+                )));
+            }
+        }
+        // The member targets the modelled `LockMode` enum, so the boundary validator refuses
+        // every spelling outside it; this is the backstop that keeps a mode the store would
+        // then report out of a stored lock.
+        if !LOCK_MODE_VALUES.contains(&input.lock_mode.as_str()) {
+            return Err(state::invalid_parameter_value(format!(
+                "Invalid value '{mode}' for parameter lockMode",
+                mode = state::echoed_resource_id(&input.lock_mode),
+            )));
+        }
+
+        // "You must specify either this parameter or LockDuration, but not both"
+        // (`ExpirationDate`, which `LockDuration` states from its own side): a lock has ONE
+        // end, so a request that names two or none names no span to hold the snapshot for.
+        // The `@range` on each — 1..36500 days, 1..72 hours — is the boundary walk's, so a
+        // number that reaches here is inside it.
+        match (input.lock_duration, input.expiration_date) {
+            (Some(_), Some(_)) => {
+                return Err(state::invalid_parameter_combination(
+                    "You may specify only one of lockDuration and expirationDate",
+                ))
+            }
+            (None, None) => {
+                return Err(state::missing_parameter(
+                    "Either 'lockDuration' or 'expirationDate' must be specified",
+                ))
+            }
+            _ => {}
+        }
+        // "If you are locking the snapshot in governance mode, omit this parameter"
+        // (`CoolOffPeriod`): a cooling-off period is the window a COMPLIANCE-mode lock can
+        // still be taken off in, so it says nothing about a governance-mode one.
+        if input.cool_off_period.is_some() && input.lock_mode != state::LOCK_MODE_COMPLIANCE {
+            return Err(state::invalid_parameter_combination(format!(
+                "coolOffPeriod can only be specified when lockMode is \
+                 '{compliance}'",
+                compliance = state::LOCK_MODE_COMPLIANCE,
+            )));
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST" (`DryRun`): a question about the CALLER, answered once the
+        // request's own form has been read and before anything is resolved or written.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owes a record of this store fell due whether or not
+        // anybody called, so those moves are applied before this write reads it.
+        store.materialize_due_transitions();
+
+        // "The ID of the snapshot to lock" (`SnapshotId`): a value that is no snapshot id at
+        // all and a readable id the account holds no snapshot for are both refused, in that
+        // order, through the crate's one classification of an unresolvable snapshot id.
+        if !store.snapshots.contains_key(input.snapshot_id.as_str()) {
+            return Err(state::unresolvable_snapshot_id(&input.snapshot_id));
+        }
+
+        // "You can also use this action to modify the lock settings for a snapshot that is
+        // already locked" — the allowed modifications depending on the mode and the state the
+        // lock is in: "if the snapshot is locked in compliance mode and the cooling-off
+        // period has lapsed, you can ONLY INCREASE the lock duration or extend the lock
+        // expiration date", so a request that would shorten it or change its mode is refused
+        // rather than served.
+        let now = ::std::time::SystemTime::now();
+        let requested_end = requested_lock_end(&input, now);
+        if let Some(held) = store.snapshot_lock(&input.snapshot_id) {
+            if held.lock_state_at(now) == state::LOCK_STATE_COMPLIANCE
+                && (input.lock_mode != held.lock_mode
+                    || requested_end.is_none_or(|end| end < held.lock_expires_on))
+            {
+                return Err(state::snapshot_lock_in_compliance_mode(&input.snapshot_id));
+            }
+        }
+
+        let spec = state::SnapshotLockSpec {
+            lock_mode: input.lock_mode.clone(),
+            lock_duration: input.lock_duration,
+            expiration_date: input.expiration_date.map(date_time_to_system_time),
+            cool_off_period: input.cool_off_period,
+        };
+        // The ONE writer of a lock, so a lock this call creates and one it modifies are
+        // stored the same way and reported by the same projection. `None` is the store losing
+        // the snapshot between two reads of the same lock, which the check above has already
+        // answered for.
+        let Some(lock) = store.lock_snapshot(&input.snapshot_id, &spec, now) else {
+            return Err(state::internal_error(
+                "the snapshot just locked could not be read back",
+            ));
+        };
+        // The answer is the record as it was stored, so `LockSnapshot` and
+        // `DescribeLockedSnapshots` cannot drift apart over one lock: the report is the one
+        // projection of a lock, read back for this snapshot.
+        let view = lock.view_at(&input.snapshot_id, now);
+        Ok(LockSnapshotOutput {
+            snapshot_id: view.snapshot_id,
+            lock_state: view.lock_state,
+            lock_duration: view.lock_duration,
+            cool_off_period: view.cool_off_period,
+            cool_off_period_expires_on: view.cool_off_period_expires_on,
+            lock_created_on: view.lock_created_on,
+            lock_expires_on: view.lock_expires_on,
+            lock_duration_start_time: view.lock_duration_start_time,
+        })
     }
+}
+
+/// The instant the lock this request asks for would end at, or `None` when the request names
+/// no end at all.
+///
+/// A duration is measured from `now` here — the question this answers is whether the request
+/// would SHORTEN a lock that already holds the snapshot, and a duration restated now runs
+/// from now.
+fn requested_lock_end(
+    input: &LockSnapshotInput,
+    now: ::std::time::SystemTime,
+) -> Option<::std::time::SystemTime> {
+    if let Some(days) = input.lock_duration {
+        let seconds = u64::try_from(days).unwrap_or_default() * 24 * 60 * 60;
+        return now.checked_add(::std::time::Duration::from_secs(seconds));
+    }
+    input.expiration_date.map(date_time_to_system_time)
+}
+
+/// A modelled timestamp as the wall-clock instant the lock store holds it as.
+///
+/// The model carries `ExpirationDate` as a `MillisecondDateTime`, and the lock store compares
+/// and reports its instants as [`::std::time::SystemTime`] — so the one conversion between
+/// the two lives here, beside the operation that reads the member.
+fn date_time_to_system_time(value: ::aws_smithy_types::DateTime) -> ::std::time::SystemTime {
+    ::std::time::SystemTime::try_from(value).unwrap_or_else(|_| ::std::time::SystemTime::now())
 }

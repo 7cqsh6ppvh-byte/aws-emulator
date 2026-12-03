@@ -365,9 +365,18 @@ pub fn network_interface_payload_bytes(interface: &NetworkInterface) -> usize {
             .sum(),
         None => interface.private_ip_address.as_deref().map_or(0, str::len),
     };
+    // The delegated prefixes the record retains, charged as the addresses are: each one is a
+    // string the request chose.
+    let prefix_bytes: usize = interface
+        .ipv4_prefixes
+        .iter()
+        .flatten()
+        .map(|prefix| prefix.ipv4_prefix.as_deref().map_or(0, str::len))
+        .sum();
     tag_list_bytes(interface.tag_set.as_deref().unwrap_or_default())
         .saturating_add(interface.description.as_deref().map_or(0, str::len))
         .saturating_add(address_bytes)
+        .saturating_add(prefix_bytes)
 }
 
 /// The caller-chosen bytes a network interface a writer ASKS for will retain, from the spec
@@ -380,6 +389,7 @@ pub fn network_interface_spec_bytes(spec: &NetworkInterfaceSpec) -> usize {
     tag_list_bytes(&spec.tags)
         .saturating_add(spec.description.len())
         .saturating_add(spec.private_ip_addresses.iter().map(String::len).sum())
+        .saturating_add(spec.ipv4_prefixes.iter().map(String::len).sum())
 }
 
 impl ComAmazonawsEc2Amazonec2State {
@@ -483,6 +493,22 @@ impl ComAmazonawsEc2Amazonec2State {
                 .collect(),
             None => interface.private_ip_address.clone().into_iter().collect(),
         };
+        // The addresses of every IPv4 prefix delegated to the interface go back with them: a
+        // prefix is a range OF the subnet, taken out of its pool when the interface was
+        // stored, so an interface the store no longer holds releases the whole prefix and the
+        // subnet can delegate that range again. The ONE expansion of a prefix, the same one
+        // [`Self::insert_network_interface`] took.
+        let released: Vec<String> = released
+            .into_iter()
+            .chain(
+                interface
+                    .ipv4_prefixes
+                    .iter()
+                    .flatten()
+                    .filter_map(|prefix| prefix.ipv4_prefix.as_deref())
+                    .flat_map(interface_ipv4_prefix_addresses),
+            )
+            .collect();
         // The addresses go back to the pool of the interface's OWN VPC: an identical
         // address in another VPC was never this interface's to give back.
         let interface_vpc_id = Self::address_scope(interface.vpc_id.as_deref()).to_string();

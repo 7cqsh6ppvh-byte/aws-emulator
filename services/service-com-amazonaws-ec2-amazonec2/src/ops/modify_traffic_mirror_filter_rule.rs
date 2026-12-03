@@ -184,15 +184,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The properties that you want to remove from the Traffic Mirror filter rule. When you
         // remove a property from a Traffic Mirror filter rule, the property is set to the
         // default" (`$RemoveFields`): the list's member targets the modelled
-        // `TrafficMirrorFilterRuleField` enum, so the boundary refuses a spelling outside it;
-        // this is the backstop that keeps a word the store would then act on out of the
-        // removal set, whatever reaches the handler.
+        // `TrafficMirrorFilterRuleField` enum, and AWS answers a value outside that catalog
+        // with its own parameter-value refusal rather than a shape-validation clause — which
+        // is what the boundary wording answers for the same catalog
+        // ([`crate::service::parameter_refusals`]) — so this reads what reaches the handler
+        // and refuses an unpublished word through the one sentence both sides share.
         let removed_fields = input.remove_fields.clone().unwrap_or_default();
         for field in &removed_fields {
             if !TRAFFIC_MIRROR_FILTER_RULE_FIELD_VALUES.contains(&field.as_str()) {
-                return Err(state::invalid_parameter_value(format!(
-                    "Invalid value '{field}' for parameter removeFields"
-                )));
+                return Err(state::invalid_parameter_value(
+                    state::traffic_mirror_filter_rule_field_refusal_message(field),
+                ));
             }
         }
 
@@ -214,16 +216,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The number of the Traffic Mirror rule. This number must be unique for each Traffic
         // Mirror rule in a given direction. The rules are processed in ascending order by rule
-        // number" (`$RuleNumber`): a numbered rule set starts at the floor this crate declares
-        // for it, so a number below that names no rule of the filter and is a value the
-        // parameter cannot take.
+        // number" (`$RuleNumber`): a numbered rule set runs between the bounds this crate
+        // declares for it, so a number outside them names no rule of the filter and is a value
+        // the parameter cannot take — refused through the one wording site this modify and the
+        // create of a rule share.
         if let Some(rule_number) = input.rule_number {
-            if rule_number < state::MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER {
-                return Err(state::invalid_parameter_value(format!(
-                    "Value ({rule_number}) for parameter ruleNumber is invalid. A rule number \
-                     must be at least {min}",
-                    min = state::MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER,
-                )));
+            if !(state::MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER
+                ..=state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER)
+                .contains(&rule_number)
+            {
+                return Err(state::traffic_mirror_filter_rule_number_out_of_range());
             }
         }
 

@@ -368,7 +368,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // describes no root file system at all, so there is nothing to register.
         if image_location.is_none() && named_root_device.is_none() {
             return Err(state::invalid_parameter_combination(
-                "Either imageLocation or rootDeviceName must be specified",
+                // EC2's own sentence for this combination, which ends in a full stop and
+                // says "must be set" rather than "must be specified": the fixed text is the
+                // service's and nothing of the request is echoed into it.
+                "Either imageLocation or rootDeviceName must be set.",
             ));
         }
         let root_device_name = named_root_device

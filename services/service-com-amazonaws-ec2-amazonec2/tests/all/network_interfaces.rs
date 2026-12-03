@@ -1081,18 +1081,11 @@ async fn a_create_is_refused_with_the_code_the_request_earns() {
             "InvalidParameterValue",
         ),
         (
-            // Every member below names state this slice does not hold, so the honest
-            // answer is "nobody has written this yet" and not a refusal that blames the
-            // caller.
-            "an IPv4 prefix count",
-            vec![
-                param("SubnetId", &subnet_id),
-                param("Ipv4PrefixCount", "1"),
-            ],
-            501,
-            "NotImplemented",
-        ),
-        (
+            // A delegated IPv4 prefix comes out of the subnet's own IPv4 block, which this
+            // store holds, so the request is SERVED — the whole rule is
+            // [`super::create_network_interface_ipv4_prefixes`]'s. The members below are the
+            // ones that still name state this slice does not hold, so the honest answer for
+            // them is "nobody has written this yet" and not a refusal that blames the caller.
             "a connection tracking specification",
             vec![
                 param("SubnetId", &subnet_id),

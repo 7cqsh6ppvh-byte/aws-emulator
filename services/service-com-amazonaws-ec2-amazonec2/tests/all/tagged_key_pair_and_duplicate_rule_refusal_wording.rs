@@ -342,8 +342,15 @@ async fn a_modify_onto_a_held_rule_number_says_the_number_is_in_use() {
             let filter_id = created_filter(&case, &router).await;
             created_rule(&case, &router, &filter_id, traffic_direction, *rule_number).await;
             // A second rule of the same direction at a number nothing else holds: the number it
-            // is asked to take is the one that collides, and it differs from its own.
-            let moving = rule_number.saturating_add(1);
+            // is asked to take is the one that collides, and it differs from its own. The
+            // neighbour is chosen INSIDE the range a rule number publishes
+            // (`ec2::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER`), so the row at the ceiling
+            // moves down rather than past it.
+            let moving = if *rule_number < ec2::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER {
+                rule_number.saturating_add(1)
+            } else {
+                rule_number.saturating_sub(1)
+            };
             let rule_id =
                 created_rule(&case, &router, &filter_id, traffic_direction, moving).await;
             assert_refusal(

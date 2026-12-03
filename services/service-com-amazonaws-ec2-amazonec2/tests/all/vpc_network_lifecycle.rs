@@ -409,8 +409,8 @@ async fn create_subnet_refuses_a_block_it_cannot_place() {
         );
     }
 
-    // A zone the Region does not have, and an IPv6 subnet this emulator holds no state
-    // for: the first is the caller's error, the second is honestly unwritten (501).
+    // A zone the Region does not have, and an IPv6 block the VPC cannot place: both are the
+    // caller's error.
     let (status, body) = call(
         &router,
         "CreateSubnet",
@@ -430,6 +430,10 @@ async fn create_subnet_refuses_a_block_it_cannot_place() {
         "InvalidParameterValue",
         "a zone the Region does not have must be an InvalidParameterValue: {body}"
     );
+    // An IPv6 block in a VPC that holds no IPv6 range of its own: a subnet's IPv6 block is a
+    // block OF its VPC's, so a VPC with no IPv6 association has none to cut one out of and the
+    // block is outside the subnet's range — the refusal the create and the later association
+    // of a block both answer ([`super::create_subnet_ipv6_cidr_block`] holds the whole rule).
     let (status, body) = call(
         &router,
         "CreateSubnet",
@@ -441,8 +445,13 @@ async fn create_subnet_refuses_a_block_it_cannot_place() {
     )
     .await;
     assert_eq!(
-        status, 501,
-        "an IPv6 subnet is not written yet and must answer 501, got {status} with body {body}"
+        status, 400,
+        "an IPv6 block outside the VPC's range must be refused, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidSubnet.Range",
+        "an IPv6 block the VPC cannot place is a range violation: {body}"
     );
 
     // Nothing above was stored: the VPC still holds the one subnet the suite created.

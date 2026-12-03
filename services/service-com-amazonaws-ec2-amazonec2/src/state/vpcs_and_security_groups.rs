@@ -2106,6 +2106,34 @@ pub fn default_vpc_already_exists<E>() -> Scaffolded<E> {
     )
 }
 
+/// EC2's error code for a tenancy this service will not set on the resource the request
+/// named: `UnsupportedTenancy`, EC2's own code for one ("Error codes", EC2 API Reference).
+///
+/// A tenancy is a value the wire ACCEPTS and the service then refuses, rather than a value
+/// outside the shape: the modelled `VpcTenancy` enum publishes only `default`, so the
+/// member is admitted past the boundary walk
+/// (`crate::ops::types::ModifyVpcTenancyInput`'s `skip_validation`) and refused here with
+/// the code an EC2 client branches on for it.
+pub const UNSUPPORTED_TENANCY: &str = "UnsupportedTenancy";
+
+/// Refuse a tenancy this service cannot set on a VPC: HTTP 400 [`UNSUPPORTED_TENANCY`].
+///
+/// "You can change the instance tenancy attribute of a VPC to `default` only. You cannot
+/// change the instance tenancy attribute to `dedicated`" (`ModifyVpcTenancy`). EC2 words the
+/// refusal about the VALUE it will not take — `The tenancy value <tenancy> is not
+/// supported.`, the trailing full stop included — so the one variable part is the tenancy the
+/// REQUEST sent, held to the crate's one bound on an echoed caller value.
+pub fn unsupported_tenancy<E>(instance_tenancy: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        UNSUPPORTED_TENANCY,
+        400,
+        format!(
+            "The tenancy value {} is not supported.",
+            echoed_resource_id(instance_tenancy)
+        ),
+    )
+}
+
 /// The caller-chosen bytes one stored security group holds: its name, description and
 /// tags. Charged against [`MAX_STORED_BYTES`] so the store is bounded in bytes and not
 /// only in records.

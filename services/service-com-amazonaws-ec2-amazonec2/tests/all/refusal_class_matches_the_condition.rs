@@ -736,11 +736,10 @@ async fn a_lock_period_outside_the_published_range_is_an_invalid_request() {
         .await;
     }
 
-    // A period at each published bound reaches the HANDLER rather than this refusal: the lock
-    // this surface would create is still a scaffold stub, so what it answers today is that 501
-    // — asserted exactly, so the row fails if the range mapping ever over-refuses one of the
-    // values it must admit. When the stub is implemented
-    // (`issues/…-ec2-locksnapshot-stub.md`) these two rows become the lock it then creates.
+    // A period at each published bound reaches the HANDLER rather than this refusal: the
+    // handler then resolves the snapshot the request named, which this account holds none of,
+    // so the answer is that resource's own not-found code — asserted exactly, so the row fails
+    // if the range mapping ever over-refuses one of the values it must admit.
     for value in ["1", "36500"] {
         let case = format!("a lock asked for LockDuration {value}");
         let (status, body) = call(
@@ -755,7 +754,7 @@ async fn a_lock_period_outside_the_published_range_is_an_invalid_request() {
         .await;
         assert_eq!(
             (status, error_code(&body).as_str()),
-            (501, "NotImplemented"),
+            (400, ec2::state::INVALID_SNAPSHOT_ID_NOT_FOUND),
             "case {case:?}: a period inside the published range must reach the handler rather \
              than any refusal of its range, got {status} with {body}"
         );
