@@ -27,8 +27,8 @@
 //! * `includeInactive` is what widens the answer from the active entries to every
 //!   published one, and an absent flag reports the active ones only;
 //! * `appCategory` selects the catalog: a request naming a category reports the
-//!   Lightsail for Research blueprints (this emulator publishes none, so that
-//!   list is empty), one naming none reports the instance blueprints, and a
+//!   Lightsail for Research blueprints, each stamped with that category, one
+//!   naming none reports the instance blueprints, and a
 //!   category outside the modelled `AppCategory` enum is refused by the
 //!   constraint walk with a 400 `ValidationException`;
 //! * a page is the reported list from the entry `pageToken` names onward, bounded
@@ -707,19 +707,33 @@ async fn a_request_naming_an_app_category_reports_the_research_catalog() {
     let emulator = Emulator::new();
 
     let (blueprints, next) = page(&emulator, json!({"appCategory": "LfR"})).await;
-    // This emulator publishes no Lightsail for Research blueprint, so the
-    // Research catalog is empty — and an empty list is still a list, with no
-    // next page to walk to.
+    // The Research catalog is the one the category selects, and every image it
+    // publishes is reported — each stamped with the category of the catalog it
+    // came from, which is what makes it a Research image.
+    let research_ids: Vec<&str> = state::blueprint_catalog(Some("LfR"))
+        .iter()
+        .map(|spec| spec.blueprint_id)
+        .collect();
     assert!(
-        blueprints.is_empty(),
-        "case appCategory LfR: this emulator publishes no Research blueprint, so the \
-         Research catalog is empty, got {blueprints:?}"
+        !research_ids.is_empty(),
+        "case appCategory LfR: the Research catalog publishes at least one blueprint"
     );
     assert_eq!(
-        blueprints.len(),
-        state::LFR_BLUEPRINTS.len(),
+        ids(&blueprints),
+        research_ids
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect::<Vec<String>>(),
         "case appCategory LfR: expected the published Research catalog, got {blueprints:?}"
     );
+    for blueprint in &blueprints {
+        assert_eq!(
+            blueprint["appCategory"],
+            json!("LfR"),
+            "case appCategory LfR: a Research blueprint reports the Research category, got \
+             {blueprint:?}"
+        );
+    }
     assert_eq!(
         next, None,
         "case appCategory LfR: a last page carries no nextPageToken, got {next:?}"

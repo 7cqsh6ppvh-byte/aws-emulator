@@ -183,7 +183,8 @@ fn assert_stop_operation(
 }
 
 /// Assert the access details of `name` report a session that is closing or
-/// closed, and never a URL: a terminated session's addresses reach nothing.
+/// closed, and never an ADDRESS: a terminated session's URLs reach nothing, so
+/// each is reported empty beside the pair the create left in place.
 async fn assert_closing_or_closed(case: &str, emulator: &Emulator, region: &str, name: &str) {
     let body = access_details(emulator, region, name).await;
     let status = body["status"]
@@ -197,9 +198,16 @@ async fn assert_closing_or_closed(case: &str, emulator: &Emulator, region: &str,
         status == GUI_SESSION_STATUS_STOPPING || status == GUI_SESSION_STATUS_STOPPED,
         "case {case}: a terminated session is closing or closed, got {status:?}"
     );
-    assert!(
-        body["sessions"].is_null(),
-        "case {case}: a terminated session's URLs reach nothing, so none is reported, \
+    let urls: Vec<&str> = body["sessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case}: expected a sessions list, got {body:?}"))
+        .iter()
+        .map(|session| session["url"].as_str().unwrap_or("<no url>"))
+        .collect();
+    assert_eq!(
+        urls,
+        vec!["", ""],
+        "case {case}: a terminated session's URLs reach nothing, so each is reported empty, \
          got {body:?}"
     );
 }
@@ -447,7 +455,10 @@ async fn a_start_after_a_terminate_resumes_the_session_under_a_new_token() {
             .unwrap_or_else(|| panic!("case {case}: the store must hold the resumed session"));
         assert!(
             after.stop.is_none()
-                && after.expires_at_ms() == after.starts_at_ms + GUI_SESSION_ACTIVE_MILLIS,
+                && after.expires_at_ms()
+                    == after
+                        .starts_at_ms
+                        .map(|starts_at_ms| starts_at_ms + GUI_SESSION_ACTIVE_MILLIS),
             "case {case}: the resumed session carries no close and a fresh window of the \
              documented length, got {after:?}"
         );

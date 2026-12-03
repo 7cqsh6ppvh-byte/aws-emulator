@@ -75,7 +75,8 @@ const DATAPOINT_FINDING: &str = "Your requested number of datapoints exceeds the
                                  decreasing the time range..";
 
 /// The fixed sentence a request naming no statistic earns, which lists the whole
-/// set it may name.
+/// set it had to choose one from — so a list that is empty and a list naming only
+/// values the set does not hold both earn it.
 ///
 /// SOURCE: the recorded refusal of a `GetInstanceMetricData` carrying an empty
 /// `statistics`; the set is the modelled `MetricStatistic` enum
@@ -388,6 +389,44 @@ const ROWS: &[Row] = &[
         end_offset: 3_600,
         statistics: &[],
         findings: &[STATISTICS_FINDING],
+    },
+    Row {
+        // The set the sentence names is the input DOMAIN of the member, so a list
+        // naming only values outside it asks for no statistic of the metric and
+        // earns the same finding as an empty one.
+        case: "one statistic outside the modelled set",
+        period: 300,
+        start_offset: 0,
+        end_offset: 3_600,
+        statistics: &["Median"],
+        findings: &[STATISTICS_FINDING],
+    },
+    Row {
+        case: "several statistics, none of them in the modelled set",
+        period: 300,
+        start_offset: 0,
+        end_offset: 3_600,
+        statistics: &["median", "p99", "SUM"],
+        findings: &[STATISTICS_FINDING],
+    },
+    Row {
+        // A value outside the set is never dropped and the read served as if it
+        // had not been sent, so a list that carries one beside a member of the
+        // set earns the same finding.
+        case: "a statistic of the modelled set beside one outside it",
+        period: 300,
+        start_offset: 0,
+        end_offset: 3_600,
+        statistics: &["Sum", "P99"],
+        findings: &[STATISTICS_FINDING],
+    },
+    Row {
+        case: "a granularity off the minute AND no statistic of the modelled set",
+        period: 61,
+        start_offset: 0,
+        end_offset: 3_600,
+        statistics: &["Median"],
+        findings: &[PERIOD_FINDING, STATISTICS_FINDING],
     },
     Row {
         case: "a granularity off the minute AND more datapoints than the limit",

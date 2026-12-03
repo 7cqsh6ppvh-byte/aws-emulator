@@ -309,10 +309,12 @@ async fn the_same_computer_is_served_once_it_is_a_research_resource() {
         "case the stamped category: expected the category of the blueprint's own catalog"
     );
 
-    // The category `CreateInstances` would stamp from a Lightsail for Research
-    // blueprint. This service publishes no such blueprint yet
-    // (`crate::state::LFR_BLUEPRINTS` is empty), so the category is recorded
-    // through the same public state API a handler reads.
+    // The category `CreateInstances` stamps from a Lightsail for Research
+    // blueprint, recorded here through the same public state API a handler reads:
+    // this case is about the GATE lifting for a computer that carries it, which
+    // is the same whichever instance blueprint the row created from. A computer
+    // created from a published Research blueprint is
+    // `research_virtual_computers.rs`.
     as_research_computer(&emulator, &name);
     assert!(
         lightsail_state::with_state(emulator.engine(), |store| store

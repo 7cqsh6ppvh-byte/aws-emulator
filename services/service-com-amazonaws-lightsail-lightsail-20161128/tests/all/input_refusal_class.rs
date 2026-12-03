@@ -163,7 +163,7 @@ fn name_readers() -> Vec<(&'static str, &'static str, Value)> {
         (
             "GetRelationalDatabaseLogEvents",
             "relationalDatabaseName",
-            json!({"logStreamName": "error/mysql-error.log"}),
+            json!({"logStreamName": "error"}),
         ),
     ]
 }

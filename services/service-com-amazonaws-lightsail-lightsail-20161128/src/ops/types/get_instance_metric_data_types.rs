@@ -11,14 +11,20 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-// `skip_validation = ["period"]`: the modelled `MetricPeriod` range is NOT what this
+// `skip_validation = ["period", "statistics", "metricName", "instanceName"]`: the modelled
+// `MetricPeriod` range is NOT
+// what this
 // service holds a metric read's granularity to. Its own rule — stated in the finding it
 // answers, "Period must be greater than 0 and a multiple of 60" — is wider at the top
 // and narrower inside, and it is reported together with every other request-level
 // finding (`crate::state::metric_request_refusal`), so the granularity has to reach the
-// handler. The attribute drops only these two members' constraint traits; `period` and
-// `instanceName` stay `@required`, and every other member keeps its own (the metric
-// name, the unit and each statistic are still held to their modelled enums).
+// handler. `statistics` and `metricName` are there for the same reason: the set a read
+// has to draw its statistics from, and the set of metrics an instance publishes, are
+// reported as two of those findings, in the service's own sentences that state each
+// whole set, so a value outside either has to reach the handler too. The attribute
+// drops only these members' constraint traits; they all stay
+// `@required`, and every other member keeps its own (the `unit` is still held to its
+// modelled enum).
 //
 // `instanceName` is there for a second reason of the same kind: the naming rule is
 // stated by the handler in the service's own words, under the modelled
@@ -26,7 +32,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-201
 // `super::super::get_instance_metric_data`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.lightsail#GetInstanceMetricDataRequest",
-    skip_validation = ["period", "instanceName"]
+    skip_validation = ["period", "statistics", "metricName", "instanceName"]
 )]
 #[derive(Debug, Clone)]
 pub struct GetInstanceMetricDataInput {

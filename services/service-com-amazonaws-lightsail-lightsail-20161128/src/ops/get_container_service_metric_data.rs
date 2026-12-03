@@ -140,6 +140,60 @@ pub fn container_service_metric_unit(metric_name: &str) -> Option<&'static str> 
         .map(|(_, unit)| *unit)
 }
 
+/// The order THIS read's refusal of a statistic outside the modelled set lists
+/// that set in.
+///
+/// The SET is the modelled `MetricStatistic` enum, stated once in
+/// `crate::state::METRIC_STATISTICS`; the ORDER is this operation's own fixed
+/// text, which is not the order the aggregating readers' "at least 1 statistic"
+/// sentence lists the same five members in.
+const STATISTIC_VALUES_IN_MESSAGE_ORDER: &[&str] = &[
+    crate::state::STATISTIC_SAMPLE_COUNT,
+    crate::state::STATISTIC_AVERAGE,
+    crate::state::STATISTIC_SUM,
+    crate::state::STATISTIC_MINIMUM,
+    crate::state::STATISTIC_MAXIMUM,
+];
+
+/// The sentence THIS read refuses a `statistic` outside the modelled
+/// `MetricStatistic` set with.
+///
+/// Fixed text, and per operation: the two variable parts are the value the
+/// request carried, quoted, and the whole set
+/// ([`STATISTIC_VALUES_IN_MESSAGE_ORDER`]) — so the caller is told which
+/// statistics it may ask for rather than only that its own choice was rejected.
+fn invalid_statistic_message(statistic: &str) -> String {
+    format!(
+        "Statistic \"{statistic}\" is not one of valid metric statistic values: {}",
+        STATISTIC_VALUES_IN_MESSAGE_ORDER.join(", ")
+    )
+}
+
+/// The sentence THIS read refuses a `metric_name` no container service metric is
+/// published under with.
+///
+/// Fixed text, and per operation: the two variable parts are the value the
+/// request carried, quoted, and the whole published set
+/// ([`CONTAINER_SERVICE_METRIC_UNITS`]) — so the caller is told which metrics it
+/// may ask for rather than only that its own choice was rejected.
+fn invalid_metric_name_message(metric_name: &str) -> String {
+    format!(
+        "Metric \"{metric_name}\" is not one of valid metric values: {}",
+        crate::state::published_metric_names(CONTAINER_SERVICE_METRIC_UNITS).join(", ")
+    )
+}
+
+/// The sentence THIS read refuses a `startTime`/`endTime` pair whose end does not
+/// follow its start with.
+///
+/// Fixed text, and per operation: the rule is the service's one
+/// (`crate::state::is_inverted_window`), while the words are the operation's —
+/// this read names the two members and the order they have to be in, where the
+/// readers that word it `crate::state::INVERTED_WINDOW_MESSAGE` open with
+/// "Invalid startTime and endTime". It takes nothing from the request: two bounds
+/// inverted by a day and two inverted by a millisecond earn the same words.
+const INVERTED_WINDOW_MESSAGE: &str = "startTime must be before endTime";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -227,28 +281,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `serviceName`, `metricName`, `period`, `startTime`, `endTime` and
         // `statistics` are modelled `@required` members; the name's length and
-        // pattern, the `MetricPeriod` range (60..=86400), the
-        // `ContainerServiceMetricName` enum and the `MetricStatistic` entries of
-        // `statistics` are modelled constraints, so the centralized walk refused
-        // anything outside them before this body ran. What is left is what the
-        // model cannot express: the window has to be a window, and the request
-        // has to ask for at least one statistic.
+        // pattern, the `ContainerServiceMetricName` enum and the
+        // `MetricStatistic` entries of `statistics` are modelled constraints, so
+        // the centralized walk refused anything outside them before this body
+        // ran. `period` is NOT among them — it carries `skip_validation` (see
+        // `super::types::get_container_service_metric_data_types`), because the
+        // granularity rules are ones this service states ITSELF, in its own
+        // sentence and under the modelled `InvalidInputException`, rather than
+        // ones the generic constraint envelope may report. What is left after it
+        // is what the model cannot express: the window has to be a window, and
+        // the request has to ask for at least one statistic.
+
+        // "The granularity, in seconds, of the returned data points": this read
+        // states BOTH rules of the member in one sentence — the value has to be
+        // inside the published range and a whole number of minutes
+        // (`crate::state::metric_period_rules_refusal`) — so a caller that
+        // repairs only the bound is told about the other in the same answer. The
+        // bounds and the granularity are the model's and the service's, owned
+        // once in `crate::state`.
+        if let Some(message) = crate::state::metric_period_rules_refusal(input.period) {
+            return Err(invalid_rule(message));
+        }
 
         // "The start time of the time period" / "The end time of the time
         // period": a period whose end does not follow its start is no period at
-        // all, so no window of it could be reported. The refusal is
-        // [`crate::state::inverted_window_refusal`], the one sentence this
-        // service answers that pair with wherever it reports one finding at a
-        // time, and the discriminator it carries is the exception's own name.
-        if let Some(message) =
-            crate::state::inverted_window_refusal(input.start_time, input.end_time)
-        {
-            return Err(invalid_rule(message));
+        // all, so no window of it could be reported. The RULE is the service's
+        // one (`crate::state::is_inverted_window`); the sentence this operation
+        // states it with is its own fixed text ([`INVERTED_WINDOW_MESSAGE`]), and
+        // the discriminator it carries is the exception's own name.
+        if crate::state::is_inverted_window(input.start_time, input.end_time) {
+            return Err(invalid_rule(INVERTED_WINDOW_MESSAGE.to_string()));
         }
 
         // `statistics` is "The statistic for the metric": a request that names
         // none asks for no statistic of the metric, so there is nothing it could
         // be answered with.
+        // `statistics` is "The statistic for the metric": the statistics a read
+        // may ask for are the members of the modelled `MetricStatistic` enum
+        // (`crate::state::METRIC_STATISTICS`), so a value outside that set names
+        // no statistic of the metric — and this read states that in its own
+        // sentence ([`invalid_statistic_message`]), naming the set the caller may
+        // choose from.
+        if let Some(outside) = input
+            .statistics
+            .iter()
+            .find(|asked| !crate::state::METRIC_STATISTICS.contains(&asked.as_str()))
+        {
+            return Err(invalid_rule(invalid_statistic_message(outside)));
+        }
+        // A request that names NO statistic asks for no statistic of the metric,
+        // so there is nothing it could be answered with.
         if input.statistics.is_empty() {
             return Err(invalid(
                 "statistics must name at least one statistic of the metric to return".to_string(),
@@ -259,15 +341,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`CONTAINER_SERVICE_METRIC_UNITS`]), and every datapoint of the
         // answered series carries it. This request has no `unit` member, so
         // nothing is refused here.
+        // "The metric for which you want to return information": the metrics a
+        // container service publishes are the ones this catalog holds
+        // ([`CONTAINER_SERVICE_METRIC_UNITS`]), and each entry states the ONE
+        // unit its data is published in, which every datapoint of the answered
+        // series carries. A name outside that set names no series the service
+        // has, so it is refused with this operation's own sentence
+        // ([`invalid_metric_name_message`]) rather than reported empty.
         let Some(published_unit) = container_service_metric_unit(&input.metric_name) else {
-            // Unreachable while the catalog covers the modelled
-            // `ContainerServiceMetricName` enum, which the boundary walk
-            // restricts `metricName` to. A metric the model gains and the
-            // catalog does not know yet has no published unit here, so it is
-            // honestly "not written yet" rather than refused or answered.
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "GetContainerServiceMetricData for the container service metric {}",
-                input.metric_name
+            return Err(invalid_rule(invalid_metric_name_message(
+                &input.metric_name,
             )));
         };
 
@@ -346,10 +429,10 @@ fn invalid(message: String) -> GetContainerServiceMetricDataError {
     .into()
 }
 
-/// The refusal of a read whose window is no window: the modelled
-/// `InvalidInputException` carrying the discriminator the service is recorded
-/// reporting for that refusal, the exception's own name
-/// (`crate::scaffolded::invalid_input_rule`).
+/// The refusal of a read whose granularity breaks the member's rules, or whose
+/// window is no window: the modelled `InvalidInputException` carrying the
+/// discriminator the service is recorded reporting for those refusals, the
+/// exception's own name (`crate::scaffolded::invalid_input_rule`).
 fn invalid_rule(message: String) -> GetContainerServiceMetricDataError {
     GetContainerServiceMetricDataErrorModeled::InvalidInputException(
         crate::scaffolded::invalid_input_rule(message),

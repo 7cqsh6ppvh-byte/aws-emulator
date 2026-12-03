@@ -175,11 +175,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `autoMounting` is accepted because the model declares it, and it
         // changes nothing here: the modelled `AttachDisk$autoMounting` and
         // `Disk$autoMountStatus` documentation both say the member "only applies
-        // to Lightsail for Research resources", and no resource this service
-        // holds is a Lightsail for Research virtual computer (every bundle in
-        // the published catalog carries no app category). There is therefore no
-        // mount for the disk to report, which is why `autoMountStatus` stays
-        // absent rather than carrying a status nothing performed.
+        // to Lightsail for Research resources", and this service performs no
+        // mount on one — nothing here runs a file system on a virtual computer's
+        // desktop. There is therefore no mount for the disk to report, which is
+        // why `autoMountStatus` stays absent rather than carrying a status
+        // nothing performed.
         let _auto_mounting = input.auto_mounting;
 
         // `diskName`, `instanceName` and `diskPath` are modelled `@required`

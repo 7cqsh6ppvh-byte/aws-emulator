@@ -29,9 +29,9 @@
 //!   head is refused with the modelled 400 `InvalidInputException`, as is an
 //!   interval whose end does not follow its start and a page token this
 //!   operation never issued; and
-//! * a name the account holds no database for, and a stream name the database
-//!   does not publish, are refused with the service's `DoesNotExist` envelope,
-//!   never a hollow 200.
+//! * a name the account holds no database for is refused with the service's
+//!   `DoesNotExist` envelope, and a stream name outside the published set with the
+//!   service's fixed invalid-input sentence — never a hollow 200.
 //!
 //! The HTTP harness is the one `instance_lifecycle.rs` already has.
 
@@ -39,9 +39,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::state::{
-    self, RELATIONAL_DATABASE_ERROR_LOG_STREAM_PREFIX, RELATIONAL_DATABASE_EVENT_CREATED,
-    RELATIONAL_DATABASE_EVENT_RESTARTED, RELATIONAL_DATABASE_EVENT_SHUTDOWN,
-    RELATIONAL_DATABASE_LOG_EVENT_PAGE_SIZE,
+    self, RELATIONAL_DATABASE_EVENT_CREATED, RELATIONAL_DATABASE_EVENT_RESTARTED,
+    RELATIONAL_DATABASE_EVENT_SHUTDOWN, RELATIONAL_DATABASE_LOG_EVENT_PAGE_SIZE,
 };
 
 use crate::instance_lifecycle::{error_code, Emulator};
@@ -106,25 +105,17 @@ const ROWS: &[Row] = &[
 /// The log streams a database of `engine` publishes, keyed on the catalog's own
 /// `RelationalDatabaseBlueprint$engine` value.
 ///
-/// A Lightsail managed database is an Amazon RDS DB instance and a log stream is
-/// one of the log files its engine writes, so this is the engine's own log-file
-/// set from the Amazon RDS User Guide's database-log-file pages: MySQL writes an
-/// error log (`error/mysql-error.log`, with its hourly-rotated running copy
-/// `error/mysql-error-running.log`), a general query log
-/// (`general/mysql-general.log`) and a slow query log
-/// (`slowquery/mysql-slowquery.log`); PostgreSQL writes one log,
-/// `error/postgresql.log`.
+/// A Lightsail log stream is a CLASS of log the engine writes, named by that
+/// class alone: MySQL publishes an error log (`error`), a general query log
+/// (`general`) and a slow query log (`slowquery`); PostgreSQL publishes one log,
+/// `postgresql`.
 fn want_streams(engine: &str) -> Vec<&'static str> {
     match engine {
-        "postgres" => vec!["error/postgresql.log"],
-        "mysql" => vec![
-            "error/mysql-error-running.log",
-            "error/mysql-error.log",
-            "general/mysql-general.log",
-            "slowquery/mysql-slowquery.log",
-        ],
+        "postgres" => vec!["postgresql"],
+        "mysql" => vec!["error", "general", "slowquery"],
         other => panic!(
-            "case {other}: this suite's table does not know the log files of the engine {other:?}"
+            "case {other}: this suite's table does not know the log streams of the engine \
+             {other:?}"
         ),
     }
 }
@@ -391,12 +382,12 @@ async fn a_streams_lines_are_what_its_engine_wrote() {
         for stream in &streams {
             let case = format!("{} / {stream} after the create", row.case);
             let body = events_page(&emulator, &name, stream, &[]).await;
-            let want: Vec<String> = if stream.starts_with(RELATIONAL_DATABASE_ERROR_LOG_STREAM_PREFIX)
-            {
-                vec![RELATIONAL_DATABASE_EVENT_CREATED.to_string()]
-            } else {
-                Vec::new()
-            };
+            let want: Vec<String> =
+                if state::relational_database_engine_log_stream(row.engine, stream) {
+                    vec![RELATIONAL_DATABASE_EVENT_CREATED.to_string()]
+                } else {
+                    Vec::new()
+                };
             let got = messages(&case, &body);
             assert_eq!(
                 got, want,
@@ -425,16 +416,16 @@ async fn a_streams_lines_are_what_its_engine_wrote() {
         for stream in &streams {
             let case = format!("{} / {stream} after the restart", row.case);
             let body = events_page(&emulator, &name, stream, &[]).await;
-            let want: Vec<String> = if stream.starts_with(RELATIONAL_DATABASE_ERROR_LOG_STREAM_PREFIX)
-            {
-                vec![
-                    RELATIONAL_DATABASE_EVENT_CREATED.to_string(),
-                    RELATIONAL_DATABASE_EVENT_SHUTDOWN.to_string(),
-                    RELATIONAL_DATABASE_EVENT_RESTARTED.to_string(),
-                ]
-            } else {
-                Vec::new()
-            };
+            let want: Vec<String> =
+                if state::relational_database_engine_log_stream(row.engine, stream) {
+                    vec![
+                        RELATIONAL_DATABASE_EVENT_CREATED.to_string(),
+                        RELATIONAL_DATABASE_EVENT_SHUTDOWN.to_string(),
+                        RELATIONAL_DATABASE_EVENT_RESTARTED.to_string(),
+                    ]
+                } else {
+                    Vec::new()
+                };
             let got = messages(&case, &body);
             assert_eq!(
                 got, want,
@@ -483,7 +474,7 @@ async fn the_interval_selects_the_lines_reported() {
     let name = "logevents-window";
     let emulator = create_available(row, name).await;
     reboot(&emulator, name).await;
-    let stream = "error/mysql-error.log";
+    let stream = "error";
 
     // Three lines, two seconds apart, at instants this case knows.
     let base_ms = place_lines(&emulator, name, 3);
@@ -605,7 +596,7 @@ async fn the_tokens_walk_the_whole_log_from_either_end() {
     let row = &ROWS[0];
     let name = "logevents-paging";
     let emulator = create_available(row, name).await;
-    let stream = "error/mysql-error.log";
+    let stream = "error";
 
     // Enough lines for more than one page: the create wrote one, and each
     // restart writes two.
@@ -768,9 +759,10 @@ async fn postgres_serves_only_the_tail_of_its_log() {
     }
 }
 
-/// RULE: a name the account holds no database for, and a stream name the
-/// database does not publish, are refused with the service's `DoesNotExist`
-/// envelope — HTTP 400, `NotFoundException`, body code `DoesNotExist` — never a
+/// RULE: a name the account holds no database for is refused with the service's
+/// `DoesNotExist` envelope — HTTP 400, `NotFoundException`, body code
+/// `DoesNotExist` — and a stream name outside the database's published set with
+/// the service's fixed invalid-input sentence; never a
 /// 501 and never an empty list of lines.
 #[tokio::test]
 async fn a_log_nothing_publishes_is_refused() {
@@ -787,8 +779,7 @@ async fn a_log_nothing_publishes_is_refused() {
         "logevents_present",
         "a-name-with-many-hyphen-separated-words-and-digits-0123456789",
     ] {
-        let (status, body) =
-            events_call(&emulator, missing, "error/mysql-error.log", &[]).await;
+        let (status, body) = events_call(&emulator, missing, "error", &[]).await;
         assert_eq!(
             status, 400,
             "case reading the log of {missing}: expected the DoesNotExist refusal, got {status} \
@@ -812,39 +803,39 @@ async fn a_log_nothing_publishes_is_refused() {
         );
     }
 
-    // Stream names this database publishes none of: another engine's log file, a
-    // near-miss spelling, an absolute path and one differing only in case. The
+    // Stream names this database publishes none of: the other engine's stream, a
+    // near-miss spelling, the Amazon RDS log-FILE path of the same log class, one
+    // differing only in case and a rotation suffix. The
     // EMPTY name is not one of them: a required member carrying no value supplies
     // none, so it earns the required-parameter refusal rather than this one (see
     // `input_refusal_class.rs`).
+    //
+    // The refusal states the service's ONE fixed sentence for a stream name
+    // outside the published set: it names neither the value the request carried
+    // nor the streams the database publishes.
     for stream in [
-        "error/postgresql.log",
-        "error/mysql-error.log.0",
-        "/error/mysql-error.log",
-        "ERROR/MYSQL-ERROR.LOG",
-        "general/mysql-general.log.1",
+        "postgresql",
+        "errors",
+        "error/mysql-error.log",
+        "ERROR",
+        "general.1",
     ] {
         let (status, body) = events_call(&emulator, name, stream, &[]).await;
         assert_eq!(
             status, 400,
-            "case reading the stream {stream:?}: expected the DoesNotExist refusal, got {status} \
+            "case reading the stream {stream:?}: expected the invalid-input refusal, got {status} \
              {body:?}"
         );
         assert_eq!(
             error_code(&body),
-            "NotFoundException",
-            "case reading the stream {stream:?}: expected NotFoundException, got {body:?}"
+            "InvalidInputException",
+            "case reading the stream {stream:?}: expected InvalidInputException, got {body:?}"
         );
         assert_eq!(
-            body["code"].as_str(),
-            Some("DoesNotExist"),
-            "case reading the stream {stream:?}: expected the DoesNotExist code, got {body:?}"
-        );
-        let message = body["message"].as_str().unwrap_or("<no message>");
-        assert!(
-            message.contains(stream) && message.contains(name),
-            "case reading the stream {stream:?}: expected the refusal to name the stream and the \
-             database, got {message:?}"
+            body["message"].as_str(),
+            Some("Sorry, the input log stream name is not valid."),
+            "case reading the stream {stream:?}: expected the service's fixed sentence, got \
+             {body:?}"
         );
     }
 }
@@ -876,9 +867,10 @@ async fn a_database_still_being_created_has_no_log_to_report() {
             row.case
         );
         assert_eq!(
-            body["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {}: expected the DoesNotExist code, got {body:?}",
+            error_code(&body),
+            "InvalidInputException",
+            "case {}: a database with no log published publishes no stream name, so the read is \
+             refused as invalid input, got {body:?}",
             row.case
         );
 
@@ -904,7 +896,7 @@ async fn an_impossible_request_is_refused_as_invalid_input() {
     let row = &ROWS[0];
     let name = "logevents-invalid";
     let emulator = create_available(row, name).await;
-    let stream = "error/mysql-error.log";
+    let stream = "error";
     let now_seconds = state::now_ms() / 1_000;
 
     // Intervals that are no interval: the end before the start, and the end at

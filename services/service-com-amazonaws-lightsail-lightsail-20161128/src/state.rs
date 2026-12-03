@@ -502,20 +502,54 @@ impl ComAmazonawsLightsailLightsail20161128State {
     }
 
     /// Create the GUI (Amazon DCV) session access of the virtual computer
-    /// `name`, answering what was stored — or `None` when no instance of that
-    /// name is stored, in which case nothing was written and no id was spent.
+    /// `name` — the two URLs `CreateGUISessionAccessDetails` "creates" — and
+    /// answer what the computer holds: the access it already holds when that one
+    /// still addresses something, and a freshly minted one otherwise.
     ///
-    /// The presence check comes BEFORE the mint on purpose: a call that resolves
-    /// no instance must not consume an identifier, and the mint and the write
-    /// live together here so no caller can be answered with a session the store
-    /// does not hold.
+    /// `None` when no instance of that name is stored, in which case nothing was
+    /// written and no id was spent: the presence check comes BEFORE the mint on
+    /// purpose, and the mint and the write live together here so no caller can be
+    /// answered with access the store does not hold.
     ///
-    /// A session started on a virtual computer that is still coming up is up
-    /// once that computer is: the session is a session ON the computer, so the
-    /// instant it finishes coming up follows the one the clock already owes the
-    /// computer its running state (see
-    /// [`StoredGuiSession::starting_once_ready`]).
-    pub fn create_gui_session(&mut self, name: &str, now_ms: i64) -> Option<StoredGuiSession> {
+    /// The access this mints opens NO session: "use StartGUISession to open the
+    /// session" (the modelled `CreateGUISessionAccessDetails` documentation), so
+    /// the URLs exist and their session reports `notStarted` until a start opens
+    /// it. An access whose session was terminated, or whose active window has run
+    /// out, is left exactly as it is — its status is what the caller has to be
+    /// told, and resuming it is `StartGUISession`'s business.
+    pub fn create_gui_session_access(
+        &mut self,
+        name: &str,
+        now_ms: i64,
+    ) -> Option<StoredGuiSession> {
+        if let Some(held) = self.instances.get(name)?.gui_session.clone() {
+            return Some(held);
+        }
+        let token = self.mint_uuid();
+        let session = StoredGuiSession::created(token, now_ms);
+        self.instances.get_mut(name)?.gui_session = Some(session.clone());
+        Some(session)
+    }
+
+    /// Open the GUI (Amazon DCV) session of the virtual computer `name`, as
+    /// `StartGUISession` does, answering the session that is now open — or `None`
+    /// when no instance of that name is stored, in which case nothing was written
+    /// and no id was spent.
+    ///
+    /// A session that is already open is answered unchanged: the session is the
+    /// resource, so a second start neither mints a second one for one computer
+    /// nor restarts the window AWS documents it stays active for. Access details
+    /// a caller has already been told the URLs of are OPENED rather than replaced,
+    /// so those URLs reach the session this call opens. Anything else — no access
+    /// at all, or one whose session was terminated or whose window has run out —
+    /// is a fresh access, opened: "use this action to resume the session after it
+    /// expires", and the window that ran out is what the old address belonged to.
+    ///
+    /// A session opened on a virtual computer that is still coming up is up once
+    /// that computer is: the session is a session ON the computer, so the instant
+    /// it finishes coming up follows the one the clock already owes the computer
+    /// its running state (see [`StoredGuiSession::open_at`]).
+    pub fn open_gui_session(&mut self, name: &str, now_ms: i64) -> Option<StoredGuiSession> {
         let instance = self.instances.get(name)?;
         // Only a transition INTO `running` makes the computer ready; one into
         // any other state leaves the session's start where this call is.
@@ -523,8 +557,15 @@ impl ComAmazonawsLightsailLightsail20161128State {
             .due
             .filter(|due| due.state == RUNNING)
             .map_or(now_ms, |due| due.at_ms);
-        let token = self.mint_uuid();
-        let session = StoredGuiSession::starting_once_ready(token, now_ms, ready_at_ms);
+        let live = instance
+            .gui_session
+            .clone()
+            .filter(|session| session.is_live_at(now_ms));
+        let mut session = match live {
+            Some(session) => session,
+            None => StoredGuiSession::created(self.mint_uuid(), now_ms),
+        };
+        session.open_at(now_ms, ready_at_ms);
         self.instances.get_mut(name)?.gui_session = Some(session.clone());
         Some(session)
     }
@@ -4102,21 +4143,35 @@ pub fn timestamp_key(value: ::aws_smithy_types::DateTime) -> (i64, u32) {
 pub const INVERTED_WINDOW_MESSAGE: &str =
     "Invalid startTime and endTime, startTime must be smaller than endTime.";
 
+/// Whether the pair `start`/`end` is NO window: the end does not follow the
+/// start.
+///
+/// Read off both instants, sub-second part and sign included ([`timestamp_key`]),
+/// so a pair inverted inside one second, or one lying before the epoch, is judged
+/// like any other. The RULE is one; the sentence a refusal states it with is the
+/// refusing operation's own ([`INVERTED_WINDOW_MESSAGE`] wherever the service
+/// words it that way), which is why the predicate is public beside the refusal.
+pub fn is_inverted_window(
+    start: ::aws_smithy_types::DateTime,
+    end: ::aws_smithy_types::DateTime,
+) -> bool {
+    timestamp_key(start) >= timestamp_key(end)
+}
+
 /// The refusal a time window whose end does not follow its start earns, and
 /// `None` while the pair is a window — the one sentence
 /// ([`INVERTED_WINDOW_MESSAGE`]) this service answers that pair with wherever it
 /// reports one finding at a time.
 ///
-/// Whether the pair IS a window is read off both instants, sub-second part and
-/// sign included ([`timestamp_key`]), so a window inverted inside one second, or
-/// one lying before the epoch, is refused like any other. The readers that
-/// AGGREGATE their findings state this same rule as one sentence of their counted
-/// envelope instead (see [`metric_request`]).
+/// Whether the pair IS a window is [`is_inverted_window`]. An operation the
+/// service words this refusal differently for states its own sentence beside that
+/// predicate, and the readers that AGGREGATE their findings state this same rule
+/// as one sentence of their counted envelope instead (see [`metric_request`]).
 pub fn inverted_window_refusal(
     start: ::aws_smithy_types::DateTime,
     end: ::aws_smithy_types::DateTime,
 ) -> Option<String> {
-    (timestamp_key(start) >= timestamp_key(end)).then(|| INVERTED_WINDOW_MESSAGE.to_string())
+    is_inverted_window(start, end).then(|| INVERTED_WINDOW_MESSAGE.to_string())
 }
 
 /// A seed drawn once per process, so ids minted by two emulator processes from

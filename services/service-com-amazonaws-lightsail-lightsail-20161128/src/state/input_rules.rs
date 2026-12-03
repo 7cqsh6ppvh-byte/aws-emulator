@@ -107,6 +107,27 @@ pub fn non_whole_minute_metric_period_refusal(period: i32) -> Option<String> {
         .then(|| format!("Invalid period, must be a multiple of {granularity}."))
 }
 
+/// The refusal a `period` a reader states BOTH rules of the member in one
+/// sentence earns, and `None` while the value satisfies both: it has to be inside
+/// the modelled range and a whole number of minutes.
+///
+/// The same two rules [`invalid_metric_period_refusal`] and
+/// [`non_whole_minute_metric_period_refusal`] state one sentence each: which form
+/// a reader answers is the service's fixed text for THAT operation, not a
+/// different rule — the container-service metric read is recorded stating the
+/// range and the granularity together, so a caller that repairs only the bound is
+/// told about the other in the same answer. The bounds and the granularity are
+/// owned here either way.
+pub fn metric_period_rules_refusal(period: i32) -> Option<String> {
+    let granularity = super::PERIOD_GRANULARITY_SECONDS;
+    (!is_metric_period(period) || i64::from(period) % granularity != 0).then(|| {
+        format!(
+            "Period must be between {METRIC_PERIOD_MIN_SECONDS} and \
+             {METRIC_PERIOD_MAX_SECONDS} and must be a multiple of {granularity}"
+        )
+    })
+}
+
 /// The members of `required` the request supplied no value for, as
 /// `(member name, the value it carried)` pairs in the order the model declares
 /// them.

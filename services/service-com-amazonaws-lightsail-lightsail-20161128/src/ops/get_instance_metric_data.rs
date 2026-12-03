@@ -254,9 +254,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // looked at. Every rule it breaks is reported together, by the owner of
         // these rules (`crate::state::metric_request_refusal`), so every
         // aggregating metric reader of this service answers one request the same
-        // way.
+        // way — the metric name among them, judged against the metrics an
+        // instance PUBLISHES (`crate::state::INSTANCE_METRIC_UNITS`).
+        let published_metrics =
+            crate::state::published_metric_names(crate::state::INSTANCE_METRIC_UNITS);
         if let Some(message) =
             crate::state::metric_request_refusal(crate::state::MetricRequest {
+                metric_name: &input.metric_name,
+                published_metrics: &published_metrics,
                 start: input.start_time,
                 end: input.end_time,
                 period_seconds: i64::from(input.period),
@@ -274,11 +279,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in a unit it is not published in names no series, so it is refused as
         // the invalid input it is rather than answered as if the series existed.
         let Some(published_unit) = crate::state::instance_metric_unit(&input.metric_name) else {
-            // Unreachable while the catalog covers the modelled
-            // `InstanceMetricName` enum, which the boundary walk restricts
-            // `metricName` to. A metric the model gains and the catalog does not
-            // know yet has no published unit here, so it is honestly "not
-            // written yet" rather than refused or answered.
+            // Unreachable: the request-level findings above refused every metric
+            // name outside the published set, and every name inside it has a
+            // published unit — they come from the one catalog. The arm is kept
+            // because the lookup answers an Option rather than asserting, and
+            // "not written yet" is the only honest answer if a metric ever
+            // reached here without one.
             return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
                 "GetInstanceMetricData for the instance metric {}",
                 input.metric_name

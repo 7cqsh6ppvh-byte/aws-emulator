@@ -78,9 +78,12 @@ pub const GUI_SESSION_PATH_PREFIX: &str = "/lightsail-gui-session";
 /// `resource_name`, whose access details carry `token`, as announced to a caller
 /// that reached this emulator at `endpoint` (its `Host`/`:authority`).
 ///
-/// The token is in the address because the URL addresses ONE session of the
-/// pair this call created, not the virtual computer: a URL created for an
-/// earlier session is a different address.
+/// The address names the computer and the session of the pair in its path, and
+/// carries the access token in the [`GUI_SESSION_AUTH_TOKEN_PARAMETER`] query
+/// parameter — the parameter AWS's own session URLs authenticate with, which is
+/// what a client reaching the session hands back. The token is part of the
+/// address because the URL addresses ONE session, not the virtual computer: a URL
+/// created for an earlier session is a different address.
 ///
 /// `https`, because the emulator serves one TLS listener
 /// (`emulator_server::serve_emulator_until_shutdown`) and no plaintext one, so
@@ -91,8 +94,18 @@ pub fn gui_session_url(
     token: &str,
     session_name: &str,
 ) -> String {
-    format!("https://{endpoint}{GUI_SESSION_PATH_PREFIX}/{resource_name}/{token}/{session_name}")
+    format!(
+        "https://{endpoint}{GUI_SESSION_PATH_PREFIX}/{resource_name}/{session_name}\
+         ?{GUI_SESSION_AUTH_TOKEN_PARAMETER}={token}"
+    )
 }
+
+/// The query parameter a GUI session URL carries its access token in.
+///
+/// SOURCE: the recorded session URLs, which authenticate the session they address
+/// with this parameter — so a client handed one of these URLs finds the token
+/// where it looks for it.
+pub const GUI_SESSION_AUTH_TOKEN_PARAMETER: &str = "authToken";
 
 /// How far through the span `start_ms`..`end_ms` the instant `now_ms` is, as a
 /// whole percentage in `0..=100`.
@@ -148,6 +161,26 @@ impl GuiSessionStop {
     }
 }
 
+/// What `Session$url` reports for a session that cannot be reached: the empty
+/// string.
+///
+/// The pair exists from the instant `CreateGUISessionAccessDetails` created it,
+/// and the session its URLs would reach does not until a start opens one — and
+/// does not again once a caller has terminated it or its active window has run
+/// out. So the member is reported empty rather than carrying an address that
+/// reaches nothing.
+pub const GUI_SESSION_UNREACHABLE_URL: &str = "";
+
+/// What `CreateGUISessionAccessDetails$failureReason` reports while nothing has
+/// failed: the empty string.
+///
+/// The member is "The reason the operation failed", and a caller reads it to find
+/// out why a session is not up. It is reported EMPTY rather than left out for the
+/// same reason an operation-log entry reports its error members empty
+/// ([`OPERATION_ERROR_NONE`]): a caller that compares the value needs one, and an
+/// absent member hands it a null instead of "nothing failed".
+pub const GUI_SESSION_NO_FAILURE: &str = "";
+
 /// The refusal a GUI-session call naming `resource_name` is answered with when
 /// the virtual computer it resolved to is not a Lightsail for Research resource,
 /// and `None` when it is one.
@@ -172,8 +205,16 @@ pub fn lightsail_for_research_refusal(
 
 /// The GUI (Amazon DCV) session access this store has created for one virtual
 /// computer: the token its URLs are addressed by, and the instants that decide
-/// the session's status — when it finishes coming up, when its active window runs
-/// out, and, once a caller has terminated it, when it finishes closing.
+/// the session's status — when it was created, when the session a caller opened
+/// finishes coming up, and, once a caller has terminated it, when it finishes
+/// closing.
+///
+/// The ACCESS and the SESSION are two things, and the modelled operations say so:
+/// `CreateGUISessionAccessDetails` "creates two URLs that are used to access a
+/// virtual computer's graphical user interface (GUI) session" and then "use
+/// StartGUISession to open the session". So one record carries both — the URLs
+/// exist from the instant they were created, and the session they address is open
+/// only once a start has opened it ([`Self::starts_at_ms`]).
 ///
 /// The URLs themselves are NOT stored: they are built per request from the
 /// endpoint that request arrived at (see [`gui_session_url`]), so a caller that
@@ -185,14 +226,28 @@ pub struct StoredGuiSession {
     pub token: String,
     /// When the access details were created.
     pub created_at_ms: i64,
-    /// The instant the clock owes the session its `started` status.
-    pub starts_at_ms: i64,
+    /// The instant the clock owes the session its `started` status, once a caller
+    /// has OPENED the session these URLs address — and `None` for access details
+    /// nothing has opened a session on, which is `notStarted` ([`Self::open_at`]).
+    pub starts_at_ms: Option<i64>,
     /// The close a caller asked for on this session, once one has been asked
     /// for: `None` for a session nothing has terminated.
     pub stop: Option<GuiSessionStop>,
 }
 
 impl StoredGuiSession {
+    /// Access details minted at `now_ms` carrying `token`, with no session opened
+    /// on them yet: the two URLs exist and `notStarted` is what their session
+    /// reports until a start opens it.
+    pub fn created(token: String, now_ms: i64) -> Self {
+        Self {
+            token,
+            created_at_ms: now_ms,
+            starts_at_ms: None,
+            stop: None,
+        }
+    }
+
     /// Access details minted at `now_ms` carrying `token`, for a session that is
     /// still coming up.
     ///
@@ -212,34 +267,57 @@ impl StoredGuiSession {
     /// running and the instant the clock owes that computer its running state
     /// for one that is still coming up.
     pub fn starting_once_ready(token: String, now_ms: i64, ready_at_ms: i64) -> Self {
-        Self {
-            token,
-            created_at_ms: now_ms,
-            starts_at_ms: ready_at_ms
+        let mut session = Self::created(token, now_ms);
+        session.open_at(now_ms, ready_at_ms);
+        session
+    }
+
+    /// Open the session these access details address, as `StartGUISession` does:
+    /// the session comes up [`STATE_TRANSITION_MILLIS`] after the later of
+    /// `now_ms` and the instant the computer itself is serving from
+    /// (`ready_at_ms`).
+    ///
+    /// A session that is already open keeps the instant it is coming up at, so a
+    /// second start neither restarts the window nor pushes the session further
+    /// out. The TOKEN is untouched either way: the URLs a caller was already told
+    /// address the session this call opens.
+    pub fn open_at(&mut self, now_ms: i64, ready_at_ms: i64) {
+        self.starts_at_ms.get_or_insert(
+            ready_at_ms
                 .max(now_ms)
                 .saturating_add(STATE_TRANSITION_MILLIS),
-            stop: None,
-        }
+        );
+    }
+
+    /// Whether a caller has opened the session these access details address.
+    pub fn is_open(&self) -> bool {
+        self.starts_at_ms.is_some()
     }
 
     /// The instant this session's active window runs out: an hour after it
-    /// started (see [`GUI_SESSION_ACTIVE_MILLIS`]).
-    pub fn expires_at_ms(&self) -> i64 {
-        self.starts_at_ms.saturating_add(GUI_SESSION_ACTIVE_MILLIS)
+    /// started (see [`GUI_SESSION_ACTIVE_MILLIS`]), and `None` for access details
+    /// whose session nobody has opened — there is no window to run out until a
+    /// start opens one.
+    pub fn expires_at_ms(&self) -> Option<i64> {
+        self.starts_at_ms
+            .map(|starts_at_ms| starts_at_ms.saturating_add(GUI_SESSION_ACTIVE_MILLIS))
     }
 
-    /// Whether this session is serving, or still on its way to serving, at
-    /// `now_ms`.
+    /// Whether these access details still address something at `now_ms`: a
+    /// session that is serving or on its way to serving, or URLs whose session
+    /// nobody has opened yet.
     ///
     /// A session a caller has terminated is NOT live however much of its active
     /// window is left: the close is what ended it, so the next start resumes the
     /// computer's session as a new one rather than handing back this address.
     pub fn is_live_at(&self, now_ms: i64) -> bool {
-        self.stop.is_none() && now_ms < self.expires_at_ms()
+        self.stop.is_none() && self.expires_at_ms().is_none_or(|expiry| now_ms < expiry)
     }
 
-    /// The modelled `Status` this session is in at `now_ms`: `starting` until it
-    /// has come up, `started` for its active hour, and `startExpired` once that
+    /// The modelled `Status` this session is in at `now_ms`: `notStarted` while
+    /// nothing has opened a session on these URLs, `starting` until the session a
+    /// caller opened has come up, `started` for its active hour, and
+    /// `startExpired` once that
     /// hour has run out — or, for a session a caller has terminated, `stopping`
     /// until the close is through and `stopped` after it, because the close is
     /// what the session's status is about from the instant it was asked for.
@@ -250,12 +328,16 @@ impl StoredGuiSession {
             } else {
                 GUI_SESSION_STATUS_STOPPING
             }
-        } else if now_ms < self.starts_at_ms {
-            GUI_SESSION_STATUS_STARTING
-        } else if now_ms < self.expires_at_ms() {
-            GUI_SESSION_STATUS_STARTED
+        } else if let Some(starts_at_ms) = self.starts_at_ms {
+            if now_ms < starts_at_ms {
+                GUI_SESSION_STATUS_STARTING
+            } else if now_ms < starts_at_ms.saturating_add(GUI_SESSION_ACTIVE_MILLIS) {
+                GUI_SESSION_STATUS_STARTED
+            } else {
+                GUI_SESSION_STATUS_START_EXPIRED
+            }
         } else {
-            GUI_SESSION_STATUS_START_EXPIRED
+            GUI_SESSION_STATUS_NOT_STARTED
         }
     }
 
@@ -263,25 +345,51 @@ impl StoredGuiSession {
     /// coming up, and 100 once it is up — the start it reports the completion of
     /// is over, whether the session is still serving or its hour has run out. For
     /// a session a caller has terminated it is how far that close has got, which
-    /// is the work the call reporting it started.
+    /// is the work the call reporting it started, and for access details nothing
+    /// has opened a session on it is 0: no start has begun, so none has got
+    /// anywhere.
     pub fn percentage_complete_at(&self, now_ms: i64) -> i32 {
         if let Some(stop) = self.stop {
-            stop.percentage_complete_at(now_ms)
-        } else if now_ms < self.starts_at_ms {
-            elapsed_percentage(self.created_at_ms, self.starts_at_ms, now_ms)
-        } else {
-            100
+            return stop.percentage_complete_at(now_ms);
+        }
+        match self.starts_at_ms {
+            Some(starts_at_ms) if now_ms < starts_at_ms => {
+                elapsed_percentage(self.created_at_ms, starts_at_ms, now_ms)
+            }
+            Some(_) => 100,
+            None => 0,
         }
     }
 
+    /// Whether the session these access details address can be REACHED at
+    /// `now_ms`: a caller has opened it and it has neither been terminated nor
+    /// run out of its active window.
+    pub fn is_reachable_at(&self, now_ms: i64) -> bool {
+        self.is_open() && self.is_live_at(now_ms)
+    }
+
     /// The pair of modelled `Session`s this access carries for the virtual
-    /// computer `resource_name`: the primary (application) session first, then
-    /// the secondary (operating system) one.
+    /// computer `resource_name`, as they stand at `now_ms`: the primary
+    /// (application) session first, then the secondary (operating system) one.
+    ///
+    /// The URL of each is the address that session is reached at while it CAN be
+    /// reached ([`Self::is_reachable_at`]); otherwise the member is reported
+    /// EMPTY, because the pair exists — this is what
+    /// `CreateGUISessionAccessDetails` created — while the session they would
+    /// reach does not: nobody has opened one yet, a caller terminated it, or its
+    /// active window has run out. An empty URL is the honest answer there: a
+    /// caller that followed an address would reach nothing either way, and
+    /// `StartGUISession` is what opens or resumes the session.
     ///
     /// A request that names no host at all names no endpoint to announce, so
     /// `url` is omitted rather than filled with an address nothing serves — the
     /// same rule a container service's `url` follows.
-    pub fn views(&self, resource_name: &str, endpoint: Option<&str>) -> Vec<crate::ops::types::Session> {
+    pub fn views(
+        &self,
+        resource_name: &str,
+        endpoint: Option<&str>,
+        now_ms: i64,
+    ) -> Vec<crate::ops::types::Session> {
         [
             (GUI_SESSION_NAME_APPLICATION, true),
             (GUI_SESSION_NAME_OPERATING_SYSTEM, false),
@@ -289,8 +397,13 @@ impl StoredGuiSession {
         .into_iter()
         .map(|(name, is_primary)| crate::ops::types::Session {
             name: Some(name.to_string()),
-            url: endpoint
-                .map(|endpoint| gui_session_url(endpoint, resource_name, &self.token, name)),
+            url: endpoint.map(|endpoint| {
+                if self.is_reachable_at(now_ms) {
+                    gui_session_url(endpoint, resource_name, &self.token, name)
+                } else {
+                    GUI_SESSION_UNREACHABLE_URL.to_string()
+                }
+            }),
             is_primary: Some(is_primary),
         })
         .collect()

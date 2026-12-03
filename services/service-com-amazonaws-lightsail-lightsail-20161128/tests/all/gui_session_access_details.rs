@@ -4,18 +4,21 @@
 //! computer's graphical user interface session is reached through, driven over
 //! the wire through the same front door a client uses.
 //!
-//! The rule under test: the call REPORTS the session the named virtual computer
-//! holds and opens none — "Use StartGUISession to open the session" is this
-//! operation's own documentation — so a running computer whose session nobody has
-//! opened reports the modelled `notStarted` with no URLs, however often it is
-//! read, and the hour AWS documents a session stays active for begins at the
-//! start, never at a read. Once a session has been opened the call reports the
-//! pair of URLs it is reached through — a primary one for the computer's
+//! The rule under test: the call CREATES the two URLs a virtual computer's GUI
+//! session is reached through — "Creates two URLs that are used to access a
+//! virtual computer's graphical user interface (GUI) session" — and opens no
+//! session: "Use StartGUISession to open the session" is this operation's own
+//! documentation. So a running computer is answered the
+//! pair of URLs — a primary one for the computer's
 //! application session and a secondary one for its operating system, both
-//! addressed by the one token the store minted for that session and both under
-//! the endpoint the request arrived at — `starting` until the clock owes the
+//! addressed by the one token the store minted for that access and both under
+//! the endpoint the request arrived at — reporting the modelled `notStarted`
+//! while nobody has opened a session on them, however often it is read, and the
+//! hour AWS documents a session stays active for begins at the start, never at a
+//! read. Once a session has been opened the call reports the SAME pair,
+//! `starting` until the clock owes the
 //! session `started`, with `percentageComplete` following that span, and a second
-//! call reports the SAME pair rather than a second session. A computer that is
+//! call reports that pair rather than a second session. A computer that is
 //! still coming up reports `settingUpInstance` and no URLs; one that is stopping
 //! or stopped reports `notStarted` and no URLs, because an Amazon DCV session
 //! runs ON the computer — and the clock releases that session the instant the
@@ -39,10 +42,10 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::ops::types::STATUS_VALUES;
 use service_com_amazonaws_lightsail_lightsail_20161128::state::{
     elapsed_percentage, now_ms, StoredGuiSession, GUI_SESSION_ACTIVE_MILLIS,
-    GUI_SESSION_NAME_APPLICATION, GUI_SESSION_NAME_OPERATING_SYSTEM, GUI_SESSION_PATH_PREFIX,
-    GUI_SESSION_STATUS_NOT_STARTED, GUI_SESSION_STATUS_SETTING_UP_INSTANCE,
-    GUI_SESSION_STATUS_STARTED, GUI_SESSION_STATUS_STARTING, GUI_SESSION_STATUS_START_EXPIRED,
-    STATE_TRANSITION_MILLIS,
+    GUI_SESSION_AUTH_TOKEN_PARAMETER, GUI_SESSION_NAME_APPLICATION,
+    GUI_SESSION_NAME_OPERATING_SYSTEM, GUI_SESSION_PATH_PREFIX, GUI_SESSION_STATUS_NOT_STARTED,
+    GUI_SESSION_STATUS_SETTING_UP_INSTANCE, GUI_SESSION_STATUS_STARTED,
+    GUI_SESSION_STATUS_STARTING, GUI_SESSION_STATUS_START_EXPIRED, STATE_TRANSITION_MILLIS,
 };
 
 use crate::gui_session_start::{create_research_computer, start_session, stored_session};
@@ -183,8 +186,8 @@ async fn wait_until_session_started(
     }
 }
 
-/// Assert `body` carries the modelled status `want` with no sessions and no
-/// failure reason, and answer its `percentageComplete`.
+/// Assert `body` carries the modelled status `want` with no sessions, and answer
+/// its `percentageComplete`.
 fn assert_status_without_sessions(case: &str, body: &Value, want: &str) -> i64 {
     assert_eq!(
         body["status"].as_str(),
@@ -195,19 +198,29 @@ fn assert_status_without_sessions(case: &str, body: &Value, want: &str) -> i64 {
         body["sessions"].is_null(),
         "case {case}: expected no session URL while the status is {want:?}, got {body:?}"
     );
-    assert!(
-        body["failureReason"].is_null(),
-        "case {case}: nothing failed, so no failure reason is reported, got {body:?}"
-    );
+    assert_no_failure(case, body);
     body["percentageComplete"]
         .as_i64()
         .unwrap_or_else(|| panic!("case {case}: expected a percentageComplete, got {body:?}"))
 }
 
+/// Assert `body` reports NO failure: nothing in this store fails a session or an
+/// instance creation, and the member says so — empty — rather than being left
+/// out, so a caller that reads it to find out why a session is not up has a value
+/// to compare.
+fn assert_no_failure(case: &str, body: &Value) {
+    assert_eq!(
+        body["failureReason"].as_str(),
+        Some(""),
+        "case {case}: nothing failed, so the failure reason is reported empty, got {body:?}"
+    );
+}
+
 /// Assert `body` carries exactly the pair of sessions the rule describes for the
 /// virtual computer `resource_name`, answering the token both URLs address the
-/// session by — `None` when the request named no endpoint, in which case no URL
-/// may be announced at all.
+/// session by — `None` when the request named no endpoint (no URL may be
+/// announced at all) or when the session cannot be reached, in which case each
+/// URL is reported EMPTY.
 fn assert_session_pair(
     case: &str,
     body: &Value,
@@ -245,10 +258,7 @@ fn assert_session_pair(
         Some(false),
         "case {case}: the operating-system session is not the primary one, got {entries:?}"
     );
-    assert!(
-        body["failureReason"].is_null(),
-        "case {case}: nothing failed, so no failure reason is reported, got {body:?}"
-    );
+    assert_no_failure(case, body);
 
     let Some(host) = host else {
         for entry in entries {
@@ -259,6 +269,16 @@ fn assert_session_pair(
         }
         return None;
     };
+
+    // A session that cannot be reached — nobody has opened one, a caller
+    // terminated it, or its window has run out — is reported with the pair and an
+    // EMPTY URL each, because following an address would reach nothing.
+    if entries
+        .iter()
+        .all(|entry| entry["url"].as_str() == Some(""))
+    {
+        return None;
+    }
 
     let mut tokens: BTreeSet<String> = BTreeSet::new();
     for (entry, session_name) in entries.iter().zip([
@@ -272,17 +292,24 @@ fn assert_session_pair(
         let rest = url.strip_prefix(&prefix).unwrap_or_else(|| {
             panic!("case {case}: expected a URL under {prefix:?}, got {url:?}")
         });
-        let (token, tail) = rest
-            .split_once('/')
-            .unwrap_or_else(|| panic!("case {case}: expected a token and a session name in the \
-                                      URL, got {url:?}"));
+        let (reported_name, query) = rest.split_once('?').unwrap_or_else(|| {
+            panic!("case {case}: expected the access token in the URL's query, got {url:?}")
+        });
+        assert_eq!(
+            reported_name, session_name,
+            "case {case}: expected the URL to address the {session_name} session, got {url:?}"
+        );
+        let token = query
+            .strip_prefix(&format!("{GUI_SESSION_AUTH_TOKEN_PARAMETER}="))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case}: expected the {GUI_SESSION_AUTH_TOKEN_PARAMETER} parameter, got \
+                     {url:?}"
+                )
+            });
         assert!(
             is_uuid_shaped(token),
             "case {case}: expected a uuid-shaped session token the store minted, got {token:?}"
-        );
-        assert_eq!(
-            tail, session_name,
-            "case {case}: expected the URL to address the {session_name} session, got {url:?}"
         );
         tokens.insert(token.to_string());
     }
@@ -292,6 +319,17 @@ fn assert_session_pair(
         "case {case}: both URLs address ONE session, got {tokens:?}"
     );
     tokens.into_iter().next()
+}
+
+/// Assert `body` carries the pair of sessions with an EMPTY URL each: the pair
+/// exists — this call created it — while the session it would reach cannot be
+/// reached, so no address is announced.
+fn assert_session_pair_is_unreachable(case: &str, body: &Value, resource_name: &str, host: &str) {
+    assert_eq!(
+        assert_session_pair(case, body, resource_name, Some(host)),
+        None,
+        "case {case}: a session that cannot be reached announces no address, got {body:?}"
+    );
 }
 
 /// Assert the reported status is a member of the modelled `Status` enum.
@@ -310,13 +348,15 @@ fn assert_modelled_status(case: &str, body: &Value) -> String {
 // A running virtual computer
 // ---------------------------------------------------------------------------
 
-/// RULE: the session a running virtual computer holds is reported with the pair
-/// of Amazon DCV URLs it is reached through — primary (application) and secondary
+/// RULE: a running virtual computer is answered the pair
+/// of Amazon DCV URLs its GUI session is reached through — primary (application)
+/// and secondary
 /// (operating system), both addressed by the one store-minted token of that
-/// session and under the endpoint the request arrived at — `starting` until the
+/// access and under the endpoint the request arrived at. Before a start has
+/// opened a session on them the pair is reported `notStarted` with nothing coming
+/// up; from the start on the SAME pair is reported, `starting` until the
 /// clock owes the session `started`, and a later call while that session is live
-/// reports the SAME pair rather than a second session. Before the session is
-/// opened there is nothing to report URLs for, so the answer is `notStarted`.
+/// reports that pair rather than a second session.
 #[tokio::test]
 async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
     let emulator = Emulator::new();
@@ -327,14 +367,25 @@ async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
             .await;
         wait_for_state(&emulator, row.name, "running").await;
 
-        // Nobody has opened a session on this computer yet.
+        // Nobody has opened a session on this computer yet: the pair exists —
+        // this call is what creates it — and each URL is empty, because the
+        // session it would reach is not open.
         let unopened = access_details(&emulator, Some(HOST), Some(row.region), row.name).await;
         assert_eq!(
-            assert_status_without_sessions(case, &unopened, GUI_SESSION_STATUS_NOT_STARTED),
-            0,
+            assert_modelled_status(case, &unopened),
+            GUI_SESSION_STATUS_NOT_STARTED,
+            "case {case}: nobody has opened a session on the created access, got {unopened:?}"
+        );
+        assert_eq!(
+            unopened["percentageComplete"].as_i64(),
+            Some(0),
             "case {case}: nothing is coming up on a computer whose session is not open, \
              got {unopened:?}"
         );
+        assert_session_pair_is_unreachable(case, &unopened, row.name, HOST);
+        let before_start = stored_session(&emulator, row.name)
+            .unwrap_or_else(|| panic!("case {case}: the call creates the access it answers"))
+            .token;
 
         start_session(&emulator, row.region, row.name).await;
 
@@ -365,6 +416,11 @@ async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
         }
         let created = assert_session_pair(case, &body, row.name, Some(HOST))
             .unwrap_or_else(|| panic!("case {case}: expected a session token, got {body:?}"));
+        assert_eq!(
+            created, before_start,
+            "case {case}: the start opened the session the created access addresses, so that \
+             access is what the URLs now reach"
+        );
 
         // The clock, not the poll, is what starts the session.
         let started = wait_until_session_started(&emulator, Some(HOST), Some(row.region), row.name)
@@ -398,16 +454,17 @@ async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
     }
 }
 
-/// RULE: this call REPORTS a virtual computer's GUI session and opens none —
+/// RULE: this call creates the URLs and opens NO session —
 /// "Use StartGUISession to open the session" is its own modelled documentation —
-/// so a running computer whose session nobody has opened answers the modelled
-/// `notStarted` with no URLs however often it is read, holds no session after
+/// so a running computer nobody has started a session on answers the modelled
+/// `notStarted` however often it is read, holds a session nobody has opened after
 /// those reads, and gets the window AWS documents a session stays active for only
 /// from the start that opens one.
 ///
 /// The rows cross the table of computers with the number of times the access
 /// details are read before anything opens a session: polling this operation is
-/// what a caller does, and no number of reads may open a session.
+/// what a caller does, and no number of reads may open a session — or mint a
+/// second access beside the one it created.
 #[tokio::test]
 async fn reading_the_access_details_never_opens_the_session() {
     let emulator = Emulator::new();
@@ -423,51 +480,79 @@ async fn reading_the_access_details_never_opens_the_session() {
             create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
             wait_for_state(&emulator, &name, "running").await;
 
+            let mut tokens: BTreeSet<String> = BTreeSet::new();
             for read in 1..=*reads {
                 let read_case = format!("{case}, read {read}");
                 let body = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
-                let percentage = assert_status_without_sessions(
-                    &read_case,
-                    &body,
+                assert_eq!(
+                    assert_modelled_status(&read_case, &body),
                     GUI_SESSION_STATUS_NOT_STARTED,
+                    "case {read_case}: no read may open the session, got {body:?}"
                 );
                 assert_eq!(
-                    percentage, 0,
+                    body["percentageComplete"].as_i64(),
+                    Some(0),
                     "case {read_case}: nothing is coming up on a computer whose session is not \
-                     open, got {percentage}"
+                     open, got {body:?}"
                 );
+                assert_session_pair_is_unreachable(&read_case, &body, &name, HOST);
+                let held = stored_session(&emulator, &name).unwrap_or_else(|| {
+                    panic!("case {read_case}: the call creates the access it answers")
+                });
                 assert!(
-                    stored_session(&emulator, &name).is_none(),
-                    "case {read_case}: the read opened a session, got {:?}",
-                    stored_session(&emulator, &name)
+                    !held.is_open(),
+                    "case {read_case}: the read opened a session, got {held:?}"
                 );
+                tokens.insert(held.token);
             }
+            assert_eq!(
+                tokens.len(),
+                1,
+                "case {case}: every read answers the one access the first one created, got \
+                 {tokens:?}"
+            );
 
-            // The start is what opens the session, so the session the store ends
-            // up holding was created no earlier than this instant — the reads
-            // above cannot have created it.
+            // The start is what OPENS the session, and it opens the access the
+            // reads above created rather than minting a second one.
             let before_start_ms = now_ms();
             start_session(&emulator, row.region, &name).await;
             let session = stored_session(&emulator, &name)
                 .unwrap_or_else(|| panic!("case {case}: the start must open a session"));
             assert!(
-                session.created_at_ms >= before_start_ms,
-                "case {case}: the session was opened by the start, not by a read, got {session:?}"
+                session.is_open(),
+                "case {case}: the start opens the session, got {session:?}"
+            );
+            assert!(
+                session.created_at_ms <= before_start_ms,
+                "case {case}: the start opened the access the reads created, got {session:?}"
             );
             assert_eq!(
                 session.expires_at_ms(),
-                session.starts_at_ms + GUI_SESSION_ACTIVE_MILLIS,
+                session
+                    .starts_at_ms
+                    .map(|starts_at_ms| starts_at_ms + GUI_SESSION_ACTIVE_MILLIS),
                 "case {case}: the documented active window runs from the instant the session \
                  the start opened comes up, got {session:?}"
             );
+            assert!(
+                session.starts_at_ms.is_some_and(|starts_at_ms| starts_at_ms
+                    >= before_start_ms + STATE_TRANSITION_MILLIS),
+                "case {case}: the window the session is active for begins at the start, not at a \
+                 read, got {session:?}"
+            );
 
-            // From the start on, the call reports that session and its URLs.
+            // From the start on, the call reports that same session and its URLs.
             let opened = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
             let token = assert_session_pair(&case, &opened, &name, Some(HOST))
                 .unwrap_or_else(|| panic!("case {case}: expected a session token, got {opened:?}"));
             assert_eq!(
                 token, session.token,
                 "case {case}: the reported session is the one the start opened, got {opened:?}"
+            );
+            assert!(
+                tokens.contains(&token),
+                "case {case}: the start opened the access the reads created, got {token:?} after \
+                 {tokens:?}"
             );
         }
     }
@@ -619,12 +704,23 @@ async fn a_virtual_computer_that_is_not_running_has_no_session() {
             .await;
         wait_for_state(&emulator, &name, "running").await;
         // The released session is gone and this call opens none, so the computer
-        // is back to holding no session at all.
+        // is back to holding a session nobody has opened — a FRESH access, since
+        // the one published before the stop reaches nothing.
         let running_again = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
-        assert_status_without_sessions(
-            &format!("{case}, running again"),
-            &running_again,
+        assert_eq!(
+            assert_modelled_status(case, &running_again),
             GUI_SESSION_STATUS_NOT_STARTED,
+            "case {case}, running again: the released session is gone and no read opens one, \
+             got {running_again:?}"
+        );
+        assert_session_pair_is_unreachable(case, &running_again, &name, HOST);
+        let fresh = stored_session(&emulator, &name)
+            .unwrap_or_else(|| panic!("case {case}: the call creates the access it answers"))
+            .token;
+        assert_ne!(
+            fresh, first,
+            "case {case}: the access published before the stop reaches nothing, so the computer \
+             is given a new one"
         );
         start_session(&emulator, row.region, &name).await;
         let after = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
@@ -679,7 +775,12 @@ async fn a_stop_and_start_with_no_call_in_between_releases_the_session() {
         wait_for_state(&emulator, &name, "running").await;
 
         let released = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
-        assert_status_without_sessions(case, &released, GUI_SESSION_STATUS_NOT_STARTED);
+        assert_eq!(
+            assert_modelled_status(case, &released),
+            GUI_SESSION_STATUS_NOT_STARTED,
+            "case {case}: the stop released the session, so nothing is open on the computer, \
+             got {released:?}"
+        );
         start_session(&emulator, row.region, &name).await;
         let after = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
         let second = assert_session_pair(case, &after, &name, Some(HOST))
@@ -772,17 +873,21 @@ fn a_sessions_status_and_progress_follow_the_clock() {
     );
     assert_eq!(
         session.starts_at_ms,
-        CREATED_AT_MS + STATE_TRANSITION_MILLIS,
+        Some(CREATED_AT_MS + STATE_TRANSITION_MILLIS),
         "case the start span: a created session comes up after the transition span, \
          got {session:?}"
     );
+    let starts_at = session
+        .starts_at_ms
+        .expect("the session under test was opened");
     assert_eq!(
         session.expires_at_ms(),
-        session.starts_at_ms + GUI_SESSION_ACTIVE_MILLIS,
+        Some(starts_at + GUI_SESSION_ACTIVE_MILLIS),
         "case the active window: a session stays active for the documented hour, got {session:?}"
     );
-    let starts_at = session.starts_at_ms;
-    let expires_at = session.expires_at_ms();
+    let expires_at = session
+        .expires_at_ms()
+        .expect("the session under test was opened");
 
     let cases = [
         ClockCase {

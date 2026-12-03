@@ -261,9 +261,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // looked at. Every rule it breaks is reported together, by the owner of
         // these rules (`crate::state::metric_request_refusal`), so every
         // aggregating metric reader of this service answers one request the same
-        // way.
+        // way — the metric name among them, judged against the metrics a load
+        // balancer PUBLISHES (`crate::state::alarm_metric_name_list`).
+        let published_metrics =
+            crate::state::alarm_metric_name_list(crate::state::RESOURCE_TYPE_LOAD_BALANCER);
         if let Some(message) =
             crate::state::metric_request_refusal(crate::state::MetricRequest {
+                metric_name: &input.metric_name,
+                published_metrics: &published_metrics,
                 start: input.start_time,
                 end: input.end_time,
                 period_seconds: i64::from(input.period),
@@ -283,11 +288,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // series existed.
         let Some(published_unit) = crate::state::load_balancer_metric_unit(&input.metric_name)
         else {
-            // Unreachable while the catalog covers the modelled
-            // `LoadBalancerMetricName` enum, which the boundary walk restricts
-            // `metricName` to. A metric the model gains and the catalog does not
-            // know yet has no published unit here, so it is honestly "not written
-            // yet" rather than refused or answered.
+            // Unreachable: the request-level findings above refused every metric
+            // name outside the published set, and every name inside it has a
+            // published unit — they come from the one catalog. The arm is kept
+            // because the lookup answers an Option rather than asserting, and
+            // "not written yet" is the only honest answer if a metric ever
+            // reached here without one.
             return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
                 "GetLoadBalancerMetricData for the load balancer metric {}",
                 input.metric_name

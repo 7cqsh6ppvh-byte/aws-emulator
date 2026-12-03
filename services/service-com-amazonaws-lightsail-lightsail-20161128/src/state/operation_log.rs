@@ -101,6 +101,31 @@ pub fn operation_removes_its_resource(operation_type: &str) -> bool {
     )
 }
 
+/// The `errorCode` and `errorDetails` an entry reports while the work it records
+/// has failed in no way: the empty string.
+///
+/// An entry that reports those members at all reports them EMPTY until something
+/// fails, rather than leaving them out: a caller polling the entry for a failure
+/// reads the member and compares it, and an absent member hands it a null to
+/// branch on instead of the "nothing failed" value.
+pub const OPERATION_ERROR_NONE: &str = "";
+
+/// Whether an entry of `operation_type` reports the error members at all.
+///
+/// The GUI (Amazon DCV) session calls record work that runs ON the virtual
+/// computer after the call returns and can fail there, so their entries are what a
+/// caller watches for that failure: their recorded entries carry `errorCode` and
+/// `errorDetails`, empty for a session start or stop nothing has failed
+/// ([`OPERATION_ERROR_NONE`]). The service's other calls are recorded without the
+/// two members, so an entry of one reports neither rather than an empty value
+/// standing for a failure channel that entry does not have.
+pub fn operation_reports_its_error_members(operation_type: &str) -> bool {
+    matches!(
+        operation_type,
+        OPERATION_TYPE_START_GUI_SESSION | OPERATION_TYPE_STOP_GUI_SESSION
+    )
+}
+
 /// `Operation$status` values this slice uses, from the modelled `OperationStatus`
 /// enum: a mutating call is answered `Started` and settles into `Succeeded` when
 /// the work it began is done.
@@ -372,6 +397,10 @@ impl ComAmazonawsLightsailLightsail20161128State {
     /// ([`operation_removes_its_resource`]), whose detail is empty
     /// ([`OPERATION_DETAILS_REMOVED`]) because the record it would describe is
     /// the one the call just removed.
+    ///
+    /// `errorCode` and `errorDetails` are reported by the entries whose recorded
+    /// form carries them ([`operation_reports_its_error_members`]), empty while
+    /// nothing has failed.
     pub fn start_operation(
         &mut self,
         now_ms: i64,
@@ -399,8 +428,13 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 OPERATION_STATUS_STARTED.to_string()
             },
             status_changed_at_ms: now_ms,
-            error_code: None,
-            error_details: None,
+            // The error members are reported only by the entries whose recorded
+            // form carries them ([`operation_reports_its_error_members`]), and a
+            // new entry has failed in no way, so they open empty.
+            error_code: operation_reports_its_error_members(operation_type)
+                .then(|| OPERATION_ERROR_NONE.to_string()),
+            error_details: operation_reports_its_error_members(operation_type)
+                .then(|| OPERATION_ERROR_NONE.to_string()),
             settles_at_ms,
         };
         self.record_operation(operation)

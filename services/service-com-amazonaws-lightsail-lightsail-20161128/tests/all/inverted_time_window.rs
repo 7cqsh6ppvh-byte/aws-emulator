@@ -15,8 +15,10 @@
 //! and Lightsail words it two ways — in neither of them does a request value
 //! appear:
 //!
-//! * the readers that report their findings one at a time answer the service's
-//!   own single sentence ([`INVERTED_WINDOW_MESSAGE`]), with the exception's own
+//! * the readers that report their findings one at a time answer ONE fixed
+//!   sentence — the service's own ([`INVERTED_WINDOW_MESSAGE`]) for most of them
+//!   and this operation's own words for the container-service metric read
+//!   ([`CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE`]) — with the exception's own
 //!   name in the body's `code`;
 //! * the readers that AGGREGATE their findings (`GetInstanceMetricData`,
 //!   `GetRelationalDatabaseMetricData`, `GetLoadBalancerMetricData`) answer the
@@ -61,6 +63,17 @@ const DISTRIBUTION_REGION: &str = "us-east-1";
 pub(crate) const INVERTED_WINDOW_MESSAGE: &str =
     "Invalid startTime and endTime, startTime must be smaller than endTime.";
 
+/// The whole sentence the CONTAINER-SERVICE metric read refuses an inverted
+/// window with.
+///
+/// SOURCE: the recorded refusal of a `GetContainerServiceMetricData` whose
+/// `startTime` was not earlier than its `endTime`. The rule is the same one every
+/// window taker holds the pair to; the WORDS are this operation's, which is why
+/// the suite carries both sentences and asserts each against the operation that
+/// answers it.
+pub(crate) const CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE: &str =
+    "startTime must be before endTime";
+
 /// The `code` member a single-finding refusal of this class carries: the modelled
 /// exception's own name, as the recorded `GetBucketMetricData` refusal reports it.
 pub(crate) const INVALID_INPUT_CODE: &str = "InvalidInputException";
@@ -77,8 +90,10 @@ type WindowRequest = fn(f64, f64) -> Value;
 /// How an operation WORDS its refusal of an inverted window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wording {
-    /// The service's own single sentence for the pair.
-    Sentence,
+    /// One fixed sentence for the pair — the operation's own, which is the
+    /// service's single-finding sentence for most readers and its own words for
+    /// the container-service metric read.
+    Sentence(&'static str),
     /// The aggregated envelope: how many findings there were, then one fixed
     /// sentence each, naming no request value.
     Aggregated,
@@ -118,19 +133,19 @@ const WINDOW_TAKERS: &[(&str, Option<&str>, WindowRequest, Wording)] = &[
         "GetContainerServiceMetricData",
         None,
         container_service_metric_request,
-        Wording::Sentence,
+        Wording::Sentence(CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE),
     ),
     (
         "GetBucketMetricData",
         None,
         bucket_metric_request,
-        Wording::Sentence,
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
     ),
     (
         "GetDistributionMetricData",
         Some(DISTRIBUTION_REGION),
         distribution_metric_request,
-        Wording::Sentence,
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
     ),
     (
         "GetLoadBalancerMetricData",
@@ -148,19 +163,19 @@ const WINDOW_TAKERS: &[(&str, Option<&str>, WindowRequest, Wording)] = &[
         "GetContainerLog",
         None,
         container_log_request,
-        Wording::Sentence,
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
     ),
     (
         "GetRelationalDatabaseLogEvents",
         None,
         relational_database_log_request,
-        Wording::Sentence,
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
     ),
     (
         "GetCostEstimate",
         None,
         cost_estimate_request,
-        Wording::Sentence,
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
     ),
 ];
 
@@ -363,9 +378,12 @@ async fn an_inverted_window_is_refused_by_every_operation_that_takes_one() {
                 continue;
             }
 
+            let Wording::Sentence(want) = wording else {
+                unreachable!("the aggregated wording was handled above")
+            };
             assert_eq!(
-                message, INVERTED_WINDOW_MESSAGE,
-                "case {case}: expected the service's own sentence, got {message:?}"
+                message, *want,
+                "case {case}: expected this operation's own sentence {want:?}, got {message:?}"
             );
             assert_eq!(
                 refused["code"].as_str(),

@@ -651,12 +651,12 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
     },
 ];
 
-/// RULE: an inverted window is refused with the one fixed sentence this service
-/// answers that pair with wherever it reports one finding at a time — which names
-/// neither bound, so a window inverted by whole seconds, one inverted inside a
+/// RULE: an inverted window is refused with the ONE fixed sentence THIS read
+/// words that refusal with — which names neither bound, so a window inverted by
+/// whole seconds, one inverted inside a
 /// single second and one lying before the epoch all earn the same words. The
-/// `inverted_time_window` suite pins that sentence across every operation that
-/// takes such a pair.
+/// `inverted_time_window` suite pins each operation's sentence across every
+/// operation that takes such a pair.
 #[tokio::test]
 async fn an_inverted_window_is_refused_with_the_services_own_sentence() {
     let emulator = Emulator::new();
@@ -689,11 +689,11 @@ async fn an_inverted_window_is_refused_with_the_services_own_sentence() {
             "InvalidInputException",
             "case a window {case}: expected the wire error InvalidInputException, got {refused:?}"
         );
-        let want = crate::inverted_time_window::INVERTED_WINDOW_MESSAGE;
+        let want = crate::inverted_time_window::CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE;
         assert_eq!(
             refused["message"].as_str(),
             Some(want),
-            "case a window {case}: expected the service's own sentence, {want:?}, \
+            "case a window {case}: expected this read's own sentence, {want:?}, \
              got {refused:?}"
         );
     }
@@ -811,79 +811,230 @@ async fn a_name_no_container_service_answers_to_is_refused_as_invalid_input() {
 // Refusals the modelled constraints own
 // ---------------------------------------------------------------------------
 
-/// RULE: a value outside a modelled constraint is refused by the boundary walk
-/// with its own 400 `ValidationException`, before the handler runs — the
-/// `MetricPeriod` range one past each published bound, and a name outside each
-/// enum this input reaches — while each published bound of the range is itself
-/// accepted.
+/// RULE: this read states both rules of `period` in ONE sentence — the
+/// granularity has to be inside the published range and a whole number of minutes
+/// — so a value that breaks either is refused with the modelled 400
+/// `InvalidInputException` carrying that fixed sentence, and nothing else.
+///
+/// Rows differ along what the rule generalises over: below the published minimum,
+/// above the published maximum, zero, a negative value, and values INSIDE the
+/// range that are not whole minutes (just above the minimum, mid-range and just
+/// below the maximum) — the last of which no range check alone would catch.
 #[tokio::test]
-async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk() {
+async fn a_period_outside_the_operations_rules_is_refused_as_invalid_input() {
+    let emulator = Emulator::new();
+    let region = "us-east-1";
+    let service = "period-rule-service";
+    emulator.create_service(region, service, "nano", 1).await;
+
+    // The whole sentence is the service's fixed text for THIS operation: it names
+    // the two bounds of the modelled `MetricPeriod` range and the granularity, and
+    // no value from the request.
+    let want = "Period must be between 60 and 86400 and must be a multiple of 60";
+
+    for period in [
+        MIN_PERIOD - 1,
+        MAX_PERIOD + 1,
+        0,
+        -60,
+        MIN_PERIOD + 1,
+        3_601,
+        MAX_PERIOD - 1,
+    ] {
+        let case = format!("period {period}");
+        let (status, refused) = emulator
+            .call(
+                region,
+                "GetContainerServiceMetricData",
+                request(
+                    service,
+                    "CPUUtilization",
+                    period,
+                    WINDOW_START,
+                    WINDOW_START + 3_600,
+                    &["Average"],
+                ),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidInputException",
+            "case {case}: expected the wire error InvalidInputException, got {refused:?}"
+        );
+        assert_eq!(
+            refused["message"].as_str(),
+            Some(want),
+            "case {case}: expected the operation's fixed sentence {want:?}, got {refused:?}"
+        );
+    }
+
+    // And every granularity the rules admit is served: both published bounds and a
+    // whole number of minutes between them.
+    for period in [MIN_PERIOD, 300, 3_600, MAX_PERIOD] {
+        let case = format!("the accepted period {period}");
+        let body = emulator
+            .ok(
+                region,
+                "GetContainerServiceMetricData",
+                request(
+                    service,
+                    "CPUUtilization",
+                    period,
+                    WINDOW_START,
+                    WINDOW_START + period,
+                    &["Average"],
+                ),
+                200,
+            )
+            .await;
+        assert!(
+            metric_data(&case, &body).is_empty(),
+            "case {case}: expected an empty series, got {body:?}"
+        );
+    }
+}
+
+/// RULE: this read judges the metric and the statistics ITSELF, in its own
+/// sentences and under the modelled `InvalidInputException`: a `metricName` no
+/// container service metric is published under, and a `statistics` entry outside
+/// the modelled `MetricStatistic` set, each earn the fixed text that names the
+/// rejected value and the whole set the caller may choose from — never the
+/// generic constraint envelope, which this operation does not model.
+///
+/// Rows differ along what the rules generalise over: a metric of ANOTHER
+/// Lightsail resource kind, an unrelated name, a member of the set in the wrong
+/// case, and a statistic outside the set both alone and beside a valid one.
+#[tokio::test]
+async fn the_metric_and_the_statistics_are_judged_by_the_service_itself() {
     let emulator = Emulator::new();
     let region = "us-east-1";
     let service = "boundary-service";
     emulator.create_service(region, service, "nano", 1).await;
 
-    let rows: &[(&str, Value)] = &[
-        (
-            "a period one second below the range",
-            request(
-                service,
-                "CPUUtilization",
-                MIN_PERIOD - 1,
-                WINDOW_START,
-                WINDOW_START + 3_600,
-                &["Average"],
-            ),
-        ),
-        (
-            "a period one second above the range",
-            request(
-                service,
-                "CPUUtilization",
-                MAX_PERIOD + 1,
-                WINDOW_START,
-                WINDOW_START + 90_000,
-                &["Average"],
-            ),
-        ),
-        (
-            "a metric name outside the modelled enum",
-            request(
-                service,
-                "DiskQueueLength",
-                300,
-                WINDOW_START,
-                WINDOW_START + 3_600,
-                &["Average"],
-            ),
-        ),
-        (
-            "a statistic outside the modelled enum",
-            request(
-                service,
-                "CPUUtilization",
-                300,
-                WINDOW_START,
-                WINDOW_START + 3_600,
-                &["Median"],
-            ),
-        ),
-    ];
+    // The published metric set and the modelled statistic set, as each sentence
+    // lists them. SOURCE: the `ContainerServiceMetricName` and `MetricStatistic`
+    // enums (`smithy_query(query="shape",shape="ContainerServiceMetricName")`),
+    // and the order each of this operation's sentences states them in.
+    let metric_values = "CPUUtilization, MemoryUtilization";
+    let statistic_values = "SampleCount, Average, Sum, Minimum, Maximum";
 
-    for (case, body) in rows {
-        let (status, answered) = emulator
-            .call(region, "GetContainerServiceMetricData", body.clone())
+    let metric_rows: &[&str] = &["DiskQueueLength", "RequestCount", "cpuutilization", "Teapot"];
+    for metric_name in metric_rows {
+        let case = format!("metricName {metric_name:?}");
+        let (status, refused) = emulator
+            .call(
+                region,
+                "GetContainerServiceMetricData",
+                request(
+                    service,
+                    metric_name,
+                    300,
+                    WINDOW_START,
+                    WINDOW_START + 3_600,
+                    &["Average"],
+                ),
+            )
             .await;
         assert_eq!(
             status, 400,
-            "case {case}: expected HTTP 400, got {status} {answered:?}"
+            "case {case}: expected HTTP 400, got {status} {refused:?}"
         );
         assert_eq!(
-            error_code(&answered),
-            "ValidationException",
-            "case {case}: expected the boundary walk's ValidationException, got {answered:?}"
+            error_code(&refused),
+            "InvalidInputException",
+            "case {case}: expected the modelled InvalidInputException, got {refused:?}"
+        );
+        assert_eq!(
+            refused["message"].as_str(),
+            Some(
+                format!("Metric \"{metric_name}\" is not one of valid metric values: {metric_values}")
+                    .as_str()
+            ),
+            "case {case}: expected the operation's own sentence, got {refused:?}"
         );
     }
+
+    let statistic_rows: &[(&str, &[&str])] = &[
+        ("Median", &["Median"]),
+        ("average", &["average"]),
+        ("P99", &["Sum", "P99"]),
+    ];
+    for (rejected, statistics) in statistic_rows {
+        let case = format!("statistics {statistics:?}");
+        let (status, refused) = emulator
+            .call(
+                region,
+                "GetContainerServiceMetricData",
+                request(
+                    service,
+                    "CPUUtilization",
+                    300,
+                    WINDOW_START,
+                    WINDOW_START + 3_600,
+                    statistics,
+                ),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidInputException",
+            "case {case}: expected the modelled InvalidInputException, got {refused:?}"
+        );
+        assert_eq!(
+            refused["message"].as_str(),
+            Some(
+                format!(
+                    "Statistic \"{rejected}\" is not one of valid metric statistic values: \
+                     {statistic_values}"
+                )
+                .as_str()
+            ),
+            "case {case}: expected the operation's own sentence, got {refused:?}"
+        );
+    }
+
+    // Every published metric, asked for with every member of the set, is served.
+    for metric_name in PUBLISHED_METRICS {
+        for statistic in ["Minimum", "Maximum", "Sum", "Average", "SampleCount"] {
+            let case = format!("{metric_name} as {statistic}");
+            let body = emulator
+                .ok(
+                    region,
+                    "GetContainerServiceMetricData",
+                    request(
+                        service,
+                        metric_name,
+                        300,
+                        WINDOW_START,
+                        WINDOW_START + 3_600,
+                        &[statistic],
+                    ),
+                    200,
+                )
+                .await;
+            assert!(
+                metric_data(&case, &body).is_empty(),
+                "case {case}: expected an empty series, got {body:?}"
+            );
+        }
+    }
+}
+
+/// RULE: each published bound of the `MetricPeriod` range is itself accepted.
+#[tokio::test]
+async fn each_published_period_bound_is_accepted() {
+    let emulator = Emulator::new();
+    let region = "us-east-1";
+    let service = "boundary-service";
+    emulator.create_service(region, service, "nano", 1).await;
 
     // Both published bounds of the range are themselves accepted.
     for period in [MIN_PERIOD, MAX_PERIOD] {

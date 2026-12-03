@@ -327,6 +327,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let snapshotted =
                 snapshotted_instance(store, &source, region, &input.availability_zone)?;
 
+            // The restored image is the SNAPSHOT's, so the plan the request
+            // names has to be one that image runs on: a plan states which
+            // category of image it supports in its own `supportedAppCategories`
+            // (`crate::state::unsupported_plan_for_blueprint_refusal`), so a
+            // Lightsail for Research snapshot is not restored onto an instance
+            // plan and an instance snapshot not onto a Research one.
+            if let Some(message) = crate::state::unsupported_plan_for_blueprint_refusal(
+                &snapshotted.blueprint_id,
+                &input.bundle_id,
+            ) {
+                return Err(invalid(message));
+            }
+
             // A restored system volume holds every block the snapshot captured,
             // so the plan it is restored onto cannot carry a smaller SSD than
             // the volume that was snapshotted; a larger plan is accepted and the

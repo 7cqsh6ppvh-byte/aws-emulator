@@ -7,9 +7,12 @@
 //! The rule under test is the service-wide one `instance_error_envelope.rs` pins
 //! for instances, applied to the bucket surface: when Lightsail cannot find what
 //! a request names it answers **HTTP 400** with the wire error
-//! `NotFoundException`, the body member `code` set to `DoesNotExist` and a
-//! `message` built from the request — `The <ResourceType> does not exist: <name>`
-//! for a resource of the account the request named by its own kind. The model
+//! `NotFoundException` and a `message` built from the request. WHICH sentence, and
+//! which discriminator the body's `code` carries, follows the operation: an
+//! operation that acts ON the record names the resource type and the name (`code`
+//! `DoesNotExist`, `The <ResourceType> does not exist: <name>`), while a bucket
+//! READ states only that the identifier resolves to nothing (`code`
+//! `NotFoundException`, `Requested resource not found: {<name>}`). The model
 //! declares `@httpError(404)`
 //! on `NotFoundException`, but a Lightsail SDK client maps the failure from the
 //! body's `code`, and the recorded endpoint answers 400 — so 400 is the wire
@@ -38,6 +41,30 @@ use crate::instance_lifecycle::{error_code, Emulator};
 /// The body member `code` Lightsail sets on a rejection whose cause is that what
 /// the request names does not exist.
 const DOES_NOT_EXIST: &str = "DoesNotExist";
+
+/// The bucket operations whose recorded refusal names ONLY the identifier it could
+/// not resolve: the bucket READS. They answer the modelled exception's own name in
+/// `code` and the service's "Requested resource not found" sentence, where the
+/// operations that act on the record name the resource type instead.
+const READS_NAMING_ONLY_THE_IDENTIFIER: &[&str] = &["GetBuckets"];
+
+/// The `(code, message)` pair the refusal of `operation` on the unresolvable
+/// bucket `name` carries.
+///
+/// Two wordings, and which one a refusal carries follows the OPERATION: a bucket
+/// read states only that the identifier it was handed resolves to nothing — fixed
+/// text around the braced name — while an operation that acts on the record names
+/// the resource type and the name.
+fn unresolved_bucket(operation: &str, name: &str) -> (&'static str, String) {
+    if READS_NAMING_ONLY_THE_IDENTIFIER.contains(&operation) {
+        (NOT_FOUND, format!("Requested resource not found: {{{name}}}"))
+    } else {
+        (
+            DOES_NOT_EXIST,
+            crate::instance_lifecycle::does_not_exist_message(BUCKET_RESOURCE_TYPE, name),
+        )
+    }
+}
 
 /// The wire error code (awsJson `__type`) of that rejection: the modelled shape's
 /// own name.
@@ -124,9 +151,9 @@ fn request(name: &str, extra: &Value) -> Value {
     body
 }
 
-/// Assert `status`/`body` is Lightsail's `DoesNotExist` envelope carrying
+/// Assert `status`/`body` is Lightsail's not-found envelope carrying `code` and
 /// `message`.
-fn assert_does_not_exist(case: &str, status: u16, body: &Value, message: &str) {
+fn assert_not_found(case: &str, status: u16, body: &Value, code: &str, message: &str) {
     assert_eq!(
         status, 400,
         "case {case}: expected HTTP 400, got {status} {body:?}"
@@ -138,14 +165,20 @@ fn assert_does_not_exist(case: &str, status: u16, body: &Value, message: &str) {
     );
     assert_eq!(
         body["code"].as_str(),
-        Some(DOES_NOT_EXIST),
-        "case {case}: expected the body code {DOES_NOT_EXIST}, got {body:?}"
+        Some(code),
+        "case {case}: expected the body code {code}, got {body:?}"
     );
     assert_eq!(
         body["message"].as_str(),
         Some(message),
         "case {case}: expected the message {message:?}, got {body:?}"
     );
+}
+
+/// [`assert_not_found`] for the `DoesNotExist` envelope — the wording an
+/// operation that acts ON a record answers.
+fn assert_does_not_exist(case: &str, status: u16, body: &Value, message: &str) {
+    assert_not_found(case, status, body, DOES_NOT_EXIST, message);
 }
 
 /// Create the bucket `name` in `region`, requiring success.
@@ -213,12 +246,8 @@ async fn every_unresolvable_bucket_name_answers_the_does_not_exist_envelope() {
         for name in missing_names() {
             let case = format!("{operation} on {name:?}");
             let (status, body) = emulator.call(operation, request(&name, &extra)).await;
-            assert_does_not_exist(
-                &case,
-                status,
-                &body,
-                &crate::instance_lifecycle::does_not_exist_message(BUCKET_RESOURCE_TYPE, &name),
-            );
+            let (code, message) = unresolved_bucket(operation, &name);
+            assert_not_found(&case, status, &body, code, &message);
         }
     }
 
@@ -294,12 +323,8 @@ async fn a_deleted_bucket_is_refused_like_one_that_never_existed() {
     for (operation, extra) in bucket_operations() {
         let case = format!("{operation} after the delete");
         let (status, body) = emulator.call(operation, request(name, &extra)).await;
-        assert_does_not_exist(
-            &case,
-            status,
-            &body,
-            &crate::instance_lifecycle::does_not_exist_message(BUCKET_RESOURCE_TYPE, name),
-        );
+        let (code, message) = unresolved_bucket(operation, name);
+        assert_not_found(&case, status, &body, code, &message);
     }
 }
 
@@ -322,12 +347,8 @@ async fn a_bucket_of_another_region_answers_the_same_envelope() {
             let (status, body) = emulator
                 .call_in(Some(region), operation, request(name, extra))
                 .await;
-            assert_does_not_exist(
-                &case,
-                status,
-                &body,
-                &crate::instance_lifecycle::does_not_exist_message(BUCKET_RESOURCE_TYPE, name),
-            );
+            let (code, message) = unresolved_bucket(operation, name);
+            assert_not_found(&case, status, &body, code, &message);
         }
     }
 

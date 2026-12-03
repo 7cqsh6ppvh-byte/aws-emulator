@@ -9,14 +9,15 @@
 //! are true of those rules and neither is expressible in the model, which is why
 //! they live here rather than in a handler:
 //!
-//! * they are about the REQUEST and nothing else — the window has to be a
+//! * they are about the REQUEST and nothing else — the metric has to be one the
+//!   resource publishes, the window has to be a
 //!   window, the granularity has to be a whole number of minutes, the window cut
 //!   at that granularity has to stay inside the service's datapoint limit, and
-//!   at least one statistic has to be named — so they are checked before the
-//!   resource the request names is resolved. A request that cannot describe a
-//!   series describes none whether or not the resource exists, and the caller is
-//!   told what is wrong with the request it sent rather than about a resource
-//!   that was never looked at;
+//!   at least one statistic OF THE MODELLED SET has to be named — so they are
+//!   checked before the resource the request names is resolved. A request that
+//!   cannot describe a series describes none whether or not the resource exists,
+//!   and the caller is told what is wrong with the request it sent rather than
+//!   about a resource that was never looked at;
 //! * every rule the request breaks is reported TOGETHER, in one message that
 //!   opens with how many were found and then states one fixed sentence per
 //!   finding, so a caller repairs the whole request from one answer instead of
@@ -33,8 +34,15 @@ use super::*;
 /// "at least 1 statistic" sentence lists them.
 ///
 /// Source: `smithy_query(query="shape",shape="MetricStatistic")`, the same five
-/// members [`MAX_METRIC_STATISTICS`] counts.
-const STATISTIC_SET: &[&str] = &[
+/// members [`MAX_METRIC_STATISTICS`] counts. It is the SET a read's `statistics`
+/// has to be drawn from: a request that names none of them asks for no statistic
+/// of the metric, and one that names a value the model does not — alone or beside
+/// a member of the set — asks for a statistic the metric has none of. Both earn
+/// the one sentence that states the set.
+///
+/// Public because it is the ONE statement of that set: a reader that words its
+/// own refusal of a statistic outside it names the same five members.
+pub const METRIC_STATISTICS: &[&str] = &[
     STATISTIC_MINIMUM,
     STATISTIC_MAXIMUM,
     STATISTIC_SUM,
@@ -83,6 +91,19 @@ const ISSUE_COUNT_PREFIX: &str = "There were ";
 /// See [`ISSUE_COUNT_PREFIX`].
 const ISSUE_COUNT_SUFFIX: &str = " issues found with your request. ";
 
+/// The fixed sentence a request naming a metric the resource does not publish
+/// earns, which lists the whole set it had to choose from.
+///
+/// SOURCE: the recorded refusal of a `GetLoadBalancerMetricData` naming a metric
+/// of another resource kind. The only variable part is that published set, which
+/// is the resource's own.
+fn metric_name_issue(published_metrics: &[&str]) -> String {
+    format!(
+        "Metric name must be one of {}.",
+        published_metrics.join(", ")
+    )
+}
+
 /// One metric read's own parameters, as the request carried them.
 ///
 /// One struct because the rules are about the request as a WHOLE: the datapoint
@@ -90,6 +111,11 @@ const ISSUE_COUNT_SUFFIX: &str = " issues found with your request. ";
 /// opens with is how many of these members are wrong.
 #[derive(Debug, Clone, Copy)]
 pub struct MetricRequest<'a> {
+    /// `metricName`: the metric the read asks for.
+    pub metric_name: &'a str,
+    /// Every metric the resource this read is about PUBLISHES, in the order the
+    /// finding lists them — the set `metricName` has to name one of.
+    pub published_metrics: &'a [&'a str],
     /// `startTime`, as the request carried it.
     pub start: ::aws_smithy_types::DateTime,
     /// `endTime`, as the request carried it.
@@ -113,6 +139,11 @@ pub fn metric_request_refusal(request: MetricRequest<'_>) -> Option<String> {
 /// states it with, in the order a message lists them.
 fn metric_request_issues(request: MetricRequest<'_>) -> Vec<String> {
     let mut issues = Vec::new();
+    // What series the read is about comes first: a metric the resource does not
+    // publish names no series, whatever window or granularity is asked of it.
+    if !request.published_metrics.contains(&request.metric_name) {
+        issues.push(metric_name_issue(request.published_metrics));
+    }
     // A pair is a window when the END instant FOLLOWS the start one, sub-second
     // part and sign included — the same reading `super::inverted_window_refusal`
     // takes of the same pair, so a window a fraction of a second wide is still a
@@ -132,10 +163,20 @@ fn metric_request_issues(request: MetricRequest<'_>) -> Vec<String> {
     if requested_datapoints(span_seconds, request.period_seconds) > MAX_REQUESTED_DATAPOINTS {
         issues.push(DATAPOINT_LIMIT_ISSUE.to_string());
     }
-    if request.statistics.is_empty() {
+    // The statistics a read may ask for are the modelled set, and the sentence
+    // states that whole set: a list that names none of them asks for no statistic
+    // of the metric, and one that names a value outside the set asks for a
+    // statistic the metric has none of. Both earn the finding — an entry outside
+    // the set is never dropped and the read served as if it had not been sent.
+    if request
+        .statistics
+        .iter()
+        .any(|asked| !METRIC_STATISTICS.contains(&asked.as_str()))
+        || request.statistics.is_empty()
+    {
         issues.push(format!(
             "You must provide at least 1 statistic from the set {}.",
-            STATISTIC_SET.join(", ")
+            METRIC_STATISTICS.join(", ")
         ));
     }
     issues

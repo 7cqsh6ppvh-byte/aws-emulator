@@ -18,12 +18,15 @@
 //!   call is accepted and that session is left exactly as it is: the session is
 //!   the resource, so a second start neither mints a second one for one computer
 //!   nor silently restarts the window AWS documents it stays active for;
-//! * the computer holds no session, or one whose window has run out — a session
-//!   is started on it ("Use this action to resume the session after it expires"),
-//!   addressed by a token the store's own allocator minted, and it is `starting`
-//!   until the clock owes it `started`. A resumed session is addressed by a NEW
-//!   token: the window that ran out is what the old address belonged to, so
-//!   expiry means the URLs it was published under reach nothing;
+//! * the computer holds access details nobody has opened a session on — the two
+//!   URLs `CreateGUISessionAccessDetails` created — the session those URLs
+//!   address is opened, so the address a caller was already told reaches it;
+//! * the computer holds no access at all, or one whose window has run out — a
+//!   session is started on it ("Use this action to resume the session after it
+//!   expires"), addressed by a token the store's own allocator minted, and it is
+//!   `starting` until the clock owes it `started`. A resumed session is addressed
+//!   by a NEW token: the window that ran out is what the old address belonged to,
+//!   so expiry means the URLs it was published under reach nothing;
 //! * the computer is still coming up — the session is started on it and comes up
 //!   once the computer does, which is one transition span after the instant the
 //!   clock already owes that computer its running state;
@@ -217,10 +220,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let state = instance.state;
             let location = instance.location.clone();
-            let live = instance
-                .gui_session
-                .clone()
-                .filter(|session| session.is_live_at(now));
 
             // An Amazon DCV session runs ON the computer: one that is on its way
             // down, or down, has nothing to run a session on, and the clock has
@@ -239,24 +238,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
 
-            // A session that is still inside its active window is the session
-            // this call asked for: it is left exactly as it is, so a second
-            // start neither mints a second session for one computer nor restarts
-            // the window. Anything else — no session, or one whose window has
-            // run out — is started now, by the store's own mint, which writes
-            // the session as it mints it so no caller is answered for a session
-            // the store does not hold.
-            let session = match live {
-                Some(session) => session,
-                // The instance was resolved above under the same held store, so
-                // the mint cannot fail to find it; the arm is kept because the
-                // store answers an Option rather than asserting, and refusing
-                // the same way a missing computer is refused is the only honest
-                // answer if it ever did.
-                None => match store.create_gui_session(&name, now) {
-                    Some(session) => session,
-                    None => return Err(not_found()),
-                },
+            // Opening the session is the store's own business: a session that is
+            // already open is left exactly as it is, access details a caller was
+            // already told the URLs of are OPENED rather than replaced, and
+            // anything else is a fresh access opened now — the store writes the
+            // session as it opens it, so no caller is answered for a session the
+            // store does not hold.
+            //
+            // The instance was resolved above under the same held store, so the
+            // open cannot fail to find it; the arm is kept because the store
+            // answers an Option rather than asserting, and refusing the same way
+            // a missing computer is refused is the only honest answer if it ever
+            // did.
+            let Some(session) = store.open_gui_session(&name, now) else {
+                return Err(not_found());
             };
 
             // The session is not up as the call returns — it comes up on the
@@ -265,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // owes it its `Succeeded` status at the instant the session starts.
             // A session that is already up has nothing left to come up, so the
             // entry recording that start is terminal.
-            let settles_at_ms = (now < session.starts_at_ms).then_some(session.starts_at_ms);
+            let settles_at_ms = session.starts_at_ms.filter(|starts_at_ms| now < *starts_at_ms);
             // `operations` is a list because other Lightsail calls act on several
             // resources at once; this one acts on exactly one virtual computer,
             // so it answers exactly one entry, located where that computer is.

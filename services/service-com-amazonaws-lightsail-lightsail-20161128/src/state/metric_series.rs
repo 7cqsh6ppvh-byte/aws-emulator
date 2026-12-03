@@ -308,8 +308,12 @@ impl RequestedStatistics {
                 STATISTIC_SUM => asked.sum = true,
                 STATISTIC_AVERAGE => asked.average = true,
                 STATISTIC_SAMPLE_COUNT => asked.sample_count = true,
-                // Unreachable: the boundary walk admits only the modelled
-                // enum's members, and those are the five above.
+                // Unreachable: a read is refused before it gets here when its
+                // `statistics` names a value outside the modelled set — by the
+                // boundary walk where the member keeps its constraint, and by the
+                // service's own finding where it does not
+                // (`crate::state::METRIC_STATISTICS`) — so the five above are the
+                // only values that reach this walk.
                 _ => {}
             }
         }

@@ -209,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_ms();
 
         crate::state::with_state(&*self.engine, |store| {
-            let (state, due, stored) = {
+            let (state, due) = {
                 let Some(instance) = store.instance(&name) else {
                     return Err(not_found());
                 };
@@ -218,19 +218,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // no session to report access details for: the refusal is the
                 // service's own, owned by
                 // `crate::state::lightsail_for_research_refusal` so every
-                // GUI-session operation words it identically.
+                // GUI-session operation words it identically, and it comes
+                // before anything is created.
                 if let Some(message) =
                     crate::state::lightsail_for_research_refusal(instance, &name)
                 {
                     return Err(invalid(message));
                 }
-                (instance.state, instance.due, instance.gui_session.clone())
+                (instance.state, instance.due)
             };
 
             let (status, percentage_complete, sessions) = if state == crate::state::PENDING {
                 // The virtual computer itself is still being set up, which is
                 // what this modelled status says; the progress reported is the
-                // progress of the transition the clock owes the instance.
+                // progress of the transition the clock owes the instance. There
+                // is nothing to address yet, so no URL is created: an address
+                // that reaches a computer which is not there yet is an address
+                // that reaches nothing.
                 let percentage = due.map_or(0, |due| due.percentage_complete_at(now));
                 (
                     crate::state::GUI_SESSION_STATUS_SETTING_UP_INSTANCE,
@@ -247,37 +251,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // that reach nothing.
                 (crate::state::GUI_SESSION_STATUS_NOT_STARTED, 0, None)
             } else {
-                match stored {
-                    // A session nothing can serve any more: its documented
-                    // active hour has run out, or a caller terminated it. Either
-                    // way its URLs reach nothing and are not reported, and the
-                    // status is the session's own — `startExpired` for the hour
-                    // that ran out, `stopping` or `stopped` for a close.
-                    // Bringing a session back on the computer is
+                // This call CREATES the two URLs a caller reaches the computer's
+                // GUI session through — "Creates two URLs that are used to
+                // access a virtual computer's graphical user interface (GUI)
+                // session", its own documentation — so a running Research
+                // computer that holds no access details yet is given them here,
+                // by the store's own mint. It does NOT open the session those
+                // URLs address: "Use StartGUISession to open the session", so a
+                // computer whose session nobody has opened is reported
+                // `notStarted` with its URLs, and the access a caller is told
+                // now is the access a later start opens.
+                let Some(session) = store.create_gui_session_access(&name, now) else {
+                    return Err(not_found());
+                };
+                (
+                    session.status_at(now),
+                    session.percentage_complete_at(now),
+                    // The pair is reported whatever the session's status: the
+                    // URLs exist from the instant this call created them. What
+                    // follows the status is whether each one is an ADDRESS — a
+                    // session nobody has opened, one a caller terminated and one
+                    // whose documented active hour has run out are all reported
+                    // with an empty URL, because following an address would reach
+                    // nothing. Bringing a session back on the computer is
                     // `StartGUISession`'s business.
-                    Some(session) if !session.is_live_at(now) => (
-                        session.status_at(now),
-                        session.percentage_complete_at(now),
-                        None,
-                    ),
-                    // Access that is still live: the same two URLs, and the
-                    // session's own status — this call reports the session the
-                    // computer holds, so it neither opens a second session for
-                    // one virtual computer nor restarts the hour this one has.
-                    Some(session) => (
-                        session.status_at(now),
-                        session.percentage_complete_at(now),
-                        Some(session.views(&name, endpoint.as_deref())),
-                    ),
-                    // The computer holds no session, so there is no session to
-                    // report URLs for: "Use StartGUISession to open the session"
-                    // is this operation's own documentation, so opening one is
-                    // that call's business and this one answers the state the
-                    // computer is already in — the modelled `notStarted` — with
-                    // nothing coming up and nothing written, rather than
-                    // silently starting the hour a session stays active for.
-                    None => (crate::state::GUI_SESSION_STATUS_NOT_STARTED, 0, None),
-                }
+                    Some(session.views(&name, endpoint.as_deref(), now)),
+                )
             };
 
             Ok(CreateGUISessionAccessDetailsOutput {
@@ -285,8 +284,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 status: Some(status.to_string()),
                 percentage_complete: Some(percentage_complete),
                 // Nothing in this store fails a session start or an instance
-                // creation, so there is no failure to report a reason for.
-                failure_reason: None,
+                // creation, so there is no failure to report a reason for — and
+                // the member says so, EMPTY, rather than being left out: a
+                // caller that reads it to find out why a session is not up
+                // compares a value, and an absent member hands it a null to
+                // branch on instead of "nothing failed".
+                failure_reason: Some(crate::state::GUI_SESSION_NO_FAILURE.to_string()),
                 sessions,
             })
         })

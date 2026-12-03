@@ -380,15 +380,21 @@ pub fn alarm_metric(resource_type: &str, metric_name: &str) -> Option<&'static M
         .find(|spec| spec.resource_type == resource_type && spec.name == metric_name)
 }
 
-/// Every metric name a resource of `resource_type` publishes, comma separated —
-/// what a refusal names so the caller can pick one that exists.
-pub fn alarm_metric_names(resource_type: &str) -> String {
+/// Every metric name a resource of `resource_type` publishes, in the order this
+/// catalog publishes them — what a refusal lists so the caller can pick one that
+/// exists.
+pub fn alarm_metric_name_list(resource_type: &str) -> Vec<&'static str> {
     ALARM_METRICS
         .iter()
         .filter(|spec| spec.resource_type == resource_type)
         .map(|spec| spec.name)
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect()
+}
+
+/// Every metric name a resource of `resource_type` publishes, comma separated —
+/// what a refusal names so the caller can pick one that exists.
+pub fn alarm_metric_names(resource_type: &str) -> String {
+    alarm_metric_name_list(resource_type).join(", ")
 }
 
 /// A resource an alarm monitors, as the alarm has to report it.

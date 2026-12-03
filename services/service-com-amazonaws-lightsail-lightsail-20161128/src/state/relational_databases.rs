@@ -87,48 +87,63 @@ pub fn is_postgres_engine(engine: &str) -> bool {
         })
 }
 
+/// One log stream a managed database publishes: the name
+/// `GetRelationalDatabaseLogStreams` reports and `GetRelationalDatabaseLogEvents`
+/// takes, and what kind of log it is.
+///
+/// A Lightsail log stream is a CLASS of log the database's engine writes, named
+/// by that class alone — one bare name per class, with no directory prefix and no
+/// file suffix: the log file paths the engine writes on the host are not what this
+/// API publishes, and a name outside the published set is refused by the events
+/// read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelationalDatabaseLogStream {
+    /// The published stream name, as a request has to spell it.
+    pub name: &'static str,
+    /// Whether this stream is the one the engine writes its OWN startup, shutdown
+    /// and failures to, as against a log of the statements clients ran.
+    ///
+    /// What decides which lines the stream carries
+    /// ([`StoredRelationalDatabase::log_stream_lines`]): the engine's own log
+    /// reports what this store holds of the engine's life, while a query log
+    /// holds a line per statement a client ran.
+    pub carries_engine_log: bool,
+}
+
 /// The log streams a MySQL managed database publishes, in the order
 /// [`relational_database_log_streams`] reports them.
 ///
-/// A Lightsail managed database is an Amazon RDS DB instance, and a log stream is
-/// one of the log FILES that instance's engine writes: the RDS MySQL log-file
-/// names (Amazon RDS User Guide, "MySQL database log files" — the error log
-/// `error/mysql-error.log` with its hourly-rotated running copy
-/// `error/mysql-error-running.log`, the general query log
-/// `general/mysql-general.log` and the slow query log
-/// `slowquery/mysql-slowquery.log`).
-///
-/// CHOSEN where AWS publishes no list: Lightsail's own API documents only that
-/// `GetRelationalDatabaseLogStreams` answers "a list of available log streams"
-/// and names none of them, so this is the engine's documented log-file set. The
-/// hourly `error/mysql-error-running.log.<hour>` copies and the audit log are
-/// left out: the first is a rotation artefact of a server that has been running
-/// for hours, and the second needs an option group Lightsail does not offer.
-pub const MYSQL_LOG_STREAMS: &[&str] = &[
-    "error/mysql-error-running.log",
-    "error/mysql-error.log",
-    "general/mysql-general.log",
-    "slowquery/mysql-slowquery.log",
+/// The names are the log CLASSES Lightsail publishes for the MySQL engine — the
+/// error log, the general query log and the slow query log — each named by its
+/// class alone: `error`, `general`, `slowquery`. They are the input domain of
+/// `GetRelationalDatabaseLogEvents`, which is why they are bare class names
+/// rather than the `<class>/<file>.log` paths Amazon RDS exposes its log FILES
+/// under. Only the error log carries the engine's own record of itself; the two
+/// query logs hold what clients ran.
+pub const MYSQL_LOG_STREAMS: &[RelationalDatabaseLogStream] = &[
+    RelationalDatabaseLogStream {
+        name: "error",
+        carries_engine_log: true,
+    },
+    RelationalDatabaseLogStream {
+        name: "general",
+        carries_engine_log: false,
+    },
+    RelationalDatabaseLogStream {
+        name: "slowquery",
+        carries_engine_log: false,
+    },
 ];
 
 /// The log streams a PostgreSQL managed database publishes. See
-/// [`MYSQL_LOG_STREAMS`] for where the names come from: PostgreSQL writes ONE
-/// log, `error/postgresql.log` (Amazon RDS User Guide, "PostgreSQL database log
-/// files"), whose hourly-stamped copies are left out for the same reason the
-/// MySQL rotations are — and because a stream name has to be stable across
-/// reads.
-pub const POSTGRES_LOG_STREAMS: &[&str] = &["error/postgresql.log"];
-
-/// What the name of an ERROR log stream begins with, for both engines this
-/// slice serves.
-///
-/// A database's log files fall in the groups the engine writes them in, and the
-/// group is the first path segment of the stream name: the error log the engine
-/// writes its own startup and shutdown to is under `error/` for both engines
-/// ([`MYSQL_LOG_STREAMS`], [`POSTGRES_LOG_STREAMS`]), while a stream under
-/// `general/` or `slowquery/` is a QUERY log — a record of the statements
-/// clients ran, not of the engine itself.
-pub const RELATIONAL_DATABASE_ERROR_LOG_STREAM_PREFIX: &str = "error/";
+/// [`MYSQL_LOG_STREAMS`] for the naming rule: PostgreSQL writes ONE log, which
+/// Lightsail publishes under the single class name `postgresql`, and it is the
+/// engine's own log — the server writes its startup, shutdown and failures there.
+pub const POSTGRES_LOG_STREAMS: &[RelationalDatabaseLogStream] =
+    &[RelationalDatabaseLogStream {
+        name: "postgresql",
+        carries_engine_log: true,
+    }];
 
 /// The log streams a database of `engine` publishes.
 ///
@@ -137,13 +152,43 @@ pub const RELATIONAL_DATABASE_ERROR_LOG_STREAM_PREFIX: &str = "error/";
 /// blueprint is the catalog's own [`RelationalDatabaseBlueprintSpec::engine`]
 /// value, so the PostgreSQL set is selected on that engine and every other engine
 /// the catalog serves answers the MySQL set.
-pub fn relational_database_log_streams(engine: &str) -> &'static [&'static str] {
+pub fn relational_database_log_streams(engine: &str) -> &'static [RelationalDatabaseLogStream] {
     if is_postgres_engine(engine) {
         POSTGRES_LOG_STREAMS
     } else {
         MYSQL_LOG_STREAMS
     }
 }
+
+/// The published stream named `stream` of a database of `engine`, or `None` when
+/// that engine publishes no stream of that name.
+pub fn relational_database_log_stream(
+    engine: &str,
+    stream: &str,
+) -> Option<RelationalDatabaseLogStream> {
+    relational_database_log_streams(engine)
+        .iter()
+        .find(|published| published.name == stream)
+        .copied()
+}
+
+/// Whether the stream `stream` of a database of `engine` is the one that engine
+/// writes its own startup and shutdown to
+/// ([`RelationalDatabaseLogStream::carries_engine_log`]), which a stream the
+/// engine does not publish is not.
+pub fn relational_database_engine_log_stream(engine: &str, stream: &str) -> bool {
+    relational_database_log_stream(engine, stream)
+        .is_some_and(|published| published.carries_engine_log)
+}
+
+/// The sentence `GetRelationalDatabaseLogEvents` refuses a `logStreamName`
+/// outside the published set with.
+///
+/// The published set ([`relational_database_log_streams`]) is that member's input
+/// domain, and the WHOLE sentence is fixed text: it names neither the value the
+/// request carried nor the streams the database publishes, so nothing in it comes
+/// from the request or from state.
+pub const INVALID_LOG_STREAM_NAME_MESSAGE: &str = "Sorry, the input log stream name is not valid.";
 
 /// The ARN of the managed relational database `id` in `region`.
 pub fn relational_database_arn(region: &str, id: &str) -> String {
@@ -1449,7 +1494,7 @@ impl StoredRelationalDatabase {
         }
         relational_database_log_streams(self.blueprint.engine)
             .iter()
-            .map(|stream| (*stream).to_string())
+            .map(|stream| stream.name.to_string())
             .collect()
     }
 
@@ -1457,7 +1502,7 @@ impl StoredRelationalDatabase {
     /// now — the set [`Self::log_streams`] answers, read without building it.
     pub fn publishes_log_stream(&self, stream: &str) -> bool {
         self.state != RELATIONAL_DATABASE_STATE_CREATING
-            && relational_database_log_streams(self.blueprint.engine).contains(&stream)
+            && relational_database_log_stream(self.blueprint.engine, stream).is_some()
     }
 
     /// The lines the log stream `stream` of this database holds, in the order
@@ -1469,14 +1514,13 @@ impl StoredRelationalDatabase {
     /// [`RELATIONAL_DATABASE_EVENT_CATEGORY_CREATION`] and
     /// [`RELATIONAL_DATABASE_EVENT_CATEGORY_AVAILABILITY`] categories are the
     /// engine coming up and going down, which is exactly what an engine records
-    /// in its ERROR log. So an error-log stream
-    /// ([`RELATIONAL_DATABASE_ERROR_LOG_STREAM_PREFIX`]) reports those entries
-    /// rather than this record keeping a second copy of them, and the two reads
-    /// of one happening — the service's event and the engine's log line — can
-    /// never disagree.
+    /// in its ERROR log. So the stream that carries the engine's own log
+    /// ([`RelationalDatabaseLogStream::carries_engine_log`]) reports those
+    /// entries rather than this record keeping a second copy of them, and the two
+    /// reads of one happening — the service's event and the engine's log line —
+    /// can never disagree.
     ///
-    /// A QUERY log (`general/`, `slowquery/`) holds a line per statement a
-    /// CLIENT ran. The statements a client sends to this database's endpoint
+    /// A QUERY log holds a line per statement a CLIENT ran. The statements a client sends to this database's endpoint
     /// are run by its engine ([`RelationalDatabasePlane`]), and that endpoint
     /// keeps no per-statement log of them — the engine's own query logging is
     /// what `general_log` and `slow_query_log` turn on, and this emulator
@@ -1488,7 +1532,7 @@ impl StoredRelationalDatabase {
     /// file is read in the order it was WRITTEN, while the event log's own
     /// reader orders by instant.
     pub(super) fn log_stream_lines(&self, stream: &str) -> Vec<&StoredRelationalDatabaseEvent> {
-        if !stream.starts_with(RELATIONAL_DATABASE_ERROR_LOG_STREAM_PREFIX) {
+        if !relational_database_engine_log_stream(self.blueprint.engine, stream) {
             return Vec::new();
         }
         let mut lines = self

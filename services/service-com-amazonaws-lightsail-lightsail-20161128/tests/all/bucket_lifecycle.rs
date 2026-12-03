@@ -675,7 +675,8 @@ async fn a_taken_name_is_refused_in_every_region() {
 }
 
 /// What `GetBuckets` is asked for is what it answers: a name that names nothing
-/// is the service's `DoesNotExist` refusal, the two include flags select the
+/// is refused with the sentence this READ states for an identifier that resolves
+/// to nothing, the two include flags select the
 /// members they document, and `includeCors` outside the single-bucket form it
 /// documents is refused.
 #[tokio::test]

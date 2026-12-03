@@ -2,7 +2,8 @@
 
 //! @op GetRelationalDatabaseLogStreams
 //! Reports the log streams the managed relational database the request names
-//! currently publishes: the log files its engine writes, once it is running.
+//! currently publishes: one bare name per class of log its engine writes, once it
+//! is running.
 //!
 //! This is the ONLY file to touch for this operation.
 //!

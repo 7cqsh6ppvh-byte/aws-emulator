@@ -81,6 +81,14 @@ pub fn published_metric_units<'a>(catalog: &[(&'a str, &'a str)]) -> Vec<&'a str
     units
 }
 
+/// Every metric name `catalog` publishes, in the order it publishes them — the
+/// set a read's `metricName` has to name one of, derived from the one catalog
+/// that already holds each metric's published unit so a metric the catalog gains
+/// widens the set by itself.
+pub fn published_metric_names<'a>(catalog: &[(&'a str, &'a str)]) -> Vec<&'a str> {
+    catalog.iter().map(|(name, _)| *name).collect()
+}
+
 /// The refusal a `requested` unit no metric of `catalog` is published in earns,
 /// and `None` while it is one of them.
 ///

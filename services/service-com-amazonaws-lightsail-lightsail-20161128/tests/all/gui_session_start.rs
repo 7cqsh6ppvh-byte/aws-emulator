@@ -182,11 +182,11 @@ pub(crate) async fn create_research_computer(
 /// A GUI (Amazon DCV) session belongs to a Lightsail for Research virtual
 /// computer, and a computer's category is what `CreateInstances` stamps from the
 /// published catalog its blueprint comes out of
-/// (`crate::state::blueprint_app_category`). This service publishes no Lightsail
-/// for Research blueprint yet (`crate::state::LFR_BLUEPRINTS` is empty), so a
-/// suite about the SESSION records that category directly instead of creating
-/// from a Research blueprint — which is a case about the catalog, not about the
-/// session. The refusal a computer WITHOUT the category earns is
+/// (`crate::state::blueprint_app_category`). The suites about the SESSION record
+/// that category directly so their rows can span the instance blueprints and
+/// bundles the rule is indifferent to; creating from a published Research
+/// blueprint is `research_virtual_computers.rs`, which is the case about the
+/// catalog. The refusal a computer WITHOUT the category earns is
 /// `gui_session_research_gate.rs`.
 pub(crate) fn as_research_computer(emulator: &Emulator, name: &str) {
     lightsail_state::with_state(emulator.engine(), |store| {
@@ -224,7 +224,8 @@ pub(crate) async fn access_details(emulator: &Emulator, region: &str, name: &str
 }
 
 /// The token both URLs of the session `name` holds address it by, as the access
-/// details report them — `None` when no session is reported at all.
+/// details report them — `None` when no session is reported at all, or when the
+/// session cannot be reached, in which case each URL is reported EMPTY.
 pub(crate) fn reported_token(case: &str, body: &Value) -> Option<String> {
     let entries = body["sessions"].as_array()?;
     let mut tokens: Vec<String> = Vec::new();
@@ -232,11 +233,14 @@ pub(crate) fn reported_token(case: &str, body: &Value) -> Option<String> {
         let url = entry["url"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected a session URL, got {entry:?}"));
-        // `https://<host><prefix>/<resourceName>/<token>/<sessionName>`
-        let mut parts = url.rsplit('/');
-        let _session_name = parts.next();
-        let token = parts
-            .next()
+        // A session that cannot be reached announces no address.
+        if url.is_empty() {
+            return None;
+        }
+        // `https://<host><prefix>/<resourceName>/<sessionName>?authToken=<token>`
+        let token = url
+            .rsplit_once("authToken=")
+            .map(|(_, token)| token)
             .unwrap_or_else(|| panic!("case {case}: expected a token in the URL, got {url:?}"));
         assert!(
             is_uuid_shaped(token),
@@ -574,7 +578,9 @@ async fn a_start_after_the_window_ran_out_resumes_the_session_under_a_new_token(
                 .and_then(|instance| instance.gui_session.as_mut())
                 .expect("the fixture must age the session the start created");
             session.created_at_ms -= aged_by;
-            session.starts_at_ms -= aged_by;
+            session.starts_at_ms = session
+                .starts_at_ms
+                .map(|starts_at_ms| starts_at_ms - aged_by);
         })
         .expect("the suite's engine is the shared in-memory one");
         let expired = reported_status(case, &emulator, row.region, &name).await;
@@ -600,7 +606,10 @@ async fn a_start_after_the_window_ran_out_resumes_the_session_under_a_new_token(
             .unwrap_or_else(|| panic!("case {case}: the store must hold the resumed session"));
         assert!(
             after.starts_at_ms > before.starts_at_ms
-                && after.expires_at_ms() == after.starts_at_ms + GUI_SESSION_ACTIVE_MILLIS,
+                && after.expires_at_ms()
+                    == after
+                        .starts_at_ms
+                        .map(|starts_at_ms| starts_at_ms + GUI_SESSION_ACTIVE_MILLIS),
             "case {case}: the resumed session gets a fresh window of the documented length, \
              got {after:?} after {before:?}"
         );
@@ -859,13 +868,14 @@ fn a_session_comes_up_one_span_after_the_computer_it_runs_on() {
         );
         let want_starts_at = ready_at_ms.max(STARTED_AT_MS) + STATE_TRANSITION_MILLIS;
         assert_eq!(
-            session.starts_at_ms, want_starts_at,
+            session.starts_at_ms,
+            Some(want_starts_at),
             "case {}: expected the session up at {want_starts_at}, got {session:?}",
             case.case
         );
         assert_eq!(
             session.expires_at_ms(),
-            want_starts_at + GUI_SESSION_ACTIVE_MILLIS,
+            Some(want_starts_at + GUI_SESSION_ACTIVE_MILLIS),
             "case {}: expected the documented hour from the instant it is up, got {session:?}",
             case.case
         );

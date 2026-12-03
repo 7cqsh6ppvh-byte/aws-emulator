@@ -1035,12 +1035,19 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
     },
 ];
 
-/// The blueprint `blueprint_id` names — active or not, since an instance already
-/// running a retired image still has to resolve it — or `None` when this service
-/// publishes no such blueprint.
+/// The blueprint `blueprint_id` names, in EITHER published catalog — active or
+/// not, since an instance already running a retired image still has to resolve it
+/// — or `None` when this service publishes no such blueprint.
+///
+/// Both catalogs, because this is what resolves an id to the image it names
+/// wherever one is reported or created from: a Lightsail for Research virtual
+/// computer is created from a row of [`LFR_BLUEPRINTS`], and an id is published in
+/// one catalog only ([`blueprint_catalog`]), so searching both cannot report the
+/// wrong image.
 pub fn blueprint_spec(blueprint_id: &str) -> Option<BlueprintSpec> {
     BLUEPRINTS
         .iter()
+        .chain(LFR_BLUEPRINTS)
         .find(|spec| spec.blueprint_id == blueprint_id)
         .copied()
 }
@@ -1067,11 +1074,42 @@ pub const PLATFORM_WINDOWS: &str = "WINDOWS";
 /// blueprints", so the two catalogs are disjoint and the request's category is
 /// what selects between them (see [`blueprint_catalog`]).
 ///
-/// This emulator publishes no Lightsail for Research blueprint, so the catalog is
-/// EMPTY and a request naming a category reports no blueprint. An entry here
-/// would have to name a real Research image; inventing one would make
-/// `GetBlueprints` report a blueprint `CreateInstances` cannot create from.
-pub const LFR_BLUEPRINTS: &[BlueprintSpec] = &[];
+/// A row here is an image a Research virtual computer can be created from, and
+/// the category it carries is what makes the GUI (Amazon DCV) session operations
+/// apply to such a computer ([`blueprint_app_category`],
+/// [`StoredInstance::is_lightsail_for_research`]) — so the catalog publishes the
+/// image a recorded answer names AND resolves it for `CreateInstances`, rather
+/// than listing one the create cannot use.
+///
+/// The ROW SET is the row a recorded answer names: the Ubuntu research desktop
+/// `lfr_ubuntu_1_0`, an `os` image that is active. The further Research images AWS
+/// offers are named nowhere this crate can read — their ids, catalog text,
+/// versions, groups and plan floors included — so they wait for a recording that
+/// reports their contents, exactly as the unrecorded rows of [`BLUEPRINTS`] do.
+pub const LFR_BLUEPRINTS: &[BlueprintSpec] = &[BlueprintSpec {
+    blueprint_id: "lfr_ubuntu_1_0",
+    // The id's words are the catalog token, the image and its generation rather
+    // than a name to show a user ([`blueprint_name`] would render it `Lfr Ubuntu
+    // 1 0`), so this entry publishes its own name.
+    published_name: Some("Ubuntu"),
+    // Every Research plan is larger than the smallest instance plan, so the image
+    // states no floor of its own beyond its platform's.
+    published_min_power: None,
+    group: "lfr_ubuntu",
+    blueprint_type: BLUEPRINT_TYPE_OS,
+    is_active: true,
+    description: "Ubuntu for Lightsail for Research, a virtual computer image with a graphical \
+                  desktop reached through an Amazon DCV session in the browser. It is the base \
+                  research image: the operating system and that desktop, with no analysis \
+                  application preinstalled.",
+    version: "22.04",
+    // The Research catalog publishes no Marketplace listing or product page for
+    // this image that this crate can name, and no agreement document of its own,
+    // so both optional links are reported ABSENT rather than pointing at a page
+    // that is not this image's.
+    product_page: "",
+    license: BlueprintLicense::NotPublished,
+}];
 
 /// The modelled `AppCategory` enum's one value
 /// (`crate::ops::types::APP_CATEGORY_VALUES`): the Lightsail for Research

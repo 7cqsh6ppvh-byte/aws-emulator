@@ -475,34 +475,24 @@ async fn a_name_no_database_answers_to_earns_the_does_not_exist_envelope() {
 // ---------------------------------------------------------------------------
 
 /// RULE: a value outside a modelled constraint is refused by the boundary walk
-/// with its own 400 `ValidationException`, before the handler runs — a name
-/// outside each enum this input reaches. `period` is NOT one of them: this service
-/// judges the granularity itself (see `metric_request_aggregated_findings.rs`), so
-/// a value the modelled range rejects earns the service's own finding instead,
+/// with its own 400 `ValidationException`, before the handler runs — the unit,
+/// which is the one enum this input reaches that the service does not judge
+/// itself. `period`, `statistics` and `metricName` are NOT among
+/// them: this service
+/// judges the granularity, the statistic set and the metric itself (see
+/// `metric_request_aggregated_findings.rs`), so
+/// a value the modelled range or those modelled enums reject earns the service's
+/// own finding instead,
 /// while each published bound itself is served.
 #[tokio::test]
 async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk() {
     let emulator = with_available_database(&ROWS[0], DATABASE).await;
     let name = DATABASE;
 
-    let rows: &[(&str, Value)] = &[
-        (
-            "a metric name outside the modelled enum",
-            request(name, "TeapotTemperature", "Percent", 300, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
-        ),
-        (
-            "an instance metric the database does not publish",
-            request(name, "BurstCapacityPercentage", "Percent", 300, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
-        ),
-        (
-            "a unit outside the modelled enum",
-            request(name, "CPUUtilization", "Furlongs", 300, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
-        ),
-        (
-            "a statistic outside the modelled enum",
-            request(name, "CPUUtilization", "Percent", 300, WINDOW_START, WINDOW_START + 3_600, &["Median"]),
-        ),
-    ];
+    let rows: &[(&str, Value)] = &[(
+        "a unit outside the modelled enum",
+        request(name, "CPUUtilization", "Furlongs", 300, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
+    )];
 
     for (case, body) in rows {
         let (status, answered) = emulator
@@ -519,16 +509,34 @@ async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk()
         );
     }
 
-    // A granularity the modelled range rejects reaches the handler, which answers
-    // the service's own granularity finding — the modelled exception, not the
+    // A granularity the modelled range rejects, a metric no managed database
+    // publishes and a statistic outside the modelled set all reach the handler,
+    // which answers the service's own finding — the modelled exception, not the
     // boundary walk's.
-    for period in [MIN_PERIOD - 1, MAX_PERIOD + 1] {
-        let case = format!("the granularity {period}");
+    for (case, body) in [
+        (
+            format!("the granularity {}", MIN_PERIOD - 1),
+            request(name, "CPUUtilization", "Percent", MIN_PERIOD - 1, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
+        ),
+        (
+            format!("the granularity {}", MAX_PERIOD + 1),
+            request(name, "CPUUtilization", "Percent", MAX_PERIOD + 1, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
+        ),
+        (
+            "a metric no managed database publishes".to_string(),
+            request(name, "TeapotTemperature", "Percent", 300, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
+        ),
+        (
+            "an instance metric the database does not publish".to_string(),
+            request(name, "BurstCapacityPercentage", "Percent", 300, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
+        ),
+        (
+            "a statistic outside the modelled set".to_string(),
+            request(name, "CPUUtilization", "Percent", 300, WINDOW_START, WINDOW_START + 3_600, &["Median"]),
+        ),
+    ] {
         let (status, answered) = emulator
-            .call(
-                "GetRelationalDatabaseMetricData",
-                request(name, "CPUUtilization", "Percent", period, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
-            )
+            .call("GetRelationalDatabaseMetricData", body)
             .await;
         assert_eq!(
             status, 400,

@@ -25,6 +25,16 @@ pub struct BundleSpec {
     /// The leading token of every bundle id that maps here, and the plan's
     /// `Bundle$instanceType` — "The instance type (`micro`)".
     pub size: &'static str,
+    /// `Bundle$name` where the catalog's own friendly name for the plan is not
+    /// its size token upper-cased ([`bundle_size_name`]), and `None` where it is
+    /// — the derivation the member's own documentation shows (`micro` ->
+    /// `Micro`).
+    ///
+    /// Carried per entry for the same reason [`super::BlueprintSpec::published_name`]
+    /// is: a family whose plans are published under names of their own
+    /// (`Standard XL`) reports those names, and deriving one from the token would
+    /// report a name the catalog does not publish.
+    pub published_name: Option<&'static str>,
     /// `Bundle$cpuCount` — "The number of vCPUs included in the bundle".
     pub cpu_count: i32,
     /// `Bundle$ramSizeInGb` — "The amount of RAM in GB".
@@ -171,6 +181,7 @@ pub struct WindowsPlan {
 pub const BUNDLE_SPECS: &[BundleSpec] = &[
     BundleSpec {
         size: "nano",
+        published_name: None,
         cpu_count: 2,
         ram_size_in_gb: 0.5,
         disk_size_in_gb: 20,
@@ -191,6 +202,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "micro",
+        published_name: None,
         cpu_count: 2,
         ram_size_in_gb: 1.0,
         disk_size_in_gb: 40,
@@ -209,6 +221,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "small",
+        published_name: None,
         cpu_count: 2,
         ram_size_in_gb: 2.0,
         disk_size_in_gb: 60,
@@ -227,6 +240,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "medium",
+        published_name: None,
         cpu_count: 2,
         ram_size_in_gb: 4.0,
         disk_size_in_gb: 80,
@@ -245,6 +259,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "large",
+        published_name: None,
         cpu_count: 2,
         ram_size_in_gb: 8.0,
         disk_size_in_gb: 160,
@@ -263,6 +278,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "xlarge",
+        published_name: None,
         cpu_count: 4,
         ram_size_in_gb: 16.0,
         disk_size_in_gb: 320,
@@ -281,6 +297,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "2xlarge",
+        published_name: None,
         cpu_count: 8,
         ram_size_in_gb: 32.0,
         disk_size_in_gb: 640,
@@ -299,6 +316,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "4xlarge",
+        published_name: None,
         cpu_count: 16,
         ram_size_in_gb: 64.0,
         disk_size_in_gb: 1_280,
@@ -317,6 +335,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "8xlarge",
+        published_name: None,
         cpu_count: 32,
         ram_size_in_gb: 128.0,
         // The SSD column stops at the 64 GB plan's figure: this plan and the two
@@ -339,6 +358,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "12xlarge",
+        published_name: None,
         cpu_count: 48,
         ram_size_in_gb: 192.0,
         disk_size_in_gb: 1_280,
@@ -357,6 +377,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "16xlarge",
+        published_name: None,
         cpu_count: 64,
         ram_size_in_gb: 256.0,
         disk_size_in_gb: 1_280,
@@ -404,6 +425,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
 pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
     BundleSpec {
         size: "large",
+        published_name: None,
         cpu_count: 2,
         ram_size_in_gb: 16.0,
         disk_size_in_gb: 160,
@@ -417,6 +439,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
     },
     BundleSpec {
         size: "xlarge",
+        published_name: None,
         cpu_count: 4,
         ram_size_in_gb: 32.0,
         disk_size_in_gb: 320,
@@ -508,6 +531,19 @@ pub const BUNDLE_FAMILIES: &[BundleFamily] = &[
     },
 ];
 
+/// Every plan family this service publishes, in BOTH catalogs: the instance plan
+/// families and the Lightsail for Research ones.
+///
+/// What resolves a bundle id to the plan it names ([`bundle_plan`]) and what tells
+/// a caller which sizes an id may name ([`bundle_sizes`]): a request names ONE
+/// plan, and which catalog it was published in is not something the request
+/// states. A family's token keeps the two apart, so searching both cannot resolve
+/// an id to the wrong plan — which `GetBundles` relies on too, since it reports
+/// from the catalog the request's `appCategory` selects ([`bundle_catalog`]).
+pub fn all_bundle_families() -> impl Iterator<Item = &'static BundleFamily> {
+    BUNDLE_FAMILIES.iter().chain(LFR_BUNDLE_FAMILIES)
+}
+
 /// The family and the plan `bundle_id` names, or `None` when it names no plan
 /// this service publishes.
 ///
@@ -515,9 +551,7 @@ pub const BUNDLE_FAMILIES: &[BundleFamily] = &[
 /// family is resolved first and the size against THAT family's sizes: the
 /// `large` plan of one family is not the `large` plan of another.
 pub fn bundle_plan(bundle_id: &str) -> Option<(BundleFamily, BundleSpec)> {
-    BUNDLE_FAMILIES
-        .iter()
-        .find_map(|family| family.spec(bundle_id).map(|spec| (*family, spec)))
+    all_bundle_families().find_map(|family| family.spec(bundle_id).map(|spec| (*family, spec)))
 }
 
 /// The bundle `bundle_id` names, or `None` when it names no plan of any family
@@ -539,12 +573,51 @@ pub fn current_generation_bundle_id(bundle_id: &str) -> Option<String> {
     Some(family.bundle_id(spec.size, bundle_column(bundle_id)))
 }
 
+/// The refusal a request pairing the blueprint `blueprint_id` with the plan
+/// `bundle_id` earns when the plan does not support that image, and `None` when
+/// it does.
+///
+/// `Bundle$supportedAppCategories` is "Virtual computer blueprints that are
+/// supported by a Lightsail for Research bundle", so a plan states which category
+/// of image it runs: a Lightsail for Research image runs on a plan that supports
+/// its category ([`APP_CATEGORY_LFR`]), and an instance blueprint on a plan that
+/// supports none — the plan catalogs are published per category and a create
+/// pairs an image with a plan from the same one.
+///
+/// The fixed text is this service's own prose: no recorded answer names a
+/// sentence for the mismatch. The variable parts are the two ids the request
+/// carried and the categories each side publishes, so the caller can repair the
+/// pair from the message. An id that names no published image or plan is not this
+/// refusal's business: resolving them is the create's own first step.
+pub fn unsupported_plan_for_blueprint_refusal(
+    blueprint_id: &str,
+    bundle_id: &str,
+) -> Option<String> {
+    let image_category = blueprint_app_category(blueprint_id);
+    let plan_categories = bundle_spec(bundle_id)?.app_categories;
+    let supported = match image_category {
+        Some(category) => plan_categories.contains(&category),
+        None => plan_categories.is_empty(),
+    };
+    (!supported).then(|| match image_category {
+        Some(category) => format!(
+            "bundleId '{bundle_id}' does not support the {category} blueprint \
+             '{blueprint_id}': a {category} blueprint runs on a bundle whose \
+             supportedAppCategories carries {category}"
+        ),
+        None => format!(
+            "bundleId '{bundle_id}' supports the app categories [{}] only, so it runs no \
+             instance blueprint such as '{blueprint_id}'",
+            plan_categories.join(", ")
+        ),
+    })
+}
+
 /// The plan sizes a bundle id may name, as its family's ids carry them
-/// (`large`, `m_large`) — for a refusal that has to tell the caller what to send
-/// instead.
+/// (`large`, `m_large`, `app_standard_xl`) — for a refusal that has to tell the
+/// caller what to send instead.
 pub fn bundle_sizes() -> String {
-    BUNDLE_FAMILIES
-        .iter()
+    all_bundle_families()
         .flat_map(|family| {
             family.sizes.iter().map(move |spec| {
                 if family.id_prefix.is_empty() {
@@ -733,8 +806,7 @@ pub fn column_bundle_id(size: &str, column: BundleColumn, generation: &str) -> S
 /// What reads the tokens a column writes between a size and a generation, so a
 /// family token can never be mistaken for one of them.
 fn bundle_id_after_family(bundle_id: &str) -> &str {
-    BUNDLE_FAMILIES
-        .iter()
+    all_bundle_families()
         .filter(|family| !family.id_prefix.is_empty())
         .find_map(|family| {
             family.spec(bundle_id)?;
@@ -807,6 +879,17 @@ pub fn bundle_size_name(size: &str) -> String {
 }
 
 impl BundleSpec {
+    /// `Bundle$name` — "A friendly name for the bundle (`Micro`)": the name the
+    /// catalog publishes for this plan ([`BundleSpec::published_name`]), and the
+    /// size token upper-cased ([`bundle_size_name`]) for a plan the catalog names
+    /// after its own token.
+    pub fn name(&self) -> String {
+        match self.published_name {
+            Some(name) => name.to_string(),
+            None => bundle_size_name(self.size),
+        }
+    }
+
     /// The monthly price of this plan in `column`: that column's own published
     /// figure, and `None` where the plan table publishes no plan of this size in
     /// it — the one answer to "what does this size cost there" that cannot be
@@ -898,7 +981,7 @@ impl BundleSpec {
                 generation,
             )),
             instance_type: Some(self.size.to_string()),
-            name: Some(bundle_size_name(self.size)),
+            name: Some(self.name()),
             price: Some(price),
             cpu_count: Some(self.cpu_count),
             ram_size_in_gb: Some(self.ram_size_in_gb),
@@ -936,11 +1019,46 @@ impl BundleSpec {
 /// catalogs are disjoint and the request's category selects between them (see
 /// [`bundle_catalog`]).
 ///
-/// This emulator publishes no Lightsail for Research plan, so the catalog is
-/// EMPTY and a request naming a category reports no bundle. An entry here would
-/// have to name a real Research plan; inventing one would make `GetBundles`
-/// report a plan no Research blueprint runs on.
-pub const LFR_BUNDLE_SPECS: &[BundleSpec] = &[];
+/// A row here is a plan a Research virtual computer can be created on, so the
+/// catalog both reports it and resolves its id for `CreateInstances`
+/// ([`bundle_plan`]). Every row carries the Research category in
+/// `supportedAppCategories`, which is what the member is for: "Virtual computer
+/// blueprints that are supported by a Lightsail for Research bundle".
+///
+/// The ROW SET is the plan a recorded answer names — the smallest standard
+/// Research plan, `app_standard_xl_1_0`, published as `Standard XL` and active.
+/// The larger standard plans and the GPU plans AWS offers are named nowhere this
+/// crate can read, so they wait for a recording that reports their ids and
+/// figures, exactly as the unrecorded sizes of [`MEMORY_OPTIMIZED_BUNDLE_SPECS`]
+/// do.
+///
+/// The hardware is the published Research plan profile: 4 vCPUs and 16 GB of
+/// memory, on a 50 GB SSD — a Research computer's working data lives on the disks
+/// a caller attaches to it, which is what the Research-only `autoMounting`
+/// members are about. The remaining three figures are CHOSEN: Lightsail for
+/// Research bills a virtual computer by the hour and publishes no monthly price,
+/// no transfer allowance and no `power` for its plans, so this row carries what
+/// the instance plan table publishes for the general-purpose plan of the same
+/// hardware (the `xlarge` row: $84 a month, 6,144 GB of transfer, power 4,000)
+/// until a recording reports the Research catalog's own. The plan is published in
+/// the Linux/Unix column alone — `windows` and `ipv6_only_price_usd_per_month` are
+/// `None`, so no Windows or IPv6-only Research plan is reported
+/// ([`BundleSpec::is_published_in`]) — because the Research images are Linux
+/// desktops.
+pub const LFR_BUNDLE_SPECS: &[BundleSpec] = &[BundleSpec {
+    size: "xl",
+    published_name: Some("Standard XL"),
+    cpu_count: 4,
+    ram_size_in_gb: 16.0,
+    disk_size_in_gb: 50,
+    transfer_gb_per_month: 6_144,
+    power: 4_000,
+    price_usd_per_month: 84.0,
+    windows: None,
+    ipv6_only_price_usd_per_month: None,
+    is_active: true,
+    app_categories: &[APP_CATEGORY_LFR],
+}];
 
 /// The plan families a `GetBundles` request naming `app_category` reports from:
 /// the Lightsail for Research plans when it names a category, the instance plan
@@ -957,12 +1075,22 @@ pub fn bundle_catalog(app_category: Option<&str>) -> &'static [BundleFamily] {
     }
 }
 
-/// The one Lightsail for Research plan family: the Research catalog
-/// ([`LFR_BUNDLE_SPECS`]), which holds no plan, so a request naming the category
-/// reports none.
+/// The token every bundle id of the STANDARD Lightsail for Research plan family
+/// opens with ([`BundleFamily::id_prefix`]), which is what distinguishes a
+/// Research plan from an instance plan of the same size token
+/// (`app_standard_xl_1_0`).
+pub const LFR_STANDARD_BUNDLE_PREFIX: &str = "app_standard";
+
+/// The generation the Research plan family's ids carry: a family is sold at one
+/// generation at a time, and the Research plans are published at their first while
+/// the general-purpose family is at [`BUNDLE_GENERATION`].
+pub const LFR_BUNDLE_GENERATION: &str = "1_0";
+
+/// The Lightsail for Research plan families: the standard Research plans
+/// ([`LFR_BUNDLE_SPECS`]), the one family this catalog publishes.
 pub const LFR_BUNDLE_FAMILIES: &[BundleFamily] = &[BundleFamily {
-    id_prefix: "",
-    generation: BUNDLE_GENERATION,
+    id_prefix: LFR_STANDARD_BUNDLE_PREFIX,
+    generation: LFR_BUNDLE_GENERATION,
     sizes: LFR_BUNDLE_SPECS,
 }];
 

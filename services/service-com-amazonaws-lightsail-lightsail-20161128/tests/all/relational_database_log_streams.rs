@@ -9,9 +9,10 @@
 //! handlers and the awsJson error envelope are all exercised rather than
 //! bypassed.
 //!
-//! The rule under test: a log stream is a log FILE the database's own engine
-//! writes, so the streams `GetRelationalDatabaseLogStreams` answers for a stored
-//! database are that database's ENGINE's log-file set — the same answer on every
+//! The rule under test: a log stream is a CLASS of log the database's own engine
+//! writes, published under that class's bare name, so the streams
+//! `GetRelationalDatabaseLogStreams` answers for a stored
+//! database are that database's ENGINE's published set — the same answer on every
 //! read, a different answer for a MySQL database than for a PostgreSQL one, and
 //! no answer at all (an empty list) while the database is still being created and
 //! no engine has started; a name that names no stored database is refused with
@@ -32,27 +33,21 @@ const PASSWORD: &str = "Pw9#x!ZqPw9#x!Zq";
 /// own `RelationalDatabaseBlueprint$engine` value — never on the production
 /// code's engine-matching rule, and never on how a blueprint id is spelled, so
 /// an engine the catalog adds fails this suite loudly instead of silently
-/// inheriting another engine's log files.
+/// inheriting another engine's log streams.
 ///
-/// A Lightsail managed database is an Amazon RDS DB instance and a log stream is
-/// one of the log files its engine writes, so this is the engine's own log-file
-/// set from the Amazon RDS User Guide's database-log-file pages: MySQL writes an
-/// error log (`error/mysql-error.log`, with its hourly-rotated running copy
-/// `error/mysql-error-running.log`), a general query log
-/// (`general/mysql-general.log`) and a slow query log
-/// (`slowquery/mysql-slowquery.log`); PostgreSQL writes one log,
-/// `error/postgresql.log`.
+/// A Lightsail log stream is a CLASS of log the engine writes, named by that
+/// class alone — one bare name per class, with no directory prefix and no file
+/// suffix, because the published set is the input domain of
+/// `GetRelationalDatabaseLogEvents`: MySQL publishes an error log (`error`), a
+/// general query log (`general`) and a slow query log (`slowquery`); PostgreSQL
+/// publishes one log, `postgresql`.
 fn want_streams(engine: &str) -> Vec<&'static str> {
     match engine {
-        "postgres" => vec!["error/postgresql.log"],
-        "mysql" => vec![
-            "error/mysql-error-running.log",
-            "error/mysql-error.log",
-            "general/mysql-general.log",
-            "slowquery/mysql-slowquery.log",
-        ],
+        "postgres" => vec!["postgresql"],
+        "mysql" => vec!["error", "general", "slowquery"],
         other => panic!(
-            "case {other}: this suite's table does not know the log files of the engine {other:?}"
+            "case {other}: this suite's table does not know the log streams of the engine \
+             {other:?}"
         ),
     }
 }
@@ -401,8 +396,8 @@ async fn an_unknown_database_has_no_log_streams_to_report() {
     );
 }
 
-/// RULE: every stream a database publishes is a log file's path, so each is a
-/// non-empty value a caller can hand straight back as
+/// RULE: every stream a database publishes is a published class name, so each is
+/// a non-empty value a caller can hand straight back as
 /// `GetRelationalDatabaseLogEvents$logStreamName`, and the list carries no
 /// duplicate.
 #[tokio::test]
@@ -428,8 +423,8 @@ async fn every_published_stream_is_a_usable_name() {
         );
         for stream in &streams {
             assert!(
-                !stream.trim().is_empty() && !stream.starts_with('/'),
-                "case {blueprint_id}: expected a relative, non-empty log path, got {stream:?}"
+                !stream.trim().is_empty() && !stream.contains('/'),
+                "case {blueprint_id}: expected a bare log-class name, got {stream:?}"
             );
         }
         let sorted = {

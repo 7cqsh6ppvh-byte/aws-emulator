@@ -15,16 +15,17 @@
 //!   `<size>_win_<generation>` for the Windows plan of the same size and
 //!   `<size>[_win]_ipv6_<generation>` for its IPv6-only plan, with the token of the
 //!   plan family before the size where its family carries one (`m_large_1_0`),
-//!   `instanceType` is that size token, `name` is the size token
-//!   title-cased (`micro` -> `Micro`, as `Bundle$name`'s own example shows),
+//!   `instanceType` is that size token, `name` is the name the catalog publishes
+//!   for the plan — the size token title-cased (`micro` -> `Micro`, as
+//!   `Bundle$name`'s own example shows) where the entry publishes none of its own,
 //!   `supportedPlatforms` is the single platform the id names, `publicIpv4AddressCount`
 //!   is the one address a dual-stack plan includes and none for an IPv6-only plan, and
 //!   the hardware, transfer, power and price are the plan's;
 //! * `includeInactive` is what widens the answer from the active plans to every
 //!   published one, and an absent flag reports the active ones only;
 //! * `appCategory` selects the catalog: a request naming a category reports the
-//!   Lightsail for Research plans (this emulator publishes none, so that list is
-//!   empty), one naming none reports the instance plans, and a category outside
+//!   Lightsail for Research plans, each carrying the Research category, one naming
+//!   none reports the instance plans, and a category outside
 //!   the modelled `AppCategory` enum is refused by the constraint walk with a 400
 //!   `ValidationException`;
 //! * a page is the reported list from the bundle `pageToken` names onward, bounded
@@ -632,8 +633,9 @@ async fn the_windows_plan_of_a_size_costs_more_than_its_linux_plan() {
     }
 }
 
-/// The friendly name is DERIVED from the size token, never carried per entry:
-/// rows span the published sizes and sizes the published catalog does not carry.
+/// The friendly name is DERIVED from the size token for a plan that publishes no
+/// name of its own: rows span the published sizes and sizes the published catalog
+/// does not carry.
 ///
 /// SOURCE of the derivation: `Bundle$name`, "A friendly name for the bundle
 /// (`Micro`)" — the size token with its first letter upper-cased, so a token that
@@ -850,6 +852,7 @@ fn the_slice_rule_reports_an_inactive_plan_only_when_asked_for_it() {
 fn synthetic(size: &'static str, is_active: bool) -> state::BundleSpec {
     state::BundleSpec {
         size,
+        published_name: None,
         cpu_count: 1,
         ram_size_in_gb: 1.0,
         disk_size_in_gb: 40,
@@ -877,18 +880,35 @@ async fn a_request_naming_an_app_category_reports_the_research_catalog() {
     let emulator = Emulator::new();
 
     let (bundles, next) = page(&emulator, json!({"appCategory": "LfR"})).await;
-    // This emulator publishes no Lightsail for Research plan, so the Research
-    // catalog is empty — and an empty list is still a list, with no next page.
+    // The Research catalog is the one the category selects, and every plan it
+    // publishes is reported — each with the Research category the entry carries,
+    // which is what makes it a Research plan.
+    let research_ids: Vec<String> = state::bundle_catalog(Some("LfR"))
+        .iter()
+        .flat_map(|family| {
+            family
+                .sizes
+                .iter()
+                .map(move |spec| family.bundle_id(spec.size, state::BundleColumn::LinuxUnix))
+        })
+        .collect();
     assert!(
-        bundles.is_empty(),
-        "case appCategory LfR: this emulator publishes no Research plan, so the Research \
-         catalog is empty, got {bundles:?}"
+        !research_ids.is_empty(),
+        "case appCategory LfR: the Research catalog publishes at least one plan"
     );
     assert_eq!(
-        bundles.len(),
-        state::LFR_BUNDLE_SPECS.len(),
+        ids(&bundles),
+        research_ids,
         "case appCategory LfR: expected the published Research catalog, got {bundles:?}"
     );
+    for bundle in &bundles {
+        assert_eq!(
+            bundle["supportedAppCategories"],
+            json!(["LfR"]),
+            "case appCategory LfR: a Research plan publishes the Research category, got \
+             {bundle:?}"
+        );
+    }
     assert_eq!(
         next, None,
         "case appCategory LfR: a last page carries no nextPageToken, got {next:?}"

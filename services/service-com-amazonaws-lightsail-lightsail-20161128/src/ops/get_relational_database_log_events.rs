@@ -282,11 +282,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // "The name of the log stream. Use the get relational database log
             // streams operation to get a list of available log streams": a name
-            // that is not one of them addresses no log file, so it earns the
-            // service's `DoesNotExist` envelope rather than an empty report,
-            // which would read as "that file exists and is empty".
+            // that is not one of them addresses no log at all, so it is refused
+            // as the invalid input it is rather than answered with an empty
+            // report, which would read as "that stream exists and is empty".
             if !database.publishes_log_stream(&input.log_stream_name) {
-                return Err(stream_does_not_exist(&input.log_stream_name, database));
+                return Err(stream_is_not_valid());
             }
 
             Ok(database.log_event_page(
@@ -325,29 +325,18 @@ fn not_found(name: &str) -> GetRelationalDatabaseLogEventsError {
     )
 }
 
-/// The database exists but publishes no log stream of that name: the same
-/// `DoesNotExist` envelope (HTTP 400, wire error `NotFoundException`, body `code`
-/// `DoesNotExist`), with a message built from the request — the stream and
-/// database it named — and the streams that database DOES publish, so the caller
-/// can fix the request from the text alone. A log stream is not a resource of the
-/// account (the modelled `ResourceType` enum has no entry for one), so the
-/// message is not the resource-type/name one. The list is the engine's own
-/// published set, so the refusal's size does not grow with what the store holds.
-fn stream_does_not_exist(
-    stream: &str,
-    database: &crate::state::StoredRelationalDatabase,
-) -> GetRelationalDatabaseLogEventsError {
-    let published = database.log_streams();
-    let known = if published.is_empty() {
-        "it is still being created, so its engine has started no log".to_string()
-    } else {
-        format!("the streams it publishes are [{}]", published.join(", "))
-    };
-    crate::scaffolded::Scaffolded::does_not_exist(format!(
-        "No log stream named \"{stream}\" is published by the relational database {name}: \
-         {known}.",
-        name = database.name
-    ))
+/// `logStreamName` names no log stream the database publishes: the modelled
+/// `InvalidInputException`, HTTP 400, and the service's own fixed sentence for a
+/// stream name outside the published set.
+///
+/// A log stream is not a resource of the account (the modelled `ResourceType`
+/// enum has no entry for one), so this is not a not-found refusal: the value the
+/// request carried is outside the domain the published set defines, which is an
+/// input fault. The WHOLE sentence is fixed text — it names neither the stream
+/// the request asked for nor the streams the database publishes — so this builder
+/// takes nothing.
+fn stream_is_not_valid() -> GetRelationalDatabaseLogEventsError {
+    invalid_rule(crate::state::INVALID_LOG_STREAM_NAME_MESSAGE.to_string())
 }
 
 /// `startFromHead` asked for the head of the log of a database whose engine

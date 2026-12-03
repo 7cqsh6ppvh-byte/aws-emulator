@@ -219,6 +219,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::bundle_sizes()
             ))
         })?;
+        // The image and the plan have to come from the same published catalog: a
+        // plan states which category of image it runs in its own
+        // `supportedAppCategories` (`crate::state::unsupported_plan_for_blueprint_refusal`),
+        // so a Lightsail for Research image is not created on an instance plan and
+        // an instance blueprint not on a Research one.
+        if let Some(message) = crate::state::unsupported_plan_for_blueprint_refusal(
+            &input.blueprint_id,
+            &input.bundle_id,
+        ) {
+            return Err(invalid(message));
+        }
         // The zone is resolved the way every other create resolves one: it must
         // be a zone a served Region PUBLISHES — the member documents `GetRegions`
         // as where a caller gets it — so a letter that Region does not publish

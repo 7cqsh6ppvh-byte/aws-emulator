@@ -16,6 +16,12 @@
 //!   provide a valid resource name.` That is also the sentence the alarm
 //!   operations' recorded refusals carry for an alarm name.
 //!
+//! * The refusal states only that the identifier the request carried resolves to
+//!   nothing: `Requested resource not found: {<name>}`, the sentence the bucket
+//!   READS word theirs with — it names no resource type at all, and the braces are
+//!   part of the fixed text. That one is pinned, for both bucket readers, by
+//!   `bucket_refusal_wording.rs`, so no row of this suite carries it.
+//!
 //! The envelope around both — HTTP 400, the wire error `NotFoundException`, and
 //! the body `code` discriminator — is pinned by `instance_error_envelope.rs` and
 //! `client_error_body_code.rs`; this suite is about the `message`, which is what a
