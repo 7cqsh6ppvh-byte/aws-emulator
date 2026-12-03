@@ -467,28 +467,29 @@ fn a_started_command_execution_is_immediately_listed_by_the_control_plane() {
                     id_of(START_CASES[0].thing, ""),
                 ),
                 (
-                    "no filter at all lists every command execution of the account",
-                    json!({}),
+                    "no narrowing beyond the required window lists every command execution \
+                     of the account",
+                    json!({ "startedTimeFilter": {} }),
                     every_id.clone(),
                 ),
                 (
                     "status CREATED, which every untaken execution rests at",
-                    json!({ "status": "CREATED" }),
+                    json!({ "status": "CREATED", "startedTimeFilter": {} }),
                     every_id.clone(),
                 ),
                 (
                     "status SUCCEEDED, which no untaken execution has reached",
-                    json!({ "status": "SUCCEEDED" }),
+                    json!({ "status": "SUCCEEDED", "startedTimeFilter": {} }),
                     Vec::new(),
                 ),
                 (
                     "namespace selects the commands created in it",
-                    json!({ "namespace": FLEETWISE_NAMESPACE }),
+                    json!({ "namespace": FLEETWISE_NAMESPACE, "startedTimeFilter": {} }),
                     id_of("", SIGNALS),
                 ),
                 (
                     "the other namespace selects the others",
-                    json!({ "namespace": BASE_NAMESPACE }),
+                    json!({ "namespace": BASE_NAMESPACE, "startedTimeFilter": {} }),
                     id_of("", REBOOT),
                 ),
                 (
@@ -570,7 +571,10 @@ fn a_started_command_execution_is_immediately_listed_by_the_control_plane() {
 
             // ORDER: one total order over the selection, descending by default
             // (`sortOrder`), and `ASCENDING` is its exact reverse.
-            let unfiltered = json!({});
+            // The operation requires one of its two time windows, so the whole-of-time
+            // window over the instant each execution started is how a listing asks for no
+            // narrowing at all.
+            let unfiltered = json!({ "startedTimeFilter": {} });
             let (_, _, descending_rendered, descending_body) = list(&unfiltered, "");
             let descending = execution_ids(&descending_body);
             let mut ascending_request = unfiltered.clone();
@@ -635,6 +639,7 @@ fn a_started_command_execution_is_immediately_listed_by_the_control_plane() {
                     json!({
                         "commandArn": command_arn(REBOOT),
                         "targetArn": target_arn(START_CASES[0].thing),
+                        "startedTimeFilter": {},
                     }),
                 ),
                 (
@@ -648,6 +653,7 @@ fn a_started_command_execution_is_immediately_listed_by_the_control_plane() {
                     "a bound no calendar holds",
                     json!({ "startedTimeFilter": { "after": "the day before yesterday" } }),
                 ),
+                ("no time window at all", json!({})),
             ] {
                 let (status, error_code, rendered, _) = list(&request, "");
                 assert_eq!(
@@ -958,7 +964,11 @@ fn a_start_is_served_only_in_the_form_the_created_command_admits() {
                 let (status, _, rendered, body) = control(
                     "POST",
                     "/command-executions".to_string(),
-                    json!({ "commandArn": command_arn(command_id) }).to_string(),
+                    json!({
+                        "commandArn": command_arn(command_id),
+                        "startedTimeFilter": {},
+                    })
+                    .to_string(),
                 );
                 assert_eq!(
                     status, 200,

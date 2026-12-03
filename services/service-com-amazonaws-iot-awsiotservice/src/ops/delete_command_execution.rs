@@ -23,8 +23,13 @@
 //! that can name no device of this account — another account's, another resource type's or
 //! another service's — is refused 403 with the
 //! access-denied error code and the capitalised `Message` member the layer in front of the
-//! service frames that answer with, before anything is read or deleted. The account's thing
-//! REGISTRY is no part of that reading, so an execution a start left for a target it does not
+//! service frames that answer with, before anything is read or deleted. A removal is
+//! authorized against the DEVICE it deletes from, so this operation — unlike the report of
+//! one execution, which answers from the execution store whatever the account otherwise
+//! holds — also refuses that way an ARN of this account's own form naming a device the
+//! account holds nothing of ([`crate::state::command_execution_device`]): neither a thing of
+//! that name in the registry nor an execution a start addressed to it. The registry alone is
+//! no part of that reading, so an execution a start left for a target the registry does not
 //! hold is removable like any other. Whether that device
 //! HOLDS the execution is this store's question.
 //! This operation models NO
@@ -111,8 +116,10 @@ fn invalid_request(message: String) -> DeleteCommandExecutionError {
 /// How a `targetArn` this operation will not delete from is answered: a value that is no
 /// ARN is a malformed member (the modelled 400), and an ARN that names no device of the
 /// caller's own account is the authorization refusal (403) the layer in front of the
-/// service answers — one classification, shared with the reader of one execution
-/// ([`crate::state::command_execution_target`]).
+/// service answers — the two classes
+/// ([`crate::state::CommandExecutionTargetRefusal`]) the reader of one execution answers
+/// with too, over the wider resolution a removal is authorized against
+/// ([`crate::state::command_execution_device`]).
 fn refused_target(
     refusal: crate::state::CommandExecutionTargetRefusal,
 ) -> DeleteCommandExecutionError {

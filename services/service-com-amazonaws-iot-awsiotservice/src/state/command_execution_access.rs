@@ -14,19 +14,24 @@
 //!   MALFORMED member: the modelled `ValidationException` (HTTP 400) with
 //!   [`INVALID_COMMAND_EXECUTION_TARGET_MESSAGE`].
 //! * A value that IS an ARN but names no device of the CALLER's own account — another
-//!   account's or another partition's ARN, another service's, another IoT resource type's, a
-//!   `thing/` ARN whose name no `/things/{thingName}` request could address, or one naming a
-//!   device THIS ACCOUNT HOLDS NOTHING OF ([`command_execution_device`]) — is refused as
+//!   account's or another partition's ARN, another service's, another IoT resource type's or
+//!   a `thing/` ARN whose name no `/things/{thingName}` request could address — is refused as
 //!   an AUTHORIZATION failure: HTTP 403 with [`TARGET_NOT_IN_ACCOUNT_MESSAGE`], which states
 //!   that one condition. It is not a constraint violation, so a caller can tell a permissions
 //!   problem from a malformed request instead of retrying a "fixed" ARN forever.
 //!
-//! WHAT the account holds of a device is the thing REGISTRY holding a thing of that name, or
-//! the EXECUTION store holding an execution addressed to it: a command execution is started
-//! against a `targetArn` whatever the registry holds, so the record such a start leaves is
-//! addressed by the very same ARN and the device it names is one the account holds something
-//! of. Whether that device holds the named EXECUTION is a different question, answered by the
-//! reader as the modelled not-found error rather than as a permissions problem.
+//! A REMOVAL is authorized against the device it deletes from, so `DeleteCommandExecution`
+//! answers that same 403 for one more condition: an ARN of this account's own form naming a
+//! device the account holds NOTHING of ([`command_execution_device`]). What the account holds
+//! of a device is the thing REGISTRY holding a thing of that name, or the EXECUTION store
+//! holding an execution addressed to it: a command execution is started against a `targetArn`
+//! whatever the registry holds, so the record such a start leaves is addressed by the very
+//! same ARN and the device it names is one the account holds something of.
+//!
+//! The REPORT of one execution takes no such condition: `GetCommandExecution` answers from
+//! the execution store, so whether the device holds the named EXECUTION is the question it
+//! answers — as the modelled not-found error rather than as a permissions problem — and what
+//! the account otherwise holds of that device never enters it.
 
 /// How this service refuses a command-execution `targetArn` that is no ARN at all.
 ///
@@ -93,22 +98,23 @@ pub fn command_execution_target(
     }
 }
 
-/// The device a command-execution request addresses: the name its `targetArn` carries
-/// ([`command_execution_target`]) once this account is shown to HOLD something of that
+/// The device a REMOVAL of one command execution may delete from: the name its `targetArn`
+/// carries ([`command_execution_target`]) once this account is shown to HOLD something of that
 /// device, and otherwise why the value addresses none.
 ///
-/// A `targetArn` of this account's own form still names no device when the account holds
-/// nothing of it: neither a thing of that name in the REGISTRY, nor an execution addressed to
-/// it in the shared EXECUTION store. That is the one condition
+/// A `targetArn` of this account's own form still names no device a delete may address when
+/// the account holds nothing of it: neither a thing of that name in the REGISTRY, nor an
+/// execution addressed to it in the shared EXECUTION store. That is the one condition
 /// [`TARGET_NOT_IN_ACCOUNT_MESSAGE`] states, and it is what makes the refusal escapable —
 /// registering the thing, or starting an execution against it, is what puts the device in the
-/// account.
+/// account. The REPORT of one execution does not ask this question at all: it reads the
+/// execution store, which answers a device holding no such execution as the modelled
+/// not-found error.
 ///
 /// The execution store counts because a start is OVER-PERMISSIVE about its target: it
 /// enqueues an execution against a `targetArn` the registry does not hold, and the record it
-/// leaves is addressed by that same ARN, so the reader and the deleter of that record must
-/// resolve it. Requiring registry membership alone would make such a record permanently
-/// unreadable and undeletable.
+/// leaves is addressed by that same ARN, so the deleter of that record must resolve it.
+/// Requiring registry membership alone would make such a record permanently undeletable.
 ///
 /// LOCK ORDER: the service's own store first, the shared execution store second — the order
 /// every writer of both keeps — and neither guard is held while the other is taken.

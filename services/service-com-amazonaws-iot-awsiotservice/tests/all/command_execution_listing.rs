@@ -20,16 +20,19 @@
 //!   (only once it finished) — and a stored `QUEUED` execution is reported with the
 //!   status this model names for one created and not yet taken up, `CREATED`;
 //! * the listing is ordered by the instant the request's time filter selects
-//!   (`startedTimeFilter` -> `startedAt`, `completedTimeFilter` -> `completedAt`,
-//!   neither -> `createdAt`), descending unless `sortOrder` asks otherwise, with the
+//!   (`startedTimeFilter` -> `startedAt`, `completedTimeFilter` -> `completedAt`),
+//!   descending unless `sortOrder` asks otherwise, with the
 //!   store's enqueue order breaking a tie between two executions of the same second;
 //! * each filter (`commandArn`, `targetArn`, `namespace`, `status`, a time window)
 //!   selects exactly the executions it names and nothing else, a command created
 //!   without a namespace being in the base one;
 //! * `maxResults` / `nextToken` walk that one order, every execution exactly once, and
 //!   a token of another listing is refused;
-//! * the request pairs the operation documents as mutually exclusive, and a time no
-//!   calendar holds, are refused `ValidationException` (400);
+//! * the request pairs the operation documents as mutually exclusive, a listing
+//!   carrying neither time window, and a time no calendar holds, are refused
+//!   `ValidationException` (400) — the sentences themselves are asserted in
+//!   `command_execution_listing_scope.rs`, which also covers the `commandArn` of a
+//!   command the account does not hold;
 //! * listing is a READ: the second identical call answers exactly what the first did.
 //!
 //! Each table spans what its rule generalises over — which device and which command an
@@ -244,6 +247,20 @@ fn minute_form(instant: i64) -> String {
     zulu(instant)[..16].to_string()
 }
 
+/// EVERY command execution, whatever its instants: the whole-of-time window over the
+/// instant each execution started, which every execution has. The operation requires one of
+/// its two time windows, so this is how a case asks for "no narrowing at all".
+fn every_execution() -> Value {
+    json!({ "startedTimeFilter": {} })
+}
+
+/// [`every_execution`] with one more member set: the listing this case narrows.
+fn narrowed_by(member: &str, value: Value) -> Value {
+    let mut request = every_execution();
+    request[member] = value;
+    request
+}
+
 /// An instant as a civil date-time carrying the `+02:00` UTC offset that names it: the
 /// same instant, written the way a client whose clock is not UTC sends it.
 fn offset_form(instant: i64) -> String {
@@ -374,8 +391,9 @@ const SEEDS: &[Seed] = &[
     },
 ];
 
-/// Every command execution the seeds leave listable, newest-created first — the order
-/// a request that names no filter and no `sortOrder` must answer with.
+/// Every command execution the seeds leave listable, newest first by the instant it
+/// started — the order a request narrowed only by the required time window and no
+/// `sortOrder` must answer with.
 const NEWEST_FIRST: &[&str] = &[
     "exec-timed-out",
     "exec-rejected",
@@ -426,13 +444,13 @@ async fn seeded() -> (Emulator, i64) {
 }
 
 /// RULE: every listed entry is the STORED record projected onto
-/// `CommandExecutionSummary`, and a request that names no filter lists every command
-/// execution the store holds, newest-created first.
+/// `CommandExecutionSummary`, and a request narrowed only by the required time window
+/// lists every command execution the store holds, newest first.
 #[tokio::test]
 async fn every_entry_is_the_stored_execution_projected_newest_first() {
     let (emulator, base) = seeded().await;
 
-    let listed = emulator.list(&json!({})).await;
+    let listed = emulator.list(&every_execution()).await;
     assert_eq!(
         listed.status, 200,
         "listing must answer 200, got {} with {:?}",
@@ -441,7 +459,7 @@ async fn every_entry_is_the_stored_execution_projected_newest_first() {
     assert_eq!(
         listed.execution_ids(),
         NEWEST_FIRST,
-        "the default listing must be every command execution newest-created first, \
+        "the default listing must be every command execution newest first, \
          got {:?}",
         listed.body
     );
@@ -574,7 +592,7 @@ async fn every_entry_is_the_stored_execution_projected_newest_first() {
 
     // A READ: the only write it may make is the transition the clock already owed, so
     // the second identical call answers exactly what the first did.
-    let again = emulator.list(&json!({})).await;
+    let again = emulator.list(&every_execution()).await;
     assert_eq!(
         again.body, listed.body,
         "listing twice must answer the same page, got {:?} then {:?}",
@@ -605,20 +623,24 @@ async fn each_filter_selects_the_executions_it_names() {
     // member the selection is built from: which command, which device, which namespace,
     // which status, which time filter and bound, and which sort order.
     let cases: Vec<(&str, Value, Vec<&str>)> = vec![
-        ("no filter at all", json!({}), NEWEST_FIRST.to_vec()),
+        (
+            "no narrowing beyond the required window",
+            every_execution(),
+            NEWEST_FIRST.to_vec(),
+        ),
         (
             "ascending is the reverse of the default order",
-            json!({ "sortOrder": "ASCENDING" }),
+            narrowed_by("sortOrder", json!("ASCENDING")),
             NEWEST_FIRST.iter().rev().copied().collect(),
         ),
         (
             "descending named explicitly is the default",
-            json!({ "sortOrder": "DESCENDING" }),
+            narrowed_by("sortOrder", json!("DESCENDING")),
             NEWEST_FIRST.to_vec(),
         ),
         (
             "one command",
-            json!({ "commandArn": command_arn(REBOOT) }),
+            narrowed_by("commandArn", json!(command_arn(REBOOT))),
             vec![
                 "exec-timed-out",
                 "exec-rejected",
@@ -628,37 +650,35 @@ async fn each_filter_selects_the_executions_it_names() {
         ),
         (
             "the other command",
-            json!({ "commandArn": command_arn(SIGNALS) }),
+            narrowed_by("commandArn", json!(command_arn(SIGNALS))),
             vec!["exec-failed", "exec-succeeded"],
         ),
         (
-            "a command nobody created",
-            json!({ "commandArn": command_arn("listing-absent") }),
-            vec![],
-        ),
-        (
             "one device",
-            json!({ "targetArn": target_arn("lister-a") }),
+            narrowed_by("targetArn", json!(target_arn("lister-a"))),
             vec!["exec-rejected", "exec-succeeded", "exec-created"],
         ),
         (
             "the other device",
-            json!({ "targetArn": target_arn("lister-b") }),
+            narrowed_by("targetArn", json!(target_arn("lister-b"))),
             vec!["exec-timed-out", "exec-failed", "exec-in-progress"],
         ),
         (
             "a device with no execution",
-            json!({ "targetArn": target_arn("lister-z") }),
+            narrowed_by("targetArn", json!(target_arn("lister-z"))),
             vec![],
         ),
         (
             "the same device in another region",
-            json!({ "targetArn": format!("arn:aws:iot:eu-west-1:{ACCOUNT_ID}:thing/lister-a") }),
+            narrowed_by(
+                "targetArn",
+                json!(format!("arn:aws:iot:eu-west-1:{ACCOUNT_ID}:thing/lister-a")),
+            ),
             vec![],
         ),
         (
             "the AWS-IoT namespace",
-            json!({ "namespace": "AWS-IoT" }),
+            narrowed_by("namespace", json!("AWS-IoT")),
             vec![
                 "exec-timed-out",
                 "exec-rejected",
@@ -668,42 +688,46 @@ async fn each_filter_selects_the_executions_it_names() {
         ),
         (
             "the AWS-IoT-FleetWise namespace",
-            json!({ "namespace": "AWS-IoT-FleetWise" }),
+            narrowed_by("namespace", json!("AWS-IoT-FleetWise")),
             vec!["exec-failed", "exec-succeeded"],
         ),
         (
             "status CREATED",
-            json!({ "status": "CREATED" }),
+            narrowed_by("status", json!("CREATED")),
             vec!["exec-created"],
         ),
         (
             "status IN_PROGRESS",
-            json!({ "status": "IN_PROGRESS" }),
+            narrowed_by("status", json!("IN_PROGRESS")),
             vec!["exec-in-progress"],
         ),
         (
             "status SUCCEEDED",
-            json!({ "status": "SUCCEEDED" }),
+            narrowed_by("status", json!("SUCCEEDED")),
             vec!["exec-succeeded"],
         ),
         (
             "status FAILED",
-            json!({ "status": "FAILED" }),
+            narrowed_by("status", json!("FAILED")),
             vec!["exec-failed"],
         ),
         (
             "status REJECTED",
-            json!({ "status": "REJECTED" }),
+            narrowed_by("status", json!("REJECTED")),
             vec!["exec-rejected"],
         ),
         (
             "status TIMED_OUT",
-            json!({ "status": "TIMED_OUT" }),
+            narrowed_by("status", json!("TIMED_OUT")),
             vec!["exec-timed-out"],
         ),
         (
             "one device and one status together",
-            json!({ "targetArn": target_arn("lister-a"), "status": "SUCCEEDED" }),
+            json!({
+                "startedTimeFilter": {},
+                "targetArn": target_arn("lister-a"),
+                "status": "SUCCEEDED",
+            }),
             vec!["exec-succeeded"],
         ),
         (
@@ -893,13 +917,17 @@ async fn a_command_created_without_a_namespace_is_in_the_base_namespace() {
             base,
         );
 
-        let selected = emulator.list(&json!({ "namespace": selects })).await;
+        let selected = emulator
+            .list(&narrowed_by("namespace", json!(selects)))
+            .await;
         assert!(
             selected.summary(execution_id).is_some(),
             "case {case:?}: the {selects} namespace must select {execution_id}, got {:?}",
             selected.body
         );
-        let excluded = emulator.list(&json!({ "namespace": excludes })).await;
+        let excluded = emulator
+            .list(&narrowed_by("namespace", json!(excludes)))
+            .await;
         assert!(
             excluded.summary(execution_id).is_none(),
             "case {case:?}: the {excludes} namespace must not select {execution_id}, \
@@ -928,7 +956,7 @@ async fn pagination_walks_the_selection_exactly_once() {
                 Some(token) => format!("?maxResults={page_size}&nextToken={token}"),
                 None => format!("?maxResults={page_size}"),
             };
-            let listed = emulator.list_with_query(&json!({}), &query).await;
+            let listed = emulator.list_with_query(&every_execution(), &query).await;
             assert_eq!(
                 listed.status, 200,
                 "case page size {page_size}: expected 200, got {} with {:?}",
@@ -967,13 +995,19 @@ async fn pagination_walks_the_selection_exactly_once() {
     // A token is a position in ONE listing: the token an ascending listing issued
     // names no position of the descending one, and is refused rather than resuming it.
     let ascending = emulator
-        .list_with_query(&json!({ "sortOrder": "ASCENDING" }), "?maxResults=2")
+        .list_with_query(
+            &narrowed_by("sortOrder", json!("ASCENDING")),
+            "?maxResults=2",
+        )
         .await;
     let token = ascending
         .next_token()
         .expect("a truncated ascending listing carries a token");
     let reused = emulator
-        .list_with_query(&json!({}), &format!("?maxResults=2&nextToken={token}"))
+        .list_with_query(
+            &every_execution(),
+            &format!("?maxResults=2&nextToken={token}"),
+        )
         .await;
     assert_eq!(
         (reused.status, reused.error_code.as_deref()),
@@ -998,6 +1032,7 @@ async fn a_request_the_operation_does_not_admit_is_refused() {
         (
             "both commandArn and targetArn",
             json!({
+                "startedTimeFilter": {},
                 "commandArn": command_arn(REBOOT),
                 "targetArn": target_arn("lister-a"),
             }),
@@ -1033,7 +1068,7 @@ async fn a_request_the_operation_does_not_admit_is_refused() {
         ),
         (
             "a nextToken that is not a token of any listing",
-            json!({}),
+            every_execution(),
             "?nextToken=not-a-token".to_string(),
         ),
     ];

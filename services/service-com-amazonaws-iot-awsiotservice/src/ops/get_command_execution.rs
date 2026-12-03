@@ -17,14 +17,16 @@
 //!
 //! WHICH device `targetArn` names is read off the ARN
 //! ([`crate::state::command_execution_access`]): a value that is no ARN at all is refused 400
-//! `ValidationException` naming the member, and an ARN that can name no device of this account
-//! — another account's, another resource type's or another service's — is refused 403 with the
-//! access-denied error code the layer in front of the service frames that answer with. The
-//! account's thing REGISTRY is no part of that reading: a start enqueues an execution against
-//! a target the registry does not hold, so the record it left is addressed by the same ARN
-//! here. Whether that device HOLDS the execution is this store's question: an `executionId` it
-//! holds no command execution under is 404 `ResourceNotFoundException` rather than a 200
-//! carrying no execution.
+//! `ValidationException` naming the member, and every other value is a question about this
+//! account's EXECUTIONS — an ARN that can name no device of this account (another account's,
+//! another resource type's or another service's) holds none of them, so it is answered with
+//! the modelled 404 for the `executionId` asked about, this operation modelling no
+//! access-denied error at all. The
+//! account's thing REGISTRY is no part of that reading either: a start enqueues an execution
+//! against a target the registry does not hold, so the record it left is addressed by the same
+//! ARN here. Whether that device HOLDS the execution is this store's question: an
+//! `executionId` it holds no command execution under is 404 `ResourceNotFoundException`
+//! rather than a 200 carrying no execution.
 //!
 //! ## Shape of an operation
 //!
@@ -123,24 +125,41 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// How a `targetArn` this operation will not read from is answered: a value that is no ARN
-/// is a malformed member (the modelled 400), and an ARN that names no device of the caller's
-/// own account is the authorization refusal (403) the layer in front of the service answers
-/// — the same classification the delete of one execution makes
-/// ([`crate::state::command_execution_target`]).
+/// How a `targetArn` this operation will not read from is answered.
+///
+/// A value that is no ARN at all is a malformed MEMBER: the modelled `ValidationException`
+/// (400) naming it. An ARN that names no device of the caller's own account — another
+/// account's, another partition's, another service's, another resource type's — names no
+/// device this account holds executions of either, and this operation models NO access-denied
+/// error (`smithy_query(query="operation",operation="GetCommandExecution")`:
+/// `InternalServerException`, `ResourceNotFoundException`, `ThrottlingException`,
+/// `ValidationException`), so it is answered as what it is for a REPORT: the modelled
+/// not-found for the `executionId` the request asked about. The REMOVAL of one execution,
+/// which is authorized against the device it deletes from, is what answers that case as the
+/// authorization refusal.
 fn refused_target(
     refusal: crate::state::CommandExecutionTargetRefusal,
+    execution_id: &str,
 ) -> GetCommandExecutionError {
     match refusal {
         crate::state::CommandExecutionTargetRefusal::Malformed => invalid_request(
             crate::state::INVALID_COMMAND_EXECUTION_TARGET_MESSAGE.to_string(),
         ),
         crate::state::CommandExecutionTargetRefusal::NotInAccount => {
-            crate::scaffolded::Scaffolded::access_denied(
-                crate::state::TARGET_NOT_IN_ACCOUNT_MESSAGE,
-            )
+            missing_execution(execution_id)
         }
     }
+}
+
+/// A refusal of this request as the modelled `ResourceNotFoundException` (HTTP 404): the
+/// `executionId` names no command execution of the device the request addressed, worded as
+/// the whole commands plane words a missing execution
+/// ([`crate::state::missing_command_execution_message`]).
+fn missing_execution(execution_id: &str) -> GetCommandExecutionError {
+    GetCommandExecutionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::missing_command_execution_message(execution_id)),
+    })
+    .into()
 }
 
 /// A refusal of this request as the modelled `ValidationException` (HTTP 400).
@@ -236,15 +255,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `targetArn` is "The Amazon Resource Number (ARN) of the device on which the
         // command execution is being performed": WHICH device it names is read off the ARN
-        // and what this account HOLDS of that device
-        // ([`crate::state::command_execution_device`]). A value that is no ARN is the
-        // modelled 400; an ARN that can name no device of this account is the authorization
-        // refusal, answered before any execution is read. A device the account holds
-        // something of — a registered thing, or one a start addressed — is a device of this
-        // account, and whether it holds the named execution is the execution store's answer
-        // below.
-        let thing_name = crate::state::command_execution_device(&*self.engine, &input.target_arn)
-            .map_err(refused_target)?;
+        // ALONE ([`crate::state::command_execution_target`]). A value that is no ARN is the
+        // modelled 400; everything else is a question about EXECUTIONS, answered by the
+        // store below — an ARN naming no device of this account holds none of its executions
+        // ([`refused_target`]), and a device the account holds nothing else of is reported on
+        // all the same, because what a report may address is decided by the ARN and not by
+        // the thing registry.
+        let thing_name = crate::state::command_execution_target(&input.target_arn)
+            .map_err(|refusal| refused_target(refusal, &input.execution_id))?;
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
@@ -270,14 +288,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 })
         else {
-            return Err(GetCommandExecutionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::missing_command_execution_message(
-                        &input.execution_id,
-                    )),
-                },
-            )
-            .into());
+            return Err(missing_execution(&input.execution_id));
         };
 
         Ok(record)

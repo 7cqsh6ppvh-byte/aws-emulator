@@ -351,7 +351,7 @@ fn a_recorded_deprecation_refuses_a_start_by_naming_the_command_it_deprecated() 
                 let (status, _, rendered, listed) = control(
                     "POST",
                     "/command-executions".to_string(),
-                    json!({ "commandArn": command_arn }).to_string(),
+                    json!({ "commandArn": command_arn, "startedTimeFilter": {} }).to_string(),
                 );
                 let mut expected = served_ids.clone();
                 expected.sort();

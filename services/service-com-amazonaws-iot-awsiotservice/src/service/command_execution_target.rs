@@ -3,16 +3,16 @@
 //! WHERE the ownership of a command-execution `targetArn` is decided: in FRONT of the
 //! request's own shape, beside the IAM decision this service takes there.
 //!
-//! `GetCommandExecution` and `DeleteCommandExecution` bind `targetArn` as a query parameter,
-//! and WHICH device the value names is read off the ARN and what this account holds of that
-//! device ([`crate::state::command_execution_device`]). A value
-//! that can name no device of this account is an AUTHORIZATION answer, and AWS answers one at
+//! `DeleteCommandExecution` binds `targetArn` as a query parameter, and a REMOVAL is
+//! authorized against the device that ARN names — the ARN itself plus what this account holds
+//! of the device ([`crate::state::command_execution_device`]). A value
+//! that can name no such device is an AUTHORIZATION answer, and AWS answers one at
 //! the layer in front of the service — before the request's own members are constraint-checked
 //! — so a request that names a target outside the account is refused on THAT ground whatever
 //! else about it is malformed, rather than being told about a member it would also have to
 //! fix.
 //!
-//! This decides nothing the operation does not decide for itself (each handler reads the same
+//! This decides nothing the operation does not decide for itself (the handler reads the same
 //! `targetArn` through the same rule, against the same stores, before it reads or writes
 //! anything): what lives
 //! here is the ORDER, which is the only thing the centralized deserialize -> validate ->
@@ -21,43 +21,47 @@
 //!
 //! The other way a `targetArn` is refused — a value that is no ARN at all — stays with the
 //! operation: that is a statement about the MEMBER, which is what the validation layer
-//! answers, and the handler words it as the modelled `ValidationException`.
+//! answers, and the handler words it as the modelled `ValidationException`. The REPORT of one
+//! execution (`GetCommandExecution`) is not gated here at all: it models no access-denied
+//! error, so nothing about its `targetArn` is an authorization answer and its handler decides
+//! every case itself.
 
 use ::aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse, StatusCode};
 use ::aws_smithy_types::body::SdkBody;
 
-/// The query parameter the two command-execution operations bind the device's ARN to —
+/// The query parameter the command-execution operations bind the device's ARN to —
 /// `smithy_query(query="operation",operation="GetCommandExecution,DeleteCommandExecution")`:
 /// `targetArn`, `@required`, `@httpQuery("targetArn")`.
 const TARGET_ARN_MEMBER: &str = "targetArn";
-/// The operations whose input binds [`TARGET_ARN_MEMBER`]; a value standing at that name on
-/// any other request is not a target this decision is about.
-const TARGET_ARN_OPERATIONS: [&str; 2] = ["GetCommandExecution", "DeleteCommandExecution"];
+/// The operation that REMOVES one command execution: a removal is authorized against the
+/// device it deletes from, so the account must hold that device. It is the ONE operation this
+/// decision is about.
+const DELETE_OPERATION: &str = "DeleteCommandExecution";
 
 /// The media type this restJson1 service renders an error in.
 const JSON_CONTENT_TYPE: &str = "application/json";
 
-/// The refusal this request is answered with when its `targetArn` can name no device of the
-/// account, or `None` for every request this decision does not refuse — one naming another
-/// operation, one carrying no `targetArn` at all (the framework answers the absent required
-/// member), one whose value is no ARN (the operation words that itself) and one whose ARN
-/// names a device of this account that the account holds something of.
+/// The refusal this request is answered with when its `targetArn` can name no device the
+/// removal may delete from, or `None` for every request this decision does not refuse — one
+/// naming another operation, one carrying no `targetArn` at all (the framework answers the
+/// absent required member), one whose value is no ARN (the operation words that itself) and
+/// one whose ARN names a device this account holds something of.
 pub fn refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     operation: &str,
     req: &WireRequest,
 ) -> Option<WireResponse> {
-    if !TARGET_ARN_OPERATIONS.contains(&operation) {
+    if operation != DELETE_OPERATION {
         return None;
     }
     let target_arn = super::request_query::value(req.uri(), TARGET_ARN_MEMBER)?;
     // The same reading the operation takes, against the same stores, so this gate cannot
     // disagree with the handler.
-    let refused = matches!(
+    matches!(
         crate::state::command_execution_device(engine, &target_arn),
         Err(crate::state::CommandExecutionTargetRefusal::NotInAccount)
-    );
-    refused.then(refusal_response)
+    )
+    .then(refusal_response)
 }
 
 /// The wire answer to a target outside the account: HTTP 403 with the access-denied error code

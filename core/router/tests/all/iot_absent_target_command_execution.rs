@@ -11,9 +11,7 @@
 //! start left — a single-service test cannot see the hand-off.
 //!
 //! The rule under test: a command-execution `targetArn` names its DEVICE by the ARN — its
-//! form, service, partition, account and resource type — and by what this account HOLDS of
-//! the device it names: a device the thing registry does not hold is still one the account
-//! holds something of once a start has addressed an execution to it. A start the registry
+//! form, service, partition, account and resource type. A start the registry
 //! does not back is accepted, and from then
 //! on every reader of that execution answers from the EXECUTION store: 200 with the record
 //! and the `targetArn` echoed verbatim, the `TIMED_OUT` its armed timer owes
@@ -21,9 +19,12 @@
 //! command execution is created. If the command execution status is not set to another
 //! terminal state before the timer expires, it will automatically update to TIMED_OUT"),
 //! the same record in the listing, the modelled 404 for an `executionId` that device holds
-//! nothing under — and reading or deleting it registers no thing, so `ListThings` never
-//! reports the device. Once the LAST execution of such a device is deleted the account holds
-//! nothing of it at all, and the authorization refusal is what addressing it earns again.
+//! nothing under — before any execution was addressed to it and after the last one is
+//! deleted alike — and reading or deleting it registers no thing, so `ListThings` never
+//! reports the device. What the account HOLDS of the device is what a REMOVAL is authorized
+//! against: a device the thing registry does not hold is one the account holds something of
+//! once a start has addressed an execution to it, and an ARN of another account names no
+//! device of the caller on either operation.
 //!
 //! The rows differ along what the rule generalises over: whether the start arms a timer and
 //! how long for (none at all, and a span no walk outlasts — with the modelled minimum of 1
@@ -322,7 +323,7 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                 let (status, _, rendered, listed) = control(
                     "POST",
                     "/command-executions".to_string(),
-                    json!({ "targetArn": target }).to_string(),
+                    json!({ "targetArn": target, "startedTimeFilter": {} }).to_string(),
                 );
                 let listed_ids: Vec<String> = listed["commandExecutions"]
                     .as_array()
@@ -457,16 +458,19 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                     );
                     let (status, error_code, rendered, refused) = read(&execution_id, &target);
                     assert_eq!(
-                        (status, error_code.as_str(), refused["Message"].as_str()),
+                        (status, error_code.as_str(), refused["message"].as_str()),
                         (
-                            403,
-                            ACCESS_DENIED_ERROR_TYPE,
-                            Some(TARGET_NOT_IN_ACCOUNT_MESSAGE)
+                            404,
+                            "ResourceNotFoundException",
+                            Some(
+                                format!("Command execution {execution_id} cannot be found.")
+                                    .as_str()
+                            )
                         ),
-                        "case {label:?}: that delete removed the last execution of a device \
-                         the registry never held, so the account holds nothing of it and \
-                         addressing it is the authorization refusal again, got {status} \
-                         with {rendered}"
+                        "case {label:?}: the deleted execution is gone, and a report of it \
+                         is the modelled not-found naming the executionId: the device the \
+                         ARN names is decided by the ARN, not by what the account holds of \
+                         it, got {status} with {rendered}"
                     );
                 } else {
                     assert_eq!(
@@ -483,15 +487,28 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                     );
                 }
 
-                // What decides the target is still the ARN: the same device name under
-                // ANOTHER account names no device of the caller.
+                // What decides the device is still the ARN: the same device name under
+                // ANOTHER account names no device of the caller, so the REMOVAL — authorized
+                // against the device it deletes from — answers the authorization refusal, and
+                // the REPORT, which models no access-denied error, its own not-found.
                 let outside = format!("arn:aws:iot:{REGION}:111122223333:thing/{thing}");
-                let (status, _, rendered, refused) = read(&execution_id, &outside);
+                let (status, error_code, rendered, refused) = delete(&execution_id, &outside);
                 assert_eq!(
-                    (status, refused["Message"].as_str()),
-                    (403, Some(TARGET_NOT_IN_ACCOUNT_MESSAGE)),
-                    "case {label:?}: another account's ARN must stay the authorization \
-                     refusal, got {status} with {rendered}"
+                    (status, error_code.as_str(), refused["Message"].as_str()),
+                    (
+                        403,
+                        ACCESS_DENIED_ERROR_TYPE,
+                        Some(TARGET_NOT_IN_ACCOUNT_MESSAGE)
+                    ),
+                    "case {label:?}: deleting through another account's ARN must stay the \
+                     authorization refusal, got {status} with {rendered}"
+                );
+                let (status, error_code, rendered, _) = read(&execution_id, &outside);
+                assert_eq!(
+                    (status, error_code.as_str()),
+                    (404, "ResourceNotFoundException"),
+                    "case {label:?}: another account's ARN names no execution of this \
+                     account, got {status} with {rendered}"
                 );
 
                 // And no read, listing or delete of this suite registered the device.

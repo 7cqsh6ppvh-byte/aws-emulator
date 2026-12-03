@@ -23,10 +23,12 @@
 //!   ARN at all is refused 400 `ValidationException` with AWS's
 //!   FIXED sentence for that member — `Invalid targetArn`, naming the member and echoing
 //!   no part of the request — while one that IS an ARN but can name no device of the caller's
-//!   own account (another account's, another partition's, another resource type's) is
-//!   refused 403 with the Coral-located access-denied error code and the
-//!   capitalised `Message` member; the thing REGISTRY is no part of that reading, so an
-//!   execution of a device nobody created is read and deleted like any other, and an
+//!   own account (another account's, another partition's, another resource type's) holds none
+//!   of this account's executions: the REPORT answers that with its modelled 404 for the
+//!   `executionId` (it models no access-denied error at all), and the REMOVAL, authorized
+//!   against the device it deletes from, with 403, the Coral-located access-denied error code
+//!   and the capitalised `Message` member; the thing REGISTRY is no part of that reading, so
+//!   an execution of a device nobody created is read and deleted like any other, and an
 //!   `executionId` the device holds no command execution under is 404
 //!   `ResourceNotFoundException`;
 //! * an execution whose armed timeout the clock has already passed is reported
@@ -686,8 +688,10 @@ async fn a_stored_command_execution_is_read_back_from_the_shared_store() {
 }
 
 /// RULE: a `targetArn` that is no ARN at all is a malformed member — 400
-/// `ValidationException` with AWS's fixed sentence for it — while one that IS an ARN but can
-/// name no device of the caller's own account is the authorization refusal: 403 with the
+/// `ValidationException` with AWS's fixed sentence for it, on both operations. One that IS an
+/// ARN but can name no device of the caller's own account holds none of this account's
+/// executions: the REPORT answers its modelled 404 for the `executionId`, and the REMOVAL —
+/// authorized against the device it deletes from — the authorization refusal, 403 with the
 /// Coral-located access-denied error code and the capitalised `Message` member. Neither
 /// reads nor writes anything.
 #[tokio::test]
@@ -714,7 +718,8 @@ async fn a_target_that_names_no_device_is_refused() {
     // another service's ARN, another ACCOUNT's and another PARTITION's thing ARN, an ARN
     // with no resource name, a `thing/` ARN whose name no `/things/{thingName}` request
     // could address (`ThingName`: len 1..128, `^[a-zA-Z0-9:_-]+$`) — each of them an ARN,
-    // so each the access-denied refusal — and the two values that are no ARN at all: a
+    // so each one a device this account holds no execution of — and the two values that are
+    // no ARN at all: a
     // bare name and the empty string (`TargetArn` is modelled len 0..2048, so it reaches
     // the handler). A thing ARN of this account the REGISTRY does not hold is not among
     // them: it names a device, and what that device holds is the execution store's answer
@@ -776,45 +781,54 @@ async fn a_target_that_names_no_device_is_refused() {
     ];
 
     for (case, target, is_arn) in &cases {
-        for (operation, reply) in [
-            (
-                "GetCommandExecution",
-                emulator
-                    .get_execution("exec-validation", target, None, REGION)
-                    .await,
-            ),
-            (
-                "DeleteCommandExecution",
-                emulator
-                    .delete_execution("exec-validation", target, REGION)
-                    .await,
-            ),
-        ] {
-            if *is_arn {
-                // The ARN can name no device of the caller's account, which is an
-                // authorization answer and not a constraint violation: the
-                // error code carries the Coral locator and the text travels in a
-                // capitalised `Message`, both spelled out here rather than taken from the
-                // code under test.
-                assert_eq!(
-                    (reply.status, reply.error_code.as_deref()),
-                    (
-                        403,
-                        Some(
-                            "AccessDeniedException:http://internal.amazon.com/coral/\
-                             com.amazon.coral.service/"
-                        )
-                    ),
-                    "case {case:?}: {operation} must refuse an ARN outside the account as \
-                     an authorization failure, got {reply:?}"
-                );
-                assert_eq!(
-                    reply.member("Message").as_str(),
-                    Some("targetArn not found in account"),
-                    "case {case:?}: {operation}'s refusal must state AWS's fixed sentence \
-                     under the capitalised member, got {reply:?}"
-                );
-            } else {
+        let reported = emulator
+            .get_execution("exec-validation", target, None, REGION)
+            .await;
+        let deleted = emulator
+            .delete_execution("exec-validation", target, REGION)
+            .await;
+        if *is_arn {
+            // The ARN names no device of this account, so the account holds no execution of
+            // it: the REPORT states that as its own modelled not-found, naming the
+            // `executionId` it was asked about and nothing of the target.
+            assert_eq!(
+                (reported.status, reported.error_code.as_deref()),
+                (404, Some("ResourceNotFoundException")),
+                "case {case:?}: GetCommandExecution must answer an ARN outside the account \
+                 as an execution it holds none of, got {reported:?}"
+            );
+            assert_eq!(
+                reported.message(),
+                "Command execution exec-validation cannot be found.",
+                "case {case:?}: the report's sentence names the executionId, got {reported:?}"
+            );
+            // The REMOVAL is authorized against the device it deletes from, which is an
+            // authorization answer and not a constraint violation: the error code carries
+            // the Coral locator and the text travels in a capitalised `Message`, both
+            // spelled out here rather than taken from the code under test.
+            assert_eq!(
+                (deleted.status, deleted.error_code.as_deref()),
+                (
+                    403,
+                    Some(
+                        "AccessDeniedException:http://internal.amazon.com/coral/\
+                         com.amazon.coral.service/"
+                    )
+                ),
+                "case {case:?}: DeleteCommandExecution must refuse an ARN outside the \
+                 account as an authorization failure, got {deleted:?}"
+            );
+            assert_eq!(
+                deleted.member("Message").as_str(),
+                Some("targetArn not found in account"),
+                "case {case:?}: the removal's refusal must state AWS's fixed sentence under \
+                 the capitalised member, got {deleted:?}"
+            );
+        } else {
+            for (operation, reply) in [
+                ("GetCommandExecution", &reported),
+                ("DeleteCommandExecution", &deleted),
+            ] {
                 assert_eq!(
                     (reply.status, reply.error_code.as_deref()),
                     (400, Some("ValidationException")),
@@ -842,11 +856,13 @@ async fn a_target_that_names_no_device_is_refused() {
     );
 }
 
-/// RULE: the ownership answer comes FIRST. A request whose `targetArn` names no device of
-/// this account is refused 403 whatever else about the request is malformed, because that
-/// decision belongs to the layer in FRONT of the service — while the same malformed member
-/// on a request whose target IS a device of the account is answered as the constraint
-/// violation it is.
+/// RULE: for the REMOVAL, the ownership answer comes FIRST. A delete whose `targetArn` names
+/// no device of this account is refused 403 whatever else about the request is malformed,
+/// because that decision belongs to the layer in FRONT of the service — while the same
+/// malformed member on a request whose target IS a device of the account is answered as the
+/// constraint violation it is. The REPORT has no such decision in front of it: it models no
+/// access-denied error, so a malformed member is answered as the constraint violation and an
+/// admitted one as the execution store's not-found.
 ///
 /// The rows span `CommandExecutionId` (len 1..64, `^[a-zA-Z0-9_-]+$`): a value the model
 /// admits, one outside its character class, and one past its maximum.
@@ -891,26 +907,34 @@ async fn a_target_outside_the_account_is_refused_before_the_requests_own_members
     ];
 
     for (case, execution_id, admitted) in cases {
-        // The target outside the account: the authorization answer, whatever the id is.
-        for (operation, reply) in [
-            (
-                "GetCommandExecution",
-                emulator
-                    .get_execution(execution_id, &outside, None, REGION)
-                    .await,
-            ),
-            (
-                "DeleteCommandExecution",
-                emulator.delete_execution(execution_id, &outside, REGION).await,
-            ),
-        ] {
-            assert_eq!(
-                (reply.status, reply.member("Message").as_str()),
-                (403, Some("targetArn not found in account")),
-                "case {case:?}: {operation} must answer the ownership refusal before the \
-                 request's own members, got {reply:?}"
-            );
-        }
+        // The target outside the account, on the REMOVAL: the authorization answer, whatever
+        // the id is.
+        let deleted = emulator
+            .delete_execution(execution_id, &outside, REGION)
+            .await;
+        assert_eq!(
+            (deleted.status, deleted.member("Message").as_str()),
+            (403, Some("targetArn not found in account")),
+            "case {case:?}: DeleteCommandExecution must answer the ownership refusal before \
+             the request's own members, got {deleted:?}"
+        );
+        // The same target on the REPORT: the member's own answer where the model refuses the
+        // value, and otherwise the execution store's — an execution of a device of another
+        // account is one this account holds none of.
+        let reported = emulator
+            .get_execution(execution_id, &outside, None, REGION)
+            .await;
+        let expected = if admitted {
+            (404, Some("ResourceNotFoundException"))
+        } else {
+            (400, Some("ValidationException"))
+        };
+        assert_eq!(
+            (reported.status, reported.error_code.as_deref()),
+            expected,
+            "case {case:?}: GetCommandExecution answers no authorization refusal, got \
+             {reported:?}"
+        );
 
         // The same id against a device this account holds: the member's own answer.
         let reply = emulator.get_execution(execution_id, &held, None, REGION).await;
@@ -1557,9 +1581,10 @@ async fn an_execution_of_an_unregistered_device_is_read_and_deleted_like_any_oth
             "case {label:?}: an id this device holds nothing under is 404, got {absent:?}"
         );
 
-        // What still decides the target is the ARN: the same device name under ANOTHER
-        // account names no device of the caller, so that request keeps the authorization
-        // answer — which is what shows the registry was never the gate.
+        // What still decides the device is the ARN: the same device name under ANOTHER
+        // account names no device of the caller, so the stored execution is not one that
+        // request addresses — the REPORT answers its modelled not-found and the REMOVAL the
+        // authorization refusal, and neither reads the record.
         let outside = format!(
             "arn:aws:iot:{}:111122223333:thing/{}",
             case.region, case.thing_name
@@ -1568,9 +1593,18 @@ async fn an_execution_of_an_unregistered_device_is_read_and_deleted_like_any_oth
             .get_execution(case.execution_id, &outside, None, case.region)
             .await;
         assert_eq!(
+            (refused.status, refused.error_code.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {label:?}: another account's ARN for the same device name addresses no \
+             execution of this account, got {refused:?}"
+        );
+        let refused = emulator
+            .delete_execution(case.execution_id, &outside, case.region)
+            .await;
+        assert_eq!(
             (refused.status, refused.member("Message").as_str()),
             (403, Some(NOT_IN_ACCOUNT)),
-            "case {label:?}: another account's ARN for the same device name must stay the \
+            "case {label:?}: deleting through another account's ARN must stay the \
              authorization refusal, got {refused:?}"
         );
         assert_eq!(

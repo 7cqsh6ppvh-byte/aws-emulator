@@ -11,7 +11,12 @@
 //!
 //! The request narrows the listing and, with the same members, decides its ORDER: the
 //! time filter the request carries names the instant the listing both filters and
-//! sorts on, and `sortOrder` which way ([`Selection`]).
+//! sorts on, and `sortOrder` which way ([`Selection`]). ONE of the two time windows is
+//! required — a listing that names neither is refused rather than scanning the account
+//! unbounded — and so is a `commandArn` the account actually holds a command under: a
+//! listing scoped to a command that does not exist is the modelled
+//! `ResourceNotFoundException`, which is how a caller tells it apart from a command with
+//! no executions.
 //!
 //! ## Shape of an operation
 //!
@@ -216,6 +221,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(unavailable("job execution store"));
         };
 
+        // A listing SCOPED to one command is a listing of that command's executions, so
+        // the command is resolved against this account's command store before anything is
+        // listed: a `commandArn` naming a command the account does not hold is the
+        // modelled not-found answer, not a page of no executions. The two are the
+        // distinction a caller cannot otherwise make — "this command has no executions"
+        // against "this command does not exist".
+        if let Some(command_id) = selection.command_arn.as_deref().and_then(command_id_of) {
+            if !state.lock().commands.contains_key(command_id) {
+                return Err(not_found(crate::state::missing_command_message(command_id)));
+            }
+        }
+
         // `namespace` is a property of the COMMAND, which this service owns, so the
         // filter is resolved to the set of command ARNs created in that namespace. A
         // command created without a namespace is in the BASE one: `CreateCommand`'s
@@ -371,13 +388,10 @@ type SortKey = (i64, u64);
 /// The operation documents the order as "descending order based on the start time or
 /// completion time of the executions, that are determined by the startTimeFilter and
 /// completeTimeFilter parameters" (`sortOrder`), so the time filter the request
-/// carries picks the instant — and a request carrying neither orders by when each
-/// execution was created, the only instant every execution has.
+/// carries picks the instant — and every request carries one of the two, a listing
+/// that names neither being refused ([`no_time_filter_message`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Basis {
-    /// `createdAt`: "The date and time at which the command execution was created for
-    /// the target device."
-    Created,
     /// `startedAt`: "The date and time at which the command started executing on the
     /// target device."
     Started,
@@ -390,14 +404,12 @@ impl Basis {
     /// The instant this basis reads off a stored execution, or `None` when the
     /// execution has no such instant yet.
     ///
-    /// Only `Completed` can answer `None`: every execution was created, and every one
-    /// was started by the call that created it
-    /// ([`crate::state::command_execution_started_at`]), while an execution that has
-    /// not reached a terminal status has not completed — so it is not one of the
-    /// executions that "completed any time before or after" anything.
+    /// Only `Completed` can answer `None`: every execution was started by the call that
+    /// created it ([`crate::state::command_execution_started_at`]), while an execution
+    /// that has not reached a terminal status has not completed — so it is not one of
+    /// the executions that "completed any time before or after" anything.
     fn instant(self, record: &::service_common::iot_job_executions::JobExecutionRecord) -> Option<i64> {
         match self {
-            Self::Created => Some(record.queued_at),
             Self::Started => Some(crate::state::command_execution_started_at(record)),
             Self::Completed => crate::state::command_execution_completed_at(record),
         }
@@ -407,7 +419,6 @@ impl Basis {
     /// [`Selection::scope`].
     fn scope(self) -> &'static str {
         match self {
-            Self::Created => "c",
             Self::Started => "s",
             Self::Completed => "d",
         }
@@ -421,7 +432,7 @@ impl Basis {
 /// date and time" and "only before a particular date and time" without stating which
 /// side the instant itself falls on, and an execution whose instant IS the bound is
 /// one the caller named.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Window {
     after: Option<i64>,
     before: Option<i64>,
@@ -476,35 +487,49 @@ impl Selection {
     /// time filters, the API will generate an error" and "You must provide only the
     /// commandArn or the thingArn information depending on whether you want to list
     /// executions for a specific command or an IoT thing. If you provide both fields,
-    /// the API will generate an error." The third is a `TimeFilter` bound that names no
-    /// instant: the member is modelled as a STRING, so the framework cannot have
-    /// refused it, and a filter nobody can evaluate is refused rather than ignored.
+    /// the API will generate an error." — each stated in the service's sentence for a
+    /// request that supplied two members only one of which is accepted
+    /// ([`both_provided_message`]).
+    ///
+    /// The third is a listing with NO time window at all: the service scopes this
+    /// listing by one of the two windows, so a request naming neither is refused
+    /// ([`no_time_filter_message`]) rather than answered with an unbounded scan. The
+    /// fourth is a `TimeFilter` bound that names no instant: the member is modelled as a
+    /// STRING, so the framework cannot have refused it, and a filter nobody can evaluate
+    /// is refused rather than ignored.
     fn of(input: &ListCommandExecutionsInput) -> Result<Self, ListCommandExecutionsError> {
         if input.command_arn.is_some() && input.target_arn.is_some() {
-            return Err(validation(
-                "only one of commandArn and targetArn may be provided".to_string(),
-            ));
+            return Err(validation(both_provided_message(
+                TARGET_ARN_MEMBER,
+                COMMAND_ARN_MEMBER,
+            )));
         }
-        let (basis, filter) = match (
+        let (basis, member, filter) = match (
             input.started_time_filter.as_ref(),
             input.completed_time_filter.as_ref(),
         ) {
             (Some(_), Some(_)) => {
-                return Err(validation(
-                    "only one of startedTimeFilter and completedTimeFilter may be provided"
-                        .to_string(),
-                ));
+                return Err(validation(both_provided_message(
+                    STARTED_TIME_FILTER_MEMBER,
+                    COMPLETED_TIME_FILTER_MEMBER,
+                )));
             }
-            (Some(started), None) => (Basis::Started, Some(("startedTimeFilter", started))),
+            (Some(started), None) => (Basis::Started, STARTED_TIME_FILTER_MEMBER, started),
             (None, Some(completed)) => {
-                (Basis::Completed, Some(("completedTimeFilter", completed)))
+                (Basis::Completed, COMPLETED_TIME_FILTER_MEMBER, completed)
             }
-            (None, None) => (Basis::Created, None),
+            (None, None) => return Err(validation(no_time_filter_message())),
         };
-        let mut window = Window::default();
-        if let Some((member, filter)) = filter {
-            window.after = parse_bound(member, "after", filter.after.as_deref())?;
-            window.before = parse_bound(member, "before", filter.before.as_deref())?;
+        let window = Window {
+            after: parse_bound(member, "after", filter.after.as_deref())?,
+            before: parse_bound(member, "before", filter.before.as_deref())?,
+        };
+        // `status` is "List all command executions FOR THE DEVICE that have a particular
+        // status", so it narrows a listing of a device's executions: a listing scoped to a
+        // COMMAND instead does not support it, and is refused naming the status it was
+        // asked to filter by.
+        if let (Some(status), Some(_)) = (input.status.as_deref(), input.command_arn.as_ref()) {
+            return Err(validation(status_filter_unsupported_message(status)));
         }
         Ok(Self {
             command_arn: input.command_arn.clone(),
@@ -562,6 +587,79 @@ fn validation(message: String) -> ListCommandExecutionsError {
         message: Some(message),
     })
     .into()
+}
+
+/// A refusal of this request as the modelled `ResourceNotFoundException` (HTTP 404, "The
+/// specified resource does not exist"), carrying `message`.
+fn not_found(message: String) -> ListCommandExecutionsError {
+    ListCommandExecutionsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The resource-type token a command's ARN carries, as [`crate::state::command_arn`] mints
+/// one (`arn:<partition>:iot:<region>:<account>:command/<commandId>`).
+const COMMAND_RESOURCE_TYPE: &str = "command";
+
+/// The COMMAND ID a `commandArn` names, or `None` when the value names no command at all.
+///
+/// The ARN is read with the one reading of a caller-supplied ARN this tree has
+/// (`service_common::arn`), so what counts as a command ARN here is what counts as one
+/// wherever else a command is named by ARN. A value that carries no command id names no
+/// command this account could hold OR not hold, so it is left to the listing, which reports
+/// the executions of that ARN — none.
+fn command_id_of(command_arn: &str) -> Option<&str> {
+    ::service_common::arn::resource_id_of_type(command_arn, COMMAND_RESOURCE_TYPE)
+        .filter(|command_id| !command_id.is_empty())
+}
+
+/// The input member a listing names ONE command at.
+const COMMAND_ARN_MEMBER: &str = "commandArn";
+/// The input member a listing names ONE device at.
+const TARGET_ARN_MEMBER: &str = "targetArn";
+/// The input member carrying the window over the instant each execution STARTED.
+const STARTED_TIME_FILTER_MEMBER: &str = "startedTimeFilter";
+/// The input member carrying the window over the instant each execution COMPLETED.
+const COMPLETED_TIME_FILTER_MEMBER: &str = "completedTimeFilter";
+
+/// How this operation refuses a request that supplied BOTH of two members it accepts only
+/// one of — the two scopes a listing may be narrowed to, and the two windows it may be
+/// ordered and filtered by.
+///
+/// FIXED text around the two members: each is named in single quotes, in the order the
+/// sentence states them, and no value of the request is interpolated — the refusal is about
+/// which pair of members arrived together, which is the same sentence whatever they carried.
+fn both_provided_message(first: &str, second: &str) -> String {
+    format!(
+        "Both '{first}' and '{second}' parameter values were provided. Only one valid \
+         parameter value is accepted."
+    )
+}
+
+/// How this operation refuses a listing that asks to filter by `status` while it is scoped
+/// to a COMMAND rather than to a device.
+///
+/// The variable part is the `CommandExecutionStatus` value the request asked to filter by;
+/// the rest is fixed text, stating the member that was supplied and the scope that does not
+/// support it.
+fn status_filter_unsupported_message(status: &str) -> String {
+    format!(
+        "The command execution status {status} value was provided. Listing command executions \
+         for a command ARN does not support filtering by status."
+    )
+}
+
+/// How this operation refuses a listing that carries NEITHER time window.
+///
+/// The two members are the only variable parts, and both are this operation's own: the
+/// sentence states which members were expected and that at least one of them is required,
+/// with nothing of the request in it.
+fn no_time_filter_message() -> String {
+    format!(
+        "No '{STARTED_TIME_FILTER_MEMBER}' or '{COMPLETED_TIME_FILTER_MEMBER}' parameter \
+         value was provided. At least one valid parameter is expected."
+    )
 }
 
 /// One bound of a `TimeFilter` as the instant it names, or the modelled
