@@ -125,6 +125,10 @@ service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
 # advanced selector names the `Data` category delivers for a call on the CONTENTS of a
 # resource (`tests/all/trail_log_file_delivery_of_data_events.rs`).
 service-com-amazonaws-cognitoidentity-awscognitoidentityservice = { workspace = true }
+# Signs a user in, so a suite can present the identity token a user pool really issued as the
+# `Logins` entry of an identity-pool data call — the login a client of a pool fronted by a user
+# pool makes (`tests/all/trail_delivery_of_identity_pool_calls.rs`).
+service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice = { workspace = true }
 # Serves the EventBridge data plane beside this one, so a suite can assert what a trail whose
 # advanced selector names the event-bus resource type delivers for a publication onto one bus
 # and withholds for a publication onto another
