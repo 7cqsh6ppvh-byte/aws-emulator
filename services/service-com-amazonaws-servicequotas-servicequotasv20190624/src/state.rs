@@ -3009,6 +3009,12 @@ fn service(code: &'static str, name: &'static str, quotas: Vec<QuotaRow>) -> Cat
 /// `NoSuchResourceException` (which belongs to a code that is not an AWS service
 /// code at all) would be the wrong answer.
 ///
+/// Such an empty set is this catalog's GAP IN COVERAGE rather than a published fact:
+/// AWS publishes a default-quota set for every service code its inventory lists, so a
+/// code whose published rows can be sourced carries them — that is what
+/// [`seed_quota_catalog`] grows — and the 200-with-no-rows answer is only what a code
+/// whose rows no source available here states falls back to.
+///
 /// The `QuotaCode` of a row is AWS's own where the table carries it, else the
 /// descriptive one ([`descriptive_quota_code`]).
 fn seed_default_quotas() -> Vec<DefaultQuota> {
@@ -3242,7 +3248,10 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         // default quota at all). Every one of those services stays in
         // [`SEED_SERVICE_CATALOG`], so its code still resolves; the quotas AWS
         // publishes for it carry no name or value this catalog can source, which is
-        // why nothing replaces the dropped rows. `resource-groups` is the one of
+        // why nothing replaces the dropped rows — with ONE exception: `datasync`,
+        // whose published rows the recorded listing of that code DOES state, so they
+        // are served under AWS's own codes ([`datasync_quotas`]), the task plane the
+        // dropped stand-in named among them. `resource-groups` is the one of
         // them whose AWS code IS citable (`L-2BAA18A0`, default 100): that quota is
         // published with a usage metric, and no source available here states the
         // metric's own dimension values, so the row is left to the
@@ -3452,6 +3461,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
                 )],
         ),
         service("codedeploy", "AWS CodeDeploy", codedeploy_quotas()),
+        service(
+            "codeguru-profiler",
+            "Amazon CodeGuru Profiler",
+            codeguru_profiler_quotas(),
+        ),
         service("codepipeline", "AWS CodePipeline", codepipeline_quotas()),
         service(
             "cognito-identity",
@@ -3503,12 +3517,22 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         ),
         service("controltower", "AWS Control Tower", controltower_quotas()),
         service("databrew", "AWS Glue DataBrew", databrew_quotas()),
+        service("dataexchange", "AWS Data Exchange", dataexchange_quotas()),
+        service("datapipeline", "AWS Data Pipeline", datapipeline_quotas()),
+        service("datasync", "AWS DataSync", datasync_quotas()),
         service("dax", "Amazon DynamoDB Accelerator (DAX)", dax_quotas()),
+        service("devicefarm", "AWS Device Farm", devicefarm_quotas()),
         service(
             "directconnect",
             "AWS Direct Connect",
             directconnect_quotas(),
         ),
+        service(
+            "discovery",
+            "AWS Application Discovery Service",
+            discovery_quotas(),
+        ),
+        service("dlm", "Amazon Data Lifecycle Manager", dlm_quotas()),
         service(
             "dms",
             "AWS Database Migration Service (AWS DMS)",
@@ -3519,7 +3543,12 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon DocumentDB (with MongoDB compatibility)",
             docdb_quotas(),
         ),
+        // The display name the integrated-service inventory reports for this code, which
+        // is one unspaced word rather than the console's product name (see
+        // [`SEED_SERVICE_CATALOG`]).
+        service("drs", "ElasticDisasterRecovery", drs_quotas()),
         service("ds", "AWS Directory Service", ds_quotas()),
+        service("dsql", "Amazon Aurora DSQL", dsql_quotas()),
         service("dynamodb", "Amazon DynamoDB", dynamodb_quotas()),
         service(
             "ebs",
@@ -3531,6 +3560,10 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon Elastic Compute Cloud (Amazon EC2)",
             ec2_quotas(),
         ),
+        // The IP Address Manager plane of EC2, a service code of its own beside `ec2`
+        // with a catalog of its own, listed under the bare feature name the
+        // integrated-service inventory reports for it.
+        service("ec2-ipam", "IPAM", ec2_ipam_quotas()),
         service(
             "ecr",
             "Amazon Elastic Container Registry (Amazon ECR)",

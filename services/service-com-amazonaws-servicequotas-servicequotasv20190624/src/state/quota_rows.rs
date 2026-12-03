@@ -44,7 +44,7 @@
 //! be sourced. The alternative, publishing no row, is worse: it makes a quota AWS publishes
 //! look nonexistent, which is the fault this file exists to avoid.
 
-use super::{quota, QuotaRow, LEVEL_ACCOUNT, LEVEL_ALL};
+use super::{quota, QuotaRow, LEVEL_ACCOUNT, LEVEL_ALL, RESOURCE_COUNT_PERIOD_MINUTES};
 use crate::ops::types::MetricInfo;
 
 // The row tables of the services whose catalogs run long enough to own a file: one module
@@ -85,6 +85,7 @@ mod cloudwatchpredictions;
 mod codeartifact;
 mod codecatalyst;
 mod codedeploy;
+mod codeguru_profiler;
 mod codepipeline;
 mod cognito_identity;
 mod cognito_idp;
@@ -94,12 +95,21 @@ mod connect_campaigns;
 mod comprehendmedical;
 mod controltower;
 mod databrew;
+mod dataexchange;
+mod datapipeline;
+mod datasync;
 mod dax;
+mod devicefarm;
 mod directconnect;
+mod discovery;
+mod dlm;
 mod dms;
 mod docdb;
+mod drs;
+mod dsql;
 mod dynamodb;
 mod ebs;
+mod ec2_ipam;
 mod ecr;
 mod eks;
 mod elasticache;
@@ -163,6 +173,7 @@ pub(super) use cloudwatchpredictions::cloudwatchpredictions_quotas;
 pub(super) use codeartifact::codeartifact_quotas;
 pub(super) use codecatalyst::codecatalyst_quotas;
 pub(super) use codedeploy::codedeploy_quotas;
+pub(super) use codeguru_profiler::codeguru_profiler_quotas;
 pub(super) use codepipeline::codepipeline_quotas;
 pub(super) use cognito_identity::cognito_identity_quotas;
 pub(super) use cognito_idp::cognito_idp_quotas;
@@ -172,12 +183,21 @@ pub(super) use comprehendmedical::comprehendmedical_quotas;
 pub(super) use connect_campaigns::connect_campaigns_quotas;
 pub(super) use controltower::controltower_quotas;
 pub(super) use databrew::databrew_quotas;
+pub(super) use dataexchange::dataexchange_quotas;
+pub(super) use datapipeline::datapipeline_quotas;
+pub(super) use datasync::datasync_quotas;
 pub(super) use dax::dax_quotas;
+pub(super) use devicefarm::devicefarm_quotas;
 pub(super) use directconnect::directconnect_quotas;
+pub(super) use discovery::discovery_quotas;
+pub(super) use dlm::dlm_quotas;
 pub(super) use dms::dms_quotas;
 pub(super) use docdb::docdb_quotas;
+pub(super) use drs::drs_quotas;
+pub(super) use dsql::dsql_quotas;
 pub(super) use dynamodb::dynamodb_quotas;
 pub(super) use ebs::ebs_quotas;
+pub(super) use ec2_ipam::ec2_ipam_quotas;
 pub(super) use ecr::ecr_quotas;
 pub(super) use eks::eks_quotas;
 pub(super) use elasticache::elasticache_quotas;
