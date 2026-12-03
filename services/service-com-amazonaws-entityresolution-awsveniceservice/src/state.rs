@@ -2004,6 +2004,20 @@ pub fn new_policy_token() -> String {
     ::emulator_telemetry::BatchId::random().as_str().to_string()
 }
 
+/// A freshly minted identifier for ONE write of a job's output table: a hyphenated v4
+/// UUID, which is the form a part file carries the id of the write that produced it in
+/// ([`matching_run::output_part_name`]).
+///
+/// The entropy is the same audited generator [`new_hex_id`] and [`new_policy_token`]
+/// borrow — `emulator_telemetry`'s `BatchId::random()`,
+/// `uuid::Uuid::new_v4().as_hyphenated()` verbatim — so nothing new enters the workspace
+/// lockfile for it, and the hyphens are KEPT, as that form carries them. It is minted
+/// once per write, so two writes into one folder never name the same part file. It is an
+/// identifier of a write, never a credential.
+pub fn new_write_job_id() -> String {
+    ::emulator_telemetry::BatchId::random().as_str().to_string()
+}
+
 /// The `ResolutionType` for which matching workflows have no incremental processing.
 ///
 /// One of the values `ResolutionType` admits

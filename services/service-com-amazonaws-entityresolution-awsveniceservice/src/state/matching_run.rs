@@ -134,9 +134,19 @@ const MATCH_ID_COLUMN: &str = "MatchID";
 /// to its group — empty for a record no rule joined to another.
 const MATCH_RULE_COLUMN: &str = "MatchRule";
 
-/// The name of the object one run writes its output table as, under the per-run prefix
-/// [`output_key`] builds.
-pub(super) const OUTPUT_PART_NAME: &str = "part-00000.csv";
+/// The folder of the run's own folder that a run's output table is written in: a job's
+/// data files sit under the outcome they were written for, so the output of a run that
+/// SUCCEEDED is located below the run's folder rather than in it.
+pub(super) const OUTPUT_OUTCOME_FOLDER: &str = "success";
+
+/// The ordinal of the single partition one run writes its output table as: a table small
+/// enough to be written whole is one part, the first.
+const FIRST_PART: &str = "part-00000";
+
+/// What a written part of the output table carries after the id of the write that
+/// produced it: the counter of the file within its partition, then the extension of the
+/// format the table is written in.
+const PART_SUFFIX: &str = "c000.csv";
 
 /// What a run needs in order to be performed, copied out of the store under its lock so
 /// nothing is read from the store while Glue or Amazon S3 is being called.
@@ -420,7 +430,12 @@ pub async fn perform<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             run.output.output_s3_path
         ));
     };
-    let key = output_key(&prefix, &run.workflow_name, &run.job_id);
+    let key = output_key(
+        &prefix,
+        &run.workflow_name,
+        &run.job_id,
+        &super::new_write_job_id(),
+    );
     if let Err(reason) = write_object(&client, &bucket, &key, document).await {
         return failed(reason);
     }
@@ -518,15 +533,24 @@ pub(super) fn s3_location(path: &str) -> Option<(String, String)> {
     (!bucket.is_empty()).then(|| (bucket.to_string(), key.to_string()))
 }
 
-/// The key the output table is written under: the output path's own key as a prefix,
-/// then this WORKFLOW and this JOB, then the part name.
+/// The key the output table of ONE run is written under: the output path's own key as a
+/// prefix, then this WORKFLOW and this JOB, then the outcome the table was written for,
+/// then the part file of the write that produced it.
 ///
 /// `outputS3Path` is "the S3 path to which Entity Resolution will write the output
 /// table" (`smithy_query(query="shape",shape="JobOutputSource")`), i.e. a prefix the run
-/// writes its table under rather than an object name of its own. The run's own two
-/// segments are CHOSEN for this emulator — the model fixes no layout — and they are what
-/// keeps one run's output from replacing another's: a job reports where THAT run wrote.
-pub(super) fn output_key(prefix: &str, workflow_name: &str, job_id: &str) -> String {
+/// writes its table under rather than an object name of its own, and the layout below it
+/// is the one a finished job's output is located by: the WORKFLOW and the JOB, so one
+/// run's output never replaces another's and a job's output is addressable from the
+/// workflow name and the `jobId` alone; then [`OUTPUT_OUTCOME_FOLDER`], the outcome the
+/// table was written for; then one part file per written partition, a table written whole
+/// being the first part ([`output_part_name`]).
+pub(super) fn output_key(
+    prefix: &str,
+    workflow_name: &str,
+    job_id: &str,
+    write_job_id: &str,
+) -> String {
     let mut key = prefix.to_string();
     if !key.is_empty() && !key.ends_with('/') {
         key.push('/');
@@ -535,8 +559,23 @@ pub(super) fn output_key(prefix: &str, workflow_name: &str, job_id: &str) -> Str
     key.push('/');
     key.push_str(job_id);
     key.push('/');
-    key.push_str(OUTPUT_PART_NAME);
+    key.push_str(OUTPUT_OUTCOME_FOLDER);
+    key.push('/');
+    key.push_str(&output_part_name(write_job_id));
     key
+}
+
+/// The name of the object one run writes its whole output table as:
+/// `part-00000-<write job id>-c000.csv` — the ordinal of the partition the part holds
+/// ([`FIRST_PART`]), the id of the WRITE that produced it ([`super::new_write_job_id`]),
+/// the counter of the file within that partition and the extension of the format the
+/// table is written in ([`PART_SUFFIX`]).
+///
+/// The id belongs to the WRITE, so two writes into one folder never name the same part
+/// file; everything around it is fixed, so a reader selects the parts of a run by the
+/// name a part carries.
+pub(super) fn output_part_name(write_job_id: &str) -> String {
+    format!("{FIRST_PART}-{write_job_id}-{PART_SUFFIX}")
 }
 
 /// Resolve every input source in `sources` against the Glue Data Catalog on the shared

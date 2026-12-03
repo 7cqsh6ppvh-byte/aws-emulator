@@ -578,7 +578,12 @@ pub async fn perform<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             run.output_s3_path
         ));
     };
-    let key = matching_run::output_key(&prefix, &run.workflow_name, &run.job_id);
+    let key = matching_run::output_key(
+        &prefix,
+        &run.workflow_name,
+        &run.job_id,
+        &super::new_write_job_id(),
+    );
     if let Err(reason) = matching_run::write_object(&client, &bucket, &key, document).await {
         return failed(reason);
     }

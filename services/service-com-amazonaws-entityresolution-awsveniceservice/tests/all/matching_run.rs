@@ -863,13 +863,7 @@ async fn a_rule_based_run_resolves_records_into_match_groups_and_writes_them() {
             "case {label:?}: the run must write exactly one output object under the \
              workflow's output path, got {keys:?}"
         );
-        assert_eq!(
-            keys[0],
-            format!("{OUTPUT_PREFIX}/{workflow}/{job_id}/part-00000.csv"),
-            "case {label:?}: the output object must live under this job's own prefix, got \
-             {:?}",
-            keys[0]
-        );
+        assert_output_layout(label, &keys[0], OUTPUT_PREFIX, &workflow, &job_id);
         let document = emulator
             .object_text(OUTPUT_BUCKET, &keys[0])
             .await
@@ -1382,6 +1376,285 @@ async fn an_output_attribute_marked_hashed_carries_the_digest_of_the_value() {
             row.get("id").map(String::as_str),
             Some(id),
             "an unhashed output column must carry the value itself, got {row:?}"
+        );
+    }
+}
+
+/// The layout a finished job's output table is written under, asserted over one listed
+/// `key`: the output path's own key, then the WORKFLOW and the JOB, then the outcome the
+/// table was written for, then the part file of the write that produced it —
+/// `<outputS3Path key>/<workflowName>/<jobId>/success/part-00000-<write job id>-c000.csv`.
+///
+/// Only the id of the WRITE varies: the partition ordinal, the file counter and the
+/// format's extension are fixed, and the id is a hyphenated v4 UUID (its version digit
+/// and variant nibble are part of that form), so a client selects a run's parts by the
+/// name a part carries rather than by a value this emulator chose.
+pub(crate) fn assert_output_layout(
+    case: &str,
+    key: &str,
+    prefix: &str,
+    workflow: &str,
+    job_id: &str,
+) {
+    let trimmed = prefix.trim_end_matches('/');
+    let folder = if trimmed.is_empty() {
+        format!("{workflow}/{job_id}/success/")
+    } else {
+        format!("{trimmed}/{workflow}/{job_id}/success/")
+    };
+    let part = key.strip_prefix(&folder).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the output table must be written under {folder:?}, got {key:?}"
+        )
+    });
+    let part_name = ::regex::Regex::new(
+        r"^part-00000-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-c000\.csv$",
+    )
+    .expect("the part-name pattern compiles");
+    assert!(
+        part_name.is_match(part),
+        "case {case:?}: the written partition must be named \
+         part-00000-<write job id>-c000.csv, got {part:?} (whole key {key:?})"
+    );
+}
+
+/// One row of [`a_runs_output_table_is_written_under_the_runs_own_folder`]: the
+/// `outputS3Path` a workflow is created with, and the key prefix that path names.
+#[derive(Debug, Clone, Copy)]
+struct OutputPathCase {
+    case: &'static str,
+    /// What follows `s3://<bucket>` in `outputSourceConfig[0].outputS3Path`, which the
+    /// modelled pattern admits as `(/.*)?` — including nothing at all
+    /// (`smithy_query(query="shape",shape="JobOutputSource")`).
+    path_tail: &'static str,
+    /// The key prefix that path names: what the run's own folder sits below.
+    prefix: &'static str,
+}
+
+/// The rows span what the layout rule generalises over — the FORM of the output path the
+/// workflow names, which is the only part of the key the request supplies.
+fn output_path_cases() -> Vec<OutputPathCase> {
+    vec![
+        OutputPathCase {
+            case: "a prefix named without a trailing separator",
+            path_tail: "/matches",
+            prefix: "matches",
+        },
+        OutputPathCase {
+            case: "a prefix named with a trailing separator",
+            path_tail: "/matches-slash/",
+            prefix: "matches-slash",
+        },
+        OutputPathCase {
+            case: "a prefix of several segments",
+            path_tail: "/one/two/three",
+            prefix: "one/two/three",
+        },
+        OutputPathCase {
+            case: "the bucket itself, with no prefix at all",
+            path_tail: "",
+            prefix: "",
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_runs_output_table_is_written_under_the_runs_own_folder() {
+    // RULE: a matching job writes its output table under the run's OWN folder below the
+    // workflow's `outputS3Path` — the workflow name, then the `jobId`, then the outcome
+    // the table was written for — as the part file of the write that produced it. So a
+    // client that has the output path, the workflow name and the `jobId` locates a
+    // finished run's output by listing exactly `<outputS3Path>/<workflowName>/<jobId>/`,
+    // whatever form the output path itself takes.
+    let emulator = Emulator::new();
+    emulator.given_bucket(INPUT_BUCKET).await;
+    emulator.given_bucket(OUTPUT_BUCKET).await;
+    emulator.given_database().await;
+    emulator
+        .given_object(
+            INPUT_BUCKET,
+            "layout/people.csv",
+            "id,email,phone\n\
+             r1,ada@example.com,555-0100\n\
+             r2,ada@example.com,555-0200\n",
+        )
+        .await;
+    emulator
+        .given_table(
+            "layout",
+            &format!("s3://{INPUT_BUCKET}/layout/"),
+            &["id", "email", "phone"],
+            None,
+        )
+        .await;
+    emulator
+        .given_schema_mapping("layoutschema", &id_email_phone_fields())
+        .await;
+
+    for (index, case) in output_path_cases().into_iter().enumerate() {
+        let label = case.case;
+        let workflow = format!("layoutflow{index}");
+        let created = emulator
+            .create_workflow(&workflow_request(
+                &workflow,
+                "layoutschema",
+                "layout",
+                None,
+                id_email_output(),
+                &format!("s3://{OUTPUT_BUCKET}{}", case.path_tail),
+                rule_based(json!([{ "ruleName": "emailRule", "matchingKeys": ["email"] }])),
+            ))
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {label:?}: the workflow must be created, got {created:?}"
+        );
+        let started = emulator.start_job(&workflow).await;
+        assert_eq!(
+            started.status, 200,
+            "case {label:?}: StartMatchingJob must answer 200, got {started:?}"
+        );
+        let job_id = started.text("jobId");
+        let settled = emulator.settle(label, &workflow, &job_id).await;
+        assert_eq!(
+            settled.text("status"),
+            "SUCCEEDED",
+            "case {label:?}: the run must succeed, got {:?}",
+            settled.body
+        );
+
+        // What a client does to find the output: list the run's own folder below the
+        // output path.
+        let trimmed = case.prefix.trim_end_matches('/');
+        let run_folder = if trimmed.is_empty() {
+            format!("{workflow}/{job_id}/")
+        } else {
+            format!("{trimmed}/{workflow}/{job_id}/")
+        };
+        let keys = emulator.keys_under(OUTPUT_BUCKET, &run_folder).await;
+        assert_eq!(
+            keys.len(),
+            1,
+            "case {label:?}: the run's folder {run_folder:?} must hold exactly the one \
+             part file the run wrote, got {keys:?}"
+        );
+        assert_output_layout(label, &keys[0], case.prefix, &workflow, &job_id);
+
+        // Round trip: the object at that key is the run's output table, read back
+        // through `GetObject`.
+        let document = emulator
+            .object_text(OUTPUT_BUCKET, &keys[0])
+            .await
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {label:?}: the output table must be readable at {:?}",
+                    keys[0]
+                )
+            });
+        let output = OutputTable::parse(label, &document);
+        for id in ["r1", "r2"] {
+            assert!(
+                output.row(id).is_some(),
+                "case {label:?}: the output table at {:?} must hold the record {id:?}, \
+                 got {:?}",
+                keys[0],
+                output.rows
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_runs_of_one_workflow_write_two_output_tables() {
+    // The run's own folder is what keeps one run's output from replacing another's: two
+    // runs of one workflow write under two `jobId` folders, and both tables stay
+    // readable at the key each run wrote.
+    let emulator = Emulator::new();
+    emulator.given_bucket(INPUT_BUCKET).await;
+    emulator.given_bucket(OUTPUT_BUCKET).await;
+    emulator.given_database().await;
+    emulator
+        .given_object(
+            INPUT_BUCKET,
+            "twice/people.csv",
+            "id,email,phone\n\
+             r1,ada@example.com,555-0100\n\
+             r2,ada@example.com,555-0200\n",
+        )
+        .await;
+    emulator
+        .given_table(
+            "twice",
+            &format!("s3://{INPUT_BUCKET}/twice/"),
+            &["id", "email", "phone"],
+            None,
+        )
+        .await;
+    emulator
+        .given_schema_mapping("twiceschema", &id_email_phone_fields())
+        .await;
+    let created = emulator
+        .create_workflow(&workflow_request(
+            "twiceflow",
+            "twiceschema",
+            "twice",
+            None,
+            id_email_output(),
+            &format!("s3://{OUTPUT_BUCKET}/{OUTPUT_PREFIX}"),
+            rule_based(json!([{ "ruleName": "emailRule", "matchingKeys": ["email"] }])),
+        ))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "the workflow must be created, got {created:?}"
+    );
+
+    let mut written: Vec<(String, String)> = Vec::new();
+    for run in ["first run", "second run"] {
+        let started = emulator.start_job("twiceflow").await;
+        assert_eq!(
+            started.status, 200,
+            "case {run:?}: StartMatchingJob must answer 200, got {started:?}"
+        );
+        let job_id = started.text("jobId");
+        let settled = emulator.settle(run, "twiceflow", &job_id).await;
+        assert_eq!(
+            settled.text("status"),
+            "SUCCEEDED",
+            "case {run:?}: the run must succeed, got {:?}",
+            settled.body
+        );
+        let keys = emulator
+            .keys_under(OUTPUT_BUCKET, &format!("{OUTPUT_PREFIX}/twiceflow/{job_id}/"))
+            .await;
+        assert_eq!(
+            keys.len(),
+            1,
+            "case {run:?}: the run's own folder must hold exactly one part file, got \
+             {keys:?}"
+        );
+        assert_output_layout(run, &keys[0], OUTPUT_PREFIX, "twiceflow", &job_id);
+        written.push((run.to_string(), keys[0].clone()));
+    }
+
+    assert_ne!(
+        written[0].1, written[1].1,
+        "two runs of one workflow must write two keys, got {written:?}"
+    );
+    let keys = emulator
+        .keys_under(OUTPUT_BUCKET, &format!("{OUTPUT_PREFIX}/twiceflow/"))
+        .await;
+    assert_eq!(
+        keys.len(),
+        2,
+        "both runs' output tables must remain under the workflow's output path, got \
+         {keys:?}"
+    );
+    for (run, key) in &written {
+        assert!(
+            emulator.object_text(OUTPUT_BUCKET, key).await.is_some(),
+            "case {run:?}: the output table written at {key:?} must still be readable, \
+             the workflow's path holding {keys:?}"
         );
     }
 }

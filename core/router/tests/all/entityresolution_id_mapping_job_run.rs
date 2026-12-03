@@ -71,9 +71,18 @@ const PHASE_DEADLINE: Duration = Duration::from_secs(120);
 /// How long each look waits before looking again.
 const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
-/// The object one run writes its table as, under the per-run prefix the run builds from
-/// the output path, the workflow and the job.
-const PART_NAME: &str = "part-00000.csv";
+/// The object name every input table is staged as under its location: one part of the
+/// comma-separated table a run reads.
+const INPUT_OBJECT_NAME: &str = "part-00000.csv";
+
+/// What the name of the object ONE run writes its table as opens with: the ordinal of the
+/// partition the part holds.
+const OUTPUT_PART_PREFIX: &str = "part-00000-";
+
+/// What that name closes with: the counter of the file within its partition, then the
+/// extension of the format the table is written in. Between the two sits the id of the
+/// WRITE that produced the part, which is the only part of the name that varies.
+const OUTPUT_PART_SUFFIX: &str = "-c000.csv";
 
 /// What a dispatched request answered.
 #[derive(Debug)]
@@ -267,7 +276,7 @@ async fn given_table(router: &MultiServiceRouter, table: &str, prefix: &str, csv
     let staged = s3(
         router,
         "PUT",
-        &format!("/{BUCKET}/{prefix}{PART_NAME}"),
+        &format!("/{BUCKET}/{prefix}{INPUT_OBJECT_NAME}"),
         csv.as_bytes().to_vec(),
     )
     .await;
@@ -503,6 +512,37 @@ async fn table_rows(router: &MultiServiceRouter, key: &str) -> Vec<Vec<String>> 
         .collect()
 }
 
+/// Whether `name` is the name one run's write gives the part it wrote: the fixed text
+/// around the id of that write, which it carries as a hyphenated v4 UUID.
+fn is_output_part_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(OUTPUT_PART_PREFIX) else {
+        return false;
+    };
+    let Some(write_job_id) = rest.strip_suffix(OUTPUT_PART_SUFFIX) else {
+        return false;
+    };
+    is_hyphenated_uuid_v4(write_job_id)
+}
+
+/// Whether `value` is a hyphenated v4 UUID: the 8-4-4-4-12 grouping of lower-case
+/// hexadecimal, with the version digit opening the third group and the variant nibble the
+/// fourth (RFC 4122).
+fn is_hyphenated_uuid_v4(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    if groups.len() != 5 {
+        return false;
+    }
+    let shaped = groups.iter().zip([8usize, 4, 4, 4, 12]).all(|(group, width)| {
+        group.len() == width
+            && group
+                .chars()
+                .all(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase())
+    });
+    shaped
+        && groups[2].starts_with('4')
+        && groups[3].starts_with(['8', '9', 'a', 'b'])
+}
+
 /// The `(sourceNamespace, sourceId, targetNamespace, targetId, matchRule)` of every
 /// mapping the object under `prefix` holds, with the header line checked.
 async fn written_mappings(
@@ -524,9 +564,23 @@ async fn written_mappings(
         "case {case:?}: the run must write exactly one object under {prefix:?}, got {keys:?}"
     );
     let key = &keys[0];
+    // The run's output table lives under the RUN's own folder below the output path —
+    // this job, then the outcome the table was written for — as the part file of the
+    // write that produced it.
+    let run_folder = format!("/{job_id}/success/");
+    let part = key
+        .split_once(run_folder.as_str())
+        .map(|(_, part)| part)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the written object must sit under the run's own folder \
+                 {run_folder:?}, got {key:?} for job {job_id:?}"
+            )
+        });
     assert!(
-        key.contains(job_id) && key.ends_with(PART_NAME),
-        "case {case:?}: the written object must be the job's own, got {key:?} for job \
+        !part.contains('/') && is_output_part_name(part),
+        "case {case:?}: the written object must be named \
+         part-00000-<write job id>-c000.csv, got {part:?} (whole key {key:?}) for job \
          {job_id:?}"
     );
     let rows = table_rows(router, key).await;
