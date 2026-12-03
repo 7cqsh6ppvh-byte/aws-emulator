@@ -21,6 +21,14 @@
 //! bad value rather than a fact about the cluster being changed, so it is that same
 //! invalid parameter.
 //!
+//! An update whose ids the account DOES hold is accepted, and a cluster update is
+//! ASYNCHRONOUS — "Cluster updates are asynchronous... During an update, the cluster
+//! status moves to UPDATING... When the update is complete... the cluster status moves to
+//! Active" (`UpdateClusterConfig`) — so the groups it names are what the cluster reports
+//! once that update has COMPLETED, and until then the cluster reports the configuration
+//! it already carried. This suite therefore LOOKS for that completion instead of reading
+//! the cluster at an instant of its own.
+//!
 //! The rule needs EKS and EC2 on one engine, which is why this suite lives here rather
 //! than in the EKS crate: only EC2 can say whether the account holds a group of an id.
 //!
@@ -313,13 +321,14 @@ fn wait_until_active(
 /// Look again until the cluster reports `expected` as its `securityGroupIds`, and answer the
 /// read that found them.
 ///
-/// The configuration an accepted update puts in force is reported once the move the clock
-/// owes that update has been materialised, which any reporting call of this service does — it
-/// even waits the remaining span out — but that wait is BEST EFFORT (it is bounded by a pool
-/// of permits this service shares across every call in the process), so one look taken while
-/// the host is busy can still find the cluster mid-update. The CONDITION is therefore what is
-/// waited for, on the same cadence and the same generous deadline as the activation above,
-/// rather than one look.
+/// A cluster update is asynchronous — "Cluster updates are asynchronous... During an update,
+/// the cluster status moves to UPDATING... When the update is complete... the cluster status
+/// moves to Active" (`UpdateClusterConfig`) — so the configuration an accepted update puts in
+/// force is reported once the move the clock owes that update has been materialised, and until
+/// then the cluster reports the configuration it already carried. Materialising happens on
+/// whichever reporting call finds the instant passed, so the CONDITION is what is waited for,
+/// on the same cadence and the same generous deadline as the activation above, rather than one
+/// look taken at an instant this test picks.
 fn wait_for_security_groups(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
@@ -581,82 +590,102 @@ fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
                 unchanged.text
             );
 
-            let case = "an update naming a group the account holds, in the cluster's VPC";
-            let accepted = eks(
-                &router,
-                &runtime,
-                "POST",
-                &update_uri,
-                Some(serde_json::json!({
-                    "resourcesVpcConfig": { "securityGroupIds": [own_groups[0]] },
-                })),
-            );
-            assert_eq!(
-                accepted.status, 200,
-                "case {case:?}: must be served, got {accepted:?}"
-            );
-            // What says the update was TAKEN is the update the call reported, read back as
-            // the cluster's own, and the configuration the cluster carries ONCE THE UPDATE
-            // HAS COMPLETED: "Cluster updates are asynchronous... During an update, the
-            // cluster status moves to UPDATING... When the update is complete... the cluster
-            // status moves to Active" (`UpdateClusterConfig`), so a read of the CLUSTER
-            // reports that transient status rather than hiding it, and the configuration
-            // the completion writes is observed by looking again until the move the clock
-            // owes it has been materialised — never by waiting a fixed span for it.
-            let update_id = accepted.body["update"]["id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            assert!(
-                !update_id.is_empty(),
-                "case {case:?}: the accepted update must report an id, got {}",
-                accepted.text
-            );
-            assert_eq!(
-                accepted.body["update"]["status"],
-                serde_json::json!("InProgress"),
-                "case {case:?}: the accepting call reports the update it started in flight, \
-                 got {}",
-                accepted.text
-            );
-            // The read that FOLLOWS the accepted update sees the cluster UNDER it — Amazon
-            // EKS states the status a cluster carries while an update runs as one its
-            // clients read ("During an update, the cluster status moves to UPDATING... When
-            // the update is complete... the cluster status moves to Active") — and the clock
-            // then hands the cluster back with what the update changed on it. The hand-back
-            // is polled for as the CONDITION it is, under the same generous deadline the
-            // create's move is polled under, so what is asserted is the two states the
-            // update passes through and not how quickly this host runs the span.
-            let under_update = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
-            assert_eq!(
-                under_update.body["cluster"]["status"],
-                serde_json::json!("UPDATING"),
-                "case {case:?}: the cluster is reported under the update it took, got {}",
-                under_update.text
-            );
-            // The update the accepting call reported is the cluster's OWN update.
-            let described = eks(
-                &router,
-                &runtime,
-                "GET",
-                &format!("/clusters/{cluster}/updates/{update_id}"),
-                None,
-            );
-            assert_eq!(
-                (described.status, described.body["update"]["id"].as_str()),
-                (200, Some(update_id.as_str())),
-                "case {case:?}: the update the call reported must be the cluster's own, got \
-                 {described:?}"
-            );
-            // The group the update named is what the cluster carries once that update has
-            // been materialised, which is the condition this waits for.
-            wait_for_security_groups(
-                &router,
-                &runtime,
-                case,
-                cluster,
-                &serde_json::json!([own_groups[0]]),
-            );
+            // Groups the account DOES hold, in the cluster's own VPC, are taken — one of
+            // them and then two of them, so what the update writes is the LIST the
+            // request named and not a fact about a single group.
+            for (case, named) in [
+                (
+                    "an update naming one group the account holds, in the cluster's VPC",
+                    vec![own_groups[0].clone()],
+                ),
+                (
+                    "an update naming two groups the account holds, in the cluster's VPC",
+                    vec![own_groups[1].clone(), own_groups[2].clone()],
+                ),
+            ] {
+                let accepted = eks(
+                    &router,
+                    &runtime,
+                    "POST",
+                    &update_uri,
+                    Some(serde_json::json!({
+                        "resourcesVpcConfig": { "securityGroupIds": named },
+                    })),
+                );
+                assert_eq!(
+                    accepted.status, 200,
+                    "case {case:?}: must be served, got {accepted:?}"
+                );
+                // What says the update was TAKEN is the update the call reported, read
+                // back as the cluster's own, and the configuration the cluster carries
+                // ONCE THE UPDATE HAS COMPLETED: "Cluster updates are asynchronous...
+                // During an update, the cluster status moves to UPDATING... When the
+                // update is complete... the cluster status moves to Active"
+                // (`UpdateClusterConfig`), so a read of the CLUSTER reports that transient
+                // status rather than hiding it, and the configuration the completion
+                // writes is observed by looking again until the move the clock owes it has
+                // been materialised — never by waiting a fixed span for it.
+                let update_id = accepted.body["update"]["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                assert!(
+                    !update_id.is_empty(),
+                    "case {case:?}: the accepted update must report an id, got {}",
+                    accepted.text
+                );
+                assert_eq!(
+                    accepted.body["update"]["status"],
+                    serde_json::json!("InProgress"),
+                    "case {case:?}: the accepting call reports the update it started in \
+                     flight, got {}",
+                    accepted.text
+                );
+                // The read that FOLLOWS the accepted update sees the cluster UNDER it:
+                // Amazon EKS states the status a cluster carries while an update runs as one
+                // its clients read, so a read of the CLUSTER reports it rather than hiding
+                // it.
+                let under_update =
+                    eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
+                assert_eq!(
+                    under_update.body["cluster"]["status"],
+                    serde_json::json!("UPDATING"),
+                    "case {case:?}: the cluster is reported under the update it took, got {}",
+                    under_update.text
+                );
+                // The update the accepting call reported is the cluster's OWN update.
+                let described = eks(
+                    &router,
+                    &runtime,
+                    "GET",
+                    &format!("/clusters/{cluster}/updates/{update_id}"),
+                    None,
+                );
+                assert_eq!(
+                    (described.status, described.body["update"]["id"].as_str()),
+                    (200, Some(update_id.as_str())),
+                    "case {case:?}: the update the call reported must be the cluster's \
+                     own, got {described:?}"
+                );
+                // The read that found them is the cluster's SETTLED record: completing a
+                // control-plane update writes the configuration it carried and hands the
+                // cluster back to the status it was taken from, so the same read reports
+                // `ACTIVE` ("When the update is complete... the cluster status moves to
+                // Active", `UpdateClusterConfig`).
+                let settled = wait_for_security_groups(
+                    &router,
+                    &runtime,
+                    case,
+                    cluster,
+                    &serde_json::json!(named),
+                );
+                assert_eq!(
+                    settled["cluster"]["status"],
+                    serde_json::json!("ACTIVE"),
+                    "case {case:?}: the completed update must hand the cluster back to \
+                     ACTIVE, got {settled}"
+                );
+            }
         })
         .expect("spawn the eks security-group-existence thread")
         .join()
