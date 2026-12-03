@@ -456,7 +456,12 @@ async fn a_listing_that_cannot_be_served_is_refused_with_the_modeled_error() {
             case: "no repository name at all",
             body: json!({}),
             code: "RepositoryNameRequiredException",
-            message: "A repository name is required, but was not specified.".to_string(),
+            message: "A repository name is required, but no name was provided. Repository names \
+                      cannot be empty or null. Repository names can be any valid combination of \
+                      letters, numbers, periods, underscores, and dashes between 1 and 100 \
+                      characters in length. Names are case sensitive. For more information, see \
+                      Limits in the AWS CodeCommit User Guide."
+                .to_string(),
         },
         Refusal {
             case: "a repository name outside the pattern the model publishes",

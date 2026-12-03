@@ -448,8 +448,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreatePullRequestErrorModeled::RepositoryNameRequiredException(
                     RepositoryNameRequiredException {
+                        // One code, one message: the sentence group this crate words
+                        // this code with in a single place.
                         message: Some(
-                            "A repository name is required, but was not specified.".to_string(),
+                            crate::state::REPOSITORY_NAME_REQUIRED_MESSAGE.to_string(),
                         ),
                     },
                 )

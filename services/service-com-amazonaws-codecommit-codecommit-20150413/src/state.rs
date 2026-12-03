@@ -629,12 +629,26 @@ pub const INVALID_PULL_REQUEST_STATUS_UPDATE_MESSAGE: &str =
 pub const PULL_REQUEST_STATUS_REQUIRED_MESSAGE: &str =
     "A pull request status is required, but none was provided.";
 
-/// `RepositoryNameRequiredException`'s message: the sentence the model documents
-/// for the shape, naming nothing from the request. Worded here once for the
-/// request boundary (`crate::service`) and for the handlers that require a
-/// `repositoryName` the model leaves optional.
+/// `RepositoryNameRequiredException`'s message: the sentence group the service
+/// answers that code with — the requirement, that a name carrying no character does
+/// not satisfy it, and then the naming rule IN FULL, which is the same statement of
+/// the character set, the length bounds and case sensitivity that
+/// [`INVALID_REPOSITORY_NAME_MESSAGE`] ends with, because both refusals are about the
+/// same rule. FIXED text carrying no value from the request.
+///
+/// It is not the error shape's documented sentence ("A repository name is required,
+/// but was not specified."), which is prose about the class for a reader of the API
+/// reference; the service's own text is what lets a caller supply a name that will be
+/// accepted. The recorded refusal that establishes it is the `GetBlob` with no
+/// `repositoryName` of the `codecommit-get-blob-repository-name-refusals` trace, step
+/// `task#4`. Worded here once for the request boundary (`crate::service`) and for the
+/// handlers that require a `repositoryName` the model leaves optional, so no operation
+/// words the code differently.
 pub const REPOSITORY_NAME_REQUIRED_MESSAGE: &str =
-    "A repository name is required, but was not specified.";
+    "A repository name is required, but no name was provided. Repository names cannot be empty \
+     or null. Repository names can be any valid combination of letters, numbers, periods, \
+     underscores, and dashes between 1 and 100 characters in length. Names are case sensitive. \
+     For more information, see Limits in the AWS CodeCommit User Guide.";
 
 /// `BranchNameRequiredException`'s message: a FIXED sentence pair — the
 /// requirement, then that a name carrying no character does not satisfy it —
@@ -1086,12 +1100,20 @@ pub fn branch_name_exists_message(branch_name: &str) -> String {
     )
 }
 
-/// `BlobIdRequiredException`'s message: the sentence the model documents for the
-/// shape, naming nothing from the request. The one place this crate words that code,
-/// for the request boundary (`crate::service`) and for the handlers that check a
-/// blob id the model leaves unconstrained alike — `ObjectId` carries no length
-/// bound, so a blank id reaches a handler rather than the boundary.
-pub const BLOB_ID_REQUIRED_MESSAGE: &str = "A blob ID is required, but was not specified.";
+/// What `BlobIdRequiredException` says: NOTHING. CodeCommit answers a request that
+/// sent no blob id with the code and the status alone and serializes no `message`
+/// member at all, so the absence of one is as much part of that refusal as its code
+/// is. The shape's DOCUMENTATION sentence states the refusal for a reader of the
+/// model; the member is "any message associated with the exception", and this refusal
+/// associates none with it.
+///
+/// The one place this crate words that code. A blob id member the request did not send
+/// is refused before any handler runs, so that is where this is read
+/// (`crate::service::blob_id_refusals`). A blob id that IS present and names no git
+/// object is a different refusal with a message of its own — `InvalidBlobIdException`
+/// naming the rejected value ([`invalid_blob_id_message`]) — because `ObjectId`
+/// carries no length bound, so such a value reaches the handler that reads it.
+pub const BLOB_ID_REQUIRED_MESSAGE: Option<String> = None;
 
 /// `InvalidBlobIdException`'s message, built from the id that was rejected — the
 /// one place this crate words that code.

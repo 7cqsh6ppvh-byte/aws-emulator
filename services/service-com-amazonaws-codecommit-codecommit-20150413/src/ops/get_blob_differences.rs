@@ -532,27 +532,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
 
-        // `afterBlobId` is modelled required, so it is present here — but `ObjectId`
+        // `afterBlobId` is modelled required, so it is PRESENT here — `ObjectId`
         // carries no length bound, so an empty (or blank) value reaches the handler
-        // and names no object at all.
-        let after_raw = input.after_blob_id.trim();
-        if after_raw.is_empty() {
-            return Err(GetBlobDifferencesErrorModeled::BlobIdRequiredException(
-                BlobIdRequiredException {
-                    message: Some(crate::state::BLOB_ID_REQUIRED_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
-        let after_id = object_name(after_raw)?;
+        // too — and a present value that does not name a git object is refused for the
+        // value it is, naming the value the request sent (`object_name`). The refusal
+        // for an `afterBlobId` the request did not send at all is a different one,
+        // answered before dispatch (`crate::service::blob_id_refusals`).
+        let after_id = object_name(&input.after_blob_id)?;
         // `beforeBlobId` is optional, and a blank one is the same as leaving it out:
         // "If you do not specify a value, the operation returns a diff against an
-        // empty before-state."
+        // empty before-state." One that names a value is checked as sent, exactly as
+        // the after side is.
         let before_raw = input
             .before_blob_id
             .as_deref()
-            .map(str::trim)
-            .filter(|blob_id| !blob_id.is_empty());
+            .filter(|blob_id| !blob_id.trim().is_empty());
         let before_id = match before_raw {
             Some(blob_id) => Some(object_name(blob_id)?),
             None => None,

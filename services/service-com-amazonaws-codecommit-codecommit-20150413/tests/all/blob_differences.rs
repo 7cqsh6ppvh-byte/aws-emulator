@@ -921,14 +921,18 @@ async fn get_blob_differences_is_refused_with_the_modeled_error() {
             "BlobIdRequiredException",
         ),
         (
+            // `ObjectId` carries no length bound, so a PRESENT value that names no
+            // git object is refused for the value it is, however little of one it
+            // is; only an `afterBlobId` the request did not send at all is the
+            // required error.
             "an empty afterBlobId",
             request("blobdiff-guarded", &before_id, ""),
-            "BlobIdRequiredException",
+            "InvalidBlobIdException",
         ),
         (
             "a blank afterBlobId",
             request("blobdiff-guarded", &before_id, "   "),
-            "BlobIdRequiredException",
+            "InvalidBlobIdException",
         ),
         (
             "an afterBlobId one character short of an object name",

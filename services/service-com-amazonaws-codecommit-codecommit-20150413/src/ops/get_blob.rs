@@ -160,19 +160,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // `blobId` is modelled required, so it is present here — but `ObjectId`
-        // carries no length bound, so an empty (or blank) value reaches the handler
-        // and names no object at all.
-        if input.blob_id.trim().is_empty() {
-            return Err(GetBlobErrorModeled::BlobIdRequiredException(
-                BlobIdRequiredException {
-                    message: Some(crate::state::BLOB_ID_REQUIRED_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
-        // A blob is addressed by a git object name: the 40 hexadecimal characters
-        // an object id is wide. Anything else names no object in any repository.
+        // A blob is addressed by a git object name: the 40 hexadecimal characters an
+        // object id is wide. `blobId` is modelled required, so it is PRESENT here —
+        // `ObjectId` carries no length bound, so an empty (or blank) value reaches the
+        // handler too — and a present value that is not an object name names no object
+        // in any repository, whatever it is. The refusal for a blob id the request did
+        // not send at all is a different one, answered before dispatch
+        // (`crate::service::blob_id_refusals`).
         if !crate::state::is_object_id(&input.blob_id) {
             return Err(GetBlobErrorModeled::InvalidBlobIdException(InvalidBlobIdException {
                 message: Some(crate::state::invalid_blob_id_message(&input.blob_id)),

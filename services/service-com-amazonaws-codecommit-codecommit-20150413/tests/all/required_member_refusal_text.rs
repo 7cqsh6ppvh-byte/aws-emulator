@@ -33,7 +33,11 @@ const CLIENT_ERROR_STATUS: u16 = 400;
 /// so a change to the crate's constant cannot change what this suite expects.
 const BRANCH_NAME_REQUIRED: &str = "You must provide a branch name. The branch name cannot be \
                                     empty.";
-const REPOSITORY_NAME_REQUIRED: &str = "A repository name is required, but was not specified.";
+const REPOSITORY_NAME_REQUIRED: &str =
+    "A repository name is required, but no name was provided. Repository names cannot be empty \
+     or null. Repository names can be any valid combination of letters, numbers, periods, \
+     underscores, and dashes between 1 and 100 characters in length. Names are case sensitive. \
+     For more information, see Limits in the AWS CodeCommit User Guide.";
 
 /// A repository with one commit on `main` holding `README.md`, so the requests
 /// below are refused for the member they omit rather than for naming no

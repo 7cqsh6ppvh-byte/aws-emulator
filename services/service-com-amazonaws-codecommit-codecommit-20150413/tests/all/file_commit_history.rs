@@ -648,3 +648,160 @@ async fn an_unservable_history_request_is_refused_with_the_modeled_error() {
         "a refused read must leave the history alone, got {listed}"
     );
 }
+
+/// RULE: a commit's author and committer dates are properties OF the commit —
+/// `UserInfo.date` is "The date when the specified commit was commited, in timestamp
+/// format with GMT offset" (`smithy_query(query="shape",shape="UserInfo")`) — so one
+/// commit id reports ONE date: the same value from every operation that reports that
+/// commit, unchanged however often it is read and unchanged by later commits. Nothing
+/// about the commit is re-derived at response time.
+///
+/// The rows differ along what the rule generalises over: how the commit was written
+/// (the first write of an empty repository, a write on an existing branch, a
+/// whole-tree write through `CreateCommit`), its position in the history, and how many
+/// commits were written after it.
+#[tokio::test]
+async fn one_commit_id_reports_one_date_from_every_operation_that_reports_it() {
+    let router = emulator();
+    let repository = "commit-dates";
+    let path = "docs/sub/notes.txt";
+    ok(
+        &router,
+        "CreateRepository",
+        &json!({ "repositoryName": repository }),
+    )
+    .await;
+
+    // A git identity date: unix seconds, a space, and a GMT offset.
+    fn well_formed(date: &str) -> bool {
+        let Some((seconds, offset)) = date.split_once(' ') else {
+            return false;
+        };
+        !seconds.is_empty()
+            && seconds.bytes().all(|byte| byte.is_ascii_digit())
+            && offset.len() == 5
+            && matches!(offset.as_bytes()[0], b'+' | b'-')
+            && offset[1..].bytes().all(|byte| byte.is_ascii_digit())
+    }
+
+    // Three commits that each changed the file, written three different ways.
+    let first = string_at(
+        &ok(
+            &router,
+            "PutFile",
+            &json!({
+                "repositoryName": repository,
+                "branchName": "main",
+                "filePath": path,
+                "fileContent": base64(b"one"),
+                "commitMessage": "add the notes",
+            }),
+        )
+        .await,
+        "/commitId",
+    );
+    // The date the FIRST commit reports before any later commit exists, so a later
+    // write can be shown not to move it.
+    let first_dates = commit_dates(&router, repository, &first).await;
+    let second = string_at(
+        &ok(
+            &router,
+            "PutFile",
+            &json!({
+                "repositoryName": repository,
+                "branchName": "main",
+                "filePath": path,
+                "fileContent": base64(b"two"),
+                "commitMessage": "revise the notes",
+                "parentCommitId": first,
+            }),
+        )
+        .await,
+        "/commitId",
+    );
+    let third = string_at(
+        &ok(
+            &router,
+            "CreateCommit",
+            &json!({
+                "repositoryName": repository,
+                "branchName": "main",
+                "parentCommitId": second,
+                "commitMessage": "revise the notes again",
+                "putFiles": [{ "filePath": path, "fileContent": base64(b"three") }],
+            }),
+        )
+        .await,
+        "/commitId",
+    );
+
+    let rows: Vec<(&str, &str)> = vec![
+        ("the first write of an empty repository", &first),
+        ("a write on an existing branch", &second),
+        ("a whole-tree write through CreateCommit", &third),
+    ];
+
+    // Read the history twice, so a value regenerated per response would differ
+    // between the two readings.
+    let request = json!({ "repositoryName": repository, "filePath": path });
+    let listed = ok(&router, "ListFileCommitHistory", &request).await;
+    let again = ok(&router, "ListFileCommitHistory", &request).await;
+    assert_eq!(
+        listed, again,
+        "the history must report the same commits twice, got {listed} then {again}"
+    );
+    let dag = dag_of(&listed);
+
+    for (case, commit_id) in rows {
+        let (author, committer) = commit_dates(&router, repository, commit_id).await;
+        assert!(
+            well_formed(&author) && well_formed(&committer),
+            "case {case:?}: expected unix seconds and a GMT offset, got {author:?} and \
+             {committer:?}"
+        );
+        let entry = dag
+            .iter()
+            .find(|entry| string_at(entry, "/commit/commitId") == commit_id)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the history must report the commit {commit_id}, got {listed}")
+            });
+        assert_eq!(
+            string_at(entry, "/commit/author/date"),
+            author,
+            "case {case:?}: the history must report the author date the commit {commit_id} \
+             reports, got {entry}"
+        );
+        assert_eq!(
+            string_at(entry, "/commit/committer/date"),
+            committer,
+            "case {case:?}: the history must report the committer date the commit {commit_id} \
+             reports, got {entry}"
+        );
+    }
+
+    // The commits written after it did not move the first commit's dates.
+    assert_eq!(
+        commit_dates(&router, repository, &first).await,
+        first_dates,
+        "a commit's dates are immutable once the commit exists"
+    );
+}
+
+/// The author and committer dates `GetCommit` reports for one commit — the reading
+/// every other report of that commit is compared against.
+async fn commit_dates(
+    router: &MultiServiceRouter,
+    repository: &str,
+    commit_id: &str,
+) -> (String, String) {
+    let got = ok(
+        router,
+        "GetCommit",
+        &json!({ "repositoryName": repository, "commitId": commit_id }),
+    )
+    .await;
+    (
+        string_at(&got, "/commit/author/date"),
+        string_at(&got, "/commit/committer/date"),
+    )
+}

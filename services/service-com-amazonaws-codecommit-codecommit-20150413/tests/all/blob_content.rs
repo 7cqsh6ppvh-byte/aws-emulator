@@ -351,14 +351,18 @@ async fn get_blob_is_refused_with_the_modeled_error() {
             "BlobIdRequiredException",
         ),
         (
+            // `ObjectId` carries no length bound, so a PRESENT value that names no
+            // git object is refused for the value it is, however little of one it
+            // is; only a `blobId` the request did not send at all is the required
+            // error.
             "an empty blob id",
             json!({ "repositoryName": "guarded-blobs", "blobId": "" }),
-            "BlobIdRequiredException",
+            "InvalidBlobIdException",
         ),
         (
             "a blank blob id",
             json!({ "repositoryName": "guarded-blobs", "blobId": "   " }),
-            "BlobIdRequiredException",
+            "InvalidBlobIdException",
         ),
         (
             "a blob id one character short of an object name",

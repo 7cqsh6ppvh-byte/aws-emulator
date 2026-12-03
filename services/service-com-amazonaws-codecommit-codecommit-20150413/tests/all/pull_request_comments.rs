@@ -726,3 +726,80 @@ async fn a_comment_the_pull_request_cannot_carry_is_refused_with_the_modeled_err
         "a refused post must store nothing"
     );
 }
+
+/// RULE: where a side of the comparison names a commit the repository does not hold,
+/// the refusal states the lookup's own miss — the fixed words `Could not find commit `
+/// followed by the id the request named — and nothing else of the request reaches the
+/// text: not the repository, not the pull request, and not the other side of the
+/// comparison. The git plumbing's own phrase for a missing object is NOT that text: it
+/// words a WRITE that named a raw object id (`CreateBranch`), which this operation is
+/// not (the sibling suite
+/// `git_object_and_commit_specifier_messages.rs` pins the two templates side by side).
+///
+/// The rows differ along which side carried the unresolvable id and along the FORM of
+/// that id — each a well-formed object name, so every row gets past the form check and
+/// reaches the lookup — none of them the id the recorded trace sent.
+#[tokio::test]
+async fn an_unresolvable_commit_is_refused_with_the_commit_lookups_own_message() {
+    let fixture = fixture("pull-request-comment-commit-wording").await;
+
+    // Well-formed object names (40 hexadecimal characters) no commit of this
+    // repository carries.
+    let absent: Vec<(&str, String)> = vec![
+        ("an all-zero object name", "0".repeat(40)),
+        ("an all-f object name", "f".repeat(40)),
+        (
+            "a mixed-digit object name",
+            "fedcba9876543210fedcba9876543210fedcba99".to_string(),
+        ),
+        (
+            "an upper-case object name",
+            "ABCDEF0123456789ABCDEF0123456789ABCDEF01".to_string(),
+        ),
+    ];
+
+    for (label, commit_id) in absent {
+        assert!(
+            commit_id != fixture.pr.after_commit && commit_id != fixture.pr.before_commit,
+            "case {label:?}: the row must name a commit the repository does not hold"
+        );
+        let sides: Vec<(&str, Value)> = vec![
+            (
+                "afterCommitId",
+                fixture.post_body(json!({ "afterCommitId": commit_id })),
+            ),
+            (
+                "beforeCommitId",
+                fixture.post_body(json!({ "beforeCommitId": commit_id })),
+            ),
+        ];
+        for (side, body) in sides {
+            let (code, message) = crate::harness::error_with_message(
+                &fixture.router,
+                "PostCommentForPullRequest",
+                &body,
+                400,
+            )
+            .await;
+            assert_eq!(
+                code, "CommitDoesNotExistException",
+                "case ({side}, {label}): expected CommitDoesNotExistException, got {code:?}"
+            );
+            let expected = format!("Could not find commit {commit_id}");
+            assert_eq!(
+                message, expected,
+                "case ({side}, {label}): expected message {expected:?}, got {message:?}"
+            );
+            assert!(
+                !message.contains(&fixture.pr.repository),
+                "case ({side}, {label}): the message names the commit alone, got {message:?}"
+            );
+        }
+    }
+
+    assert_eq!(
+        fixture.stored_comments(),
+        0,
+        "a refused post must store nothing"
+    );
+}

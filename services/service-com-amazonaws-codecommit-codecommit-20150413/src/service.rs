@@ -45,6 +45,7 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub mod blob_id_refusals;
 pub mod conflict_resolution;
 pub mod git_authorization;
 pub mod git_http;
@@ -106,6 +107,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// ([`conflict_resolution`]). Held on the service because that seam hands the
     /// router a BORROW of an operation; it carries no state of its own.
     unhonourable_conflict_resolution: conflict_resolution::UnhonourableConflictResolution<Eng>,
+    /// The refusal the same seam hands back for a request that sent no blob id,
+    /// which this service answers with the error code and the status alone
+    /// ([`blob_id_refusals`]). Held for the same reason, and carries no state either.
+    absent_blob_id: blob_id_refusals::AbsentBlobId<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -118,6 +123,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             engine,
             unhonourable_conflict_resolution:
                 conflict_resolution::UnhonourableConflictResolution::new(),
+            absent_blob_id: blob_id_refusals::AbsentBlobId::new(),
         }
     }
 }
@@ -353,19 +359,15 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "ReactionValueRequiredException",
             "A reaction value is required.",
         ),
-        // Every member that carries an `ObjectId` naming a blob takes the blob
-        // errors: `beforeBlobId` and `afterBlobId` are `GetBlobDifferences`'s names
-        // for the two sides of one, and it models these same codes for them.
-        //
-        // Only the ABSENCE of one is refused here. `ObjectId` carries no modelled
-        // constraint, so a value that names no git object reaches the handler, which
-        // is what refuses it as `InvalidBlobIdException` — and that refusal names the
-        // rejected id (`crate::state::invalid_blob_id_message`), which this seam
-        // cannot do because it words a refusal with a fixed sentence.
-        ("blobId" | "beforeBlobId" | "afterBlobId", _) if missing => (
-            "BlobIdRequiredException",
-            crate::state::BLOB_ID_REQUIRED_MESSAGE,
-        ),
+        // A member that carries an `ObjectId` naming a blob is deliberately NOT
+        // listed. `ObjectId` carries no modelled constraint, so a value that names no
+        // git object reaches the handler, which is what refuses it as
+        // `InvalidBlobIdException` naming the rejected id
+        // (`crate::state::invalid_blob_id_message`) — which this seam cannot do,
+        // because it words a refusal with a fixed sentence. And the ABSENCE of one is
+        // `BlobIdRequiredException`, which CodeCommit answers with its code and
+        // status alone: a refusal with NO message, which this seam cannot state
+        // either, so it is answered by `blob_id_refusals` before dispatch.
         ("commitMessage", ViolationKind::MaxLength(_)) => (
             "CommitMessageLengthExceededException",
             "The commit message is too long.",
@@ -714,6 +716,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if let Ok(key) = protocol.routing_key(req) {
             if conflict_resolution::refusal_for::<Eng>(key, protocol, req).is_some() {
                 return Some(&self.unhonourable_conflict_resolution);
+            }
+            // A request that sent no blob id is refused with the error code and the
+            // status ALONE — no `message` member at all — which the refusal seam
+            // below cannot state, because it words a refusal with a sentence. This
+            // seam is the one that runs before the framework renders that refusal, so
+            // the answer is given from here; [`blob_id_refusals`] carries the whole
+            // argument, decides it from the framework's own deserializer and
+            // constraint walk, and answers `None` for every other request.
+            if blob_id_refusals::refusal_response_for::<Eng>(key, protocol, req).is_some() {
+                return Some(&self.absent_blob_id);
             }
         }
         // Everything else resolves through the generated routing table.
