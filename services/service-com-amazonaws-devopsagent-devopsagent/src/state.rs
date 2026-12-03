@@ -728,17 +728,25 @@ pub fn decode_chat_token(token: &str) -> Option<String> {
 /// the caller, so it is not repeated. A read that asks for a revision the asset
 /// never reached, or one no longer retained, asks for an asset that does not exist,
 /// so it is refused in these same words and states no version.
+///
+/// A refusal of a missing asset is worded ONE way per operation, whichever lookup
+/// came up empty, and this is the wording of every asset operation but the file
+/// LISTING, which states its own sentence ([`ASSET_DOES_NOT_EXIST_MESSAGE`]).
 pub fn asset_not_found_message(asset_id: &str) -> String {
     format!("Asset not found: {asset_id}")
 }
 
-/// The refusal message a file listing answers with when the revision it is asked to
-/// list is one the asset does not have.
+/// The refusal message a file listing answers with when it has no asset to list the
+/// files of — the `assetId` names none in the space the caller reached, or the
+/// revision asked for is one the asset does not have.
 ///
 /// Wholly FIXED text, with no variable part: a listing reports what one revision of
-/// an asset holds, and a revision the asset never reached — or one no longer
-/// retained — is no asset to list the files of, which is what these words say
-/// without naming either the asset or the version asked for.
+/// an asset holds, and an identifier that resolves to nothing — like a revision the
+/// asset never reached, or one no longer retained — is no asset to list the files
+/// of, which is what these words say without naming either the asset or the version
+/// asked for. Both ways of coming up empty are the same missing resource, so the
+/// listing states them in the same sentence rather than one of them in the wording
+/// another operation uses ([`asset_not_found_message`]).
 pub const ASSET_DOES_NOT_EXIST_MESSAGE: &str = "Asset does not exist";
 
 /// The refusal message a file READ answers with when the asset holds no file at the

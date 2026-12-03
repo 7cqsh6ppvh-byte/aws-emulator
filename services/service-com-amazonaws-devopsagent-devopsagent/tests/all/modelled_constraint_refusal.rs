@@ -83,6 +83,19 @@ const ASSET_VERSION_MIN: i64 = 1;
 const LIST_CHATS_MAX_RESULTS_MIN: i64 = 1;
 const LIST_CHATS_MAX_RESULTS_MAX: i64 = 20;
 
+/// The page-size `@range` every other paged operation of this service declares, whether it
+/// names the member `maxResults` in the query string or `limit` in the body
+/// (`smithy_query(query="operation", operation="ListAssetFiles,ListAssetTypes,ListAssets,
+/// ListGoals,ListJournalRecords")`).
+const PAGE_SIZE_MIN: i64 = 1;
+const PAGE_SIZE_MAX: i64 = 100;
+
+/// A page size past [`PAGE_SIZE_MAX`], and one below [`PAGE_SIZE_MIN`]. Neither digit
+/// string occurs in the interval sentence the refusal states, so a row submitting one can
+/// assert the value is not echoed back.
+const PAGE_SIZE_ABOVE: i64 = 142;
+const PAGE_SIZE_BELOW: i64 = -6;
+
 /// One emulator: a single shared engine behind the production router.
 fn new_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -429,6 +442,69 @@ fn rows() -> Vec<Row> {
                 LIST_CHATS_MAX_RESULTS_MIN,
                 LIST_CHATS_MAX_RESULTS_MAX,
             ),
+        },
+        Row {
+            case: "GetAssetContent: a query parameter below a one-sided range",
+            method: "GET",
+            uri: "/asset/agent-space/as-1/assets/asset-1/content?assetVersion=-9".to_string(),
+            body: None,
+            submitted: "-9".to_string(),
+            clause: range_minimum_clause("/assetVersion", ASSET_VERSION_MIN),
+        },
+        Row {
+            case: "GetAssetFile: a query parameter below a one-sided range",
+            method: "GET",
+            uri: "/asset/agent-space/as-1/assets/asset-1/files/notes.md?assetVersion=-4"
+                .to_string(),
+            body: None,
+            submitted: "-4".to_string(),
+            clause: range_minimum_clause("/assetVersion", ASSET_VERSION_MIN),
+        },
+        Row {
+            case: "ListAssetFiles: a page size past a two-sided range",
+            method: "GET",
+            uri: format!(
+                "/asset/agent-space/as-1/assets/asset-1/files?maxResults={PAGE_SIZE_ABOVE}"
+            ),
+            body: None,
+            submitted: PAGE_SIZE_ABOVE.to_string(),
+            clause: range_interval_clause("/maxResults", PAGE_SIZE_MIN, PAGE_SIZE_MAX),
+        },
+        Row {
+            // Below the minimum, the sentence states the SAME interval: it is a statement
+            // about the model and not about which side the value fell outside.
+            case: "ListAssetTypes: a page size below a two-sided range",
+            method: "GET",
+            uri: format!("/asset/types?maxResults={PAGE_SIZE_BELOW}"),
+            body: None,
+            submitted: PAGE_SIZE_BELOW.to_string(),
+            clause: range_interval_clause("/maxResults", PAGE_SIZE_MIN, PAGE_SIZE_MAX),
+        },
+        Row {
+            case: "ListAssets: a page size past a two-sided range",
+            method: "GET",
+            uri: format!("/asset/agent-space/as-1/assets?maxResults={PAGE_SIZE_ABOVE}"),
+            body: None,
+            submitted: PAGE_SIZE_ABOVE.to_string(),
+            clause: range_interval_clause("/maxResults", PAGE_SIZE_MIN, PAGE_SIZE_MAX),
+        },
+        Row {
+            // A page size read from the BODY rather than the query string, and one the
+            // model gives a `@default`: it is named by the same JSON pointer either way.
+            case: "ListGoals: a body page size past a two-sided range",
+            method: "POST",
+            uri: "/backlog/agent-space/as-1/goals/list".to_string(),
+            body: Some(json!({"limit": PAGE_SIZE_ABOVE})),
+            submitted: PAGE_SIZE_ABOVE.to_string(),
+            clause: range_interval_clause("/limit", PAGE_SIZE_MIN, PAGE_SIZE_MAX),
+        },
+        Row {
+            case: "ListJournalRecords: a body page size below a two-sided range",
+            method: "POST",
+            uri: "/journal/agent-space/as-1/journalRecords".to_string(),
+            body: Some(json!({"executionId": "exec-1", "limit": PAGE_SIZE_BELOW})),
+            submitted: PAGE_SIZE_BELOW.to_string(),
+            clause: range_interval_clause("/limit", PAGE_SIZE_MIN, PAGE_SIZE_MAX),
         },
     ]
 }

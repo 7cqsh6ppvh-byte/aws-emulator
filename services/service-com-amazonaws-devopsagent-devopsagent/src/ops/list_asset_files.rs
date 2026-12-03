@@ -197,9 +197,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
             })
         })?;
+        // An `assetId` that names no asset of that space is the same missing resource
+        // as a revision the asset does not have: there is no asset to list the files
+        // of. A listing states that in ONE sentence whichever lookup came up empty,
+        // and names neither the identifier nor the version.
         let asset = space.assets.get(&input.asset_id).ok_or_else(|| {
             ListAssetFilesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::asset_not_found_message(&input.asset_id),
+                message: crate::state::ASSET_DOES_NOT_EXIST_MESSAGE.to_string(),
             })
         })?;
 
