@@ -19964,6 +19964,7 @@ dependencies = [
  "md-5 0.10.6",
  "noodles-fastq",
  "percent-encoding",
+ "regex",
  "serde_json",
  "service-com-amazonaws-s3-amazons3",
  "service-common",

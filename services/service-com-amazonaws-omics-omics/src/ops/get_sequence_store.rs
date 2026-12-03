@@ -2,9 +2,9 @@
 
 //! @op GetSequenceStore
 //! Reports the stored sequence store [`crate::state`] holds under the requested id, or
-//! the modelled `ResourceNotFoundException` when it holds none. Reporting only: the one
-//! thing it changes is the `CREATING` -> `ACTIVE` move the clock already owed, which was
-//! due at the same instant whether or not anybody called.
+//! the modelled `ResourceNotFoundException` when it holds none. Reporting only: a
+//! sequence store owes the clock no status move, so this read changes nothing about the
+//! record it answers with.
 //!
 //! ## Shape of an operation
 //!
@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             e_tag_algorithm_family: Some(store.e_tag_algorithm_family.clone()),
             status: Some(store.status.clone()),
             status_message: store.status_message.clone(),
-            propagated_set_level_tags: store.propagated_set_level_tags.clone(),
+            propagated_set_level_tags: store.propagated_set_level_tags_output(),
             // Reported only once something has changed the store: a create is not an
             // update, so a store nothing has changed carries no `updateTime`.
             update_time: store.update_time_ms.map(crate::state::timestamp),

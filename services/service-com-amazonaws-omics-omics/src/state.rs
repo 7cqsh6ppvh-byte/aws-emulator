@@ -24,7 +24,7 @@
 //! token can simply name the id the next page starts at, and the order is stable
 //! across calls even when records in between are deleted.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -177,11 +177,12 @@ pub const UPLOAD_ID_OFFSET: u64 = 1_000_000_000;
 /// and is answered "not found" instead of reaching an unrelated record.
 pub const READ_SET_ID_OFFSET: u64 = 2_000_000_000;
 
-/// `SequenceStoreStatus` a freshly created sequence store carries, from the modelled
-/// `SequenceStoreStatus` enum.
-pub const SEQUENCE_STORE_STATUS_CREATING: &str = "CREATING";
-/// The `SequenceStoreStatus` the clock owes a `CREATING` sequence store, from the same
-/// enum.
+/// The `SequenceStoreStatus` a sequence store carries from the moment its create
+/// answered, from the modelled `SequenceStoreStatus` enum.
+///
+/// A sequence store is usable as soon as the create returns — the same call's caller can
+/// initiate an upload into it — so the status its create reports is this terminal one and
+/// no transition is ever owed: there is no transient state a caller has to poll through.
 pub const SEQUENCE_STORE_STATUS_ACTIVE: &str = "ACTIVE";
 
 /// The `ReadSetStatus` of a read set whose files the service has not finished forming out
@@ -902,9 +903,10 @@ pub struct SequenceStore {
     /// The ETag algorithm family in force, which is
     /// [`DEFAULT_E_TAG_ALGORITHM_FAMILY`] when the create named none.
     pub e_tag_algorithm_family: String,
-    /// The tag keys that propagate to the objects of this store's read sets, exactly as
-    /// the create listed them; `None` when it listed none.
-    pub propagated_set_level_tags: Option<Vec<String>>,
+    /// The tag keys that propagate to the objects of this store's read sets, as the set
+    /// the create configured; `None` when it configured none, which is not the empty set a
+    /// create can configure explicitly.
+    pub propagated_set_level_tags: Option<BTreeSet<String>>,
     /// `s3AccessConfig$accessLogLocation` the create named, reported back as part of
     /// `s3Access`.
     pub access_log_location: Option<String>,
@@ -913,44 +915,50 @@ pub struct SequenceStore {
     /// created, so every read set file of this store reports the same bucket and no later
     /// read re-derives one.
     pub s3_access_point_alias: String,
+    /// The ARN of that same access point, from [`sequence_store_access_point_arn`]:
+    /// assigned ONCE beside the alias, in the region the create was signed for, so every
+    /// response that names this store's access point names the one access point its
+    /// objects are reached through.
+    pub s3_access_point_arn: String,
     pub status: String,
     pub status_message: Option<String>,
     pub creation_time_ms: i64,
     /// When the store was last changed, in epoch millis; `None` until something
     /// changes it, since a create is not an update.
     pub update_time_ms: Option<i64>,
-    /// When the transition this record owes the clock becomes due, in epoch millis;
-    /// `None` once it has settled.
-    pub status_due_at_ms: Option<i64>,
     pub tags: BTreeMap<String, String>,
 }
 
 impl SequenceStore {
-    /// Apply the `CREATING` -> `ACTIVE` move the clock already owed this store by
-    /// `now_ms`, under the same rule every other record settles by.
-    pub fn settle(&mut self, now_ms: i64) {
-        settle_creating(
-            &mut self.status,
-            &mut self.status_due_at_ms,
-            now_ms,
-            SEQUENCE_STORE_STATUS_ACTIVE,
-        );
+    /// `propagatedSetLevelTags` as the wire shapes want it.
+    ///
+    /// They are tag KEYS, so what a store holds is the set of them: a key named twice is
+    /// one key, and the list is reported in one order whatever order the create listed it
+    /// in, so two reads of a store — and the create and a later read — cannot disagree
+    /// about it. Omitted when the create configured none.
+    pub fn propagated_set_level_tags_output(&self) -> Option<Vec<String>> {
+        Some(
+            self.propagated_set_level_tags
+                .as_ref()?
+                .iter()
+                .cloned()
+                .collect(),
+        )
     }
 
-    /// `s3Access` as the wire shapes want it.
+    /// `s3Access` as the wire shapes want it: the S3 access metadata of this store.
     ///
-    /// Only the access-log location the create named is reported. `s3Uri` and
-    /// `s3AccessPointArn` name an S3 bucket and access point the real service
-    /// provisions for the store; this emulator serves no object store and mints no
-    /// access point, so there is no location a client could reach and the members are
-    /// omitted rather than filled with an address nothing answers on. The structure
-    /// itself is omitted when the create named no S3 access configuration.
+    /// A sequence store is fronted by an S3 access point from the moment it exists, so
+    /// the address its objects are reached at is reported for every store: the `s3Uri`
+    /// of the store's own prefix under that access point's alias, and the ARN of the
+    /// access point itself, both read off the record they were assigned on.
+    /// `accessLogLocation` is reported only when the create configured one — nothing is
+    /// invented for a store that asked for no access logging.
     pub fn s3_access_output(&self) -> Option<SequenceStoreS3Access> {
-        let access_log_location = self.access_log_location.clone()?;
         Some(SequenceStoreS3Access {
-            s3_uri: None,
-            s3_access_point_arn: None,
-            access_log_location: Some(access_log_location),
+            s3_uri: Some(sequence_store_s3_uri(&self.s3_access_point_alias, &self.id)),
+            s3_access_point_arn: Some(self.s3_access_point_arn.clone()),
+            access_log_location: self.access_log_location.clone(),
         })
     }
 
@@ -1793,9 +1801,6 @@ impl ComAmazonawsOmicsOmicsState {
         for run in self.runs.values_mut() {
             run.settle(now_ms);
         }
-        for store in self.sequence_stores.values_mut() {
-            store.settle(now_ms);
-        }
         for share in self.shares.values_mut() {
             share.settle(now_ms);
         }
@@ -1805,6 +1810,9 @@ impl ComAmazonawsOmicsOmicsState {
         // A run cache owes the clock nothing: no value of the modelled
         // `RunCacheStatus` enum is a transient "being created" state, so a cache is
         // usable from the moment its create answered and no transition is ever due.
+        // Neither does a sequence store: its create answers with the store already
+        // `ACTIVE` (see [`SEQUENCE_STORE_STATUS_ACTIVE`]), so there is no transient
+        // status for a later call to move it out of.
     }
 
     /// The workflow the modelled `WorkflowId` `id` names, or `None`.

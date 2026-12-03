@@ -20,9 +20,13 @@
 //!   * a replayed `clientToken` answers with the store the first call created rather
 //!     than minting a second one, while a create that presents no token is a new store
 //!     every time;
-//! * a freshly created store owes the clock its move to `ACTIVE`, which a read observes
-//!   but never causes;
+//! * a created store is reported in the status it rests in, from the create onward, and a
+//!   read neither moves it nor restamps it;
 //! * an id no store holds is the modelled 404, however the id is shaped.
+//!
+//! What a store reports about its own S3 access metadata is `sequence_store_s3_access`'s
+//! subject, so the rows here assert neither `s3Access` nor the status transition it once
+//! owed.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_omics_omics::state::{FIRST_SEQUENCE_STORE_ID, MAX_TAGS};
@@ -96,8 +100,9 @@ fn assert_sequence_store_id(case: &str, id: &str) {
 
 /// Read the store until it reports `expected`, and answer that response.
 ///
-/// Polling rather than sleeping a fixed span: the status is owed to the clock, so what is
-/// asserted is that it arrives, not when a single read happened to land.
+/// A created store already rests in its terminal status, so the first read normally
+/// answers; the loop waits for the CONDITION rather than for a span, so a suite that asks
+/// for a status some other call makes due is not timing-dependent either.
 pub(crate) async fn await_store_status(
     router: &MultiServiceRouter,
     id: &str,
@@ -131,6 +136,14 @@ fn tag_keys(count: usize) -> Value {
     )
 }
 
+/// The same keys as the store reports them back: tag keys are a set, so a response reports
+/// them in one order whatever order the request listed them in.
+fn reported_tag_keys(count: usize) -> Value {
+    let mut keys: Vec<Value> = tag_keys(count).as_array().cloned().unwrap_or_default();
+    keys.sort_by_key(|key| key.as_str().unwrap_or_default().to_string());
+    Value::Array(keys)
+}
+
 /// A row of the create/read-back table: a request body, the members both the create and a
 /// later read must report for it, and the members neither may carry.
 struct StoreCase {
@@ -162,7 +175,6 @@ fn store_cases() -> Vec<StoreCase> {
                 "description",
                 "sseConfig",
                 "fallbackLocation",
-                "s3Access",
                 "propagatedSetLevelTags",
                 "statusMessage",
                 "updateTime",
@@ -176,7 +188,7 @@ fn store_cases() -> Vec<StoreCase> {
                 "description": "reads for the autumn cohort",
                 "eTagAlgorithmFamily": DEFAULT_E_TAG_ALGORITHM_FAMILY,
             }),
-            absent: vec!["sseConfig", "fallbackLocation", "s3Access", "updateTime"],
+            absent: vec!["sseConfig", "fallbackLocation", "updateTime"],
         },
         StoreCase {
             case: "a customer managed key",
@@ -185,7 +197,7 @@ fn store_cases() -> Vec<StoreCase> {
                 "name": "a customer managed key",
                 "sseConfig": { "type": "KMS", "keyArn": KEY_ARN },
             }),
-            absent: vec!["description", "fallbackLocation", "s3Access", "updateTime"],
+            absent: vec!["description", "fallbackLocation", "updateTime"],
         },
         StoreCase {
             case: "a key-less encryption type",
@@ -194,7 +206,7 @@ fn store_cases() -> Vec<StoreCase> {
                 "name": "a key-less encryption type",
                 "sseConfig": { "type": "KMS" },
             }),
-            absent: vec!["description", "fallbackLocation", "s3Access", "updateTime"],
+            absent: vec!["description", "fallbackLocation", "updateTime"],
         },
         StoreCase {
             case: "a fallback location with a prefix",
@@ -203,7 +215,7 @@ fn store_cases() -> Vec<StoreCase> {
                 "name": "a fallback location with a prefix",
                 "fallbackLocation": "s3://omics-emulator-fallback/failed/",
             }),
-            absent: vec!["description", "sseConfig", "s3Access", "updateTime"],
+            absent: vec!["description", "sseConfig", "updateTime"],
         },
         StoreCase {
             case: "a bucket-only fallback location",
@@ -212,7 +224,7 @@ fn store_cases() -> Vec<StoreCase> {
                 "name": "a bucket-only fallback location",
                 "fallbackLocation": "s3://omics-emulator-fallback",
             }),
-            absent: vec!["description", "sseConfig", "s3Access", "updateTime"],
+            absent: vec!["description", "sseConfig", "updateTime"],
         },
         StoreCase {
             // The modelled `FallbackLocation` pattern admits the empty string, which is
@@ -223,17 +235,14 @@ fn store_cases() -> Vec<StoreCase> {
                 "name": "an empty fallback location",
                 "fallbackLocation": "",
             }),
-            absent: vec!["description", "sseConfig", "s3Access", "updateTime"],
+            absent: vec!["description", "sseConfig", "updateTime"],
         },
         StoreCase {
             case: "an access log location",
             request: json!({
                 "s3AccessConfig": { "accessLogLocation": "s3://omics-emulator-logs/access/" },
             }),
-            expected: json!({
-                "name": "an access log location",
-                "s3Access": { "accessLogLocation": "s3://omics-emulator-logs/access/" },
-            }),
+            expected: json!({ "name": "an access log location" }),
             absent: vec!["description", "sseConfig", "fallbackLocation", "updateTime"],
         },
         StoreCase {
@@ -243,7 +252,7 @@ fn store_cases() -> Vec<StoreCase> {
                 "name": "no propagated tags at all",
                 "propagatedSetLevelTags": [],
             }),
-            absent: vec!["description", "sseConfig", "s3Access", "updateTime"],
+            absent: vec!["description", "sseConfig", "updateTime"],
         },
         StoreCase {
             case: "one propagated tag",
@@ -252,7 +261,7 @@ fn store_cases() -> Vec<StoreCase> {
                 "name": "one propagated tag",
                 "propagatedSetLevelTags": ["propagated0"],
             }),
-            absent: vec!["description", "sseConfig", "s3Access", "updateTime"],
+            absent: vec!["description", "sseConfig", "updateTime"],
         },
         StoreCase {
             case: "propagated tags at the published bound",
@@ -261,9 +270,9 @@ fn store_cases() -> Vec<StoreCase> {
             }),
             expected: json!({
                 "name": "propagated tags at the published bound",
-                "propagatedSetLevelTags": tag_keys(PROPAGATED_SET_LEVEL_TAGS_BOUND),
+                "propagatedSetLevelTags": reported_tag_keys(PROPAGATED_SET_LEVEL_TAGS_BOUND),
             }),
-            absent: vec!["description", "sseConfig", "s3Access", "updateTime"],
+            absent: vec!["description", "sseConfig", "updateTime"],
         },
         StoreCase {
             // `tags` is accepted by the create and reported by NEITHER response: no
@@ -291,8 +300,7 @@ fn store_cases() -> Vec<StoreCase> {
                 "sseConfig": { "type": "KMS", "keyArn": KEY_ARN },
                 "fallbackLocation": "s3://omics-emulator-fallback/all/",
                 "eTagAlgorithmFamily": "SHA512up",
-                "propagatedSetLevelTags": ["project", "cohort"],
-                "s3Access": { "accessLogLocation": "s3://omics-emulator-logs/all/" },
+                "propagatedSetLevelTags": ["cohort", "project"],
             }),
             absent: vec!["tags", "statusMessage", "updateTime"],
         },
@@ -304,7 +312,7 @@ fn store_cases() -> Vec<StoreCase> {
             case: family,
             request: json!({ "eTagAlgorithmFamily": family }),
             expected: json!({ "name": family, "eTagAlgorithmFamily": family }),
-            absent: vec!["description", "sseConfig", "s3Access", "updateTime"],
+            absent: vec!["description", "sseConfig", "updateTime"],
         });
     }
     cases
@@ -338,8 +346,8 @@ async fn a_created_sequence_store_reads_back_from_state() {
         assert_arn(store.case, arn, "sequenceStore", &id);
         assert_eq!(
             body.get("status").and_then(Value::as_str),
-            Some("CREATING"),
-            "case {:?}: a just-created sequence store must report the transient status, \
+            Some("ACTIVE"),
+            "case {:?}: a just-created sequence store must report the status it rests in, \
              got {body:?}",
             store.case
         );
@@ -359,8 +367,8 @@ async fn a_created_sequence_store_reads_back_from_state() {
     }
 
     for (store, (id, arn, creation_time)) in cases.iter().zip(&created) {
-        // Read until the clock has settled the CREATING -> ACTIVE transition the create
-        // owes, then assert the whole record that read reported.
+        // The store rests in the status its create reported, so the read answers with the
+        // whole record as the create left it.
         let body = await_store_status(&router, id, "ACTIVE").await;
         assert_members(store.case, "GetSequenceStore", &store.expected, &body);
         assert_absent(store.case, &store.absent, &body);
@@ -469,18 +477,19 @@ async fn stores_sharing_a_name_are_distinct_resources() {
 }
 
 #[tokio::test]
-async fn a_sequence_store_settles_to_active_on_the_clock() {
+async fn reading_a_sequence_store_neither_moves_it_nor_restamps_it() {
     let router = emulator();
     let (status, body) = create_store(&router, &json!({ "name": "clock" })).await;
     let id = created_store_id("clock", status, &body);
 
-    // The transient status is observable: a read taken straight after the create still
-    // sees it, so the span is never zero.
+    // A store rests in the status its create reported: a read taken straight after the
+    // create reports that very status, with nothing owed in between.
     let (_, before) = get_store(&router, &id).await;
     assert_eq!(
         before.get("status").and_then(Value::as_str),
-        Some("CREATING"),
-        "a store read before its transition is due must still be CREATING, got {before:?}"
+        Some("ACTIVE"),
+        "a store read straight after its create must report the status it rests in, got \
+         {before:?}"
     );
 
     let after = await_store_status(&router, &id, "ACTIVE").await;

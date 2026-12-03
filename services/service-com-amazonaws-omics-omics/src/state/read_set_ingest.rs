@@ -60,22 +60,28 @@ pub const ALIGNMENT_ALIGNED: &str = "ALIGNED";
 /// The suffix every S3 access point alias carries.
 pub const S3_ACCESS_POINT_ALIAS_SUFFIX: &str = "s3alias";
 
-/// The width of the first service-assigned segment of an S3 access point alias: 7 decimal
-/// digits.
+/// The service segment of an S3 access point ARN, which the modelled `S3AccessPointArn`
+/// pattern (`^arn:[^:]*:s3:[^:]*:[^:]*:accesspoint/.*$`) requires: the access point is a
+/// resource of S3, not of this service, even though this service provisions it.
+pub const S3_ARN_SERVICE: &str = "s3";
+
+/// The width of the service-assigned segment of one store's access point NAME: 7 decimal
+/// digits, which is what makes one store's access point name differ from another's.
 const ALIAS_DIGIT_SEGMENT_WIDTH: usize = 7;
 
-/// The width of the second service-assigned segment: 34 lowercase alphanumerics.
+/// The width of the service-assigned string S3 appends to an access point's name to form
+/// its alias: 34 lowercase alphanumerics.
 const ALIAS_ALNUM_SEGMENT_WIDTH: usize = 34;
 
 /// The characters the second segment is drawn from — the lowercase alphanumerics an S3
 /// bucket name admits.
 const ALIAS_ALNUM_ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
-/// The whole width of an S3 access point alias: the access point name, the two
-/// service-assigned segments, the suffix and the three separators between them. For a
-/// sequence store the name part is the 12-digit owning account id, so the alias is always
-/// this wide, which is also the longest bucket name the modelled `S3Uri` pattern
-/// (`[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]`) admits.
+/// The whole width of a sequence store's S3 access point alias: the access point's name
+/// (the 12-digit owning account id and its 7-digit segment), the service-assigned
+/// alphanumeric string, the suffix and the three separators between them. It is also the
+/// longest bucket name the modelled `S3Uri` pattern (`[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]`)
+/// admits.
 pub const S3_ACCESS_POINT_ALIAS_WIDTH: usize = 63;
 
 /// The MD5 digest of one ingested file's content, as the recorded `md5` of a read set
@@ -188,30 +194,44 @@ pub fn fastq_counts(sequence_data: &[u8]) -> Option<(i64, i64)> {
     (reads > 0).then_some((reads, bases))
 }
 
-/// The alias of the S3 bucket a sequence store's read set files are reachable at.
+/// The name of the S3 access point a sequence store's objects are reached through.
 ///
-/// HealthOmics exposes a store's files through an S3 access point, whose alias is what a
-/// client addresses as a bucket. S3 forms every access point alias as
-/// `<access point name>-<7 decimal digits>-<34 lowercase alphanumerics>-s3alias`, and the
-/// access point a sequence store is fronted by is named for the account that owns the
-/// store, so the alias leads with the same 12-digit account id that leads the object key
-/// of every file in it and is [`S3_ACCESS_POINT_ALIAS_WIDTH`] characters wide.
+/// S3 forms an access point's alias out of that access point's NAME, a service-assigned
+/// string and the [`S3_ACCESS_POINT_ALIAS_SUFFIX`], so the name is the part of a store's
+/// alias before that string: the 12-digit account that owns the store — the same id that
+/// leads the object key of every file in it — and a [`ALIAS_DIGIT_SEGMENT_WIDTH`]-digit
+/// segment, which is what makes the name unique among that account's access points.
 ///
-/// The two service-assigned segments are environment-specific — a client reads the alias
-/// off the store rather than constructing it — so they are taken here from a digest of the
-/// store id and the account that holds it: one store always reports the same alias and no
-/// two stores share one. The caller stores the result on the store record, so the alias is
-/// assigned once per store and every response that names it reports that one value.
-pub fn sequence_store_bucket_alias(sequence_store_id: &str) -> String {
-    use sha2::Digest as _;
+/// Both segments are service-assigned, so a client reads the access point off the store
+/// rather than constructing it; the digits are taken from a digest of the store id and the
+/// account that holds it, so one store always names the same access point, no two stores
+/// name one, and the name stays inside the 50 characters S3 allows one.
+pub fn sequence_store_access_point_name(sequence_store_id: &str) -> String {
     let account_id = ::engine::emulator_account_id();
-    let digest = sha2::Sha512::digest(format!("{account_id}/{sequence_store_id}"));
-    let digits: String = digest
+    let digits: String = alias_digest(sequence_store_id)
         .iter()
         .take(ALIAS_DIGIT_SEGMENT_WIDTH)
         .map(|byte| char::from(b'0' + byte % 10))
         .collect();
-    let alphanumerics: String = digest
+    format!("{account_id}-{digits}")
+}
+
+/// The alias of the S3 bucket a sequence store's read set files are reachable at.
+///
+/// HealthOmics exposes a store's files through an S3 access point, whose alias is what a
+/// client addresses as a bucket. S3 forms that alias as `<access point name>-<34 lowercase
+/// alphanumerics>-s3alias`, so it is this store's own
+/// [`sequence_store_access_point_name`] followed by that service-assigned string and the
+/// suffix — leading with the same 12-digit account id that leads the object key of every
+/// file in it, and [`S3_ACCESS_POINT_ALIAS_WIDTH`] characters wide.
+///
+/// The service-assigned segments are environment-specific — a client reads the alias off
+/// the store rather than constructing it — so they are taken from a digest of the store id
+/// and the account that holds it: one store always reports the same alias and no two stores
+/// share one. The caller stores the result on the store record, so the alias is assigned
+/// once per store and every response that names it reports that one value.
+pub fn sequence_store_bucket_alias(sequence_store_id: &str) -> String {
+    let alphanumerics: String = alias_digest(sequence_store_id)
         .iter()
         .skip(ALIAS_DIGIT_SEGMENT_WIDTH)
         .take(ALIAS_ALNUM_SEGMENT_WIDTH)
@@ -220,7 +240,53 @@ pub fn sequence_store_bucket_alias(sequence_store_id: &str) -> String {
             char::from(ALIAS_ALNUM_ALPHABET[index])
         })
         .collect();
-    format!("{account_id}-{digits}-{alphanumerics}-{S3_ACCESS_POINT_ALIAS_SUFFIX}")
+    format!(
+        "{}-{alphanumerics}-{S3_ACCESS_POINT_ALIAS_SUFFIX}",
+        sequence_store_access_point_name(sequence_store_id)
+    )
+}
+
+/// The bytes the service-assigned segments of one store's access point are drawn from: one
+/// digest of the account that holds the store and the store's own id, so the access point's
+/// name and its alias cannot drift apart and neither moves between reads.
+fn alias_digest(sequence_store_id: &str) -> Vec<u8> {
+    use sha2::Digest as _;
+    let account_id = ::engine::emulator_account_id();
+    sha2::Sha512::digest(format!("{account_id}/{sequence_store_id}")).to_vec()
+}
+
+/// The `s3Uri` of a sequence store itself: the prefix every object of that store lives
+/// under, addressed through the alias of the access point the store is fronted by.
+///
+/// It is built from the same two leading segments as the key of every read set file of the
+/// store — the account that owns the objects and the store's own resource path — so the
+/// store's URI is the prefix of its files' URIs, and the key part is non-empty, as the
+/// modelled `S3Uri` pattern requires.
+pub fn sequence_store_s3_uri(bucket_alias: &str, sequence_store_id: &str) -> String {
+    let account_id = ::engine::emulator_account_id();
+    format!(
+        "s3://{bucket_alias}/{account_id}/\
+         {SEQUENCE_STORE_ARN_RESOURCE_PREFIX}{sequence_store_id}/"
+    )
+}
+
+/// The ARN of the S3 access point a sequence store's objects are reached through, in
+/// `region`.
+///
+/// It names the access point whose alias the store reports as its bucket, by that access
+/// point's own [`sequence_store_access_point_name`], so the two halves of a store's S3
+/// access metadata address one access point. `s3` is the service segment, which the
+/// modelled `S3AccessPointArn` pattern (`^arn:[^:]*:s3:[^:]*:[^:]*:accesspoint/.*$`)
+/// requires, and `accesspoint/<name>` its resource.
+pub fn sequence_store_access_point_arn(region: &str, sequence_store_id: &str) -> String {
+    ::engine::emulator_arn(
+        S3_ARN_SERVICE,
+        region,
+        &format!(
+            "accesspoint/{}",
+            sequence_store_access_point_name(sequence_store_id)
+        ),
+    )
 }
 
 /// The `s3Uri` of one ingested read set file: the object it was ingested into, under the

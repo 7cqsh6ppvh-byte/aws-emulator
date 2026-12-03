@@ -104,6 +104,9 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # Percent-encoding for the `@httpLabel` and `@httpQuery` values this crate's tagging
 # suite puts in a request path, so no test hand-rolls RFC 3986 escaping.
 percent-encoding = "2.3"
+# `regex`: the suites that assert a response member satisfies the `@pattern` its modelled
+# shape declares compile that very pattern, so no test re-states it as hand-written checks.
+regex = "1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -8,16 +8,16 @@
 //! what a signed AWS SDK request observes.
 //!
 //! The rule under test: a sequence store's files are reached through an S3 access point
-//! whose alias is what a client addresses as the bucket, and S3 forms every access point
-//! alias as `<access point name>-<7 decimal digits>-<34 lowercase alphanumerics>-s3alias`;
-//! the access point fronting a sequence store is named for the account that owns the store,
-//! so the alias leads with that 12-digit account id — the same one that leads the object
-//! key — and is 63 characters wide. The alias is assigned once per store, so it is the same
-//! in every file of every read set that store holds, differs between stores, and does not
-//! change between reads.
+//! whose alias is what a client addresses as the bucket, and S3 forms that alias as
+//! `<access point name>-<34 lowercase alphanumerics>-s3alias`; the access point fronting a
+//! sequence store is named for the account that owns the store plus a 7-digit
+//! service-assigned segment, so the alias leads with that 12-digit account id — the same
+//! one that leads the object key — and is 63 characters wide. The alias is assigned once
+//! per store, so it is the same in every file of every read set that store holds, differs
+//! between stores, and does not change between reads.
 //!
-//! The two service-assigned segments are environment-specific, so what is asserted about
-//! them is their width and their alphabet, never their value.
+//! The service-assigned segments are environment-specific, so what is asserted about them
+//! is their width and their alphabet, never their value.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_omics_omics::state::{
@@ -32,12 +32,12 @@ use crate::private_workflow_runs::call;
 use crate::read_set_upload_parts::{complete_upload, parts_list, upload_all};
 use crate::sequence_stores::{create_store, created_store_id};
 
-/// The width of the first service-assigned segment of an S3 access point alias.
-/// Source: S3's alias form `<access point name>-<7 decimal digits>-<34 lowercase
-/// alphanumerics>-s3alias`.
+/// The width of the service-assigned segment of the access point's own name.
+/// Source: S3's alias form `<access point name>-<34 lowercase alphanumerics>-s3alias`,
+/// where a sequence store's access point name is `<account id>-<7 decimal digits>`.
 const ALIAS_DIGIT_SEGMENT_WIDTH: usize = 7;
 
-/// The width of the second service-assigned segment, from the same form.
+/// The width of the service-assigned string S3 appends to the name, from the same form.
 const ALIAS_ALNUM_SEGMENT_WIDTH: usize = 34;
 
 /// Every `ReadSetFiles` member a read set can report a file under.
@@ -66,9 +66,9 @@ pub(crate) fn assert_s3_access_point_alias(case: &str, bucket: &str) -> String {
          {bucket:?}"
     );
     let segments: Vec<&str> = bucket.split('-').collect();
-    let [name, digits, alphanumerics, suffix] = segments.as_slice() else {
+    let [account, digits, alphanumerics, suffix] = segments.as_slice() else {
         panic!(
-            "case {case:?}: expected <name>-<digits>-<alphanumerics>-\
+            "case {case:?}: expected <account id>-<digits>-<alphanumerics>-\
              {S3_ACCESS_POINT_ALIAS_SUFFIX}, got {bucket:?}"
         )
     };
@@ -77,9 +77,9 @@ pub(crate) fn assert_s3_access_point_alias(case: &str, bucket: &str) -> String {
         "case {case:?}: expected the access point alias suffix, got {bucket:?}"
     );
     assert_eq!(
-        *name,
+        *account,
         engine::emulator_account_id(),
-        "case {case:?}: expected the owning account id as the access point name, got \
+        "case {case:?}: expected the owning account id to lead the access point name, got \
          {bucket:?}"
     );
     assert_eq!(
@@ -105,7 +105,7 @@ pub(crate) fn assert_s3_access_point_alias(case: &str, bucket: &str) -> String {
         "case {case:?}: expected lowercase alphanumerics in the second segment, got \
          {alphanumerics:?}"
     );
-    (*name).to_string()
+    (*account).to_string()
 }
 
 /// A row of the table: the store the read set is ingested into, what was uploaded, and

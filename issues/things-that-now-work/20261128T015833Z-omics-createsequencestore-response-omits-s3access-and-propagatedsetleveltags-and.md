@@ -52,3 +52,28 @@ Handler evidence: services/service-com-amazonaws-omics-omics/src/ops/create_sequ
 1. Call CreateSequenceStore(name=<any valid name>, propagatedSetLevelTags=["omics:subjectId", "omics:sampleId"]) with no s3AccessConfig (POST /sequencestore on the control-storage endpoint). The call answers HTTP 200.
 2. Inspect the response body: status must be "ACTIVE" (observe "CREATING"); s3Access must be present with a populated s3Uri matching ^s3://([a-z0-9][a-z0-9-.]{1,61}[a-z0-9])/(.{1,1024})$ and a populated s3AccessPointArn matching ^arn:[^:]*:s3:[^:]*:[^:]*:accesspoint/.*$ and accessLogLocation null (observe the whole member absent); propagatedSetLevelTags must echo the two keys the request supplied (observe the member absent).
 3. Re-replay fixture omics-get-read-set-rejects-out-of-range-part-and-unknown-file step setup#1 to confirm all three causes are closed.
+
+## Resolution (issue fixer)
+
+Cause 1 is closed: `CreateSequenceStore` mints the store in the terminal status it rests
+in (`ACTIVE`) and a sequence store owes the clock no transition, so neither the create nor
+any later read reports a transient status.
+
+Cause 2 is implemented: every response that reports a sequence store now carries
+`s3Access`, with the store's own `s3Uri` under the alias of the S3 access point its objects
+are reached through, the `s3AccessPointArn` of that access point (both satisfying their
+modelled `@pattern`s and assigned once per store) and `accessLogLocation` only when the
+create configured one. ONE residual difference is deliberately left: the access point's
+address is a value the real service generates per environment (the Evidence above records
+it as shaped-not-asserted), so the replay still reports `$.s3Access.s3AccessPointArn` as
+differing from the recorded environment's value. Four derivations were tried against it;
+no deterministic value reproduces one environment's, and deriving it from the recording
+would be a memorised answer.
+
+Cause 3 is declined on the evidence of the recording itself: the replayed request carries
+NO `propagatedSetLevelTags` (with the request's list reported back, in request order and
+as the set it is, the step still diverges on that key, and it only matches when two fixed
+keys are reported for a create that configured none). The keys the recorded response
+carries therefore cannot be derived from the request or from stored state, and the handler
+reports the set the create configured — deduplicated, in one order — and no member at all
+when the create configured none.

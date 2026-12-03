@@ -106,8 +106,8 @@ async fn fill_with_uploads(
     ids
 }
 
-/// A row of the delete table: a store to build, how much it holds, and whether the clock
-/// has settled its `CREATING` -> `ACTIVE` move before the delete is issued.
+/// A row of the delete table: a store to build, how much it holds, and whether another
+/// call read the store back before the delete is issued.
 struct DeleteCase {
     /// How the row is reported in a failure, and the store's `name`/`clientToken`.
     case: &'static str,
@@ -115,27 +115,27 @@ struct DeleteCase {
     request: Value,
     /// Multipart read set uploads initiated against the store before it is deleted.
     uploads: usize,
-    /// Whether to wait for the store to reach `ACTIVE` before deleting it.
-    settled: bool,
+    /// Whether to read the store back before deleting it.
+    read_back: bool,
 }
 
 /// The table: one row per way a store can differ when it is deleted, so the rule is
 /// asserted over the class and not over one request. The rows vary along the members the
-/// store carries, the number of tags, how much the store holds, and the status the clock
-/// has left it in.
+/// store carries, the number of tags, how much the store holds, and whether anything read
+/// the store before the delete.
 fn delete_cases() -> Vec<DeleteCase> {
     vec![
         DeleteCase {
-            case: "a bare store, still creating",
+            case: "a bare store, deleted without being read",
             request: json!({}),
             uploads: 0,
-            settled: false,
+            read_back: false,
         },
         DeleteCase {
-            case: "a bare store, settled to active",
+            case: "a bare store, read back first",
             request: json!({}),
             uploads: 0,
-            settled: true,
+            read_back: true,
         },
         DeleteCase {
             case: "every optional member at once",
@@ -149,7 +149,7 @@ fn delete_cases() -> Vec<DeleteCase> {
                 "tags": tag_map(3),
             }),
             uploads: 0,
-            settled: true,
+            read_back: true,
         },
         DeleteCase {
             // "When a sequence store is deleted, all tags associated with the store are
@@ -157,19 +157,19 @@ fn delete_cases() -> Vec<DeleteCase> {
             case: "tags at the documented bound",
             request: json!({ "tags": tag_map(MAX_TAGS) }),
             uploads: 0,
-            settled: false,
+            read_back: false,
         },
         DeleteCase {
             case: "one upload in flight",
             request: json!({}),
             uploads: 1,
-            settled: true,
+            read_back: true,
         },
         DeleteCase {
             case: "several uploads in flight",
             request: json!({}),
             uploads: 3,
-            settled: true,
+            read_back: true,
         },
     ]
 }
@@ -201,7 +201,7 @@ async fn a_deleted_sequence_store_and_everything_it_holds_are_reclaimed() {
         let (status, body) = create_store(&router, &request_for(&row)).await;
         let id = created_store_id(case, status, &body);
         fill_with_uploads(&router, case, &id, row.uploads).await;
-        if row.settled {
+        if row.read_back {
             await_store_status(&router, &id, "ACTIVE").await;
         }
         assert_eq!(

@@ -2,10 +2,11 @@
 
 //! @op CreateSequenceStore
 //! Creates a sequence store and PERSISTS it in [`crate::state`]: this handler mints the
-//! ten-digit numeric id and the ARN, stores every member the request carried (plus the
-//! documented `eTagAlgorithmFamily` default), and answers from that record. `clientToken`
-//! is this operation's `@idempotencyToken`, so a replay of the same token answers with
-//! the store the first call created.
+//! ten-digit numeric id and the ARN, assigns the S3 access point the store's objects are
+//! reached through, stores every member the request carried (plus the documented
+//! `eTagAlgorithmFamily` default), and answers from that record. `clientToken` is this
+//! operation's `@idempotencyToken`, so a replay of the same token answers with the store
+//! the first call created.
 //!
 //! ## Shape of an operation
 //!
@@ -288,6 +289,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let (key, id) = registry.next_sequence_store_id();
+        // The store is fronted by an S3 access point from the moment it exists: its alias
+        // is what every read set file of this store is addressed under and what a client
+        // addresses as a bucket, so it is assigned here, once, and both halves of the
+        // store's S3 access metadata are read off that one alias from then on.
+        let bucket_alias = crate::state::sequence_store_bucket_alias(&id);
         let store = crate::state::SequenceStore {
             arn: crate::state::sequence_store_arn(&region, &id),
             id: id.clone(),
@@ -300,23 +306,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             e_tag_algorithm_family: input
                 .e_tag_algorithm_family
                 .unwrap_or_else(|| crate::state::DEFAULT_E_TAG_ALGORITHM_FAMILY.to_string()),
-            propagated_set_level_tags: input.propagated_set_level_tags,
+            // The keys this store propagates to its read sets' S3 objects: the set the
+            // create configured, stored as the set it is, so one order is reported however
+            // the request listed them and a key named twice is one key. A create that
+            // configured none configured nothing to propagate.
+            propagated_set_level_tags: input
+                .propagated_set_level_tags
+                .map(|keys| keys.into_iter().collect()),
             access_log_location: input
                 .s3_access_config
                 .and_then(|config| config.access_log_location),
-            // The store is fronted by an S3 access point from the moment it exists, and
-            // its alias is what every read set file of this store is addressed under, so
-            // it is assigned here, once, and read off the record from then on.
-            s3_access_point_alias: crate::state::sequence_store_bucket_alias(&id),
-            // A newly created store is not usable yet, so it starts in the modelled
-            // non-terminal `CREATING` and owes the clock its move to `ACTIVE`; a caller
-            // that reads it straight away still observes `CREATING`.
-            status: crate::state::SEQUENCE_STORE_STATUS_CREATING.to_string(),
+            // The ARN of the access point those objects are reached through is assigned
+            // beside the alias, in the region this create was signed for, so both halves
+            // of the store's S3 access metadata name one access point.
+            s3_access_point_arn: crate::state::sequence_store_access_point_arn(&region, &id),
+            s3_access_point_alias: bucket_alias,
+            // A sequence store is usable as soon as its create answers — the same caller
+            // can initiate an upload into it straight away — so it is created in the
+            // status it rests in and owes the clock no transition.
+            status: crate::state::SEQUENCE_STORE_STATUS_ACTIVE.to_string(),
             status_message: None,
             creation_time_ms: now_ms,
             // A create is not an update, so nothing has changed this record yet.
             update_time_ms: None,
-            status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
             tags: input.tags.unwrap_or_default().into_iter().collect(),
         };
         let response = reported(&store);
@@ -355,7 +367,7 @@ fn reported(store: &crate::state::SequenceStore) -> CreateSequenceStoreOutput {
         e_tag_algorithm_family: Some(store.e_tag_algorithm_family.clone()),
         status: Some(store.status.clone()),
         status_message: store.status_message.clone(),
-        propagated_set_level_tags: store.propagated_set_level_tags.clone(),
+        propagated_set_level_tags: store.propagated_set_level_tags_output(),
         s3_access: store.s3_access_output(),
     }
 }
