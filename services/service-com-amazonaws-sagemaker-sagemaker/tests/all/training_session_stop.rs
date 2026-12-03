@@ -300,8 +300,8 @@ async fn stopping_an_unknown_training_session_is_refused_with_resource_not_found
         );
         assert_eq!(
             message(&parsed),
-            format!("Could not find training session \"{name}\"."),
-            "case {case}: the refusal must quote the name the request carried, got {parsed}"
+            format!("Training session not found: {name}"),
+            "case {case}: the refusal must name the session the request carried, got {parsed}"
         );
         // A refused stop writes nothing: the name still resolves to no session.
         let (status, parsed) = emulator

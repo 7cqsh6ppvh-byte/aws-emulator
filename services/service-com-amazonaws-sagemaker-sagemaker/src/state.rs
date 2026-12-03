@@ -621,14 +621,16 @@ pub const PROCESSING_STATUS_STOPPED: &str = "Stopped";
 /// one that waits observes `Stopped`, so a waiter terminates.
 pub const PROCESSING_JOB_STOPS_AFTER: Duration = Duration::from_millis(300);
 
-/// How the processing-job API words a `ProcessingJobName` that resolves to no job for a
-/// call that only REPORTS the job: fixed text, then the name the request presented.
+/// How SageMaker's job-reporting calls word a job NAME that resolves to no job: fixed text,
+/// then the name the request presented.
 ///
-/// Recorded wire behaviour: the service answers this one with the error code
-/// `ValidationException` and HTTP 400, not with the `ResourceNotFound` the model lists, so
-/// the handler returns it through the validation channel. Named once here so the reader
-/// cannot word the fact differently from the template below.
-pub fn processing_job_not_found_for_read(name: &str) -> String {
+/// The template of the `Describe*Job` readers whose target is a job addressed by name — the
+/// processing job and the batch transform job — so it names the job generically rather than
+/// one of those resources. Recorded wire behaviour: the service answers these with the
+/// error code `ValidationException` and HTTP 400, not with the `ResourceNotFound` the model
+/// lists, so a handler returns it through the validation channel. Named once here so no two
+/// of those readers word the same fact differently.
+pub fn job_not_found_for_read(name: &str) -> String {
     format!("Could not find requested job with name: {name}")
 }
 
@@ -636,7 +638,7 @@ pub fn processing_job_not_found_for_read(name: &str) -> String {
 /// call that would CHANGE the job — the stop: fixed text, then the name the request
 /// presented.
 ///
-/// A separate template from [`processing_job_not_found_for_read`] because the service
+/// A separate template from [`job_not_found_for_read`] because the service
 /// words the two differently, and carried on the same `ValidationException` / HTTP 400
 /// envelope for the same reason.
 pub fn processing_job_not_found_for_update(name: &str) -> String {

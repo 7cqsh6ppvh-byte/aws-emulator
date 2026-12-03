@@ -5,7 +5,8 @@
 //! Replays the transform job `CreateTransformJob` stored, and materialises the terminal
 //! status the clock has already made due (the one write this reporting call makes — the
 //! job was due to end whether or not anybody described it). A name no stored job answers
-//! to is refused with the modelled `ResourceNotFound`.
+//! to is refused the way SageMaker's job readers refuse one — HTTP 400 `ValidationException`
+//! naming the requested job — rather than with the `ResourceNotFound` the model lists.
 //!
 //! ## Shape of an operation
 //!
@@ -197,15 +198,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let Some(job) = store.transform_jobs.get_mut(&input.transform_job_name) else {
-            let arn = crate::state::resource_arn(
-                &crate::state::request_region(ctx),
-                "transform-job",
-                &input.transform_job_name,
-            );
-            return Err(DescribeTransformJobErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(format!("Could not find transform job \"{arn}\".")),
-            })
-            .into());
+            // Nothing is stored under the name, so there is nothing to report. The service
+            // answers that with HTTP 400 `ValidationException` carrying the job readers'
+            // template and the name the request presented — the code and the sentence a
+            // client matches on — rather than with the `ResourceNotFound` the model lists,
+            // and it names the job the CALLER asked for, not an ARN built from it.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::job_not_found_for_read(&input.transform_job_name),
+            ));
         };
 
         // The only write a reporting call makes: the terminal status the clock already

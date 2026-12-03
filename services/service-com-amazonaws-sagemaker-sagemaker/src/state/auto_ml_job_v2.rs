@@ -100,8 +100,18 @@ pub const AUTO_ML_SECONDARY_STATUS_COMPLETED: &str = "Completed";
 /// [`AUTO_ML_STATUS_FAILED`].
 pub const AUTO_ML_SECONDARY_STATUS_FAILED: &str = "Failed";
 
-/// The kind label [`super::could_not_find`] names an AutoML job V2 by.
-pub const AUTO_ML_JOB_KIND_LABEL: &str = "AutoML job";
+/// How an operation that cannot resolve the AutoML job a request names states it: the
+/// sentence SageMaker words for this resource, with the `AutoMLJobName` the request carried
+/// interpolated and nothing else varying.
+///
+/// An AutoML job is addressed by NAME and by nothing else, so the sentence names the
+/// identifier the REQUEST sent, unquoted — never an ARN this service synthesised from it,
+/// which is a value the caller never supplied. Stated once here so every operation of this
+/// resource words the same fact the same way.
+#[must_use]
+pub fn auto_ml_job_not_found(name: &str) -> String {
+    format!("Amazon SageMaker can't find an AutoML job called {name}.")
+}
 
 /// `FailureReason` of an AutoML job V2 whose run never reported at all — the request that
 /// started it did not get to the end of its own handler, so nothing is known about the work.

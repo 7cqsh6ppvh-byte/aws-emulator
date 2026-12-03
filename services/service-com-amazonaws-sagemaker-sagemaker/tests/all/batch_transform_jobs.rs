@@ -625,14 +625,15 @@ async fn a_transform_job_naming_an_unknown_model_is_refused_and_persists_nothing
         );
         assert_eq!(
             error_code(&missing),
-            "ResourceNotFound",
+            "ValidationException",
             "case {case}: describe error code, got {missing:?}"
         );
     }
 }
 
 /// RULE: `DescribeTransformJob` refuses a name no job in this account and region answers
-/// to with `ResourceNotFound`, whatever else the store holds.
+/// to the way SageMaker's job readers refuse one — HTTP 400 `ValidationException` naming the
+/// requested job — whatever else the store holds.
 #[tokio::test]
 async fn describing_an_unknown_transform_job_is_refused() {
     let emulator = Emulator::new();
@@ -652,8 +653,13 @@ async fn describing_an_unknown_transform_job_is_refused() {
         );
         assert_eq!(
             error_code(&refused),
-            "ResourceNotFound",
+            "ValidationException",
             "case name={name}: error code, got {refused:?}"
+        );
+        assert_eq!(
+            message(&refused),
+            format!("Could not find requested job with name: {name}"),
+            "case name={name}: refusal message, got {refused:?}"
         );
     }
 }

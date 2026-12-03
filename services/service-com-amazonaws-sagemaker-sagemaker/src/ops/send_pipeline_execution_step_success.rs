@@ -8,7 +8,8 @@
 //! This is the ONLY file to touch for this operation.
 //!
 //! A token is recorded on the step it dispatched, so a value naming no such step resolves
-//! to nothing and is the modelled `ResourceNotFound`, and one whose step has already
+//! to nothing and is refused as an authorization failure (`AccessDeniedException`: the
+//! service does not disclose whether a token exists), and one whose step has already
 //! stopped executing is the modelled `ConflictException`: a step settles once.
 //!
 //! ## Shape of an operation
@@ -157,14 +158,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The token is this call's whole subject, and it is recorded ON the step it
-        // dispatched: a value no step of any run is holding names nothing to settle.
+        // dispatched: a value no step of any run is holding names nothing to settle. The
+        // service refuses that as an AUTHORIZATION failure naming this operation — it does
+        // not tell the caller whether the token exists — so it is not a not-found.
         let Some((execution, index)) = store.step_with_callback_token(&input.callback_token) else {
-            return Err(SendPipelineExecutionStepSuccessErrorModeled::ResourceNotFound(
-                ResourceNotFound {
-                    message: Some(crate::state::callback_token_does_not_exist()),
-                },
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::callback_token_is_not_yours(Self::NAME),
+            ));
         };
         // A step settles once: the worker that reports a second outcome for one that has
         // already stopped executing is in conflict with the step's recorded outcome, not

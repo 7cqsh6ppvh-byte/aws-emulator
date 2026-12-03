@@ -177,15 +177,22 @@ impl SerializableStruct for ValidationException {
     }
 }
 
-/// The `message` member of the synthetic `AccessDeniedException` error shape.
+/// The `Message` member of the synthetic `AccessDeniedException` error shape.
+///
+/// Spelled with the leading capital on the JSON protocols too, which is how this service's
+/// error envelopes name it: every error shape SageMaker models carries a `Message` member
+/// (`smithy_query(query="shape",shape="ResourceNotFound")`), and the recorded
+/// `AccessDeniedException` this endpoint answers an unauthorized call with spells it the
+/// same way. The synthetic `ValidationException` above keeps the lowercase `message` its
+/// own recorded envelope carries.
 static ACCESS_DENIED_MESSAGE: Schema = Schema::new_member(
     ShapeId::from_static(
-        "smithy.framework#AccessDeniedException$message",
+        "smithy.framework#AccessDeniedException$Message",
         "smithy.framework",
-        "message",
+        "Message",
     ),
     ShapeType::String,
-    "message",
+    "Message",
     0,
 )
 .with_xml_name("Message");

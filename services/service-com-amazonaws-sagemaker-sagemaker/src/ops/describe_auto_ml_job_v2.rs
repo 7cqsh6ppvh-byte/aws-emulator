@@ -193,13 +193,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let Some(job) = store.auto_ml_jobs_v2.get_mut(&key) else {
             return Err(DescribeAutoMLJobV2ErrorModeled::ResourceNotFound(ResourceNotFound {
-                // Worded by the crate's one helper, so every operation that fails to
-                // resolve a reference states the same fact the same way, quoting the
-                // identifier as the caller sent it.
-                message: Some(crate::state::could_not_find(
-                    crate::state::AUTO_ML_JOB_KIND_LABEL,
-                    &input.auto_ml_job_name,
-                )),
+                // Worded by this resource's one helper, so the sentence states the fact the
+                // way SageMaker words it for an AutoML job, over the name the caller sent.
+                message: Some(crate::state::auto_ml_job_not_found(&input.auto_ml_job_name)),
             })
             .into());
         };

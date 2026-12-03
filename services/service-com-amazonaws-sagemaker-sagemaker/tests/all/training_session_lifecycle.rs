@@ -482,8 +482,8 @@ async fn describing_an_unknown_training_session_is_refused_with_resource_not_fou
         );
         assert_eq!(
             message(&parsed),
-            format!("Could not find training session \"{name}\"."),
-            "case {case}: the refusal must quote the name the request carried, got {parsed}"
+            format!("Training session not found: {name}"),
+            "case {case}: the refusal must name the session the request carried, got {parsed}"
         );
     }
 

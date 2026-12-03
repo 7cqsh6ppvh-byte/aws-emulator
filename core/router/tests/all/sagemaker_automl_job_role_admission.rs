@@ -55,10 +55,10 @@ const ASSUME_ROLE: &str = "\"sts:AssumeRole\"";
 /// registers a job in.
 const ACCEPTED_STATUS: &str = "InProgress";
 
-/// How `DescribeAutoMLJobV2` words a job this account holds no record of: the kind of
-/// resource, then the name AS THE REQUEST SENT IT, quoted.
+/// How `DescribeAutoMLJobV2` words a job this account holds no record of: SageMaker's
+/// sentence for this resource, naming the job AS THE REQUEST SENT IT.
 fn could_not_find_job(name: &str) -> String {
-    format!("Could not find AutoML job \"{name}\".")
+    format!("Amazon SageMaker can't find an AutoML job called {name}.")
 }
 
 /// The roles this account's IAM is made to hold before the creates run: trust documents

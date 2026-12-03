@@ -403,7 +403,7 @@ async fn a_transform_input_location_is_refused_with_what_the_service_settled() {
         );
         assert_eq!(
             error_code(&read),
-            "ResourceNotFound",
+            "ValidationException",
             "case {:?}: expected the job not to be found, got {read}",
             row.case
         );

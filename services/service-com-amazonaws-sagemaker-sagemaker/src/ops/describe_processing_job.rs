@@ -192,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and the name the request presented — the code and the sentence a client
             // matches on — rather than with the `ResourceNotFound` the model lists.
             return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::processing_job_not_found_for_read(&input.processing_job_name),
+                crate::state::job_not_found_for_read(&input.processing_job_name),
             ));
         };
 

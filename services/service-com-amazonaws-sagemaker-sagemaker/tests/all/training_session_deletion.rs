@@ -186,7 +186,7 @@ async fn deleting_a_stopped_session_releases_the_name() {
             (
                 400,
                 "ResourceNotFound",
-                format!("Could not find training session \"{name}\".")
+                format!("Training session not found: {name}")
             ),
             "case {name}: a second delete must report the name it cannot find, got {http} \
              with {parsed}"
@@ -228,9 +228,9 @@ async fn deleting_an_unknown_training_session_is_refused_with_resource_not_found
             (
                 400,
                 "ResourceNotFound",
-                format!("Could not find training session \"{name}\".")
+                format!("Training session not found: {name}")
             ),
-            "case {case}: expected the modelled not-found quoting the name, got {http} with \
+            "case {case}: expected the modelled not-found naming the session, got {http} with \
              {parsed}"
         );
         let (http, parsed) = describe_raw(&emulator, name).await;

@@ -584,16 +584,22 @@ pub fn pipeline_execution_not_stoppable(execution_arn: &str, status: &str) -> St
     )
 }
 
-/// How this service states a `CallbackToken` no step of any run is waiting for: a FIXED
-/// sentence carrying nothing of the value presented, because the token is a capability — a
-/// message quoting one back would hand it to whoever reads the refusal.
+/// How this service refuses a `CallbackToken` no step of any run is waiting for: the fixed
+/// sentence AWS words for that refusal, naming the OPERATION the worker called.
 ///
-/// One sentence for the whole class: a token nothing ever minted, one of a run the store no
-/// longer holds, and one of a pipeline that was deleted are the same fact to the caller —
-/// there is no step waiting for it.
+/// The refusal conflates "no such token" with "you may not act on the execution the token
+/// belongs to" — so it carries nothing of the value presented, and a caller cannot probe
+/// which of the two it is. One sentence for the whole class: a token nothing ever minted,
+/// one of a run the store no longer holds and one of a pipeline that was deleted are the
+/// same fact to the caller. It travels as `AccessDeniedException`
+/// ([`crate::scaffolded::Scaffolded::access_denied`]), the class AWS answers it with, not as
+/// a not-found.
 #[must_use]
-pub fn callback_token_does_not_exist() -> String {
-    "The callback token does not name a pipeline execution step waiting for it.".to_string()
+pub fn callback_token_is_not_yours(operation: &str) -> String {
+    format!(
+        "The provided callback token does not exist, or you are not authorized to call the \
+         {operation} operation on the pipeline execution associated with the token."
+    )
 }
 
 /// How this service states a callback step that has already stopped executing: the step,

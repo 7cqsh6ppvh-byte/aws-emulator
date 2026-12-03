@@ -414,7 +414,7 @@ async fn create_transform_job_lists_the_location_its_input_names() {
         );
         let read_code = error_code(&read);
         assert_eq!(
-            read_code, "ResourceNotFound",
+            read_code, "ValidationException",
             "case {:?}: expected the job not to be found, got {read_code:?} with {read}",
             row.case
         );

@@ -100,8 +100,6 @@ pub fn training_session_must_stop_first(arn: &str, status: &str) -> String {
     )
 }
 
-/// The kind label [`could_not_find`] names a training session by.
-pub const TRAINING_SESSION_KIND_LABEL: &str = "training session";
 
 /// A stored instant as the `Timestamp` a training session REPORTS it as: the whole second
 /// the instant falls in.
@@ -128,15 +126,16 @@ pub fn training_session_instant(at: SystemTime) -> ::aws_smithy_types::DateTime 
 }
 
 /// How an operation that cannot resolve the training session a request names states it:
-/// the [`could_not_find`] sentence over the NAME the caller sent.
+/// the sentence SageMaker words for this resource — fixed text, a colon, then the NAME the
+/// caller sent, with no quoting and no closing period.
 ///
 /// A training session is addressed by `TrainingSessionName` and by nothing else — every
-/// operation of the family takes that one member — so the identifier the refusal quotes
-/// is the one the request carried, never an ARN synthesised from it. Stated once here so
-/// the readers of this resource cannot word the same fact differently.
+/// operation of the family takes that one member — so the identifier the refusal names is
+/// the one the request carried, never an ARN synthesised from it. Stated once here so the
+/// reader, the stop and the delete of this resource cannot word the same fact differently.
 #[must_use]
 pub fn training_session_not_found(name: &str) -> String {
-    could_not_find(TRAINING_SESSION_KIND_LABEL, name)
+    format!("Training session not found: {name}")
 }
 
 /// A training session created by `CreateTrainingSession`, as `DescribeTrainingSession`

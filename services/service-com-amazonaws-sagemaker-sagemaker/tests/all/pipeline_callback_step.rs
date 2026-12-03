@@ -15,9 +15,9 @@
 //!   `SendPipelineExecutionStepSuccess` with output parameters makes both `Succeeded` and
 //!   reports those parameters, and `SendPipelineExecutionStepFailure` makes both `Failed`
 //!   with the reason the worker gave;
-//! * a token no step is waiting for settles nothing: it is the modelled `ResourceNotFound`,
-//!   and a token whose step has already stopped executing is the modelled
-//!   `ConflictException`;
+//! * a token no step is waiting for settles nothing: it is refused as an authorization
+//!   failure (`AccessDeniedException`), and a token whose step has already stopped
+//!   executing is the modelled `ConflictException`;
 //! * a run that performs no step hands no work over: one whose `RoleArn` resolves to
 //!   nothing, and one whose steps are of a kind this emulator has no runtime for, leave the
 //!   queue empty and end `Failed` with the reason that says why.
@@ -525,8 +525,8 @@ async fn a_callback_step_hands_its_work_over_and_waits_for_its_token() {
 }
 
 /// RULE: a callback token settles a step exactly once — a token no step is waiting for is
-/// the modelled `ResourceNotFound`, and one whose step has already stopped executing is the
-/// modelled `ConflictException`.
+/// refused as an authorization failure (`AccessDeniedException`), and one whose step has
+/// already stopped executing is the modelled `ConflictException`.
 #[tokio::test]
 async fn a_callback_token_settles_its_step_exactly_once() {
     let emulator = Emulator::new();
@@ -578,13 +578,13 @@ async fn a_callback_token_settles_its_step_exactly_once() {
             "a token nothing minted, reported successful",
             "SendPipelineExecutionStepSuccess",
             "0123456789",
-            "ResourceNotFound",
+            "AccessDeniedException",
         ),
         (
             "a token nothing minted, reported failed",
             "SendPipelineExecutionStepFailure",
             "abcdefghij",
-            "ResourceNotFound",
+            "AccessDeniedException",
         ),
         (
             "a settled step's token, reported successful again",
