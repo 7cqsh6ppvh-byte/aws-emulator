@@ -420,6 +420,22 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // one: an attribute a type publishes always resolves, where a read of one no resource
         // of the type answers resolves to nothing and leaves the output with no value.
         EC2_SUBNET_ROUTE_TABLE_ASSOCIATION | EC2_VPC_GATEWAY_ATTACHMENT => &["Id"],
+        // Source: each TRANSIT GATEWAY type's own "Return values" section — the gateway's `Id`
+        // and the `TransitGatewayArn` Amazon EC2 built around it, the route table's own
+        // `TransitGatewayRouteTableId`, and an attachment's `Id`, whichever of the two types
+        // declared it. Each is a value that service assigns, which the create answers
+        // ([`crate::state::provisioning::ec2_transit_gateway`]); the names are in the sorted
+        // order a resource's own attribute map holds them in.
+        EC2_TRANSIT_GATEWAY => &[
+            crate::state::provisioning::ec2_transit_gateway::ID_ATTRIBUTE,
+            crate::state::provisioning::ec2_transit_gateway::TRANSIT_GATEWAY_ARN_ATTRIBUTE,
+        ],
+        EC2_TRANSIT_GATEWAY_ROUTE_TABLE => {
+            &[crate::state::provisioning::ec2_transit_gateway::ROUTE_TABLE_ID_ATTRIBUTE]
+        }
+        EC2_TRANSIT_GATEWAY_ATTACHMENT | EC2_TRANSIT_GATEWAY_VPC_ATTACHMENT => {
+            &[crate::state::provisioning::ec2_transit_gateway::ID_ATTRIBUTE]
+        }
         // Source: each network-PLUMBING type's own "Return values" section — the customer
         // gateway's id, the association's own id, and the prefix list's ARN, owner, id and
         // version. Every one of them is a value Amazon EC2 assigns, which the create answers
@@ -1873,6 +1889,19 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == EC2_IPAM
         || resource_type == EC2_IPAM_SCOPE
         || resource_type == EC2_IPAM_POOL
+        // The TRANSIT GATEWAY types are in the same position, and for the plainest reason of
+        // all: none of them has a name property at all. `CreateTransitGateway`,
+        // `CreateTransitGatewayRouteTable` and `CreateTransitGatewayVpcAttachment` take no
+        // identifier for the resource they make and answer the `tgw-`/`tgw-rtb-`/`tgw-attach-`
+        // id that service minted, which is what each type's `Ref` returns — so the identifier
+        // in force is the one that service answered, and the generated name CloudFormation
+        // computes for a resource whose identity IS a name is no identifier any EC2 operation
+        // taking a `TransitGatewayId` would accept
+        // ([`crate::state::provisioning::ec2_transit_gateway`]).
+        || resource_type == EC2_TRANSIT_GATEWAY
+        || resource_type == EC2_TRANSIT_GATEWAY_ROUTE_TABLE
+        || resource_type == EC2_TRANSIT_GATEWAY_ATTACHMENT
+        || resource_type == EC2_TRANSIT_GATEWAY_VPC_ATTACHMENT
         // The two types that declare ONE security-group rule as a resource of its own are in
         // the same position: neither create takes an identifier for the rule — the declaration
         // states the group it is on and the permission it grants — Amazon EC2 mints the
@@ -3741,6 +3770,16 @@ pub const EC2_VPN_GATEWAY: &str = "AWS::EC2::VPNGateway";
 /// name the same type differently.
 pub(in crate::state) use crate::state::provisioning::ec2_ipam::{
     EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE,
+};
+
+/// The four Amazon EC2 TRANSIT GATEWAY types, and the names of the attributes each publishes,
+/// which live beside the arms that provision them
+/// ([`crate::state::provisioning::ec2_transit_gateway`]) for the reason the IPAM types' names
+/// do: this catalogue and that provisioner cannot then name the same type or the same attribute
+/// differently.
+pub(in crate::state) use crate::state::provisioning::ec2_transit_gateway::{
+    EC2_TRANSIT_GATEWAY, EC2_TRANSIT_GATEWAY_ATTACHMENT, EC2_TRANSIT_GATEWAY_ROUTE_TABLE,
+    EC2_TRANSIT_GATEWAY_VPC_ATTACHMENT,
 };
 
 /// `AWS::EC2::SubnetRouteTableAssociation`: the association that puts one route table on one

@@ -164,10 +164,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it — the gateway,
-        // the VPC and the subnets are each named by id, and everything else is read off the
-        // store, which is reached through the engine held on `self`.
-        let _ = ctx;
+        // `ctx` carries no name this operation resolves by — the gateway, the VPC and the
+        // subnets are each named by id, and everything else is read off the store, which is
+        // reached through the engine held on `self`. What it IS read for is where the request
+        // came from, which decides whether the reserved tag namespace is admitted on the tag
+        // specification below.
         use std::time::SystemTime;
 
         // The request's own form first, before anything is resolved, so "not an id of this
@@ -235,7 +236,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the resource type to tag, otherwise the request will fail" (`TagSpecification`), and
         // the only type this action tags is the attachment it creates. The tag payload's own
         // bounds are applied by the one shared reader every create holds its tags to.
-        let tags: Vec<Tag> = state::tags_from_specifications(
+        //
+        // A create reached over this emulator's own in-process callback may set the reserved
+        // `aws:` namespace, the same allowance `CreateTags` makes on that path: the service
+        // provisioning the attachment for a caller — CloudFormation deploying a stack that
+        // declares one — is what sets those tags on it.
+        let tags: Vec<Tag> = state::cross_service_tags_from_specifications(
+            ctx.parts(),
             input.tag_specifications.as_deref(),
             state::RESOURCE_TYPE_TRANSIT_GATEWAY_ATTACHMENT,
             Self::NAME,

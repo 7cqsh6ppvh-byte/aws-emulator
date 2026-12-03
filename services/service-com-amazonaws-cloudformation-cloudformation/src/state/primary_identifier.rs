@@ -465,6 +465,18 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // the `rtbassoc-…` id `AssociateRouteTable` answered, and the attachment id the kind of
         // gateway and its VPC make up.
         EC2_SUBNET_ROUTE_TABLE_ASSOCIATION | EC2_VPC_GATEWAY_ATTACHMENT => "Id",
+        // The TRANSIT GATEWAY types, each identified by the id Amazon EC2 assigns — under the
+        // member that type publishes it as: the gateway and an attachment by the plain `Id`
+        // their own return values name, the route table by its own narrower name
+        // ([`crate::state::provisioning::ec2_transit_gateway`]).
+        EC2_TRANSIT_GATEWAY
+        | EC2_TRANSIT_GATEWAY_ATTACHMENT
+        | EC2_TRANSIT_GATEWAY_VPC_ATTACHMENT => {
+            crate::state::provisioning::ec2_transit_gateway::ID_ATTRIBUTE
+        }
+        EC2_TRANSIT_GATEWAY_ROUTE_TABLE => {
+            crate::state::provisioning::ec2_transit_gateway::ROUTE_TABLE_ID_ATTRIBUTE
+        }
         // The network PLUMBING types whose identity Amazon EC2 assigns too: "Ref returns the
         // customer gateway ID", "Ref returns the prefix list ID" and the subnet-network ACL
         // association's own id, each under the member that type publishes it as.

@@ -126,6 +126,14 @@ impl Owner {
             Self::Ec2Ipam(kind) => {
                 ec2_ipam::create(ctx, region, kind, resource, propagated).await
             }
+            // A GATEWAY and a ROUTE TABLE are each taggable: each publishes a `Tags` property
+            // and each resource is one Amazon EC2's `CreateTags` addresses, so each carries the
+            // tags CloudFormation gives it beside its own. An ATTACHMENT's tag set is a member
+            // of its own create, which carries it there instead
+            // ([`ec2_transit_gateway::create`]).
+            Self::Ec2TransitGateway(kind) => {
+                ec2_transit_gateway::create(ctx, region, kind, resource, propagated).await
+            }
             // Four of the plumbing types are taggable — the DHCP options set, the network ACL,
             // the customer gateway and the prefix list each publish a `Tags` property and each
             // resource is one Amazon EC2's `CreateTags` addresses — while neither association
@@ -471,6 +479,13 @@ impl Owner {
             Self::Ec2Ipam(kind) => {
                 ec2_ipam::readiness(ctx, region, kind, physical_resource_id, declared).await
             }
+            // Each transit gateway resource comes up in a state nothing routes through — a
+            // gateway `pending`, a route table of one `pending`, an attachment `pending` until
+            // its gateway carries traffic — so that arm waits for Amazon EC2 to report it
+            // available ([`ec2_transit_gateway::readiness`]).
+            Self::Ec2TransitGateway(kind) => {
+                ec2_transit_gateway::readiness(ctx, region, kind, physical_resource_id).await
+            }
             // Every plumbing resource but the PREFIX LIST exists from the moment its own call
             // answers; a new prefix list comes up `create-in-progress`, holding none of its
             // entries, which that arm waits out ([`ec2_network_plumbing::readiness`]).
@@ -743,6 +758,10 @@ impl Owner {
             // the ones its own create answered, so there is nothing left to read once one is
             // up.
             Self::Ec2Ipam(_) => Ok(BTreeMap::new()),
+            // Each transit gateway type publishes its own identifier — and the gateway its ARN
+            // beside it — and the create answered every one of them, so there is nothing left to
+            // read once one is up.
+            Self::Ec2TransitGateway(_) => Ok(BTreeMap::new()),
             // Each plumbing type publishes its own identifier and, for a prefix list, the ARN,
             // owner and version its create answered, so there is nothing left to read once one
             // is up.
@@ -936,6 +955,12 @@ impl Owner {
             // it gone ([`ec2_ipam::removal`]).
             Self::Ec2Ipam(kind) => {
                 ec2_ipam::removal(ctx, region, kind, physical_resource_id).await
+            }
+            // Each transit gateway delete moves the resource into a `deleting` state rather than
+            // taking it away as it answers, so that arm waits for Amazon EC2 to report it gone
+            // ([`ec2_transit_gateway::removal`]).
+            Self::Ec2TransitGateway(kind) => {
+                ec2_transit_gateway::removal(ctx, region, kind, physical_resource_id).await
             }
             // Every plumbing delete takes the resource away as it answers, and the two
             // associations are removed by putting the default back, except the prefix list's,
@@ -1218,6 +1243,13 @@ impl Owner {
             Self::Ec2Ipam(kind) => {
                 ec2_ipam::update(ctx, region, kind, resource, declared).await
             }
+            // A transit gateway and a route table take only their TAG SET anew; an ATTACHMENT
+            // takes nothing at all, its subnets being added and removed rather than stated — so
+            // a changed declaration is reported as not applied
+            // ([`ec2_transit_gateway::update`]).
+            Self::Ec2TransitGateway(kind) => {
+                ec2_transit_gateway::update(kind, resource, declared)
+            }
             // A plumbing resource takes only its TAG SET anew: every other property of each is a
             // member of the call that made it which no call of that service restates, so a
             // changed declaration is reported as not applied and the resource is replaced
@@ -1489,6 +1521,13 @@ impl Owner {
             Self::Ec2Ipam(_) => {
                 ec2_ipam::retag(ctx, region, resource, declared, propagated).await
             }
+            // The tags of a transit gateway and of a route table that already exist are
+            // reconciled through those same two calls; an ATTACHMENT's travel with its own
+            // create, so nothing is asked about them ([`ec2_transit_gateway::retag`]).
+            Self::Ec2TransitGateway(kind) => {
+                ec2_transit_gateway::retag(ctx, region, kind, resource, declared, propagated)
+                    .await
+            }
             // The tags of a DHCP options set, a network ACL, a customer gateway and a prefix
             // list that already exist are reconciled through those same two calls; neither
             // association nor an ACL entry is taggable at all
@@ -1740,6 +1779,9 @@ impl Owner {
             // `Snapshot` deletion policy on one of them deletes the resource with no snapshot
             // invented for it ([`ec2_ipam::delete`]).
             Self::Ec2Ipam(kind) => ec2_ipam::delete(ctx, region, kind, resource).await,
+            Self::Ec2TransitGateway(kind) => {
+                ec2_transit_gateway::delete(ctx, region, kind, resource).await
+            }
             Self::Ec2NetworkPlumbing(kind) => {
                 ec2_network_plumbing::delete(ctx, region, kind, resource).await
             }
@@ -1993,10 +2035,13 @@ impl Owner {
             // Nor of an IPAM, a scope or a pool: an IPAM's members are the ones `ModifyIpam`
             // takes and a scope's and a pool's are create-only, so none has an arm that
             // reports a configuration to compare.
+            // Nor of a transit gateway, a route table of one or an attachment: every property
+            // of each is a member of the call that made it, so none has one either.
             Self::Ec2VpcNetwork(_)
             | Self::Ec2Instance
             | Self::Ec2SpotFleet
             | Self::Ec2Ipam(_)
+            | Self::Ec2TransitGateway(_)
             | Self::Ec2NetworkPlumbing(_) => return Ok(ActualConfiguration::Unchecked),
             // Nor of a FLOW LOG: every property of the type is a member of the create that
             // made it, so there is no arm that reports a configuration to compare.
@@ -2183,6 +2228,8 @@ impl Owner {
             Self::Ec2FlowLog => message.to_string(),
             // And so do Amazon EC2's three IPAM providers.
             Self::Ec2Ipam(_) => message.to_string(),
+            // And so do the ones that provision its transit gateway estate.
+            Self::Ec2TransitGateway(_) => message.to_string(),
             // And so do the ones that provision its network plumbing.
             Self::Ec2NetworkPlumbing(_) => message.to_string(),
             // Amazon Cognito Identity's and Amazon Cognito user pools' do the same.

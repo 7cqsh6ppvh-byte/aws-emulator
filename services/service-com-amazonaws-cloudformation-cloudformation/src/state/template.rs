@@ -3323,6 +3323,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioning::ec2_network_plumbing::EC2_CUSTOMER_GATEWAY,
     crate::state::provisioning::ec2_network_plumbing::EC2_PREFIX_LIST,
     crate::state::provisioning::ec2_network_plumbing::EC2_SUBNET_NETWORK_ACL_ASSOCIATION,
+    // The TRANSIT GATEWAY types, each publishing the identifier Amazon EC2 minted for it — and
+    // the gateway the ARN that service built around its own id
+    // ([`crate::state::provisioning::ec2_transit_gateway`]).
+    EC2_TRANSIT_GATEWAY,
+    EC2_TRANSIT_GATEWAY_ROUTE_TABLE,
+    EC2_TRANSIT_GATEWAY_ATTACHMENT,
+    EC2_TRANSIT_GATEWAY_VPC_ATTACHMENT,
     ECR_PUBLIC_REPOSITORY,
     ECR_REPOSITORY,
     // The private registry's own signing configuration, publishing the one return value its

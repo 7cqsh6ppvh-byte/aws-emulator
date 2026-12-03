@@ -18,6 +18,11 @@ use attribute_helpers::*;
 /// of their own for the same reason.
 mod value_helpers;
 use value_helpers::*;
+/// The four Amazon EC2 TRANSIT GATEWAY rows, carried in a file of their own so that family's
+/// rows live together and this one stays inside the line bound this project holds a file to.
+mod transit_gateway;
+/// The three Amazon VPC IPAM rows, carried in a file of their own for the same reason.
+mod ipam;
 
 use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live
@@ -1964,58 +1969,18 @@ pub(crate) fn return_values(
             attributes.insert("Id".to_string(), name.to_string());
             (name.to_string(), attributes)
         }
-        // The three Amazon VPC IPAM types, whose identity Amazon EC2 assigns the same way:
-        // "Ref returns the IPAM ID" / "the IPAM scope ID" / "the IPAM pool ID", and each
-        // type's identifier attribute IS that id. Every OTHER attribute they publish — the
-        // ARNs, the two default scopes an IPAM comes up with, its default resource discovery,
-        // the scope's type and default flag, the pool's depth and state, and the counts — is a
-        // value only that service knows, so each carries the service-assigned stand-in until
-        // the create answers and the deployment re-points it
-        // ([`crate::state::provisioning::ec2_ipam`]), exactly as a webhook's `Url` does.
-        EC2_IPAM => {
-            let id = ec2_network_identity("ipam", "IpamId", name, &mut attributes);
-            for attribute in [
-                "Arn",
-                "DefaultResourceDiscoveryAssociationId",
-                "DefaultResourceDiscoveryId",
-                "PrivateDefaultScopeId",
-                "PublicDefaultScopeId",
-                "ResourceDiscoveryAssociationCount",
-                "ScopeCount",
-            ] {
-                attributes.insert(
-                    attribute.to_string(),
-                    service_assigned_document(name, attribute),
-                );
-            }
-            (id, attributes)
+        // The four TRANSIT GATEWAY types, whose rows live beside each other
+        // ([`transit_gateway`]) rather than inline here.
+        EC2_TRANSIT_GATEWAY
+        | EC2_TRANSIT_GATEWAY_ROUTE_TABLE
+        | EC2_TRANSIT_GATEWAY_ATTACHMENT
+        | EC2_TRANSIT_GATEWAY_VPC_ATTACHMENT => {
+            transit_gateway::transit_gateway_return_values(resource_type, name, attributes)
         }
-        EC2_IPAM_SCOPE => {
-            let id = ec2_network_identity("ipam-scope", "IpamScopeId", name, &mut attributes);
-            for attribute in ["Arn", "IpamArn", "IpamScopeType", "IsDefault", "PoolCount"] {
-                attributes.insert(
-                    attribute.to_string(),
-                    service_assigned_document(name, attribute),
-                );
-            }
-            (id, attributes)
-        }
-        EC2_IPAM_POOL => {
-            let id = ec2_network_identity("ipam-pool", "IpamPoolId", name, &mut attributes);
-            for attribute in [
-                "Arn",
-                "IpamArn",
-                "IpamScopeArn",
-                "IpamScopeType",
-                "PoolDepth",
-                "State",
-            ] {
-                attributes.insert(
-                    attribute.to_string(),
-                    service_assigned_document(name, attribute),
-                );
-            }
-            (id, attributes)
+        // The three Amazon VPC IPAM types, whose rows live beside each other ([`ipam`])
+        // rather than inline here.
+        EC2_IPAM | EC2_IPAM_SCOPE | EC2_IPAM_POOL => {
+            ipam::ipam_return_values(resource_type, name, attributes)
         }
         // An Amazon EBS volume, whose identity Amazon EC2 assigns the same way: "Ref returns
         // the volume ID", and the type's one `Fn::GetAtt` attribute IS that id.
