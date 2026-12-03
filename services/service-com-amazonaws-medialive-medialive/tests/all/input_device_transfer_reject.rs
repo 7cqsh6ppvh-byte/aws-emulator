@@ -398,16 +398,18 @@ async fn a_transfer_is_resolved_once_whatever_decision_ends_it() {
     }
 }
 
-/// Rule: the reject is ABOUT the device its `InputDeviceId` names, so an id no
-/// claim ever registered names no device to resolve a transfer on and is the
-/// operation's modelled `NotFoundException` (404) — never a reject of nothing.
+/// Rule: the reject is ABOUT the device its `InputDeviceId` names, so an id that
+/// resolves to no device is refused as an id the service will not process — HTTP
+/// 422 `UnprocessableEntityException` carrying the fixed message "invalid id" —
+/// never a reject of nothing (`crate::input_device_id_resolution` is the suite
+/// about that rule across every operation an id reaches this service through).
 ///
 /// The rows differ along what the rule generalises over: the shape of the id (a
 /// well-formed `hd-`/`uhd-` id nothing claimed, an id of neither Link form, and
 /// an id that only looks like a claimed one), because the rule is about whether
 /// the store holds a device for the id rather than about how the id is spelled.
 #[tokio::test]
-async fn rejecting_a_transfer_for_a_device_no_claim_registered_is_not_found() {
+async fn rejecting_a_transfer_for_a_device_no_claim_registered_is_unprocessable() {
     let table: [(&str, &str); 4] = [
         ("an unclaimed hd id", "hd-ffffffffffffffe"),
         ("an unclaimed uhd id", "uhd-abcdef0123456789"),
@@ -429,14 +431,15 @@ async fn rejecting_a_transfer_for_a_device_no_claim_registered_is_not_found() {
     for (case, id) in table {
         let (status, refused) = reject(&router, id).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected 404 for an id naming no claimed device, got {status}: \
+            status, 422,
+            "case {case:?}: expected 422 for an id resolving to no device, got {status}: \
              {refused}"
         );
         assert_eq!(
             error_code(status, &refused),
-            "NotFoundException",
-            "case {case:?}: expected the operation's modelled NotFoundException, got {refused}"
+            "UnprocessableEntityException",
+            "case {case:?}: expected the refusal of an id the service will not process, got \
+             {refused}"
         );
     }
 

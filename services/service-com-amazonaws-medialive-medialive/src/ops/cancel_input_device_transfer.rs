@@ -156,19 +156,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(now);
 
-        // The cancel is ABOUT a device, so the id is resolved through the store:
-        // an id that names no claimed device at all is the operation's own
-        // modelled 404, never a transfer cancelled for nothing.
-        let device = state
-            .input_device_mut(&input.input_device_id)
-            .ok_or_else(|| {
-                CancelInputDeviceTransferErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "InputDevice",
-                        &input.input_device_id,
-                    )),
-                })
-            })?;
+        // The cancel is ABOUT a device, so the id is resolved against the store:
+        // an id that resolves to no device is one this service will not process
+        // — the 422 refusal the device slice words once for every operation that
+        // names a device — never a transfer cancelled for nothing.
+        let device = state.input_device_mut(&input.input_device_id).ok_or_else(|| {
+            crate::state::invalid_input_device_id!(CancelInputDeviceTransferErrorModeled)
+        })?;
 
         // The store owns which transfer this account may cancel — one it
         // requested. A device with nothing pending on it is the device's CURRENT

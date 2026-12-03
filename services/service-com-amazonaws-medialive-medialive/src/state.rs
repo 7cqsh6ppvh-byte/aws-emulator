@@ -496,9 +496,10 @@ pub use input_devices::{
     FIRST_AUDIO_CHANNEL_PAIR_ID, LAST_AUDIO_CHANNEL_PAIR_ID, MAX_AUDIO_CHANNEL_PAIRS,
     MAX_INPUT_DEVICES,
     MAX_INPUT_DEVICE_THUMBNAIL_BYTES, MAX_TRANSFER_MESSAGE_CHARS,
+    INVALID_INPUT_DEVICE_ID_MESSAGE,
 };
 
-pub(crate) use input_devices::input_device_output;
+pub(crate) use input_devices::{input_device_output, invalid_input_device_id};
 
 /// The cluster slice: MediaLive Anywhere's `Cluster` record, its bounds, its
 /// refusals, the store's methods and its output projections, in one module of

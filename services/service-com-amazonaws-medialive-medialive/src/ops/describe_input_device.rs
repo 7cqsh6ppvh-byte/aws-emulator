@@ -92,6 +92,9 @@
 //! * `NotFoundException` (HTTP 404) — Placeholder documentation for NotFoundException
 //! * `TooManyRequestsException` (HTTP 429) — Placeholder documentation for
 //!   TooManyRequestsException
+//! * `UnprocessableEntityException` (HTTP 422) — widened in through `extra_errors` (see
+//!   the note on the error enum below): the refusal of an `InputDeviceId` this service
+//!   will not process, which this operation's own `errors` list omits.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -107,7 +110,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.jso
 // here — hence the `DescribeInputDeviceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.medialive#DescribeInputDevice")]
+//
+// `UnprocessableEntityException` is widened in through `extra_errors`: an
+// `InputDeviceId` this service cannot resolve to a device is refused as one it will
+// not process, the shape (`com.amazonaws.medialive#UnprocessableEntityException`,
+// HTTP 422, declared in `types/shared_types.rs`) that the model binds to every OTHER
+// operation addressing a device by that id — `UpdateInputDevice`, the start, stop,
+// reboot and maintenance-window commands and all four transfer operations — and that
+// this operation's own `errors` list omits.
+#[smithy_macros::operation_error(
+    "com.amazonaws.medialive#DescribeInputDevice",
+    extra_errors = ["UnprocessableEntityException"]
+)]
 #[derive(Debug)]
 pub enum DescribeInputDeviceErrorModeled {
     BadGatewayException(BadGatewayException),
@@ -117,6 +131,7 @@ pub enum DescribeInputDeviceErrorModeled {
     InternalServerErrorException(InternalServerErrorException),
     NotFoundException(NotFoundException),
     TooManyRequestsException(TooManyRequestsException),
+    UnprocessableEntityException(UnprocessableEntityException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -181,16 +196,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(now);
 
+        // A device id is resolved against the devices this account holds, and an
+        // id that resolves to none is one this service will not process: the 422
+        // refusal the device slice words once for every operation that names a
+        // device, never a report of a device that is not there.
         let device = state
             .input_device_summary(&input.input_device_id)
-            .ok_or_else(|| {
-                DescribeInputDeviceErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "InputDevice",
-                        &input.input_device_id,
-                    )),
-                })
-            })?;
+            .ok_or_else(|| crate::state::invalid_input_device_id!(DescribeInputDeviceErrorModeled))?;
 
         Ok(crate::state::input_device_output!(
             DescribeInputDeviceOutput,

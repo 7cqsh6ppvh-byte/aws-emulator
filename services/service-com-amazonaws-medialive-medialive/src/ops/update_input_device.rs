@@ -187,20 +187,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(now);
 
-        // "Updates the parameters for the input device": the update is applied
-        // TO a device this account owns, so the id is resolved through the
-        // store — an id no claim registered is the operation's own modelled 404
-        // rather than a device conjured out of the request.
+        // The update is applied TO a device this account holds, so the id is
+        // resolved against the store: an id that resolves to no device is one
+        // this service will not process — the 422 refusal the device slice words
+        // once for every operation that names a device — rather than a device
+        // conjured out of the request.
         let device = state
             .input_device_mut(&input.input_device_id)
-            .ok_or_else(|| {
-                UpdateInputDeviceErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "InputDevice",
-                        &input.input_device_id,
-                    )),
-                })
-            })?;
+            .ok_or_else(|| crate::state::invalid_input_device_id!(UpdateInputDeviceErrorModeled))?;
 
         // Which of the two settings members configures THIS device is the
         // device's own type; the member for the other type names no settings it

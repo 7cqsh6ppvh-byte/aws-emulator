@@ -309,6 +309,42 @@ pub fn not_a_device_id_message(id: &str) -> String {
     )
 }
 
+/// The message the refusal of an `InputDeviceId` this service will not process
+/// carries.
+///
+/// Entirely FIXED text: the refusal says that the id itself is not one the
+/// service can work with, so it names no device, no account and no operation.
+/// The caller has to correct the id it sent either way, and an answer that
+/// repeated it back would tell a caller probing ids apart which of them this
+/// account holds.
+pub const INVALID_INPUT_DEVICE_ID_MESSAGE: &str = "invalid id";
+
+/// Refuse the `InputDeviceId` an operation could not resolve to a device of
+/// this account: `UnprocessableEntityException` (HTTP 422) carrying
+/// [`INVALID_INPUT_DEVICE_ID_MESSAGE`], built on the modelled error enum of the
+/// operation doing the refusing (`$modeled`).
+///
+/// ONE macro rather than a hand-written copy per operation, because which class
+/// a refused id earns is a property of the ID and not of the operation that
+/// names it: a device id reaches this service through eleven operations, and
+/// this is the one place that decides how an id it cannot accept is answered.
+macro_rules! invalid_input_device_id {
+    ($modeled:ident) => {
+        $modeled::UnprocessableEntityException($crate::ops::types::UnprocessableEntityException {
+            message: ::std::option::Option::Some(
+                $crate::state::INVALID_INPUT_DEVICE_ID_MESSAGE.to_string(),
+            ),
+            // The shape's other member is "A collection of validation error
+            // responses", one per element of a request body this refusal has
+            // not looked at: the id is in the URI, and naming it is what the
+            // fixed message deliberately does not do.
+            validation_errors: ::std::option::Option::None,
+        })
+    };
+}
+
+pub(crate) use invalid_input_device_id;
+
 /// The longest `TransferMessage` a transfer accepts, in characters: the member's
 /// own documentation is the constraint ("An optional message for the recipient.
 /// Maximum 280 characters."), and the model carries no `@length` for it, so the

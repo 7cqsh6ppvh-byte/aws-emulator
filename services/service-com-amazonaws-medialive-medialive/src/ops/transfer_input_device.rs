@@ -201,20 +201,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(now);
 
-        // A transfer transfers a device this account OWNS, so the id is resolved
-        // against the claimed devices: an id no claim registered is the
-        // operation's own modelled not-found rather than a transfer of a device
-        // conjured out of the request.
+        // A transfer transfers a device this account HOLDS, so the id is
+        // resolved against the claimed devices: an id that resolves to none is
+        // one this service will not process — the 422 refusal the device slice
+        // words once for every operation that names a device — rather than a
+        // transfer of a device conjured out of the request.
         let device = state
             .input_device_mut(&input.input_device_id)
-            .ok_or_else(|| {
-                TransferInputDeviceErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "InputDevice",
-                        &input.input_device_id,
-                    )),
-                })
-            })?;
+            .ok_or_else(|| crate::state::invalid_input_device_id!(TransferInputDeviceErrorModeled))?;
 
         // "After you make the request, the other account must accept or reject
         // the transfer": a device already being transferred is waiting on that

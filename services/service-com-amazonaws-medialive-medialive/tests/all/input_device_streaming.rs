@@ -317,16 +317,18 @@ async fn both_readers_report_the_same_run_state() {
     }
 }
 
-/// Rule: a start or a stop addresses a device this account has CLAIMED, so an id
-/// no claim registered is answered with the operation's own modelled
-/// `NotFoundException` (404) — carrying this service's not-found wording,
-/// resource type then identifier — and nothing is written for it.
+/// Rule: a start or a stop addresses a device this account has CLAIMED, so an
+/// `InputDeviceId` that resolves to no device is refused as an id the service
+/// will not process — HTTP 422 `UnprocessableEntityException` carrying the fixed
+/// message "invalid id" — and nothing is written for it
+/// (`crate::input_device_id_resolution` is the suite about that rule across every
+/// operation an id reaches this service through).
 ///
 /// The ids differ in prefix, length and character class, and include one that is
 /// not of the documented device-id form at all, because the rule is about
 /// resolution against the store rather than about any one id shape.
 #[tokio::test]
-async fn a_start_or_a_stop_of_a_device_the_account_has_not_claimed_is_not_found() {
+async fn a_start_or_a_stop_of_a_device_the_account_has_not_claimed_is_unprocessable() {
     let router = medialive();
     // One device exists, so the refusals are about the id and not about an empty
     // store.
@@ -346,28 +348,28 @@ async fn a_start_or_a_stop_of_a_device_the_account_has_not_claimed_is_not_found(
         ] {
             let (status, body) = response;
             assert_eq!(
-                status, 404,
-                "case {id:?}: expected {operation} to answer 404 for an unclaimed device, \
+                status, 422,
+                "case {id:?}: expected {operation} to answer 422 for an unclaimed device, \
                  got {status}: {body}"
             );
             assert_eq!(
                 error_code(status, &body),
-                "NotFoundException",
-                "case {id:?}: expected {operation}'s modelled NotFoundException, got {body}"
+                "UnprocessableEntityException",
+                "case {id:?}: expected {operation} to refuse an id the service will not \
+                 process, got {body}"
             );
             assert_eq!(
                 error_message(&body),
-                format!("InputDevice {id} not found"),
-                "case {id:?}: expected {operation}'s message to name the resource type then \
-                 the identifier, got {:?}",
+                "invalid id",
+                "case {id:?}: expected {operation}'s fixed refusal message, got {:?}",
                 error_message(&body)
             );
 
-            // The refusal wrote nothing: the id still names no device.
+            // The refusal wrote nothing: the id still resolves to no device.
             let (status, described) = describe_device(&router, id).await;
             assert_eq!(
-                status, 404,
-                "case {id:?}: expected the refused id to still name no device, \
+                status, 422,
+                "case {id:?}: expected the refused id to still resolve to no device, \
                  got {status}: {described}"
             );
         }

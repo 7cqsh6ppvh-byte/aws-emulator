@@ -21,10 +21,11 @@
 //! 2. A device that has sent no thumbnail reports the empty payload `Body`
 //!    defaults to, a zero length, and none of the metadata that would describe an
 //!    image that was never sent.
-//! 3. An `InputDeviceId` naming a device this account has not claimed is the
-//!    operation's own modelled `NotFoundException` (404), and an `Accept` that
-//!    allows none of the media types the model declares for this operation is its
-//!    modelled `BadRequestException` (400).
+//! 3. An `InputDeviceId` that resolves to no device of this account is refused as
+//!    an id the service will not process (HTTP 422 `UnprocessableEntityException`,
+//!    message "invalid id"), and an `Accept` that allows none of the media types
+//!    the model declares for this operation is the operation's modelled
+//!    `BadRequestException` (400).
 //! 4. The read is a REPORT: it leaves the device, its thumbnail and every other
 //!    device exactly as they were.
 //!
@@ -427,15 +428,18 @@ async fn a_device_that_sent_no_image_reports_an_empty_payload() {
     }
 }
 
-/// Rule 3: an `InputDeviceId` naming a device this account has not claimed is the
-/// operation's own modelled `NotFoundException` (404), carrying this service's
-/// not-found wording — resource type then identifier.
+/// Rule 3: an `InputDeviceId` that resolves to no device of this account is
+/// refused as an id the service will not process — HTTP 422
+/// `UnprocessableEntityException` carrying the fixed message "invalid id" — for
+/// the thumbnail sub-resource exactly as for the device itself
+/// (`crate::input_device_id_resolution` is the suite about that rule across every
+/// operation an id reaches this service through).
 ///
 /// The ids differ in prefix, length and character class, and include one that is
 /// not of the documented device-id form at all, because the rule is about
 /// resolution against the store rather than about any one id shape.
 #[tokio::test]
-async fn a_device_the_account_has_not_claimed_is_not_found() {
+async fn a_device_the_account_has_not_claimed_is_unprocessable() {
     let (router, engine) = medialive_with_engine();
     // One device with an image exists, so the refusals are about the id and not
     // about an empty store.
@@ -456,20 +460,19 @@ async fn a_device_the_account_has_not_claimed_is_not_found() {
     ] {
         let (status, payload, _) = read_thumbnail(&router, id, Some(served_media_type())).await;
         assert_eq!(
-            status, 404,
-            "case {id:?}: expected 404 for a device no claim registered, got {status}"
+            status, 422,
+            "case {id:?}: expected 422 for a device no claim registered, got {status}"
         );
         let body = error_body(id, &payload);
         assert_eq!(
             error_code(status, &body),
-            "NotFoundException",
-            "case {id:?}: expected the operation's modelled NotFoundException, got {body}"
+            "UnprocessableEntityException",
+            "case {id:?}: expected the refusal of an id the service will not process, got {body}"
         );
         assert_eq!(
             error_message(&body),
-            format!("InputDevice {id} not found"),
-            "case {id:?}: expected the message to name the resource type then the identifier, \
-             got {:?}",
+            "invalid id",
+            "case {id:?}: expected the fixed refusal message, got {:?}",
             error_message(&body)
         );
     }

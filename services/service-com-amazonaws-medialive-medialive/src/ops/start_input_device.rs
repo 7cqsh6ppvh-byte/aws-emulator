@@ -149,19 +149,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(now);
 
-        // A device is started BY ID, and the id names a device this account has
-        // claimed: an id no claim registered is the operation's own modelled 404
-        // rather than a start recorded against nothing.
+        // A device is started BY ID, and the id is resolved against the devices
+        // this account holds: an id that resolves to none is one this service
+        // will not process — the 422 refusal the device slice words once for
+        // every operation that names a device — rather than a start recorded
+        // against nothing.
         let device = state
             .input_device_mut(&input.input_device_id)
-            .ok_or_else(|| {
-                StartInputDeviceErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "InputDevice",
-                        &input.input_device_id,
-                    )),
-                })
-            })?;
+            .ok_or_else(|| crate::state::invalid_input_device_id!(StartInputDeviceErrorModeled))?;
 
         // Starting the device is the whole effect of the call: the device is
         // producing video from now on, which is the `STREAMING` of its

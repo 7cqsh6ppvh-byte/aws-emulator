@@ -126,11 +126,12 @@ async fn a_claim_registers_the_device_its_id_names_in_the_region_it_was_signed_f
         let router = medialive();
 
         // Nothing holds the device before the claim, so what a later read
-        // reports is what the claim persisted.
+        // reports is what the claim persisted: until then the id resolves to no
+        // device and the read refuses it (`crate::input_device_id_resolution`).
         let (status, before) = describe_device_in(&router, region, id).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected the id to name no device before the claim, got {status}: {before}"
+            status, 422,
+            "case {case:?}: expected the id to resolve to no device before the claim, got {status}: {before}"
         );
 
         let (status, claimed) = claim(&router, region, id).await;
@@ -170,11 +171,13 @@ async fn a_claim_registers_the_device_its_id_names_in_the_region_it_was_signed_f
         );
 
         // The claim registered the device in ITS region, so another region's
-        // endpoint neither reads it nor lists it.
+        // endpoint neither reads it nor lists it: there the id resolves to no
+        // device at all, which that read refuses as an id it will not process
+        // (`crate::input_device_id_resolution`).
         let elsewhere = other_region(region);
         let (status, described) = describe_device_in(&router, elsewhere, id).await;
         assert_eq!(
-            status, 404,
+            status, 422,
             "case {case:?}: expected {elsewhere} to hold no device {id}, got {status}: {described}"
         );
         assert_eq!(
@@ -337,7 +340,7 @@ async fn a_claim_past_the_stores_bound_is_refused_and_registers_nothing() {
         );
         let (status, described) = describe_device_in(&router, DEFAULT_REGION, id).await;
         assert_eq!(
-            status, 404,
+            status, 422,
             "case {case:?}: expected the refused claim to register nothing, got {status}: {described}"
         );
     }

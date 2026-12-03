@@ -153,16 +153,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(now);
 
-        // A maintenance window is started ON a device this account owns, so the
-        // id is resolved through the store: an id no claim has registered is the
-        // operation's own modelled 404, not a window opened on nothing.
+        // A maintenance window is started ON a device this account holds, so the
+        // id is resolved against the store: an id that resolves to no device is
+        // one this service will not process — the 422 refusal the device slice
+        // words once for every operation that names a device — not a window
+        // opened on nothing.
         let device = state.input_device_mut(&input.input_device_id).ok_or_else(|| {
-            StartInputDeviceMaintenanceWindowErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::not_found_message(
-                    "InputDevice",
-                    &input.input_device_id,
-                )),
-            })
+            crate::state::invalid_input_device_id!(StartInputDeviceMaintenanceWindowErrorModeled)
         })?;
 
         // Opening the window is the whole effect of the call: it is what puts
