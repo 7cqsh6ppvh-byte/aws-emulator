@@ -48,31 +48,40 @@ const PARTICIPANT_SIGNING_NAME: &str = "execute-api";
 /// The `StackStatus` a completed create reports, from the model's own enum.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
-/// The processor that PROCESSES a message: it returns the message it was handed, so every
-/// invocation of it succeeds.
-const RETURNING_PROCESSOR: &str =
-    "def handler(event, context):\n    return {\"Content\": event[\"Content\"]}\n";
+/// The processor that PROCESSES a message: it reads the message out of the event document it
+/// is handed and returns the approving verdict, so every invocation of it succeeds — and a
+/// document that did not carry the message under the names this reads would make it raise.
+const RETURNING_PROCESSOR: &str = r#"def handler(event, context):
+    message = event["chatContent"]
+    return {
+        "status": "APPROVED",
+        "echo": message["content"] + " " + message["contentType"],
+        "onContact": event["contactId"],
+        "fromRole": event["participantRole"],
+    }
+"#;
 
 /// The processor that cannot process a message: every invocation of it raises, which Lambda
 /// answers under the `FunctionError` signal rather than as a fault of its own.
-const RAISING_PROCESSOR: &str = "def handler(event, context):\n    raise RuntimeError(\"this \
-                                 processor cannot process \" + event[\"ContentType\"])\n";
+const RAISING_PROCESSOR: &str = r#"def handler(event, context):
+    raise RuntimeError("this processor cannot process " + event["chatContent"]["contentType"])
+"#;
 
 /// The two members of `com.amazonaws.connect#ContactMediaProcessingFailureMode`
 /// (`smithy_query(query="shape",shape="ContactMediaProcessingFailureMode")`).
-const DELIVER_UNPROCESSED: &str = "DELIVER_UNPROCESSED_MESSAGE";
+pub(crate) const DELIVER_UNPROCESSED: &str = "DELIVER_UNPROCESSED_MESSAGE";
 /// See [`DELIVER_UNPROCESSED`].
-const DO_NOT_DELIVER_UNPROCESSED: &str = "DO_NOT_DELIVER_UNPROCESSED_MESSAGE";
+pub(crate) const DO_NOT_DELIVER_UNPROCESSED: &str = "DO_NOT_DELIVER_UNPROCESSED_MESSAGE";
 
 /// The member of `com.amazonaws.connectparticipant#MessageProcessingStatus`
 /// (`smithy_query(query="shape",shape="MessageProcessingStatus")` -> `PROCESSING`, `FAILED`,
 /// `REJECTED`) a message whose processing could not be completed is reported under.
-const FAILED: &str = "FAILED";
+pub(crate) const FAILED: &str = "FAILED";
 
 /// One answered request: its status and the parsed JSON body.
-struct Answered {
-    status: u16,
-    body: Value,
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 /// One call to the service whose SigV4 signing name is `signing_name`, at `uri`, carrying
@@ -115,7 +124,7 @@ async fn call(
 }
 
 /// One call to Amazon Connect.
-async fn connect(
+pub(crate) async fn connect(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -126,7 +135,7 @@ async fn connect(
 }
 
 /// One call of the Connect Participant Service, authenticated by `bearer`.
-async fn participant(router: &MultiServiceRouter, uri: &str, bearer: &str, body: Value) -> Answered {
+pub(crate) async fn participant(router: &MultiServiceRouter, uri: &str, bearer: &str, body: Value) -> Answered {
     call(
         router,
         PARTICIPANT_SIGNING_NAME,
@@ -227,7 +236,7 @@ async fn deploy_processors(router: &MultiServiceRouter, stack: &str) -> (String,
 }
 
 /// A live Amazon Connect instance and the inbound flow a chat of it is started on.
-async fn instance_with_a_flow(router: &MultiServiceRouter, alias: &str) -> (String, String) {
+pub(crate) async fn instance_with_a_flow(router: &MultiServiceRouter, alias: &str) -> (String, String) {
     let created = connect(
         router,
         "PUT",
@@ -269,7 +278,7 @@ async fn instance_with_a_flow(router: &MultiServiceRouter, alias: &str) -> (Stri
 }
 
 /// A chat of `instance_id`, as `(ContactId, the ConnectionToken its participant calls with)`.
-async fn start_chat(
+pub(crate) async fn start_chat(
     router: &MultiServiceRouter,
     instance_id: &str,
     flow_id: &str,
@@ -328,7 +337,7 @@ async fn start_chat(
 }
 
 /// `StartContactMediaProcessing` on one contact.
-async fn start_processing(
+pub(crate) async fn start_processing(
     router: &MultiServiceRouter,
     instance_id: &str,
     contact_id: &str,
@@ -350,7 +359,7 @@ async fn start_processing(
 }
 
 /// `SendMessage` as the participant `connection_token` authenticates.
-async fn send_message(
+pub(crate) async fn send_message(
     router: &MultiServiceRouter,
     connection_token: &str,
     content: &str,
@@ -366,7 +375,7 @@ async fn send_message(
 
 /// Every `MESSAGE` item the chat's transcript holds, as `(Content, the processing status its
 /// `MessageMetadata` carries)` — read back the way a chat client reads it.
-async fn transcript_messages(
+pub(crate) async fn transcript_messages(
     router: &MultiServiceRouter,
     connection_token: &str,
 ) -> Vec<(String, Option<String>)> {

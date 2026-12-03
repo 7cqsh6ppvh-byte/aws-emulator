@@ -6,10 +6,12 @@
 //! was stored with. Repeating a `ClientToken` returns that same stored item.
 //!
 //! A chat whose contact is running in-flight message processing has every message handed to
-//! its processor first (`crate::state::process_message`): a message the processor could not
-//! process is delivered unprocessed where the chat's own `FailureMode` says so, and withheld
-//! otherwise — and the withheld one is reported under `MessageMetadata`'s `FAILED` processing
-//! status and carries that status on its transcript item.
+//! its processor first (`crate::state::process_message`), and what carries back is what THAT
+//! message's own invocation came to (`crate::state::processing_status`): a message the
+//! processor processed is delivered with no processing status at all, one it rejected is
+//! reported `REJECTED`, and one it could not process is delivered unprocessed where the chat's
+//! own `FailureMode` says so and withheld otherwise — the withheld one being what carries the
+//! `FAILED` status, under `MessageMetadata` here and on its own transcript item.
 //!
 //! A message is sent with one of the content types its contact was STARTED with
 //! ([`crate::state::ChatSession::supported_messaging_content_types`]); a message of any
@@ -264,27 +266,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // In-flight message processing: a chat whose contact is running it has every message
-        // handed to its processor BEFORE the message is delivered, and what the processing came
-        // to decides what becomes of this one. A chat running none delivers it as sent.
-        let processing_failed = match &processing {
-            None => false,
-            Some((processor, message)) => matches!(
-                crate::state::process_message(ctx, processor, message).await,
-                crate::state::Processing::Failed
-            ),
+        // handed to its processor BEFORE the message is delivered, and what THAT message's own
+        // invocation came to decides what becomes of it. A chat running none delivers it as
+        // sent.
+        let processed = match &processing {
+            None => crate::state::Processing::Processed,
+            Some((processor, message)) => {
+                crate::state::process_message(ctx, processor, message).await
+            }
         };
-        // A message whose processing failed is delivered UNPROCESSED where the chat's own
-        // `FailureMode` says so, and WITHHELD otherwise — and the withheld one is what carries
-        // the `FAILED` processing status, in this answer and on its own transcript item, since
-        // that status is how the participant that sent it is told it reached nobody.
-        let withheld = processing_failed
-            && processing
-                .as_ref()
-                .is_some_and(|(processor, _)| !processor.delivers_unprocessed());
-        let message_metadata = withheld.then(|| MessageProcessingMetadata {
-            message_processing_status: Some(
-                crate::state::MESSAGE_PROCESSING_STATUS_FAILED.to_string(),
-            ),
+        // The status this message carries is read from its own invocation, and combined with the
+        // chat's `FailureMode` only where that invocation could not be completed
+        // (`crate::state::processing_status`) — so a message the processor processed carries
+        // none whatever the chat's mode is.
+        let status = processing.as_ref().and_then(|(processor, _)| {
+            crate::state::processing_status(processed, processor).map(str::to_string)
+        });
+        let message_metadata = status.clone().map(|status| MessageProcessingMetadata {
+            message_processing_status: Some(status),
         });
 
         let mut state = store.lock();
@@ -315,8 +314,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             key,
             now,
         );
-        if withheld {
-            session.mark_processing_status(&id, crate::state::MESSAGE_PROCESSING_STATUS_FAILED);
+        if let Some(status) = &status {
+            session.mark_processing_status(&id, status);
         }
         Ok(SendMessageOutput {
             id: Some(id),
