@@ -406,10 +406,18 @@ async fn a_listener_default_action_authenticates_only_on_an_https_listener() {
     let mut form = action("DescribeListeners");
     form.push(p("LoadBalancerArn", &load_balancer));
     let listeners = call(&router, &form).await;
+    // Read the PORTS the load balancer reports rather than searching the whole envelope for
+    // the digits: every answer carries a `RequestId` of its own as well, and a digit run can
+    // turn up inside one, which would decide this assertion by the id the call happened to be
+    // given instead of by what the store holds.
+    let ports: Vec<Option<String>> = members(&listeners.body, "Listeners")
+        .iter()
+        .map(|listener| first_text(listener, "Port"))
+        .collect();
     assert!(
-        !listeners.body.contains("8080"),
+        !ports.iter().any(|port| port.as_deref() == Some("8080")),
         "case an HTTP listener whose default action authenticates: a refused create stores \
-         nothing, got {}",
+         nothing, got the ports {ports:?} in {}",
         listeners.body
     );
 

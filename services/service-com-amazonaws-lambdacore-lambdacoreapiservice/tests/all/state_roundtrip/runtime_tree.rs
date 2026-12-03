@@ -766,17 +766,20 @@ async fn a_scheduled_deletion_is_restorable_until_it_executes() {
     );
 }
 
-/// RULE over the runtime tree, with NOTHING arranged and exactly ONE look per transition:
-/// the asynchronous half of a create or an update is still in flight to the call that FOLLOWS
-/// it, so that call's own answer carries the transient state the model documents (`CREATING`,
-/// "being created"; `UPDATING` for an alias "being updated to point to a new runtime
-/// version"), the read taken straight after it reports that same transient, and the read taken
-/// once it falls due reports `ACTIVE` — the same rule the sibling connector suite
-/// ([`crate::lifecycle_convergence`]) pins for a connector's provisioning.
+/// RULE over the runtime tree, with exactly ONE look per transition: the asynchronous half of a
+/// create or an update is still in flight to the call that FOLLOWS it, so that call's own answer
+/// carries the transient state the model documents (`CREATING`, "being created"; `UPDATING` for
+/// an alias "being updated to point to a new runtime version"), the read taken straight after it
+/// reports that same transient, and the read taken once it falls due reports `ACTIVE` — the same
+/// rule the sibling connector suite ([`crate::lifecycle_convergence`]) pins for a connector's
+/// provisioning.
 ///
 /// The rows span which resource the transition belongs to (a version, an alias) and which
-/// call started it (a create, the update that moves an alias). Nothing here waits out a span:
-/// the due instant the records carry is moved ([`owed_changes_fall_due_at`]).
+/// call started it (a create, the update that moves an alias). Nothing here waits out a span,
+/// and no look is decided by how fast the host got it in: a record keeps its transient until a
+/// call settles it, so BOTH halves move the due instant the records carry
+/// ([`owed_changes_fall_due_at`]) — held open for the look that has to find the work still in
+/// flight, reached for the one taken after it.
 #[tokio::test]
 async fn the_read_after_a_create_or_an_update_reports_it_in_flight_then_the_reached_state() {
     let (router, engine) = emulator_with_engine();
@@ -794,6 +797,7 @@ async fn the_read_after_a_create_or_an_update_reports_it_in_flight_then_the_reac
              itself, got {:?}",
             created.body
         );
+        owed_changes_fall_due_at(&engine, "settling", case, SystemTime::now() + NOT_YET_DUE);
         let read = call(
             &router,
             "GET",
@@ -832,6 +836,12 @@ async fn the_read_after_a_create_or_an_update_reports_it_in_flight_then_the_reac
         "an alias's create carries the transient state itself, got {:?}",
         created.body
     );
+    owed_changes_fall_due_at(
+        &engine,
+        "settling",
+        "an alias being created",
+        SystemTime::now() + NOT_YET_DUE,
+    );
     let read = call(&router, "GET", &format!("{PREFIX}/settling/aliases/live"), None).await;
     assert_eq!(
         text(&read.body, "/State"),
@@ -865,6 +875,12 @@ async fn the_read_after_a_create_or_an_update_reports_it_in_flight_then_the_reac
         "UPDATING",
         "the update that moves an alias carries the transient state itself, got {:?}",
         moved.body
+    );
+    owed_changes_fall_due_at(
+        &engine,
+        "settling",
+        "an alias being moved",
+        SystemTime::now() + NOT_YET_DUE,
     );
     let after_move = call(&router, "GET", &format!("{PREFIX}/settling/aliases/live"), None).await;
     assert_eq!(
