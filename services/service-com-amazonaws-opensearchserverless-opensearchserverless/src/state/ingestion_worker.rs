@@ -17,9 +17,10 @@
 //! caller sent with `SendMessage` are the ones a stream takes in.
 //!
 //! Every number a record reports is a number this module counted: `objectsDiscovered` is the
-//! keys the source LISTING answered, `objectsIngested` is the ids the collection's index
-//! really TOOK ([`ServiceState::write_collection_index_documents`], the one seam a document
-//! of a collection is written through), and `objectsFailed` is the rest. A source read that
+//! keys the source LISTING answered, `objectsIngested` is the OBJECTS whose documents the
+//! collection's index really TOOK ([`ServiceState::write_collection_index_documents`], the one
+//! seam a document of a collection is written through), and `objectsFailed` is the rest. A
+//! source read that
 //! nothing ANSWERED establishes nothing, so it moves no counter and fails no ingestion — the
 //! stance every cross-service resolution in this crate takes ([`super::ec2_network`]).
 
@@ -83,6 +84,18 @@ const STREAM_POLL_PAUSE: Duration = Duration::from_millis(200);
 /// a destination that is ready is seen to be ready at once.
 const DESTINATION_ATTEMPTS: usize = 200;
 const DESTINATION_PAUSE: Duration = Duration::from_millis(25);
+
+/// How long a bulk ingestion job REPORTS `ACTIVE` — "provisioned and ingesting" — before it
+/// settles at `COMPLETED`.
+///
+/// A span this emulator chooses, not a duration the service documents: the job is answered in
+/// a non-terminal status while the ingestion is still owed, and `ACTIVE` is the status a
+/// caller ACTS on — it is the one a cancellation is accepted in — so the job holds it long
+/// enough that a client polling it second by second still observes it ingesting, however
+/// quickly this process reads the handful of objects a source holds. Longer than
+/// [`super::SETTLE_AFTER`], the span a resource of this service settles in, for that reason,
+/// and short enough to poll through.
+const INGESTING_FOR: Duration = Duration::from_secs(3);
 
 /// The member of an Amazon S3 event notification holding one record per object event, and
 /// the members a record names the bucket and the object key in — the shape Amazon S3
@@ -255,17 +268,40 @@ async fn run_job<Eng: Send + Sync + 'static>(
 
     let counted = ingest_objects(callback, region, &state, &plan, &source.bucket, &keys).await;
 
+    // What the ingestion accounted for is recorded as soon as the objects are handled, so a
+    // job stopped from here on still reports the work it really did.
+    {
+        let mut store = state.lock();
+        let now = super::now_epoch_millis();
+        if let Some(job) = store.ingestion_jobs.get_mut(job_id) {
+            if job.is_stopped() {
+                return;
+            }
+            job.statistics.add(
+                counted.objects_discovered,
+                counted.objects_ingested,
+                counted.objects_failed,
+            );
+            job.updated_at = now;
+        } else {
+            return;
+        }
+    }
+
+    // `ACTIVE` -> `COMPLETED` is a transition the CLOCK owes, exactly as `CREATING` ->
+    // `ACTIVE` above is: the job is answered in a non-terminal status and reports
+    // "provisioned and ingesting" for a span before it settles, so a caller that polls it —
+    // or cancels it, the one write that status admits — right after the create still sees the
+    // job ingesting. The span is not skipped because this process read a handful of objects
+    // quickly.
+    ::tokio::time::sleep(INGESTING_FOR).await;
+
     let mut store = state.lock();
     let now = super::now_epoch_millis();
     if let Some(job) = store.ingestion_jobs.get_mut(job_id) {
         if job.is_stopped() {
             return;
         }
-        job.statistics.add(
-            counted.objects_discovered,
-            counted.objects_ingested,
-            counted.objects_failed,
-        );
         job.status = INGESTION_JOB_COMPLETED.to_string();
         job.state = INGESTION_STATE_COMPLETE.to_string();
         job.revision += 1;
@@ -529,13 +565,15 @@ async fn ingest_chunk(
     name: &str,
     keys: &[String],
 ) -> IngestionCounters {
-    let mut documents: Vec<(String, ::aws_smithy_types::Document)> = Vec::new();
+    // One entry per object read: its key and the documents it holds, under the ids they are
+    // indexed by.
+    let mut offered: Vec<(String, Vec<(String, ::aws_smithy_types::Document)>)> = Vec::new();
     let mut failures: Vec<(String, &'static str)> = Vec::new();
     let mut unanswered = 0i64;
     for key in keys {
         match read_object(callback, region, name, key, None, MAX_OBJECT_BYTES).await {
-            ObjectRead::Served(bytes) => match ingested_document(&bytes) {
-                Some(document) => documents.push((key.clone(), document)),
+            ObjectRead::Served(bytes) => match ingested_documents(key, &bytes) {
+                Some(documents) => offered.push((key.clone(), documents)),
                 None => failures.push((key.clone(), "the object does not hold a JSON document")),
             },
             ObjectRead::Absent => failures.push((key.clone(), "the object is not there")),
@@ -551,17 +589,33 @@ async fn ingest_chunk(
         }
     }
 
-    let offered = i64::try_from(documents.len()).unwrap_or(i64::MAX);
+    let documents: Vec<(String, ::aws_smithy_types::Document)> = offered
+        .iter()
+        .flat_map(|(_, held)| held.iter().cloned())
+        .collect();
     let mut store = state.lock();
+    // An ingestion writes into the index its create NAMED, which nobody has to have declared
+    // first: a write to an index the collection does not hold creates it, the one rule the
+    // collection's own endpoint follows for such a write
+    // ([`ServiceState::ensure_collection_index`]).
+    store.ensure_collection_index(&plan.collection_arn, &plan.index_name);
     let taken = store.write_collection_index_documents(
         &plan.collection_arn,
         &plan.index_name,
         documents,
     );
-    let ingested = i64::try_from(taken.len()).unwrap_or(i64::MAX);
-    // A document the index did not take is a document that was not ingested, whatever the
-    // reason the index had for not taking it.
-    let not_taken = offered.saturating_sub(ingested);
+    // An OBJECT is the unit the statistics count, so one is ingested once the index has taken
+    // every document it holds, and not ingested when it has not — whatever reason the index
+    // had for not taking one.
+    let mut ingested = 0i64;
+    let mut not_taken = 0i64;
+    for (_, held) in &offered {
+        if held.iter().all(|(id, _)| taken.contains(id)) {
+            ingested = ingested.saturating_add(1);
+        } else {
+            not_taken = not_taken.saturating_add(1);
+        }
+    }
     if let Some(failure_index) = plan.failure_index_name.as_deref() {
         // "The name of the index where documents that fail to be ingested are recorded": one
         // record per object this round could not ingest, under the object's own key, so a
@@ -571,6 +625,7 @@ async fn ingest_chunk(
             .map(|(key, reason)| (key.clone(), failure_document(name, key, reason)))
             .collect();
         if !recorded.is_empty() {
+            store.ensure_collection_index(&plan.collection_arn, failure_index);
             store.write_collection_index_documents(
                 &plan.collection_arn,
                 failure_index,
@@ -590,20 +645,51 @@ async fn ingest_chunk(
     }
 }
 
-/// The document one ingested object holds, or `None` when its bytes are no JSON document an
-/// index takes.
+/// The documents one ingested object holds, under the ids the index takes them by, or `None`
+/// when its bytes hold no JSON document an index takes.
 ///
-/// An ingested object is a JSON document (the form OpenSearch indexes), read by the
-/// maintained JSON parser this crate already reads documents with and converted through the
-/// one conversion this crate makes of a parsed value
-/// ([`super::document_from_json`]).
-fn ingested_document(bytes: &[u8]) -> Option<::aws_smithy_types::Document> {
-    let value: ::serde_json::Value = ::serde_json::from_slice(bytes).ok()?;
-    // A document is an OBJECT of fields: a bare scalar or array is not one an index maps.
-    if !value.is_object() {
-        return None;
+/// A bulk source object holds either ONE JSON document or a SEQUENCE of them, one per line —
+/// the newline-delimited JSON a bulk source is written in — so both are read here, by the
+/// maintained JSON parser this crate already reads documents with and through the one
+/// conversion this crate makes of a parsed value ([`super::document_from_json`]).
+///
+/// The ids: an object holding one document is indexed under the object's OWN key, so a reader
+/// addresses the document by the key it came from; one holding several indexes its n-th
+/// document under `<key>:<n>`, counted from 1, so the documents of one object neither collide
+/// with each other nor with another object's and each id still names where it came from.
+///
+/// BOUNDED by [`MAX_OBJECT_BYTES`], the most bytes of one object an ingestion buffers at all:
+/// how many documents one object yields is bounded by how many lines fit in that, and the
+/// index the documents are written into holds no more than
+/// [`super::MAX_DOCUMENTS_PER_INDEX`] of them.
+fn ingested_documents(
+    key: &str,
+    bytes: &[u8],
+) -> Option<Vec<(String, ::aws_smithy_types::Document)>> {
+    // One document is read whole rather than by lines, so a source written across several
+    // lines is the one document it is.
+    if let Ok(value) = ::serde_json::from_slice::<::serde_json::Value>(bytes) {
+        // A document is an OBJECT of fields: a bare scalar or array is not one an index maps.
+        if !value.is_object() {
+            return None;
+        }
+        return Some(vec![(key.to_string(), super::document_from_json(&value)?)]);
     }
-    super::document_from_json(&value)
+
+    let text = ::std::str::from_utf8(bytes).ok()?;
+    let mut documents: Vec<(String, ::aws_smithy_types::Document)> = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let value: ::serde_json::Value = ::serde_json::from_str(line).ok()?;
+        if !value.is_object() {
+            return None;
+        }
+        let position = documents.len().saturating_add(1);
+        documents.push((
+            format!("{key}:{position}"),
+            super::document_from_json(&value)?,
+        ));
+    }
+    (!documents.is_empty()).then_some(documents)
 }
 
 /// What the failure index records for one object that could not be ingested.

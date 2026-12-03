@@ -6,8 +6,10 @@
 //! `CANCELLED` once the clock makes that due
 //! ([`crate::state::IngestionJobRecord::begin_cancellation`]), and the ingestion task stops
 //! at the next step it would have taken — and answers the job's identity and that status. A
-//! pair that addresses no job is a `ResourceNotFoundException`; a job whose status leaves
-//! nothing to cancel is a `ConflictException`.
+//! pair that addresses no job is a `ResourceNotFoundException`; a job in any status outside
+//! the ones a cancel is accepted in
+//! ([`crate::state::ingestion::INGESTION_JOB_CANCELLABLE_STATUSES`]) is a
+//! `ConflictException`, and that refusal changes nothing about the job.
 //!
 //! ## Shape of an operation
 //!
@@ -205,16 +207,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // A job that has already finished, failed or been cancelled has no ingestion left to
-        // stop, which is the conflict `ConflictException` describes for a resource that is
-        // not in a state the write is accepted in.
+        // A job that is still being created, has already finished or failed terminally, or is
+        // already being cancelled, has no ingestion a cancel may stop, which is the conflict
+        // `ConflictException` describes for a resource that is not in a state the write is
+        // accepted in. The stored record is left exactly as it stands.
         if !INGESTION_JOB_CANCELLABLE_STATUSES.contains(&record.status.as_str()) {
             return Err(CancelIngestionJobErrorModeled::ConflictException(
                 ConflictException {
-                    message: Some(ingestion_job_not_cancellable_message(
-                        &record.id,
-                        &record.status,
-                    )),
+                    message: Some(ingestion_job_not_cancellable_message()),
                 },
             )
             .into());

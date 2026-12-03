@@ -7,8 +7,10 @@
 //!
 //! RULE: an ingestion job is a one-time bulk ingestion and an ingestion stream a continuous
 //! one, and both account for exactly the objects they really handled: `objectsDiscovered` is
-//! the keys the source listing answered, `objectsIngested` is the documents the collection's
-//! index took, and `objectsFailed` is the rest. A job reaches `COMPLETED` /
+//! the keys the source listing answered, `objectsIngested` is the objects whose documents the
+//! collection's index took, and `objectsFailed` is the rest. An object holds one JSON document
+//! or a sequence of them, one per line, and counts as the one object it is either way. A job
+//! reaches `COMPLETED` /
 //! `INGESTION_COMPLETE` once it has read its source, and `FAILED` with the source failure
 //! code the object store ANSWERED when the source cannot be read at all. Every document a
 //! count claims is a document a client reads back out of the collection, under the object's
@@ -24,8 +26,10 @@
 //! resources, its refusals, its paging and its clock-owed statuses
 //! (`services/service-com-amazonaws-opensearchserverless-opensearchserverless/tests/all/\
 //! ingestion_resources.rs`). Here the rows differ along what the ingestion READS: an object
-//! holding a JSON document and one that does not, a source narrowed by a key prefix and one
-//! that is not, a bucket named by name, a bucket the object store holds nothing under, the
+//! holding a JSON document, an object holding several of them one per line, and one that
+//! holds no document at all, a source narrowed by a key prefix and one
+//! that is not, a bucket named by name, a bucket the object store holds nothing under, an
+//! index the collection already holds and one nobody declared, the
 //! objects a stream's one-time initial scan takes in and the object a notification names
 //! afterwards.
 //!
@@ -363,6 +367,17 @@ const SOURCE_OBJECTS: [(&str, &str); 4] = [
     ("order-4.txt", "this object holds no JSON document"),
 ];
 
+/// ONE further object of that source, holding NEWLINE-DELIMITED JSON — the form a bulk source
+/// writes several documents of one object in — and the documents it holds, in their order.
+///
+/// The object is ONE object of the source whatever it holds, which is what the statistics
+/// count, and its documents are indexed under `<key>:<n>` counted from 1.
+const NDJSON_KEY: &str = "order-batch.ndjson";
+const NDJSON_DOCUMENTS: [&str; 2] = [
+    r#"{"sku":"delta","quantity":2}"#,
+    r#"{"sku":"epsilon","quantity":5}"#,
+];
+
 #[tokio::test]
 async fn a_bulk_ingestion_job_indexes_the_objects_of_its_amazon_s3_source() {
     let router = build_router();
@@ -377,6 +392,8 @@ async fn a_bulk_ingestion_job_indexes_the_objects_of_its_amazon_s3_source() {
     for (key, body) in SOURCE_OBJECTS {
         put_object(&router, bucket, key, body).await;
     }
+    let ndjson = format!("{}\n", NDJSON_DOCUMENTS.join("\n"));
+    put_object(&router, bucket, NDJSON_KEY, &ndjson).await;
 
     let created = aoss_ok(
         &router,
@@ -401,9 +418,10 @@ async fn a_bulk_ingestion_job_indexes_the_objects_of_its_amazon_s3_source() {
     );
     assert_eq!(
         counters(&detail),
-        (4, 3, 1),
-        "case the bulk job: it must account for the four objects it listed — the three JSON \
-         documents indexed and the one that is not a document — got {detail}"
+        (5, 4, 1),
+        "case the bulk job: it must account for the five objects it listed — the three JSON \
+         documents and the newline-delimited one indexed, and the one that is no document at \
+         all — got {detail}"
     );
     assert!(
         at(&detail, "failureReasons").is_null(),
@@ -437,6 +455,29 @@ async fn a_bulk_ingestion_job_indexes_the_objects_of_its_amazon_s3_source() {
         }
     }
 
+    // ... and each document of the newline-delimited object is read back under its own
+    // position in that object, with its source unchanged.
+    for (position, body) in NDJSON_DOCUMENTS.iter().enumerate() {
+        let id = format!("{NDJSON_KEY}:{}", position + 1);
+        let (status, answer) = read_document(&router, &endpoint, "orders", &id).await;
+        assert_eq!(
+            status, 200,
+            "case the document {id}: expected the collection to serve it, got {status} with \
+             {answer}"
+        );
+        assert_eq!(
+            at(&answer, "_source"),
+            serde_json::from_str::<Value>(body).expect("the staged line is a JSON document"),
+            "case the document {id}: its source must be the line's own bytes, got {answer}"
+        );
+    }
+    let (status, answer) = read_document(&router, &endpoint, "orders", NDJSON_KEY).await;
+    assert_eq!(
+        status, 404,
+        "case the newline-delimited object's own key: it holds the documents of the object, \
+         not a document of its own, got {status} with {answer}"
+    );
+
     // ... and the object that failed is recorded in the failure index the request named,
     // under its own key.
     let (status, answer) = read_document(&router, &endpoint, "orders-failures", "order-4.txt")
@@ -455,6 +496,73 @@ async fn a_bulk_ingestion_job_indexes_the_objects_of_its_amazon_s3_source() {
         at(&answer, "_source.bucket"),
         json!(bucket),
         "case the failure record: it must name the bucket the object is in, got {answer}"
+    );
+}
+
+#[tokio::test]
+async fn a_bulk_ingestion_job_writes_into_an_index_nobody_declared() {
+    let router = build_router();
+    encrypt_collections(&router).await;
+    admit_network_access(&router).await;
+    let (collection, endpoint) = active_collection(&router, "undeclared-index").await;
+    // No `CreateIndex` here: the index the job names is one the collection does not hold, and
+    // a write to such an index is what creates it.
+
+    let bucket = "aoss-undeclared-source";
+    given_bucket(&router, bucket).await;
+    put_object(&router, bucket, "order-9.json", r#"{"sku":"omega"}"#).await;
+
+    let created = aoss_ok(
+        &router,
+        "the job over an undeclared index",
+        "CreateIngestionJob",
+        json!({
+            "collectionId": &collection,
+            "ingestionJobName": "undeclared-index-job",
+            "indexName": "arrivals",
+            "source": { "s3": { "bucket": bucket } },
+        }),
+    )
+    .await;
+    let id = text(&created, "ingestionJobDetail.ingestionJobId");
+
+    let detail = await_job_status(&router, &collection, &id, &["COMPLETED", "FAILED"]).await;
+    assert_eq!(
+        text(&detail, "status"),
+        "COMPLETED",
+        "case the undeclared index: the job must complete, got {detail}"
+    );
+    assert_eq!(
+        counters(&detail),
+        (1, 1, 0),
+        "case the undeclared index: the one object it listed must be ingested, not dropped, \
+         got {detail}"
+    );
+
+    // The index the write created is the index a client reads the document out of, and the
+    // control plane reports it beside the ones a caller declared.
+    let (status, answer) = read_document(&router, &endpoint, "arrivals", "order-9.json").await;
+    assert_eq!(
+        status, 200,
+        "case the undeclared index: the collection must serve the ingested document, got \
+         {status} with {answer}"
+    );
+    assert_eq!(
+        at(&answer, "_source"),
+        json!({ "sku": "omega" }),
+        "case the undeclared index: the document's source must be the object's own bytes, got \
+         {answer}"
+    );
+    let (status, code, read) = aoss(
+        &router,
+        "GetIndex",
+        json!({ "id": &collection, "indexName": "arrivals" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the undeclared index: the control plane must report the index the write \
+         created, got {status} {code} with {read}"
     );
 }
 

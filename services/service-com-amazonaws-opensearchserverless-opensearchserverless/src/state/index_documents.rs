@@ -148,6 +148,41 @@ impl ServiceState {
         written
     }
 
+    /// Make sure the index `index` of the collection `collection_arn` is there to be written
+    /// into, CREATING it when the collection does not hold it yet; answers whether the
+    /// collection holds it afterwards.
+    ///
+    /// The rule is the one a write through the collection's own endpoint follows — the
+    /// engine's `action.auto_create_index` default, where a write to an unknown index creates
+    /// it with no declared mapping ([`crate::service::collection_rest`]) — so a bulk
+    /// ingestion into an index nobody declared lands exactly as the same document written by
+    /// a client would, rather than being dropped. The create is held to the same bounds that
+    /// plane holds its own to: a name an index may carry, and no more than
+    /// [`super::MAX_INDEXES_PER_COLLECTION`] indexes in one collection. A collection this
+    /// store does not hold, or one that is not ACTIVE, has no cluster to create an index in.
+    pub fn ensure_collection_index(&mut self, collection_arn: &str, index: &str) -> bool {
+        self.settle_due_transitions();
+        let Some(collection) = self.collection_by_arn_mut(collection_arn) else {
+            return false;
+        };
+        if collection.status != super::COLLECTION_ACTIVE {
+            return false;
+        }
+        if collection.indexes.contains_key(index) {
+            return true;
+        }
+        if super::validate_index_name(index).is_err()
+            || collection.indexes.len() >= super::MAX_INDEXES_PER_COLLECTION
+        {
+            return false;
+        }
+        collection.indexes.insert(
+            index.to_string(),
+            IndexRecord::new(None, super::now_epoch_millis()),
+        );
+        true
+    }
+
     /// Take the documents held under `ids` out of the index `index` of the collection
     /// `collection_arn`, answering how many of them were there to take.
     ///

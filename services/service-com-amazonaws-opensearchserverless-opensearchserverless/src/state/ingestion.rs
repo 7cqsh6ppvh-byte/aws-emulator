@@ -73,12 +73,23 @@ pub const INGESTION_JOB_CANCELLED: &str = "CANCELLED";
 /// `IngestionJobStatus$FAILED`: "Ingestion job failed terminally (no retry)".
 pub const INGESTION_JOB_FAILED: &str = "FAILED";
 
-/// The statuses a job's cancellation is accepted in: a job that is still being created or is
-/// provisioned and ingesting has work left to stop. Every other status
-/// `IngestionJobStatus` declares is terminal or already a cancellation, so a cancel of one is
-/// the conflict `CancelIngestionJob`'s `ConflictException` describes.
-pub const INGESTION_JOB_CANCELLABLE_STATUSES: [&str; 2] =
-    [INGESTION_JOB_CREATING, INGESTION_JOB_ACTIVE];
+/// `IngestionJobStatus$CREATE_FAILED`: "Ingestion job creation failed".
+pub const INGESTION_JOB_CREATE_FAILED: &str = "CREATE_FAILED";
+
+/// `IngestionJobStatus$CANCEL_FAILED`: "Ingestion job cancellation failed".
+pub const INGESTION_JOB_CANCEL_FAILED: &str = "CANCEL_FAILED";
+
+/// The statuses a job's cancellation is accepted in: the one it is provisioned and ingesting
+/// in, and the two a previous attempt left it stuck in, which a cancel is what resolves.
+/// Every other status `IngestionJobStatus` declares is terminal, still being reached or
+/// already a cancellation, so a cancel of one is the conflict `CancelIngestionJob`'s
+/// `ConflictException` describes — and the refusal names this very list
+/// ([`ingestion_job_not_cancellable_message`]).
+pub const INGESTION_JOB_CANCELLABLE_STATUSES: [&str; 3] = [
+    INGESTION_JOB_ACTIVE,
+    INGESTION_JOB_CREATE_FAILED,
+    INGESTION_JOB_CANCEL_FAILED,
+];
 
 /// `IngestionState$STARTING`: "Ingestion is initializing".
 pub const INGESTION_STATE_STARTING: &str = "STARTING";
@@ -188,9 +199,14 @@ pub fn ingestion_stream_not_deletable_message(id: &str, status: &str) -> String 
 }
 
 /// How this service words a job whose status a cancel is not accepted in.
-pub fn ingestion_job_not_cancellable_message(id: &str, status: &str) -> String {
+///
+/// The sentence names the statuses a cancel IS accepted in and nothing else — neither the id
+/// the request addressed nor the status the job stands in — so every refused cancel of this
+/// service reads the same, and the statuses are read off the very list the check uses
+/// ([`INGESTION_JOB_CANCELLABLE_STATUSES`]), so text and check can never disagree.
+pub fn ingestion_job_not_cancellable_message() -> String {
     format!(
-        "Ingestion job with ID {id} cannot be cancelled because it is in {status} status, not {}",
+        "Ingestion job cannot be cancelled because it is not in {} status.",
         super::plain_statuses_phrase(&INGESTION_JOB_CANCELLABLE_STATUSES)
     )
 }

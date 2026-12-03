@@ -72,6 +72,12 @@ const CANCELLED: &str = "CANCELLED";
 /// (`smithy_query(query="shape", shape="InitialScan")` -> `values`).
 const INITIAL_SCANS: [&str; 2] = ["ENABLED", "DISABLED"];
 
+/// How this service refuses a cancel the job's status does not admit: one fixed sentence
+/// naming the statuses a cancel IS accepted in, with nothing taken from the request or from
+/// the job.
+const NOT_CANCELLABLE: &str = "Ingestion job cannot be cancelled because it is not in \
+     ACTIVE, CREATE_FAILED, or CANCEL_FAILED status.";
+
 /// The most buckets one ingestion stream's Amazon S3 source carries, from
 /// `IngestionStreamS3Source$buckets`' own `@length(max: 5)`.
 const MAX_STREAM_BUCKETS: usize = 5;
@@ -891,6 +897,27 @@ async fn a_cancelled_ingestion_job_stops_and_cannot_be_cancelled_again() {
     );
     let id = text(&answer, "ingestionJobDetail.ingestionJobId");
 
+    // A cancel is accepted only once the job is provisioned and ingesting, so this looks
+    // again until the clock has carried it out of `CREATING`. Nothing answers the Amazon S3
+    // source in this target, so the job stays `ACTIVE` once it gets there.
+    let mut ingesting = false;
+    for _ in 0..SETTLE_ATTEMPTS {
+        let (status, code, answer) = get_job(&router, &collection, &id).await;
+        assert_eq!(
+            status, 200,
+            "case the provisioning read: expected 200, got {status} {code} with {answer}"
+        );
+        if text(&answer, "ingestionJobDetail.status") == ACTIVE {
+            ingesting = true;
+            break;
+        }
+        tokio::time::sleep(SETTLE_PAUSE).await;
+    }
+    assert!(
+        ingesting,
+        "case the provisioned job: the clock must carry a created job to ACTIVE"
+    );
+
     let (status, code, answer) = call(
         &router,
         "CancelIngestionJob",
@@ -967,6 +994,26 @@ async fn a_cancelled_ingestion_job_stops_and_cannot_be_cancelled_again() {
         (CLIENT_ERROR, "ConflictException"),
         "case the second cancel: expected it refused as a conflict, got {status} {code} with \
          {answer}"
+    );
+    assert_eq!(
+        text(&answer, "message"),
+        NOT_CANCELLABLE,
+        "case the second cancel: the refusal must be worded as this service words it, got \
+         {answer}"
+    );
+
+    // ... and that refusal is a NO-OP: the job stands exactly as it did.
+    let (status, code, answer) = get_job(&router, &collection, &id).await;
+    assert_eq!(
+        status, 200,
+        "case the read after the refused cancel: expected 200, got {status} {code} with \
+         {answer}"
+    );
+    assert_eq!(
+        text(&answer, "ingestionJobDetail.status"),
+        CANCELLED,
+        "case the read after the refused cancel: the refusal must leave the job as it was, \
+         got {answer}"
     );
 }
 
