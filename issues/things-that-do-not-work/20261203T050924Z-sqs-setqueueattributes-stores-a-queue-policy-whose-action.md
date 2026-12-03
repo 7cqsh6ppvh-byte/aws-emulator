@@ -1,0 +1,57 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: sqs.queue-policy-action-names-outside-the-sqs-action-list-rejected
+Issue-Shape-Id: com.amazonaws.sqs#AmazonSQS
+Issue-Key: sqs.queue-policy-action-names-outside-the-sqs-action-list-rejected|_error#12|AssertionError|raise AssertionError(f"expected the call to be refused, but it succeeded: {result!r}")
+Issue-Commit: f09f294107dea11b128078e642ec826b9cdf1cd7
+
+# sqs: SetQueueAttributes stores a queue Policy whose Action is outside SQS's action list (partial wildcards, SendMessageBatch, unknown names, bare "*") with HTTP 200 instead of refusing it with InvalidParameterValue
+
+> _Note: this issue was identified against the code base at commit `f09f294107dea11b128078e642ec826b9cdf1cd7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+SetQueueAttributes
+
+## Description
+ONE root cause (Cause 1 of 1), grounded in one of the four failing behavioral checks of this replay that the report marks neither "ALREADY FILED" nor "OWNED by". Service token copied verbatim from the suite heading `### sqs`.
+
+PER-SERVICE BOOTSTRAP GATE: get_bootstrap_status() reports `pending: []` — nothing is pending — and the crate behind this check, services/service-com-amazonaws-sqs-amazonsqs, is in the bootstrapped set and is answering (the emulator served every call in this check with 2xx, including CreateQueue, GetQueueAttributes, SetQueueAttributes, SendMessage, sts:GetCallerIdentity and the iam role calls). So this is filed as a fidelity finding, not a bootstrap gap. NOTE on the gate's vocabulary: get_bootstrap_status() answers in `service-com-amazonaws-<sdkid>-<arnnamespace>` crate tokens while the suite heads this check `### sqs`, so the two never join by exact equality; the gate was applied by resolving the heading to its crate, which is bootstrapped, and by the empty pending list.
+
+PRIOR ART: no open or fixed issue carries this check id or this cause. The nearest open SQS issue, 20261121T000000Z-sqs-3-causes-left-open-anonymous-sendmessage-trace-header-and-invalid-action.md, is about the Query protocol's `InvalidAction` sentence for an unknown wire `Action=` parameter — a different thing entirely from the ActionName validation of a resource-policy statement — and it does not carry this replay key. This is NOT a refusal-class regression (the emulator answers 200 where AWS refuses), so it is deliberately not opened with the REOPENS wording reserved for a fixed issue whose call came back refused.
+
+Cause 1 of 1 — SetQueueAttributes accepts a queue `Policy` document whose statement `Action` is not a name SQS publishes as a policy action, and stores it, instead of refusing the whole call.
+
+AWS: Smithy (com.amazonaws.sqs#AmazonSQS) — SetQueueAttributes takes required QueueUrl and required Attributes (QueueAttributeMap, xmlName Attribute, flattened), returns an EMPTY output at HTTP 200, and models InvalidAddress (client, 404), InvalidAttributeName (client, 400), InvalidAttributeValue (client, 400), InvalidSecurity (client, 403), OverLimit (client, 403), QueueDoesNotExist (client, 400, awsQueryError code AWS.SimpleQueueService.NonExistentQueue), RequestThrottled (client, 403) and UnsupportedOperation (client, 400, AWS.SimpleQueueService.UnsupportedOperation). The per-value ActionName rule and the code it is carried under are NOT in the model — recorded behavior only, and asserted byte-for-byte by the check: SQS validates every statement's `Action` against its own published action list before storing the document and refuses the call with Error.Code `InvalidParameterValue` and the message `Value <action> for parameter ActionName is invalid. Reason: Please refer to the appropriate WSDL for a list of valid actions.` The FIXED TEXT is `Value `, ` for parameter ActionName is invalid. Reason: Please refer to the appropriate WSDL for a list of valid actions.`; the only VARIABLE part is `<action>`, the offending Action string copied verbatim out of the submitted policy. Values AWS refuses that way, each tested by the check as its own row: a partial wildcard (`sqs:Send*`, `sqs:*Message`), a name that is not a policy action (`sqs:SendMessageBatch`), an unknown action (`sqs:Bogus`), and bare `*`. Values AWS accepts: the full service wildcard `sqs:*`, and a lower-cased canonical name (`sqs:sendmessage`) which is stored exactly as written and is enforced. A refused SetQueueAttributes is atomic: the queue's previously stored Policy stays in force byte-for-byte (GetQueueAttributes returns the earlier document) and the principal it granted keeps being able to send.
+
+Emulator: every one of those five Action values is ACCEPTED. The first row (`sqs:Send*`) answers HTTP 200 with an empty JSON body (`content-type: application/x-amz-json-1.0`, `content-length: 2`) and no Error member at all, so the check fails at its first refusal assertion with `expected the call to be refused, but it succeeded`. The policy that AWS would have rejected is therefore what the emulator now holds on the queue, and the rows after it (including bare `*`) are never reached. The legs BEFORE it pass and isolate the defect to ActionName validation: the lower-case `sqs:sendmessage` policy is stored as written, is read back unchanged, and is enforced for the assumed-role session's SendMessage.
+
+Why: a client relying on AWS's behavior gets an over-permissive policy silently installed. A deployment, a policy linter or a least-privilege audit developed against the emulator stores `"Action": "*"` or `"Action": "sqs:Send*"` on a queue, reads it back and sees it in force — then the identical call is refused in production with InvalidParameterValue, so the same template cannot deploy. Worse, because the emulator stores the document rather than refusing it, nothing distinguishes a policy AWS considers valid from one it rejects: a security test that asserts "SQS refuses a wildcard Action" passes against AWS and fails to detect the grant here, and a test that asserts the queue's effective grants reads a wildcard grant that could never exist on AWS.
+
+Fix: the SetQueueAttributes handler's Policy validation in the SQS crate (the attribute-validation stage that parses the `Policy` attribute before it is written to queue state) — validate every statement's `Action`, whether a single string or a list, against SQS's published action list, refuse the WHOLE call with Error.Code InvalidParameterValue and the ActionName sentence above (the offending value substituted), and leave the stored Policy attribute untouched on refusal; keep accepting `sqs:*` and canonical action names irrespective of case. File and line citations belong under Traces.
+
+Traces: sqs.queue-policy-action-names-outside-the-sqs-action-list-rejected — run -> _error (check source lines 42 and 92 as the report prints them). No per-run value is part of the requirement: the queue name, queue url, queue ARN, role/session ARN, account id and request id in this run are request/state values that fill the message and policy templates.
+
+## Evidence
+Replay of simparity-behavioral-aws-v1 against the emulator built from this checkout (emulator serving; bootstrap_signal false — 1721/1931 checks passed, 89.1%; 173 mismatched, 37 errored, 0 skipped, 0 unloadable). Per-service line: `sqs 339/352 (96%) 13 failed`; of those 13, 11 are marked OWNED/ALREADY FILED and this is one of the two that are not.
+
+[mismatch] sqs.queue-policy-action-names-outside-the-sqs-action-list-rejected
+  File "check_sqs_queue_policy_action_names_outside_the_sqs_action_list_rejected.py", line 42, in run -> err = _error(lambda a=action: sqs.set_queue_attributes(...))
+  File "check_sqs_queue_policy_action_names_outside_the_sqs_action_list_rejected.py", line 92, in _error -> raise AssertionError(f"expected the call to be refused, but it succeeded: {result!r}")
+  AssertionError: expected the call to be refused, but it succeeded: {'ResponseMetadata': {'RequestId': '<request id>', 'HTTPStatusCode': 200, 'HTTPHeaders': {'content-type': 'application/x-amz-json-1.0', 'x-amzn-requestid': '<request id>', 'content-length': '2', 'date': '<date>'}, 'RetryAttempts': 0}}
+
+Expected (AWS), for each of the five Action values the check walks — 'sqs:Send*', 'sqs:*Message', 'sqs:SendMessageBatch', 'sqs:Bogus', '*' — SetQueueAttributes with Attributes={'Policy': '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"<role arn>"},"Action":"<action>","Resource":"<queue arn>"}]}'} is refused with Error.Code 'InvalidParameterValue' and Error.Message exactly `Value <action> for parameter ActionName is invalid. Reason: Please refer to the appropriate WSDL for a list of valid actions.`, and GetQueueAttributes(AttributeNames=['Policy']) still returns the previously stored document (the lower-case 'sqs:sendmessage' grant), under which the granted session's SendMessage still succeeds.
+
+Actual (emulator): the call succeeds — HTTP 200, empty body, no Error — for the first such Action ('sqs:Send*'), so the document AWS rejects is stored on the queue. The rows for 'sqs:*Message', 'sqs:SendMessageBatch', 'sqs:Bogus' and '*', the post-refusal "the old grant is still enforced" send, the acceptance of 'sqs:*', and the owner-side drain asserting exactly ['after-refused-updates', 'lower-case-action'] were never reached.
+
+Legs that PASS before it, isolating the defect: SetQueueAttributes with Action 'sqs:sendmessage' is accepted, GetQueueAttributes returns that Action string byte-for-byte as written (lower-cased, not canonicalised), and the assumed-role session's SendMessage under it becomes allowed.
+
+## Steps to Reproduce
+1. git_clone the repo, then run_behavioral_suite (it builds and boots the emulator).
+2. Re-replay the check id in trace_ids: sqs.queue-policy-action-names-outside-the-sqs-action-list-rejected.
+3. Or directly: sts:GetCallerIdentity for the account; sqs:CreateQueue a standard queue and read its QueueArn with sqs:GetQueueAttributes; iam:CreateRole trusting arn:aws:iam::<account>:root for sts:AssumeRole.
+4. sqs:SetQueueAttributes with Attributes={'Policy': '{"Version":"2012-10-17","Statement":[{"Sid":"grant","Effect":"Allow","Principal":{"AWS":"<role arn>"},"Action":"sqs:sendmessage","Resource":"<queue arn>"}]}'} — this must be ACCEPTED, must read back with the Action string exactly as written, and the assumed-role session's sqs:SendMessage must become allowed (this leg already works).
+5. For each Action value in ('sqs:Send*', 'sqs:*Message', 'sqs:SendMessageBatch', 'sqs:Bogus', '*'), call sqs:SetQueueAttributes with the same policy but that Action.
+   Expected: HTTP 400 with Error.Code 'InvalidParameterValue' and Error.Message `Value <that action> for parameter ActionName is invalid. Reason: Please refer to the appropriate WSDL for a list of valid actions.`; and sqs:GetQueueAttributes(AttributeNames=['Policy']) still returns the step-4 document unchanged.
+   Actual: HTTP 200 with an empty body, and the rejected document is now the queue's Policy.
+6. Still required once step 5 refuses: the granted session's sqs:SendMessage must still succeed after all five refusals; sqs:SetQueueAttributes with Action 'sqs:*' must be accepted and read back as 'sqs:*'; and the owner must then receive exactly the two bodies sent under the valid policies.
