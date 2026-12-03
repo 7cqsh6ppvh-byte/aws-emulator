@@ -96,9 +96,14 @@ pub(super) const ANY_MINOR: i32 = i32::MAX;
 /// version of the family a parameter is available at is the floor — see
 /// [`family_minimum_engine_version`]. The floors are the releases each line
 /// starts at (Memcached 1.4.5, 1.5.10 and 1.6.6; Redis OSS 2.6.13, 2.8.6,
-/// 3.2.4, 4.0.9, 5.0.0, 6.0.5 and 7.0.0; Valkey 7.2.0, 8.0.0 and 9.0.0), the
+/// 3.2.4, 4.0.9, 5.0.0, 6.0.5 and 7.0.0; Valkey 7.2.6, 8.0.0 and 9.0.0), the
 /// same releases the catalogs below carry as the minimum engine version of the
 /// parameters those lines introduced.
+///
+/// A floor is a release the line REALLY starts at, which is why the Valkey 7.2
+/// line's floor is the release this service publishes for it
+/// ([`patch_release`]: Valkey 7.2 is 7.2.6) rather than the `.0` of the line,
+/// a release that line never had.
 ///
 /// The family names are [`PARAMETER_GROUP_FAMILIES`], this service's published
 /// set; this table says what each of them MEANS to the parameter catalog.
@@ -118,7 +123,7 @@ pub const FAMILY_LINES: [(&str, &str, (i32, i32), &str); PARAMETER_GROUP_FAMILIE
     ("redis5.0", PARAMETER_ENGINE_REDIS, (5, ANY_MINOR), "5.0.0"),
     ("redis6.x", PARAMETER_ENGINE_REDIS, (6, ANY_MINOR), "6.0.5"),
     ("redis7", PARAMETER_ENGINE_REDIS, (7, ANY_MINOR), "7.0.0"),
-    ("valkey7", PARAMETER_ENGINE_REDIS, (7, ANY_MINOR), "7.2.0"),
+    ("valkey7", PARAMETER_ENGINE_REDIS, (7, ANY_MINOR), "7.2.6"),
     ("valkey8", PARAMETER_ENGINE_REDIS, (8, ANY_MINOR), "8.0.0"),
     ("valkey9", PARAMETER_ENGINE_REDIS, (9, ANY_MINOR), "9.0.0"),
 ];
@@ -181,7 +186,7 @@ pub fn parameter_group_engine_mismatch_message(group_engine: &str, engine: &str)
 /// a parameter's `MinimumEngineVersion` ("2.6.13", "6.2.6") and a family's line
 /// are ordered by the same rule. A part that is not a number counts as 0, which
 /// keeps the comparison total.
-pub(super) fn version_rank(version: &str) -> (i32, i32) {
+pub fn version_rank(version: &str) -> (i32, i32) {
     let mut parts = version.split('.');
     let major = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
     let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
@@ -518,6 +523,50 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         CHANGE_TYPE_IMMEDIATE,
         false,
     ),
+    // The three output-buffer rows a replica is held to, under the spelling the
+    // engine used before Redis OSS 5.0 renamed its replica terminology. The
+    // engine has held a replica's output buffer to a hard limit, a soft limit
+    // and a soft-limit window since the oldest line this service publishes, so
+    // EVERY line publishes those three settings — each under the spelling its
+    // own engine release has, which is what the lines below the rename publish
+    // here and the lines above publish as the `replica` rows above (see
+    // [`WITHDRAWN_PARAMETERS`]). The published wording is the same row's,
+    // worded with the engine's own pre-rename term.
+    ParameterRow(
+        "client-output-buffer-limit-slave-hard-limit",
+        "",
+        "Slave client output buffer hard limit in bytes.",
+        "integer",
+        "0-",
+        false,
+        "2.6.13",
+        CHANGE_TYPE_IMMEDIATE,
+        // A share of the node's own memory, so the value is per cache node type.
+        true,
+    ),
+    ParameterRow(
+        "client-output-buffer-limit-slave-soft-limit",
+        "",
+        "Slave client output buffer soft limit in bytes.",
+        "integer",
+        "0-",
+        false,
+        "2.6.13",
+        CHANGE_TYPE_IMMEDIATE,
+        // A share of the node's own memory, so the value is per cache node type.
+        true,
+    ),
+    ParameterRow(
+        "client-output-buffer-limit-slave-soft-seconds",
+        "60",
+        "Slave client output buffer soft limit in seconds.",
+        "integer",
+        "0-",
+        false,
+        "2.6.13",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
     ParameterRow(
         "client-query-buffer-limit",
         "1073741824",
@@ -539,6 +588,21 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "yes,no",
         true,
         "5.0.0",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    // The same setting under its pre-rename spelling, published by the lines
+    // whose engine release spells it that way; its own published wording names
+    // the release it applies from, which is the version it is reported under.
+    ParameterRow(
+        "close-on-slave-write",
+        "yes",
+        "If enabled, clients who attempt to write to a read-only slave will be \
+         disconnected. Applicable to 2.8.23 and higher.",
+        "string",
+        "yes,no",
+        true,
+        "2.8.23",
         CHANGE_TYPE_IMMEDIATE,
         false,
     ),
@@ -927,6 +991,33 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "0-",
         true,
         "5.0.0",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    // The write-quorum pair under the spelling the engine used before the
+    // rename, published by the lines whose engine release spells it that way.
+    // The engine has had the pair since the line that introduced it, so that
+    // line and every later one below the rename publish it.
+    ParameterRow(
+        "min-slaves-max-lag",
+        "10",
+        "How long, in seconds, a slave may lag before it stops counting towards \
+         min-slaves-to-write.",
+        "integer",
+        "0-",
+        true,
+        "2.8.6",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
+        "min-slaves-to-write",
+        "0",
+        "How many connected slaves the primary needs before it accepts writes.",
+        "integer",
+        "0-",
+        true,
+        "2.8.6",
         CHANGE_TYPE_IMMEDIATE,
         false,
     ),
@@ -1500,7 +1591,11 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
 /// parameters whether or not that catalog stocks a reservation for it.
 pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 27] = [
     ("cache.m3.medium", 2_988_441_600, 1),
-    ("cache.m4.large", 6_892_290_048, 2),
+    // The published capacity in BYTES, which is what every value derived from it
+    // is a share of: the mebibyte figure the Memcached row reports is derived
+    // from this number and not the other way round, so a byte capacity rounded
+    // to a whole mebibyte would lose the bytes the other rows are shares of.
+    ("cache.m4.large", 6_892_593_152, 2),
     ("cache.m4.xlarge", 14_281_408_512, 4),
     ("cache.m4.2xlarge", 29_061_842_534, 8),
     ("cache.m4.4xlarge", 60_532_555_776, 16),
@@ -1569,9 +1664,13 @@ pub(super) fn node_type_specific_value(
         // whole published capacity.
         "maxmemory" => Some(memory_bytes.to_string()),
         // The replication output buffers, in bytes, which the node's own
-        // capacity sizes.
+        // capacity sizes — under either spelling of the setting, because the
+        // rename changed the name and not the value (see
+        // [`WITHDRAWN_PARAMETERS`]).
         "client-output-buffer-limit-replica-hard-limit"
-        | "client-output-buffer-limit-replica-soft-limit" => Some(share(REPLICA_BUFFER_PERCENT)),
+        | "client-output-buffer-limit-replica-soft-limit"
+        | "client-output-buffer-limit-slave-hard-limit"
+        | "client-output-buffer-limit-slave-soft-limit" => Some(share(REPLICA_BUFFER_PERCENT)),
         // The client output buffers, in bytes, which the node's own capacity
         // sizes.
         "maxmemory-clients" => Some(share(CLIENT_BUFFER_PERCENT)),
@@ -1992,7 +2091,13 @@ pub const MAX_PARAMETERS_PER_REQUEST: usize = 20;
 ///     the listpack encoding renamed in turn in Redis OSS 7.0;
 ///   * the same listpack rename gave the hash and the sorted-set encoding
 ///     bounds their new spellings in Redis OSS 7.0, so the lines from 7.0 on
-///     publish the listpack rows and the lines below them the ziplist rows.
+///     publish the listpack rows and the lines below them the ziplist rows;
+///   * Redis OSS 5.0 renamed the engine's REPLICA terminology, so the settings
+///     naming a replica — the three output-buffer bounds a replica is held to,
+///     the write quorum's pair and the read-only-write disconnect — are
+///     published under their `replica` spelling by the lines from 5.0 on and
+///     under their `slave` spelling by the lines below it, which is why the
+///     older lines publish those settings rather than nothing at all.
 /// * A setting the published table STOPS carrying, with nothing in its place.
 ///   The script-busy threshold is one: Redis OSS 7.0 renamed it, and the catalog
 ///   of a 7.x line carries no row at the name either spelling would be reported
@@ -2004,6 +2109,12 @@ pub const MAX_PARAMETERS_PER_REQUEST: usize = 20;
 ///   table of a line from Redis OSS 7 on carries no row for it, while the tables
 ///   of the lines below it do.
 pub const WITHDRAWN_PARAMETERS: &[(&str, &str)] = &[
+    ("client-output-buffer-limit-slave-hard-limit", "5.0.0"),
+    ("client-output-buffer-limit-slave-soft-limit", "5.0.0"),
+    ("client-output-buffer-limit-slave-soft-seconds", "5.0.0"),
+    ("close-on-slave-write", "5.0.0"),
+    ("min-slaves-max-lag", "5.0.0"),
+    ("min-slaves-to-write", "5.0.0"),
     ("list-max-ziplist-entries", "3.2.4"),
     ("list-max-ziplist-value", "3.2.4"),
     ("list-max-ziplist-size", "7.0.0"),

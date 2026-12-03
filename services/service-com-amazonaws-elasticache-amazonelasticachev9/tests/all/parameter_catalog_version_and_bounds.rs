@@ -51,7 +51,7 @@ const VERSION_ROWS: [(&str, &str, &str); 17] = [
     ("redis5.0", "appendfsync", "5.0.0"),
     ("redis6.x", "databases", "6.0.5"),
     ("redis7", "maxmemory-samples", "7.0.0"),
-    ("valkey7", "hash-max-listpack-entries", "7.2.0"),
+    ("valkey7", "hash-max-listpack-entries", "7.2.6"),
     ("valkey8", "maxmemory", "8.0.0"),
     ("valkey9", "lfu-log-factor", "9.0.0"),
     ("memcached1.4", "max_cache_memory", "1.4.5"),

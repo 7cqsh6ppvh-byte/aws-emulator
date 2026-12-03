@@ -133,7 +133,7 @@ const PUBLISHED_ORDER_PAIRS: [(&str, &str); 3] = [
 /// generalises over: the capacity belongs to the node TYPE, so two types of one
 /// size do not report the same value.
 const NODE_CAPACITIES: [(&str, i64, i64, i64); 5] = [
-    ("cache.m4.large", 6_892_290_048, 6_573, 689_229_005),
+    ("cache.m4.large", 6_892_593_152, 6_573, 689_259_315),
     ("cache.m5.large", 6_854_542_745, 6_537, 685_454_275),
     ("cache.m5.xlarge", 13_891_534_134, 13_248, 1_389_153_413),
     ("cache.r5.large", 14_037_181_030, 13_387, 1_403_718_103),

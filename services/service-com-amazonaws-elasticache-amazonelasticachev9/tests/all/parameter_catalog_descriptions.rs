@@ -70,7 +70,7 @@ const CLUSTER_MODE_VERSION_ROWS: [(&str, &str); 8] = [
     ("redis5.0", "5.0.0"),
     ("redis6.x", "6.0.5"),
     ("redis7", "7.0.0"),
-    ("valkey7", "7.2.0"),
+    ("valkey7", "7.2.6"),
     ("valkey8", "8.0.0"),
     ("valkey9", "9.0.0"),
 ];

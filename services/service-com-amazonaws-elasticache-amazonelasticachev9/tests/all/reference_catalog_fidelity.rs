@@ -125,7 +125,7 @@ const PARAMETER_ROWS: [ParameterFamilyRow; 8] = [
         "7.0.0",
         &[
             ("redis7", "7.0.0"),
-            ("valkey7", "7.2.0"),
+            ("valkey7", "7.2.6"),
             ("valkey8", "8.0.0"),
         ],
         &["redis6.x"],

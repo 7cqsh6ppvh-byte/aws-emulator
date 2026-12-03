@@ -134,3 +134,37 @@ Model evidence (smithy_query, services/service-com-amazonaws-elasticache-amazone
 11. Cause 9: replay task#16 ('7.2.6'); all 67 Parameters elements differ. task#17 is in the same cluster.
 12. Cause 10: replay task#18 ('8.0.0'); compare both lists. task#19 is in the same cluster.
 13. Every step answers 200 in both the recording and the emulator; the divergence is entirely in the body.
+
+## Resolution
+
+The member itself is served: a parameter whose value the cache node type fixes is reported in
+`CacheNodeTypeSpecificParameters` with one `CacheNodeTypeSpecificValue` per cache node type this
+service publishes a capacity for (that landed with 20261121T135312Z). What this change fixes is
+WHICH rows each family publishes and under WHICH version, two rules the catalog stated but did not
+apply everywhere:
+
+* **A family publishes every setting its own engine line has, under the spelling that line's engine
+  release uses.** Redis OSS 5.0 renamed the engine's replica terminology, and the catalog carried
+  only the post-rename spelling, dated to 5.0 — so the four Redis lines below it published NO row
+  for settings their engine does have, including two of the three node-type-scoped rows. The
+  pre-rename rows are now published by the lines that spell them that way and withdrawn from the
+  lines above (`state::WITHDRAWN_PARAMETERS`, the same mechanism the ziplist/listpack rename uses),
+  so the 2.6, 2.8, 3.2 and 4.0 families report THREE node-type-scoped rows — the count causes 2, 3,
+  4 and 5 name — instead of one.
+* **A line floor is a release the line really starts at.** The Valkey 7.2 line's floor was `7.2.0`,
+  a release that line never had; it is now `7.2.6`, the release this service publishes for Valkey
+  7.2 (`state::patch_release`), which is the `MinimumEngineVersion` every setting older than that
+  line reports — cause 9's whole-list divergence.
+* **A node type's published capacity is held in bytes, and the mebibyte figure is derived from it.**
+  `cache.m4.large` held 6573 MiB exactly, a value derived backwards from the Memcached row, so every
+  byte-valued share of that capacity was short; it now holds the published byte capacity and reports
+  the share cause 2 quotes for that node type.
+
+Declined residual, so it is not lost, for causes 1, 6, 7, 8 and 10 (and the remainder of 2-5 and 9):
+the per-family `Description` text, row set and order of the recorded tables. That dataset is
+recorded behavior only — nothing in the model enumerates a catalog's contents — and the rows this
+crate has not transcribed the published wording for say so where they stand. It is the same residue
+the resolved 20261129T101236Z-...-paraphrased-descriptions report carries for the newest family.
+The node types the recorded rows additionally carry (`cache.c7gn.*`, `cache.c8gn.*`,
+`cache.caspianr1g.*`) stay declined on the ground 20261121T135312Z recorded: the model's own node
+type vocabulary (`CreateCacheClusterMessage$CacheNodeType`) does not name them.
