@@ -369,7 +369,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // of the envelope counting that request's members
                 // ([`crate::state::unenveloped`]).
                 for (attribute, value) in &item {
-                    crate::state::check_attribute_value(attribute, value)
+                    crate::state::check_written_value(attribute, value)
                         .map_err(crate::state::unenveloped)
                         .map_err(lift)?;
                 }
@@ -485,7 +485,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     (None, Some(delete)) => {
                         for (attribute, value) in &delete.key {
-                            crate::state::check_attribute_value(attribute, value)
+                            crate::state::check_written_value(attribute, value)
                                 .map_err(crate::state::unenveloped)
                                 .map_err(lift)?;
                         }

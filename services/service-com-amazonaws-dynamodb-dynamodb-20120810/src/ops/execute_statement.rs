@@ -885,7 +885,7 @@ fn insert_item(
 ) -> Result<ExecuteStatementOutput, ExecuteStatementError> {
     let mut item = insert.item.clone();
     for (attribute, value) in &item {
-        crate::state::check_attribute_value(attribute, value).map_err(lift)?;
+        crate::state::check_written_value(attribute, value).map_err(lift)?;
     }
     crate::state::canonicalize_item(&mut item).map_err(lift)?;
     if crate::state::item_size(&item) > crate::state::MAX_ITEM_SIZE_BYTES {
@@ -1035,7 +1035,7 @@ fn update_item(
     // the size refusal is the one the update path states
     // ([`crate::state::ITEM_UPDATE_SIZE_EXCEEDED_MESSAGE`]).
     for (attribute, value) in &item {
-        crate::state::check_attribute_value(attribute, value)
+        crate::state::check_written_value(attribute, value)
             .map_err(crate::state::stated_for_an_update)
             .map_err(lift)?;
     }

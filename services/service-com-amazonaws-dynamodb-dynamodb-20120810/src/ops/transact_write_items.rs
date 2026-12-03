@@ -1092,8 +1092,12 @@ fn check_element_shape(
     // member of that entry — which is the rule this service states for every refusal about
     // an element's own members ([`crate::state::refused_in_element`], and
     // [`crate::state::unenveloped`] for a clause about a value).
+    // The surface a value arrived on chooses how a refusal names a refused SET's own
+    // collection ([`crate::state::check_written_value`]): every value a WRITE carries —
+    // the item a `Put` stores, and the key the other actions address — names its members
+    // plain.
     for (attribute, value) in action.addressed() {
-        crate::state::check_attribute_value(attribute, value)
+        crate::state::check_written_value(attribute, value)
             .map_err(crate::state::unenveloped)
             .map_err(lift)?;
     }
@@ -1814,7 +1818,7 @@ fn resolve_element(
             // request alone, and an item carrying one no item may hold is one the
             // transaction's own change made too large.
             for (attribute, value) in &item {
-                crate::state::check_attribute_value(attribute, value)
+                crate::state::check_written_value(attribute, value)
                     .map_err(crate::state::stated_for_an_update)
                     .map_err(crate::state::unenveloped)
                     .map_err(|error| refused_update_outcome(error, charged_beyond_the_item))?;

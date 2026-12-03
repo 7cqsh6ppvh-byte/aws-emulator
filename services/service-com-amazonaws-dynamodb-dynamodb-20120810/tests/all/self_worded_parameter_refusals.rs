@@ -526,7 +526,10 @@ fn value_defects() -> Vec<ValueDefect> {
         ValueDefect {
             case: "a string set listing one member twice",
             value: json!({"SS": ["a", "a"]}),
-            clause: "One or more parameter values were invalid: Input collection [\"a\", \"a\"] \
+            // An ITEM names a refused set's collection with its members plain; a value the
+            // request only compares with quotes each member
+            // (`tests/all/duplicate_set_member_collections.rs`).
+            clause: "One or more parameter values were invalid: Input collection [a, a] \
                      contains duplicates."
                 .to_string(),
         },

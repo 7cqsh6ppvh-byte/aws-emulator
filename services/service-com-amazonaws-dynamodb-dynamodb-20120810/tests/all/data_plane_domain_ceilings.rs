@@ -587,16 +587,20 @@ async fn a_set_may_not_repeat_a_member_wherever_a_request_carries_one() {
     // comma spacing of the string form, the number form that names no member at all, and
     // the binary form's missing space after the bracket. The number row repeats a member
     // SPELLED two ways, because distinctness is decided on the numbers and not on their
-    // texts.
-    let rows: Vec<(&str, Value, String)> = vec![
+    // texts. A string set's collection is named with its members PLAIN where the set is an
+    // attribute of the item a write stores, and QUOTED where the request only compares with
+    // it, so each row carries both.
+    let rows: Vec<(&str, Value, String, String)> = vec![
         (
             "a string set repeating a member",
             json!({"SS": ["a", "a"]}),
             format!("{INVALID_PARAMETER}: Input collection [\"a\", \"a\"] contains duplicates."),
+            format!("{INVALID_PARAMETER}: Input collection [a, a] contains duplicates."),
         ),
         (
             "a number set repeating a member spelled two ways",
             json!({"NS": ["1", "1.0"]}),
+            format!("{INVALID_PARAMETER}: Input collection contains duplicates."),
             format!("{INVALID_PARAMETER}: Input collection contains duplicates."),
         ),
         (
@@ -606,15 +610,20 @@ async fn a_set_may_not_repeat_a_member_wherever_a_request_carries_one() {
                 "{INVALID_PARAMETER}: Input collection [\"YWJj\",\"YWJj\"]of type BS contains \
                  duplicates."
             ),
+            format!(
+                "{INVALID_PARAMETER}: Input collection [\"YWJj\",\"YWJj\"]of type BS contains \
+                 duplicates."
+            ),
         ),
         (
             "an empty string set",
             json!({"SS": []}),
             format!("{INVALID_PARAMETER}: An string set  may not be empty"),
+            format!("{INVALID_PARAMETER}: An string set  may not be empty"),
         ),
     ];
 
-    for (case, value, clause) in &rows {
+    for (case, value, clause, in_item_clause) in &rows {
         // As an ITEM attribute of a write, at the top level and nested inside a list, and
         // as an EXPRESSION value — the write states its clause inside the counting
         // envelope, and the read that narrows its result with one states it alone.
@@ -656,6 +665,12 @@ async fn a_set_may_not_repeat_a_member_wherever_a_request_carries_one() {
         ] {
             let full = format!("{case} as {surface}");
             let stated = refused(&router, &full, operation, body).await;
+            // The two surfaces that carry the set INSIDE the item the write stores name its
+            // collection the way an item does; the two that only compare with it quote each
+            // member.
+            let in_an_item =
+                surface == "an item attribute" || surface == "a set nested inside a list";
+            let clause = if in_an_item { in_item_clause } else { clause };
             let expected = if enveloped {
                 format!("{ENVELOPE}{clause}")
             } else {

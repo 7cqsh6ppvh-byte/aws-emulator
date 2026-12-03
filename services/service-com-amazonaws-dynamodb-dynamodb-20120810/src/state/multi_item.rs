@@ -16,7 +16,7 @@ use super::*;
 // member walks ([`rendered_batch_get_request_items`]); `super` reaches only the shapes it
 // names itself.
 use crate::ops::types::{
-    KeysAndAttributes, ParameterizedStatement, WriteRequest,
+    KeysAndAttributes, ParameterizedStatement, TransactGetItem, TransactWriteItem, WriteRequest,
 };
 
 /// How many put-or-delete operations one `BatchWriteItem` may carry: "up to 25 item
@@ -817,6 +817,228 @@ pub fn exactly_one_operation(member: &str, choices: &str) -> RequestError {
         "Value at '{member}' failed to satisfy constraint: Member must contain exactly one of \
          {choices}"
     ))
+}
+
+/// A transactional READ's `TransactItems` list as the refusal of that member quotes it.
+///
+/// The same OBJECT rendering [`rendered_batch_write_request_items`] states a refused
+/// structure value in, over the actions this operation carries —
+/// `[TransactGetItem(get=Get(key={<attribute>=AttributeValue(…)}, tableName=<the request's
+/// table>, projectionExpression=null, expressionAttributeNames=null,
+/// workloadProfileName=null))]`. Every value in it comes from the request; the field names
+/// and their order are the model's own (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#Get")` gives `Key TableName ProjectionExpression
+/// ExpressionAttributeNames`), a member the request left out renders as the unset field it
+/// is, and the workload-profile field this model does not declare renders unset exactly as
+/// it does on the batched write's own requests ([`TRAILING_REQUEST_FIELDS`]).
+///
+/// Bounded exactly as those renderings are: every byte goes through one [`BoundedText`], so
+/// what the clause quotes is clamped before it is produced rather than clipped afterwards.
+pub fn rendered_transact_get_items(items: &[TransactGetItem]) -> String {
+    let mut out = BoundedText::default();
+    out.push("[");
+    for (at, item) in items.iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push("TransactGetItem(get=Get(key=");
+        push_coral_item(&mut out, &item.get.key);
+        push_rendered_text(&mut out, "tableName", Some(&item.get.table_name));
+        push_rendered_text(
+            &mut out,
+            "projectionExpression",
+            item.get.projection_expression.as_deref(),
+        );
+        push_rendered_name_map(
+            &mut out,
+            "expressionAttributeNames",
+            item.get.expression_attribute_names.as_ref(),
+        );
+        out.push(", ");
+        out.push(TRAILING_REQUEST_FIELDS);
+        out.push("))");
+    }
+    out.push("]");
+    out.into_text()
+}
+
+/// A transactional WRITE's `TransactItems` list in that same rendering: every one of the
+/// four actions an element may state spelled out, the one it states rendered and the other
+/// three `null` —
+/// `[TransactWriteItem(conditionCheck=null, put=Put(item={…}, tableName=<the request's
+/// table>, conditionExpression=null, expressionAttributeNames=null,
+/// expressionAttributeValues=null, returnValuesOnConditionCheckFailure=null,
+/// workloadProfileName=null), delete=null, update=null)]`.
+///
+/// The field names and their order are the model's own for each action
+/// (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TransactWriteItem,com.amazonaws.dynamodb#Put,com.amazonaws.dynamodb#Delete,com.amazonaws.dynamodb#Update,com.amazonaws.dynamodb#ConditionCheck")`),
+/// with the same trailing workload-profile field.
+pub fn rendered_transact_write_items(items: &[TransactWriteItem]) -> String {
+    let mut out = BoundedText::default();
+    out.push("[");
+    for (at, item) in items.iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push("TransactWriteItem(conditionCheck=");
+        match item.condition_check.as_ref() {
+            Some(check) => {
+                out.push("ConditionCheck(key=");
+                push_coral_item(&mut out, &check.key);
+                push_rendered_text(&mut out, "tableName", Some(&check.table_name));
+                push_rendered_text(
+                    &mut out,
+                    "conditionExpression",
+                    Some(&check.condition_expression),
+                );
+                push_expression_maps(
+                    &mut out,
+                    check.expression_attribute_names.as_ref(),
+                    check.expression_attribute_values.as_ref(),
+                    check.return_values_on_condition_check_failure.as_deref(),
+                );
+                out.push(")");
+            }
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", put=");
+        match item.put.as_ref() {
+            Some(put) => {
+                out.push("Put(item=");
+                push_coral_item(&mut out, &put.item);
+                push_rendered_text(&mut out, "tableName", Some(&put.table_name));
+                push_rendered_text(
+                    &mut out,
+                    "conditionExpression",
+                    put.condition_expression.as_deref(),
+                );
+                push_expression_maps(
+                    &mut out,
+                    put.expression_attribute_names.as_ref(),
+                    put.expression_attribute_values.as_ref(),
+                    put.return_values_on_condition_check_failure.as_deref(),
+                );
+                out.push(")");
+            }
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", delete=");
+        match item.delete.as_ref() {
+            Some(delete) => {
+                out.push("Delete(key=");
+                push_coral_item(&mut out, &delete.key);
+                push_rendered_text(&mut out, "tableName", Some(&delete.table_name));
+                push_rendered_text(
+                    &mut out,
+                    "conditionExpression",
+                    delete.condition_expression.as_deref(),
+                );
+                push_expression_maps(
+                    &mut out,
+                    delete.expression_attribute_names.as_ref(),
+                    delete.expression_attribute_values.as_ref(),
+                    delete.return_values_on_condition_check_failure.as_deref(),
+                );
+                out.push(")");
+            }
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", update=");
+        match item.update.as_ref() {
+            Some(update) => {
+                out.push("Update(key=");
+                push_coral_item(&mut out, &update.key);
+                push_rendered_text(&mut out, "updateExpression", Some(&update.update_expression));
+                push_rendered_text(&mut out, "tableName", Some(&update.table_name));
+                push_rendered_text(
+                    &mut out,
+                    "conditionExpression",
+                    update.condition_expression.as_deref(),
+                );
+                push_expression_maps(
+                    &mut out,
+                    update.expression_attribute_names.as_ref(),
+                    update.expression_attribute_values.as_ref(),
+                    update.return_values_on_condition_check_failure.as_deref(),
+                );
+                out.push(")");
+            }
+            None => out.push(NULL_FIELD),
+        }
+        out.push(")");
+    }
+    out.push("]");
+    out.into_text()
+}
+
+/// The three fields every transactional WRITE action ends with, plus the workload-profile
+/// field this model does not declare: the two substitution maps, the returned-values member,
+/// and that trailing field — each rendered as the request sent it or unset.
+fn push_expression_maps(
+    out: &mut BoundedText,
+    names: Option<&HashMap<String, String>>,
+    values: Option<&HashMap<String, AttributeValue>>,
+    returned: Option<&str>,
+) {
+    push_rendered_name_map(out, "expressionAttributeNames", names);
+    push_rendered_value_map(out, "expressionAttributeValues", values);
+    push_rendered_text(out, "returnValuesOnConditionCheckFailure", returned);
+    out.push(", ");
+    out.push(TRAILING_REQUEST_FIELDS);
+}
+
+/// One field carrying a map of substitution NAMES: `{<placeholder>=<name>}`, the entries in
+/// placeholder order for the reason the tables of a rendered request map are, and the unset
+/// field for a member the request left out.
+fn push_rendered_name_map(
+    out: &mut BoundedText,
+    field: &str,
+    names: Option<&HashMap<String, String>>,
+) {
+    out.push(", ");
+    out.push(field);
+    out.push("=");
+    let Some(names) = names else {
+        out.push(NULL_FIELD);
+        return;
+    };
+    out.push("{");
+    for (at, (placeholder, name)) in names.iter().collect::<BTreeMap<_, _>>().into_iter().enumerate()
+    {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push(placeholder);
+        out.push("=");
+        out.push(name);
+    }
+    out.push("}");
+}
+
+/// One field carrying a map of substitution VALUES, each in the attribute-value frame every
+/// value of this rendering is written in.
+fn push_rendered_value_map(
+    out: &mut BoundedText,
+    field: &str,
+    values: Option<&HashMap<String, AttributeValue>>,
+) {
+    out.push(", ");
+    out.push(field);
+    out.push("=");
+    match values {
+        Some(values) => push_coral_item(out, values),
+        None => out.push(NULL_FIELD),
+    }
 }
 
 /// The member a transaction's actions arrive in, as the request validator spells a member

@@ -414,7 +414,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored: "DynamoDB supports nested attributes up to 32 levels deep", plus this
         // emulator's own ceiling on the members one set, list or map may carry.
         for (attribute, value) in &input.item {
-            crate::state::check_attribute_value(attribute, value).map_err(lift)?;
+            crate::state::check_written_value(attribute, value).map_err(lift)?;
         }
         // A value the condition compares against is held to the same limits EXCEPT the
         // item ceiling, for the same reason: both terms bound the work this request can

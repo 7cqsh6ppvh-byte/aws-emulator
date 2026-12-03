@@ -792,7 +792,7 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             crate::state::PartiqlStatement::Insert(insert) => {
                 let mut item = insert.item.clone();
                 for (attribute, value) in &item {
-                    crate::state::check_attribute_value(attribute, value).map_err(lift)?;
+                    crate::state::check_written_value(attribute, value).map_err(lift)?;
                 }
                 crate::state::canonicalize_item(&mut item).map_err(lift)?;
                 if crate::state::item_size(&item) > crate::state::MAX_ITEM_SIZE_BYTES {
@@ -901,7 +901,7 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                     // does; every other rule the applied item breaks is this statement's own
                     // failure.
                     for (attribute, value) in &item {
-                        crate::state::check_attribute_value(attribute, value)
+                        crate::state::check_written_value(attribute, value)
                             .map_err(crate::state::stated_for_an_update)
                             .map_err(update_outcome)?;
                     }

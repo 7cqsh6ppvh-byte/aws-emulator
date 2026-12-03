@@ -2426,7 +2426,7 @@ fn incorrect_operand_type(
 /// refused whether the value arrived in an item, in `ExpressionAttributeValues`, in a
 /// statement's `Parameters` or in a key.
 pub fn check_attribute_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
-    check_value_within_the_item_limits(name, value)?;
+    check_value_within_the_item_limits(name, value, SetCollection::Quoted)?;
     // No ONE value can be larger than the item that would have to hold it, so this is
     // also the bound on the bytes a single substitution can carry into the store: the
     // check PRECEDES every clone of it.
@@ -2438,13 +2438,29 @@ pub fn check_attribute_value(name: &str, value: &AttributeValue) -> Result<(), R
     Ok(())
 }
 
+/// The same limits for a value a WRITE carries — an attribute of the item it stores, or the
+/// key it addresses the item it writes — whose refused SETS are named with their members
+/// plain ([`SetCollection`] — the one thing that differs between the two surfaces).
+pub fn check_written_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
+    check_value_within_the_item_limits(name, value, SetCollection::Plain)?;
+    if attribute_value_size(value) > MAX_ITEM_SIZE_BYTES {
+        return Err(RequestError::Validation(
+            ITEM_SIZE_EXCEEDED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Every one of those limits EXCEPT the item ceiling: the documented nesting depth,
-/// [`MAX_COLLECTION_MEMBERS`], and the rules for the value's own type.
+/// [`MAX_COLLECTION_MEMBERS`], and the rules for the value's own type — whose refusal of a
+/// repeated set member names the collection in the form `collection` states
+/// ([`SetCollection`]).
 fn check_value_within_the_item_limits(
     name: &str,
     value: &AttributeValue,
+    collection: SetCollection,
 ) -> Result<(), RequestError> {
-    check_value_within_the_limits(name, value, nesting_levels_exceeded)
+    check_value_within_the_limits(name, value, nesting_levels_exceeded, collection)
 }
 
 /// The same limits, over the refusal the calling SURFACE states the nesting quota with:
@@ -2455,6 +2471,7 @@ fn check_value_within_the_limits(
     name: &str,
     value: &AttributeValue,
     nesting: fn() -> RequestError,
+    collection: SetCollection,
 ) -> Result<(), RequestError> {
     // The NAME first: a name no attribute can be stored under is refused before anything
     // about the value it was given, because the name is what the value would be held at.
@@ -2467,7 +2484,7 @@ fn check_value_within_the_limits(
     if value_members(value) > MAX_COLLECTION_MEMBERS {
         return Err(too_many_members(name, value_members(value)));
     }
-    check_value_rules(value)?;
+    check_value_rules_in(value, collection)?;
     Ok(())
 }
 
@@ -2532,7 +2549,7 @@ pub fn check_bare_attribute_value(name: &str, value: &AttributeValue) -> Result<
 /// change leaves behind ([`update_size_exceeded`]). What bounds the table as a WHOLE is
 /// its own cap ([`check_substitution_total`]).
 pub fn check_substituted_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
-    check_value_within_the_item_limits(name, value)
+    check_value_within_the_item_limits(name, value, SetCollection::Quoted)
 }
 
 /// The same limits for a value an expression of a READ binds, stated as its own sentence
@@ -2590,7 +2607,12 @@ pub fn check_substitution_total(
 pub fn check_statement_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
     check_statement_number_width(value)
         .and_then(|()| {
-            check_value_within_the_limits(name, value, statement_nesting_levels_exceeded)
+            check_value_within_the_limits(
+                name,
+                value,
+                statement_nesting_levels_exceeded,
+                SetCollection::Quoted,
+            )
         })
         .map_err(without_envelope)
         .map_err(without_empty_echo)

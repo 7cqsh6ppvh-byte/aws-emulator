@@ -212,9 +212,11 @@ async fn a_number_outside_the_documented_rules_is_stated_inside_the_envelope() {
             "The parameter cannot be converted to a numeric value: abc".to_string(),
         ),
         (
+            // A text of NO characters leaves nothing for the sentence to name, so it is
+            // stated alone — without the separator that would introduce a value.
             "an empty text",
             String::new(),
-            "The parameter cannot be converted to a numeric value: ".to_string(),
+            "The parameter cannot be converted to a numeric value".to_string(),
         ),
         (
             "a sign with no digits",

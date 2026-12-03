@@ -617,7 +617,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request spelled; the store canonicalizes again at its write site, which is
         // idempotent.
         for (attribute, value) in &item {
-            crate::state::check_attribute_value(attribute, value)
+            crate::state::check_written_value(attribute, value)
                 .map_err(crate::state::stated_for_an_update)
                 .map_err(lift)?;
         }

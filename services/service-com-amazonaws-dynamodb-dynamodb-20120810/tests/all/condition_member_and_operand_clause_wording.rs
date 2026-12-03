@@ -345,7 +345,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
 }
 
 #[tokio::test]
-async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_the_list() {
+async fn a_transactional_action_list_past_its_cap_quotes_the_rejected_list() {
     let router = seeded().await;
 
     // Both transaction operations declare the same `@length` maximum on the same member, and
@@ -357,8 +357,9 @@ async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_the_list() {
         ("a transactional write one past the cap", "TransactWriteItems", cap + 1),
         ("a transactional write twice the cap", "TransactWriteItems", cap * 2),
     ];
-    let expected = format!(
-        "{ENVELOPE}Value at 'TransactItems' failed to satisfy constraint: Member must have \
+    let opening = format!("{ENVELOPE}Value '[");
+    let tail = format!(
+        "' at 'transactItems' failed to satisfy constraint: Member must have \
          length less than or equal to {cap}"
     );
     for (case, operation, count) in rows {
@@ -373,10 +374,16 @@ async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_the_list() {
             })
             .collect();
         let (status, body) = call(&router, operation, json!({"TransactItems": actions})).await;
+        let stated = message(&body);
         assert_eq!(
-            (status, error_code(&body).as_str(), message(&body)),
-            (400, "ValidationException", expected.clone()),
-            "case {case:?}: expected {expected:?}, got {status} with {body}"
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+        );
+        assert!(
+            stated.starts_with(&opening) && stated.ends_with(&tail),
+            "case {case:?}: expected the message to open {opening:?} and end {tail:?}, got \
+             {stated:?}"
         );
     }
 }

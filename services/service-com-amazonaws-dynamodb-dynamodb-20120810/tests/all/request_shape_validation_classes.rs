@@ -1335,10 +1335,18 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
     create_active_table(&router, AGGREGATED, &[("pk", "HASH", "S")]).await;
 
     let absent_key = constraint_clause(None, "key", "Member must not be null");
-    let empty_name = constraint_clause(
+    // The table-naming member is held to the FORM a table name takes rather than to the
+    // wider bound the ARN-accepting member declares, so an empty name breaks it twice: it is
+    // shorter than the form's minimum and satisfies no expression that admits a character.
+    let name_too_short = constraint_clause(
         Some(""),
         "tableName",
-        "Member must have length greater than or equal to 1",
+        "Member must have length greater than or equal to 3",
+    );
+    let name_outside_the_pattern = constraint_clause(
+        Some(""),
+        "tableName",
+        "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+",
     );
     let capacity = constraint_clause(
         Some("BOGUS"),
@@ -1372,16 +1380,22 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
             "an absent member beside a member below its length bound",
             "UpdateItem",
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS"}),
-            envelope(&[capacity.clone(), empty_name.clone(), absent_key.clone()]),
+            envelope(&[
+                capacity.clone(),
+                name_too_short.clone(),
+                name_outside_the_pattern.clone(),
+                absent_key.clone(),
+            ]),
         ),
         (
-            "four violations at once",
+            "five violations at once",
             "UpdateItem",
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS",
                    "ReturnValues": "BOGUS2"}),
             envelope(&[
                 capacity.clone(),
-                empty_name.clone(),
+                name_too_short.clone(),
+                name_outside_the_pattern.clone(),
                 return_values.clone(),
                 absent_key.clone(),
             ]),
@@ -1390,7 +1404,9 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
             "the same pair on another operation",
             "GetItem",
             json!({"TableName": AGGREGATED, "ReturnConsumedCapacity": "BOGUS"}),
-            envelope(&[capacity.clone(), absent_key.clone()]),
+            // The keyed READ states its clauses in the order the model declares its members,
+            // so the absent key comes before the capacity member's clause.
+            envelope(&[absent_key.clone(), capacity.clone()]),
         ),
     ];
 

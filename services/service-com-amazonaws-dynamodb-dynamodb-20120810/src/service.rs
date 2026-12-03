@@ -1137,6 +1137,31 @@ const CLAUSE_FORMS: &[ClauseFormRow] = &[
     ),
 ];
 
+/// The members whose form is a fact of the MEMBER rather than of the operation, for a refusal
+/// stating that member's clause ALONE — named by the LEAF member the validating walk reports,
+/// so the rule holds wherever in a request the member stands.
+///
+/// The list of attribute names a READ narrows its result to is such a member: a refusal whose
+/// whole report is its declared `@length` minimum (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#AttributeNameList")` gives `@length{min:1}`) states the
+/// member's API-cased name with NOTHING echoed — on the keyed read, on both paged reads and on
+/// the batched read, where it arrives nested under the caller's own map key. The paged and
+/// batched reads state their whole input that way already ([`CLAUSE_FORMS`]); the keyed read
+/// states every OTHER member of its input in the request validator's form, which is why the
+/// member cannot be read off the operation alone.
+///
+/// Only for a report of that member ALONE, because that is the refusal the form is recorded
+/// for: a report COUNTING several violated members states each of them the way the request
+/// validator does — the lowerCamel path with the rejected value echoed — which the same
+/// report's clauses about the table-naming member show (`stating_the_table_name_form`).
+///
+/// An entry here is overridden by an operation's own row, so a member later observed to be
+/// stated otherwise on one operation is recorded beside that operation rather than removed
+/// from here. `tests/all/validation_envelope_member_forms.rs` reads the rule back over the
+/// four operations that carry the member.
+const MEMBERS_STATED_ALONE: &[(&str, ClauseForm)] =
+    &[(ATTRIBUTES_TO_GET_MEMBER, ClauseForm::WireMemberOnly)];
+
 /// One member whose DECLARED BOUND an operation states in a sentence of its own: the member
 /// path the validating walk reports it under, and the sentence that operation's own
 /// resolution of the value states for a value outside that bound.
@@ -1202,11 +1227,18 @@ struct ClauseForms {
 }
 
 impl ClauseForms {
-    /// The form a clause about the member at `path` takes.
-    fn of(self, path: &str) -> ClauseForm {
-        self.otherwise
+    /// The form a clause about the member at `path` takes: the operation's own record of
+    /// that member first, then — for a refusal stating that member's clause `alone` — the
+    /// form the member takes on every operation ([`MEMBERS_STATED_ALONE`]), and otherwise
+    /// the form the operation states.
+    fn of(self, path: &str, alone: bool) -> ClauseForm {
+        if let Some((_, form)) = self.otherwise.iter().find(|(member, _)| *member == path) {
+            return *form;
+        }
+        let leaf = path.rsplit('.').next().unwrap_or(path);
+        MEMBERS_STATED_ALONE
             .iter()
-            .find(|(member, _)| *member == path)
+            .find(|(member, _)| alone && *member == leaf)
             .map_or(self.stated, |(_, form)| *form)
     }
 
@@ -1260,6 +1292,12 @@ tokio::task_local! {
     /// read back by [`EmulatedService::override_refusal`].
     static SERVED_CLAUSE_FORM: ClauseForms;
 
+    /// The order the operation this request is being served as states its own members in
+    /// ([`OPERATIONS_IN_DECLARED_ORDER`]), set around the same run and read back by
+    /// [`in_stated_member_order`]: two operations state the SAME members in different
+    /// orders, so the order cannot be read off the members violated.
+    static SERVED_MEMBER_ORDER: Option<Vec<String>>;
+
     /// Whether that operation states a clause about a member the service checks itself
     /// BARE ([`BARE_CLAUSE_OPERATIONS`]), set and read back the same way.
     static SERVED_BARE_CLAUSE: bool;
@@ -1287,6 +1325,14 @@ tokio::task_local! {
     /// the table-name form, for an operation that holds it to that form
     /// ([`TABLE_NAME_FORM_OPERATIONS`]), set and read back the same way.
     static SERVED_TABLE_NAME_CLAUSES: Vec<String>;
+
+    /// The violations the `TableName` of the request this task is serving earns for breaking
+    /// the form a table NAME takes ([`request_constraints::table_name_form_violations`]), set
+    /// around the same run and read back by [`validation_envelope`], which states them in
+    /// place of whatever the validating walk said about that member: the member admits an
+    /// ARN as well as a name, so the bound the model declares on it is wider than the form a
+    /// name takes, and the form is what the handler of the same request would have stated.
+    static SERVED_TABLE_NAME_FORM_VIOLATIONS: Vec<Violation>;
 
     /// The clauses this service's OWN reading of the request found
     /// ([`request_constraints`]), set around the same run and read back by
@@ -1388,6 +1434,23 @@ fn served_table_name_clauses() -> Vec<String> {
     SERVED_TABLE_NAME_CLAUSES
         .try_with(Clone::clone)
         .unwrap_or_default()
+}
+
+/// The violations the `TableName` of the request this task is serving earns for breaking the
+/// form a table NAME takes. None at all is a refusal raised outside an operation's run, where
+/// there is no request to have read a name off — and the walk's clause is what such a refusal
+/// states.
+fn served_table_name_form_violations() -> Vec<Violation> {
+    SERVED_TABLE_NAME_FORM_VIOLATIONS
+        .try_with(Clone::clone)
+        .unwrap_or_default()
+}
+
+/// The order the operation this task is serving states its own members in. None at all is a
+/// refusal raised outside an operation's run, where there is no served operation to read one
+/// off — such a refusal takes the order published for the input's members instead.
+fn served_member_order() -> Option<Vec<String>> {
+    SERVED_MEMBER_ORDER.try_with(Clone::clone).unwrap_or(None)
 }
 
 /// The clauses this service's own reading of the request it is serving found. None at all
@@ -1623,6 +1686,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                                         request_constraints::table_name_form_clauses(
                                             operation, req,
                                         ),
+                                        SERVED_MEMBER_ORDER.scope(
+                                        operation_member_order(operation),
+                                        SERVED_TABLE_NAME_FORM_VIOLATIONS.scope(
+                                        request_constraints::table_name_form_violations(req),
                                         SERVED_SERVICE_CHECKED_CLAUSES.scope(
                                             request_constraints::service_checked_clauses(
                                                 operation, req,
@@ -1646,6 +1713,8 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                                                     ),
                                                 ),
                                             ),
+                                        ),
+                                        ),
                                         ),
                                     ),
                                 ),
@@ -1738,6 +1807,10 @@ fn body_violation_refusal(
                     SERVED_TABLE_NAME_CLAUSES.sync_scope(
                         request_constraints::table_name_form_clauses(operation, req),
                         || {
+                            SERVED_MEMBER_ORDER.sync_scope(operation_member_order(operation), || {
+                            SERVED_TABLE_NAME_FORM_VIOLATIONS.sync_scope(
+                                request_constraints::table_name_form_violations(req),
+                                || {
                             SERVED_SERVICE_CHECKED_CLAUSES.sync_scope(
                                 request_constraints::service_checked_clauses(operation, req),
                                 || {
@@ -1747,6 +1820,9 @@ fn body_violation_refusal(
                                     )
                                 },
                             )
+                                },
+                            )
+                            })
                         },
                     )
                 })
@@ -1902,11 +1978,13 @@ fn violation_clause(
         // Every bound the validating walk checks — a `@range`, a `@length`, a
         // `@pattern`, `@uniqueItems` — in the form the served operation states THAT member
         // in ([`ClauseForms::of`]).
-        _ => match forms.of(&violation.path) {
+        _ => match forms.of(&violation.path, alone) {
             ClauseForm::PathAndValue => Some(as_stated(violation).message()),
             ClauseForm::WireMemberOnly | ClauseForm::ValidatorMemberOnly => {
                 Some(crate::state::constraint_clause(
-                    &forms.of(&violation.path).stated_path(&violation.path),
+                    &forms
+                        .of(&violation.path, alone)
+                        .stated_path(&violation.path),
                     None,
                     &requirement(&violation.kind)?,
                 ))
@@ -2305,6 +2383,10 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
         Vec::new()
     };
     let reported: Vec<&Violation> = read_off_the_body.iter().chain(violations.iter()).collect();
+    // A clause about the member that NAMES the table states the form a table NAME takes,
+    // whichever bound the walk reported on it ([`stating_the_table_name_form`]).
+    let reported_form: Vec<Violation> = stating_the_table_name_form(&reported);
+    let reported: Vec<&Violation> = reported_form.iter().collect();
     // A member the service checks ITSELF is stated in that check's own words only when the
     // refusal is about that member ALONE: such a check is reached by a request whose shape
     // the validator already admitted, so a request breaking several of its input's
@@ -2349,6 +2431,54 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     crate::state::validation_message(clauses)
 }
 
+/// `reported` with every clause about the member that NAMES the table restated as the form a
+/// table NAME must take ([`request_constraints::table_name_form_violations`]).
+///
+/// The member admits a table's ARN as well as its name, so the bound the MODEL declares on it
+/// (`@length` 1..1024 on `TableArn`) is wider than the form a name takes — 3..255 characters
+/// of `[a-zA-Z0-9_.-]`, the form the HANDLER of a request that reaches it holds the same value
+/// to (`crate::state::submitted_table_name_rules`). A refusal raised ahead of that handler
+/// therefore states that form too: ONE clause per rule the submitted name breaks, so a name
+/// that breaks two of them is reported by both, in the position the member's own clause held —
+/// or first, the member being the first the input declares, when the walk reported nothing
+/// about it at all and the name nevertheless breaks the form.
+///
+/// A member the request carries NO value for keeps the reading its absence is given: there is
+/// no name to hold to a form. So does a value spelled as an ARN, which is read by its own
+/// fields rather than as a name, and every name that takes the form: where the form has
+/// NOTHING to say about the submitted value, the walk's own clause about the member stands,
+/// so a refusal never reports one violation fewer than was found.
+///
+/// The one refusal this does not reach is the one that states a single clause and masks the
+/// rest: a table-name member too short to name a table at all names NO table, which is
+/// answered before this ([`unusable_table_name_clause`]).
+fn stating_the_table_name_form(reported: &[&Violation]) -> Vec<Violation> {
+    let form = served_table_name_form_violations();
+    if form.is_empty() {
+        return reported.iter().map(|violation| (*violation).clone()).collect();
+    }
+    // A clause the walk raised about that member's own declared bound; its absence, or an
+    // absent member, is a clause this leaves alone.
+    let about_the_name = |violation: &Violation| {
+        violation.path == crate::state::TABLE_NAME_MEMBER_PATH
+            && !matches!(violation.kind, ViolationKind::MissingRequiredMember)
+    };
+    let mut stated: Vec<Violation> = Vec::with_capacity(reported.len() + form.len());
+    let mut form = Some(form);
+    for violation in reported {
+        if about_the_name(violation) {
+            stated.extend(form.take().into_iter().flatten());
+            continue;
+        }
+        stated.push((*violation).clone());
+    }
+    // The member the input declares first, for a refusal that reported nothing about it.
+    if let Some(form) = form {
+        stated.splice(0..0, form);
+    }
+    stated
+}
+
 /// The inputs whose refusal states its members' clauses in an order of its OWN, each
 /// written as the paths the validating walk reports, in the order the service states
 /// them.
@@ -2378,11 +2508,12 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     // their elements is ordered by the list it belongs to whichever position and member
     // inside the element it is about.
     &["globalSecondaryIndexes", "localSecondaryIndexes"],
-    // The members of a KEYED ITEM request, which the model declares as `TableName`, `Key`,
+    // The members of a KEYED ITEM WRITE, which the model declares as `TableName`, `Key`,
     // then (far later) `ReturnValues` and `ReturnConsumedCapacity`
     // (`smithy_query(query="operation", operation="UpdateItem")`): the service states the
     // capacity member's clause first, then the table name's, then the returned-values
-    // member's, and an absent member's last.
+    // member's, and an absent member's last — not the order it declares them in, which is
+    // the order the keyed READ above is stated in.
     &[
         "returnConsumedCapacity",
         "tableName",
@@ -2405,7 +2536,54 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     &["keySchema", "attributeDefinitions"],
 ];
 
-/// `violations` in the order their clauses are stated: the order
+/// The operations whose refusal states its members in the order the MODEL DECLARES them,
+/// where another operation's input would be matched by the same member set: one row per
+/// operation, naming the generated schema of its input rather than its members.
+///
+/// The KEYED READ is such an operation: its clauses are observed in the order the model
+/// declares its members — `TableName`, `Key`, `AttributesToGet`, `ConsistentRead`,
+/// `ReturnConsumedCapacity`, `ProjectionExpression`, `ExpressionAttributeNames`
+/// (`smithy_query(query="operation", operation="GetItem")`) — with the clause about an ABSENT
+/// member in that member's declared place rather than after the others, while the keyed
+/// WRITE states the SAME three members (the table name, the key and the capacity member) in
+/// an order of its OWN, which is not the declared one ([`STATED_MEMBER_ORDERS`]'s item-request
+/// entry). Nothing about the model distinguishes them, so the operation is read off the served
+/// request rather than guessed from the members violated.
+///
+/// The order itself is read off the generated input SCHEMA the validating walk reads its
+/// bounds off ([`declared_member_order`]), never off a second transcription of the model: a
+/// member the model adds or reorders moves here at once. Only an order that is NOT the
+/// model's is written out, in [`STATED_MEMBER_ORDERS`].
+///
+/// Consulted before that table, and only where it names every violated member, so an
+/// operation here states the shared table's order for a refusal this row does not cover.
+/// `tests/all/validation_envelope_member_forms.rs` reads the two orders back side by side.
+const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
+    &[("GetItem", crate::ops::types::GET_ITEM_INPUT_SCHEMA)];
+
+/// The order `operation` states its own members in, or `None` for an operation with no row:
+/// the paths the validating walk reports its input's members under, in the order the model
+/// declares them.
+fn operation_member_order(operation: &str) -> Option<Vec<String>> {
+    let input = OPERATIONS_IN_DECLARED_ORDER
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map(|(_, input)| *input)?;
+    Some(declared_member_order(input))
+}
+
+/// The members of `input` as the walk reports them, in the order the model declares them.
+fn declared_member_order(input: &'static ::aws_smithy_schema::Schema) -> Vec<String> {
+    input
+        .members()
+        .iter()
+        .filter_map(|member| member.member_name())
+        .map(::aws_smithy_schema_server::constraints::path::member)
+        .collect()
+}
+
+/// `violations` in the order their clauses are stated: the order the SERVED OPERATION
+/// publishes for its own input ([`OPERATIONS_IN_DECLARED_ORDER`]), then the order
 /// [`STATED_MEMBER_ORDERS`] publishes for the input they are all members of, and
 /// otherwise the order the walk reported — and then, among the clauses about members of ONE
 /// structure, the order [`PUBLISHED_SIBLING_ORDERS`] publishes for that structure.
@@ -2415,6 +2593,14 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
 /// guessing where the unknown member belongs.
 fn in_stated_member_order<'v>(violations: &[&'v Violation]) -> Vec<&'v Violation> {
     let mut stated: Vec<&Violation> = violations.to_vec();
+    // The order the SERVED operation states its own input in, where it names every violated
+    // member, and otherwise the order published for the members themselves.
+    if let Some(order) = served_member_order()
+        .filter(|order| violations.iter().all(|violation| at_in(order, violation).is_some()))
+    {
+        stated.sort_by_key(|violation| at_in(&order, violation).unwrap_or(order.len()));
+        return in_published_sibling_order(stated);
+    }
     let Some(order) = STATED_MEMBER_ORDERS
         .iter()
         .find(|order| violations.iter().all(|violation| at_in(order, violation).is_some()))
@@ -2494,14 +2680,18 @@ fn sibling_in(order: &[&str], violation: &Violation) -> Option<(String, usize)> 
 /// top-level member the path starts at: an order over the input's own members decides
 /// where a clause about one of their elements goes too, because the element is reported
 /// under that member (`globalSecondaryIndexes.1.member.indexName`).
-fn at_in(order: &[&str], violation: &Violation) -> Option<usize> {
+///
+/// Over any slice of member names, because an order comes from two places: a table written
+/// out here, and the one read off the served input's generated schema
+/// ([`declared_member_order`]).
+fn at_in<S: AsRef<str>>(order: &[S], violation: &Violation) -> Option<usize> {
     let path = violation.path.as_str();
     order
         .iter()
-        .position(|member| *member == path)
+        .position(|member| member.as_ref() == path)
         .or_else(|| {
             let top = path.split('.').next()?;
-            order.iter().position(|member| *member == top)
+            order.iter().position(|member| member.as_ref() == top)
         })
 }
 
@@ -2843,7 +3033,8 @@ mod tests {
         checks_its_own_members, clause_forms, holds_table_name_to_its_form,
         reads_body_with_its_own_reader, served_clause_form, stated_enum_order,
         states_absent_member_as_clause, states_sentence_in_the_envelope,
-        states_service_checked_clause_bare, ClauseForm, BARE_CLAUSE_OPERATIONS,
+        states_service_checked_clause_bare, ClauseForm, ATTRIBUTES_TO_GET_MEMBER,
+        BARE_CLAUSE_OPERATIONS,
         BODY_READER_OPERATIONS, CLAUSE_FORMS, ENVELOPED_SENTENCE_OPERATIONS,
         PUBLISHED_ENUM_ORDERS, SELF_CHECKED_MEMBER_OPERATIONS, TABLE_NAME_FORM_OPERATIONS,
         VALIDATOR_NULL_CLAUSE_OPERATIONS,
@@ -3094,14 +3285,14 @@ mod tests {
                 !members.iter().any(|(member, _)| *member == unnamed),
                 "case {operation:?}: the probe member must be one no row names"
             );
-            let form = clause_forms(operation).of(unnamed);
+            let form = clause_forms(operation).of(unnamed, true);
             assert_eq!(
                 form, *expected,
                 "case {operation:?}: expected {expected:?}, got {form:?}"
             );
             // And each member it DOES name states the form recorded beside it.
             for (member, recorded) in members.iter() {
-                let form = clause_forms(operation).of(member);
+                let form = clause_forms(operation).of(member, true);
                 assert_eq!(
                     form, *recorded,
                     "case {operation:?} member {member:?}: expected {recorded:?}, got {form:?}"
@@ -3116,7 +3307,7 @@ mod tests {
             "CreateTable",
             "DescribeTable",
         ] {
-            let form = clause_forms(operation).of("limit");
+            let form = clause_forms(operation).of("limit", true);
             assert_eq!(
                 form,
                 ClauseForm::PathAndValue,
@@ -3144,15 +3335,27 @@ mod tests {
             ),
             ("ListBackups", "limit", ClauseForm::PathAndValue),
         ] {
-            let form = clause_forms(operation).of(member);
+            let form = clause_forms(operation).of(member, true);
             assert_eq!(
                 form, expected,
                 "case {operation:?} member {member:?}: expected {expected:?}, got {form:?}"
             );
         }
+        // The list of attribute names a read narrows its result to states the API-cased
+        // member with no value where its clause is the whole refusal, and the request
+        // validator's own form where the refusal counts several members
+        // ([`MEMBERS_STATED_ALONE`]).
+        for (alone, expected) in [(true, ClauseForm::WireMemberOnly), (false, ClauseForm::PathAndValue)] {
+            let form = clause_forms("GetItem").of(ATTRIBUTES_TO_GET_MEMBER, alone);
+            assert_eq!(
+                form, expected,
+                "case \"the projected name list, alone {alone}\": expected {expected:?}, got \
+                 {form:?}"
+            );
+        }
         // And a refusal raised outside any operation's run states the validator's form,
         // which is the general one.
-        let outside = served_clause_form().of("limit");
+        let outside = served_clause_form().of("limit", true);
         assert_eq!(
             outside,
             ClauseForm::PathAndValue,

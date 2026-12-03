@@ -210,11 +210,72 @@ fn resolve_table_name_framed(
 /// ([`MAX_ECHOED_TABLE_NAME`]), so a value the member could hold is quoted in full while a
 /// value no request could ever be served with cannot size the response by the request.
 pub fn table_name_form_clauses(member: &str, name: &str) -> Vec<String> {
-    let echoed = ::service_common::validation::quoted_echo_up_to(name, MAX_ECHOED_TABLE_NAME);
+    let echoed = echoed_table_name(name);
     table_name_violations(name)
         .into_iter()
         .map(|requirement| constraint_clause(member, Some(&echoed), &requirement))
         .collect()
+}
+
+/// `name` as a clause about a table-naming member quotes it: held to the longest value the
+/// member itself admits ([`MAX_ECHOED_TABLE_NAME`]).
+///
+/// Public because a refusal raised AHEAD of the handler quotes the same member the same way
+/// (`crate::service::request_constraints`), so the two cannot quote one value differently.
+pub fn echoed_table_name(name: &str) -> String {
+    ::service_common::validation::quoted_echo_up_to(name, MAX_ECHOED_TABLE_NAME).into_owned()
+}
+
+/// ONE rule of the form a bare table NAME must take, as the BOUND it is rather than as the
+/// sentence it earns.
+///
+/// The clauses this service words for such a name are built from these
+/// ([`table_name_form_clauses`]); a caller that reports a violation STRUCTURALLY — the layer
+/// that answers for the bounds the framework's validating walk never got to — builds its
+/// report from the same rules, so one form is stated in both places
+/// (`crate::service::request_constraints`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableNameRule {
+    /// Shorter than the form's minimum, which the rule carries.
+    TooShort(usize),
+    /// Longer than the form's maximum.
+    TooLong(usize),
+    /// Spelled with a character the form's expression does not admit, which the rule
+    /// carries as the model spells such an expression (anchored).
+    OutsidePattern(&'static str),
+}
+
+impl TableNameRule {
+    /// The requirement phrase this rule states, in the one wording this service words it
+    /// with.
+    pub fn requirement(self) -> String {
+        match self {
+            Self::TooShort(min) => min_length_requirement(min),
+            Self::TooLong(max) => max_length_requirement(max),
+            Self::OutsidePattern(pattern) => pattern_requirement(pattern),
+        }
+    }
+}
+
+/// Every rule of that form `name` breaks, in the order a refusal states them
+/// ([`table_name_violations`] words the same rules).
+pub(super) fn table_name_rules(name: &str) -> Vec<TableNameRule> {
+    let length = name.chars().count();
+    let mut broken = Vec::new();
+    if length < MIN_TABLE_NAME_LENGTH {
+        broken.push(TableNameRule::TooShort(MIN_TABLE_NAME_LENGTH));
+    }
+    if length > MAX_TABLE_NAME_LENGTH {
+        broken.push(TableNameRule::TooLong(MAX_TABLE_NAME_LENGTH));
+    }
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    {
+        broken.push(TableNameRule::OutsidePattern(TABLE_NAME_PATTERN));
+    }
+    broken
 }
 
 /// The longest table name one clause quotes: the maximum the member that carries it
@@ -239,27 +300,32 @@ pub(super) const MAX_ECHOED_TABLE_NAME: usize = 1024;
 /// the EMPTY name breaks the pattern as well as the minimum, because the expression admits
 /// one or more characters and so is satisfied by no empty value.
 pub(super) fn table_name_violations(name: &str) -> Vec<String> {
-    let length = name.chars().count();
-    let mut broken = Vec::new();
-    if length < MIN_TABLE_NAME_LENGTH {
-        broken.push(min_length_requirement(MIN_TABLE_NAME_LENGTH));
-    }
-    if length > MAX_TABLE_NAME_LENGTH {
-        broken.push(max_length_requirement(MAX_TABLE_NAME_LENGTH));
-    }
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
-    {
-        broken.push(pattern_requirement(TABLE_NAME_PATTERN));
-    }
-    broken
+    table_name_rules(name)
+        .into_iter()
+        .map(TableNameRule::requirement)
+        .collect()
 }
 
 /// Whether a value takes the table-name form at all, for the callers that only ask that.
 pub(super) fn table_name_violation(name: &str) -> Option<String> {
     table_name_violations(name).into_iter().next()
+}
+
+/// Every rule of that form the value a table-naming member CARRIED breaks, for a reader that
+/// has the submitted text rather than a resolved name — and NONE for a value spelled as an
+/// ARN, which is read by its own fields rather than held to the form a bare name takes
+/// ([`resolve_table_name_framed`]).
+///
+/// The bound the MODEL declares on such a member is wider than this form, because the member
+/// admits a table's ARN as well as its name (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TableArn")` gives `@length` 1..1024), so a request whose name
+/// is refused ahead of the handler is refused by THIS form — the same clauses the handler
+/// would have worded for the same value ([`table_name_form_clauses`]).
+pub fn submitted_table_name_rules(submitted: &str) -> Vec<TableNameRule> {
+    if submitted.starts_with(ARN_PREFIX) {
+        return Vec::new();
+    }
+    table_name_rules(submitted)
 }
 
 /// The requirement phrase an ARN addressing a REGION other than the one the request arrived

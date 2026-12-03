@@ -316,7 +316,9 @@ async fn an_attribute_value_outside_the_documented_rules_is_refused() {
         ValueCase {
             case: "a string set repeating a member",
             value: json!({"SS": ["a", "b", "a"]}),
-            refusal: Some("Input collection [\"a\", \"b\", \"a\"] contains duplicates."),
+            // The set is an attribute of the ITEM this row writes, which names a refused
+            // set's collection with its members plain.
+            refusal: Some("Input collection [a, b, a] contains duplicates."),
         },
         ValueCase {
             case: "a number set repeating a member spelled differently",

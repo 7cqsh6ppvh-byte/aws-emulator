@@ -817,20 +817,28 @@ async fn every_value_a_request_carries_obeys_the_rules_for_its_type() {
     // Each row: the case, a value that breaks a documented rule for its type, and the
     // clause the service states for that rule. The rows span the numeric domain (the
     // text, the precision, the magnitude) and the set rules (emptiness, distinctness).
-    let rows: Vec<(&str, Value, String)> = vec![
+    // Each row: the case, the value, the clause a surface that only COMPARES with the value
+    // states, and the clause an ITEM states — which differ only in how a refused set's
+    // collection is named (plain in an item, quoted everywhere else).
+    let rows: Vec<(&str, Value, String, String)> = vec![
         (
             "a number of 39 significant digits",
             json!({"N": THIRTY_NINE_DIGITS}),
+            "Attempting to store more than 38 significant digits in a Number".to_string(),
             "Attempting to store more than 38 significant digits in a Number".to_string(),
         ),
         (
             "a text that is no number",
             json!({"N": "abc"}),
             "The parameter cannot be converted to a numeric value: abc".to_string(),
+            "The parameter cannot be converted to a numeric value: abc".to_string(),
         ),
         (
             "a magnitude past the documented exponent range",
             json!({"N": "1e130"}),
+            "Number overflow. Attempting to store a number with magnitude larger than supported \
+             range"
+                .to_string(),
             "Number overflow. Attempting to store a number with magnitude larger than supported \
              range"
                 .to_string(),
@@ -841,10 +849,15 @@ async fn every_value_a_request_carries_obeys_the_rules_for_its_type() {
             "Number overflow. Attempting to store a number with magnitude larger than supported \
              range"
                 .to_string(),
+            "Number overflow. Attempting to store a number with magnitude larger than supported \
+             range"
+                .to_string(),
         ),
         (
             "an empty string set",
             json!({"SS": []}),
+            "One or more parameter values were invalid: An string set  may not be empty"
+                .to_string(),
             "One or more parameter values were invalid: An string set  may not be empty"
                 .to_string(),
         ),
@@ -854,15 +867,19 @@ async fn every_value_a_request_carries_obeys_the_rules_for_its_type() {
             "One or more parameter values were invalid: Input collection [\"a\", \"a\"] contains \
              duplicates."
                 .to_string(),
+            "One or more parameter values were invalid: Input collection [a, a] contains \
+             duplicates."
+                .to_string(),
         ),
         (
             "a number nested inside a list",
             json!({"L": [{"N": THIRTY_NINE_DIGITS}]}),
             "Attempting to store more than 38 significant digits in a Number".to_string(),
+            "Attempting to store more than 38 significant digits in a Number".to_string(),
         ),
     ];
 
-    for (case, value, clause) in rows {
+    for (case, value, clause, item_clause) in rows {
         // The value as an ITEM attribute: the write surface states its clauses inside
         // the validation envelope.
         let stated = refusal(
@@ -874,7 +891,7 @@ async fn every_value_a_request_carries_obeys_the_rules_for_its_type() {
         .await;
         assert_eq!(
             stated,
-            format!("1 validation error detected: {clause}"),
+            format!("1 validation error detected: {item_clause}"),
             "case {case:?} in an item: expected the enveloped clause, got {stated:?}"
         );
 

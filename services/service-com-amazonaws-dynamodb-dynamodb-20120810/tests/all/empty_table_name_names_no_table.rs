@@ -155,10 +155,13 @@ async fn a_request_the_reader_could_not_build_reports_every_bound_it_broke() {
 
     // The first boundary: a member the input REQUIRES and the body does not carry stops the
     // reading of the request, and what is reported is that reading's own account of every
-    // bound the body broke — the empty name among them, in the request validator's form, and
-    // the absent member beside it.
-    let empty_name = "Value '' at 'tableName' failed to satisfy constraint: Member must have \
-                      length greater than or equal to 1";
+    // bound the body broke — the table name among them, held to the FORM a table name takes
+    // (3..255 characters of `[a-zA-Z0-9_.-]`, which an empty name breaks twice) rather than
+    // to the wider bound the ARN-accepting member declares, and the absent member beside it.
+    let too_short = "Value '' at 'tableName' failed to satisfy constraint: Member must have \
+                     length greater than or equal to 3";
+    let outside_the_pattern = "Value '' at 'tableName' failed to satisfy constraint: Member \
+                               must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
     let capacity = "Value 'BOGUS_RCC' at 'returnConsumedCapacity' failed to satisfy constraint: \
                     Member must satisfy enum value set: [INDEXES, TOTAL, NONE]";
     let rows: Vec<(&str, &str, Value, String)> = vec![
@@ -168,18 +171,22 @@ async fn a_request_the_reader_could_not_build_reports_every_bound_it_broke() {
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS_RCC"}),
             validation_envelope(&[
                 capacity.to_string(),
-                empty_name.to_string(),
+                too_short.to_string(),
+                outside_the_pattern.to_string(),
                 absent_clause("key"),
             ]),
         ),
         (
+            // The keyed READ states its own members in the order the model declares them,
+            // which is not the order the keyed WRITE above states the same three in.
             "a keyed read with no key, beside the empty name",
             "GetItem",
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS_RCC"}),
             validation_envelope(&[
-                capacity.to_string(),
-                empty_name.to_string(),
+                too_short.to_string(),
+                outside_the_pattern.to_string(),
                 absent_clause("key"),
+                capacity.to_string(),
             ]),
         ),
     ];

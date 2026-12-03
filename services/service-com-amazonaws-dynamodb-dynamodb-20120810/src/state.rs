@@ -3807,9 +3807,15 @@ pub use streams_seam::{
 /// are enforced by the canonicalizing walk ([`canonicalize_attribute_value`]) — one walk
 /// states each rule once, and a value this only reads must come out of it unchanged. The
 /// copy is bounded: the caller sizes the value against the documented item ceiling first.
-pub(crate) fn check_value_rules(value: &AttributeValue) -> Result<(), RequestError> {
+///
+/// The form a refused SET's collection is named in is the CALLER's
+/// ([`SetCollection`]): the surface that carried the value chooses it.
+pub(crate) fn check_value_rules_in(
+    value: &AttributeValue,
+    collection: SetCollection,
+) -> Result<(), RequestError> {
     let mut probe = value.clone();
-    canonicalize_attribute_value(&mut probe)
+    canonicalize_attribute_value_in(&mut probe, collection)
 }
 
 /// What a refused tagging write would have done to the resource, as
@@ -3994,6 +4000,10 @@ pub fn item_size(item: &Item) -> i64 {
     sum_of(item.iter().map(|(name, value)| attribute_size(name, value)))
 }
 
+/// The sentence a text that denotes no number at all earns, before the text it names: AWS's
+/// own for that class, with no member path and no constraint.
+const NOT_NUMERIC_MESSAGE: &str = "The parameter cannot be converted to a numeric value";
+
 /// The `ValidationException` a bad `N` value earns, naming the rule its text breaks.
 ///
 /// Every clause is DynamoDB's own for the documented rule it states — the unparsable
@@ -4003,10 +4013,17 @@ pub fn item_size(item: &Item) -> i64 {
 /// limit is this emulator's, and its message says so.
 pub fn number_rejection(text: &str, fault: NumberFault) -> RequestError {
     match fault {
-        NumberFault::NotNumeric => refused(format!(
-            "The parameter cannot be converted to a numeric value: {}",
-            clipped(text)
-        )),
+        NumberFault::NotNumeric => {
+            // The sentence names the text it could not convert, and a text of NO characters
+            // leaves nothing to name, so the sentence is stated alone — with none of the
+            // separator that would introduce a value.
+            let named = clipped(text);
+            refused(if named.is_empty() {
+                NOT_NUMERIC_MESSAGE.to_string()
+            } else {
+                format!("{NOT_NUMERIC_MESSAGE}: {named}")
+            })
+        }
         NumberFault::Precision => refused(format!(
             "Attempting to store more than {MAX_SIGNIFICANT_DIGITS} significant digits in a Number"
         )),
@@ -4140,14 +4157,30 @@ fn duplicate_set_member(collection: String) -> RequestError {
     ))
 }
 
-/// The collection as the `SS` message echoes it: quoted members, `, `-separated, in the
-/// order the request listed them.
+/// The collection as the `SS` message echoes it where the set arrived in an ITEM: the
+/// members as they were sent, `, `-separated, in the order the request listed them and with
+/// NO quoting.
 ///
-/// The binary wording names the members in the order a BINARY set orders them rather than
-/// in the request's ([`binary_members_up_to_the_duplicate`]); a string set is echoed as it
-/// arrived, because that is what every recorded `SS` collection shows and none of them
-/// lists a repeat behind an out-of-order member, which is the only shape that would tell
-/// the two apart.
+/// The two surfaces a set reaches this store through name the collection differently, and
+/// that is the only thing that differs between them: a set an item carries is named the way
+/// the WRITE path renders a collection of strings — the members plain — while a set supplied
+/// OUTSIDE an item (a key, a condition's operand) is named with each member quoted
+/// ([`echoed_strings`]). Both keep the order the request listed.
+fn echoed_item_strings(values: &[String]) -> String {
+    format!(
+        "[{}] ",
+        joined(values.iter().map(|member| clipped(member)), ", ")
+    )
+}
+
+/// The collection as the `SS` message echoes it: quoted members, `, `-separated, over the
+/// collection the read had COLLECTED when it met the duplicate
+/// ([`members_up_to_the_duplicate`]).
+///
+/// Which is the same rule the binary wording follows, over that type's own order: a set
+/// orders its members, so the collection a refusal names is the distinct members ahead of
+/// the repeat in that order, with the repeat appended — not the order the request listed
+/// them in.
 fn echoed_strings(values: &[String]) -> String {
     format!(
         "[{}] ",
@@ -4158,23 +4191,25 @@ fn echoed_strings(values: &[String]) -> String {
     )
 }
 
-/// The members a duplicate-member refusal NAMES for a BINARY set, or `None` where the
-/// set lists every member once.
+/// The members a duplicate-member refusal NAMES, or `None` where the set lists every member
+/// once.
 ///
 /// What the message reports is the collection DynamoDB had COLLECTED when it read the
-/// duplicate: the distinct members before it, in the order a binary set orders its
-/// members — ascending unsigned byte value, which is how DynamoDB compares binary
-/// ("For Binary, DynamoDB treats each byte of the binary data as unsigned" — the
-/// `AttributeValueList` doc) — and then the member that duplicated one of them. So the
-/// collection named is not the request's own listing order, and the duplicate is the
-/// one member that appears twice in it.
-fn binary_members_up_to_the_duplicate(members: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
-    let mut collected: BTreeSet<&[u8]> = BTreeSet::new();
+/// duplicate: the distinct members before it, in the order that set type orders its members,
+/// and then the member that duplicated one of them. So the collection named is not the
+/// request's own listing order, and the duplicate is the one member that appears twice in it.
+///
+/// One rule for every set type, because the ordering IS the type's own comparison: a binary
+/// set orders by ascending unsigned byte value ("For Binary, DynamoDB treats each byte of
+/// the binary data as unsigned" — the `AttributeValueList` doc), which is how a `Vec<u8>`
+/// compares, and a string set by its members' own order.
+fn members_up_to_the_duplicate<T: Ord + Clone>(members: &[T]) -> Option<Vec<T>> {
+    let mut collected: BTreeSet<&T> = BTreeSet::new();
     for member in members {
-        if collected.insert(member.as_slice()) {
+        if collected.insert(member) {
             continue;
         }
-        let mut named: Vec<Vec<u8>> = collected.iter().map(|member| member.to_vec()).collect();
+        let mut named: Vec<T> = collected.iter().map(|member| (*member).clone()).collect();
         named.push(member.clone());
         return Some(named);
     }
@@ -4249,13 +4284,13 @@ pub(crate) fn check_collection_rules(value: &AttributeValue) -> Result<(), Reque
             }
             AttributeValue::Ss(members) => {
                 check_set_not_empty(SetType::String, members.len())?;
-                if has_duplicate(members) {
-                    return Err(duplicate_set_member(echoed_strings(members)));
+                if let Some(named) = members_up_to_the_duplicate(members) {
+                    return Err(duplicate_set_member(echoed_strings(&named)));
                 }
             }
             AttributeValue::Bs(members) => {
                 check_set_not_empty(SetType::Binary, members.len())?;
-                if let Some(named) = binary_members_up_to_the_duplicate(members) {
+                if let Some(named) = members_up_to_the_duplicate(members) {
                     return Err(duplicate_set_member(echoed_blobs(&named)));
                 }
             }
@@ -4312,6 +4347,32 @@ pub(crate) fn canonical_number_text(text: &str) -> Result<String, RequestError> 
         .map_err(|fault| number_rejection(text, fault))
 }
 
+/// Which rendering a refusal names the collection of a refused SET in.
+///
+/// The two surfaces a set reaches this store through name it differently, and that is the
+/// only thing that differs between them: a set carried by an ITEM a request writes is named
+/// with its members PLAIN, and a set supplied OUTSIDE an item — a key, a condition's operand,
+/// a statement's parameter — with each member quoted. So the surface that carried the value
+/// chooses, exactly as it chooses whether the sentence is stated inside the counting envelope
+/// ([`unenveloped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetCollection {
+    /// Each member quoted ([`echoed_strings`]).
+    Quoted,
+    /// The members as the request sent them ([`echoed_item_strings`]).
+    Plain,
+}
+
+impl SetCollection {
+    /// `members` as this form names a STRING set's collection.
+    fn strings(self, members: &[String]) -> String {
+        match self {
+            Self::Quoted => echoed_strings(members),
+            Self::Plain => echoed_item_strings(members),
+        }
+    }
+}
+
 /// Canonicalize every number inside one attribute value, and hold every set to the
 /// documented set rules.
 ///
@@ -4326,8 +4387,13 @@ pub(crate) fn canonical_number_text(text: &str) -> Result<String, RequestError> 
 /// two members of the stored set. The walk is ITERATIVE, over an explicit stack, for
 /// the reason [`attribute_value_size`]'s is: how deeply a value nests is the caller's
 /// choice, so recursing on it would make stack use a function of the request.
-pub(crate) fn canonicalize_attribute_value(
+///
+/// The collection a duplicate-member refusal names is rendered in the form the SURFACE that
+/// carried the value states it in ([`SetCollection`]), which is why the surface is a
+/// parameter and not a fact of this walk.
+pub(crate) fn canonicalize_attribute_value_in(
     value: &mut AttributeValue,
+    collection: SetCollection,
 ) -> Result<(), RequestError> {
     let mut pending = vec![value];
     while let Some(value) = pending.pop() {
@@ -4345,13 +4411,13 @@ pub(crate) fn canonicalize_attribute_value(
             }
             AttributeValue::Ss(members) => {
                 check_set_not_empty(SetType::String, members.len())?;
-                if has_duplicate(members) {
-                    return Err(duplicate_set_member(echoed_strings(members)));
+                if let Some(named) = members_up_to_the_duplicate(members) {
+                    return Err(duplicate_set_member(collection.strings(&named)));
                 }
             }
             AttributeValue::Bs(members) => {
                 check_set_not_empty(SetType::Binary, members.len())?;
-                if let Some(named) = binary_members_up_to_the_duplicate(members) {
+                if let Some(named) = members_up_to_the_duplicate(members) {
                     return Err(duplicate_set_member(echoed_blobs(&named)));
                 }
             }
@@ -4362,6 +4428,14 @@ pub(crate) fn canonicalize_attribute_value(
         }
     }
     Ok(())
+}
+
+/// That walk for a value supplied OUTSIDE an item — a key, an operand, a parameter — which
+/// is the surface most callers of it are ([`SetCollection::Quoted`]).
+pub(crate) fn canonicalize_attribute_value(
+    value: &mut AttributeValue,
+) -> Result<(), RequestError> {
+    canonicalize_attribute_value_in(value, SetCollection::Quoted)
 }
 
 /// Refuse a `NULL` attribute value whose boolean is anything but `true`.
@@ -4410,7 +4484,9 @@ pub fn canonicalize_item(item: &mut Item) -> Result<(), RequestError> {
         let Some(value) = item.get_mut(&name) else {
             continue;
         };
-        canonicalize_attribute_value(value)?;
+        // The ITEM surface: a set this walk refuses is named with its members plain
+        // ([`SetCollection::Plain`]).
+        canonicalize_attribute_value_in(value, SetCollection::Plain)?;
     }
     Ok(())
 }
