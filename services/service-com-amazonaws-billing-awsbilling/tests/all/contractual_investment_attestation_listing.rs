@@ -42,7 +42,7 @@ use service_com_amazonaws_billing_awsbilling::state::{
     ARN_NOT_FOUND_MESSAGE, ATTESTATION_STATUS_CANCELLED, ATTESTATION_STATUS_DISBURSED,
     ATTESTATION_STATUS_PENDING_CANCELLATION, ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL,
     ATTESTATION_STATUS_PENDING_REVIEW, ATTESTATION_STATUS_REJECTED, CONTRACT_RESOURCE_TYPE,
-    INVESTMENT_SUMMARY_RESOURCE_TYPE,
+    INVESTMENT_SUMMARY_RESOURCE_TYPE, INVESTMENT_TYPE_OUTCOME_BASED,
 };
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
@@ -219,6 +219,12 @@ fn seed_contract(
                 contract_arn: contract.arn.clone(),
                 investment_summary_id: summary_id.to_string(),
                 investment_name: investment_name.to_string(),
+                // Attestations are submitted against outcome-based
+                // investments, so that is the type the contract records for
+                // these summaries. No assertion here is about a summary's own
+                // type; its own read covers that.
+                investment_type: INVESTMENT_TYPE_OUTCOME_BASED.to_string(),
+                max_allowed_disbursement: None,
                 investments,
             }),
             "the store must take the investment summary {summary_id:?}"

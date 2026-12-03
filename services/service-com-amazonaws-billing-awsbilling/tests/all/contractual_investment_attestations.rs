@@ -261,6 +261,12 @@ fn seed(
             contract_arn: contract.arn.clone(),
             investment_summary_id: SUMMARY_ID.to_string(),
             investment_name: SUMMARY_NAME.to_string(),
+            // Attestations are submitted against outcome-based investments, so
+            // that is the type the contract records for this summary. No
+            // assertion here is about the summary's own type; its own read
+            // (`ListContractualInvestmentSummaries`) covers that.
+            investment_type: INVESTMENT_TYPE_OUTCOME_BASED.to_string(),
+            max_allowed_disbursement: None,
             investments,
         }),
         "the store must take the investment summary of {:?}",

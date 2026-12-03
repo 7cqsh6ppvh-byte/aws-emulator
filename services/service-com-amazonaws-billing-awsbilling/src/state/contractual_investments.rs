@@ -266,6 +266,24 @@ impl ContractualInvestment {
     }
 }
 
+/// The ceiling a contract puts on one investment summary — "the maximum
+/// monetary value that can be disbursed against the investment summary,
+/// inclusive of all outcomes combined under the summary" (the modeled
+/// `InvestmentSummary$maxAllowedInvestmentDisbursementValue`).
+///
+/// A monetary fact of the negotiated contract, so it is held the way every
+/// other amount in this service is: minor units of its own currency (see the
+/// `money` module), with the currency beside them, because the modeled `Amount`
+/// that reports it carries both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvestmentDisbursementCeiling {
+    /// The ISO 4217 currency code the ceiling is denominated in, as the modeled
+    /// `Amount$currencyCode` (`^[A-Z]{3}$`).
+    pub currency_code: String,
+    /// The ceiling itself, in minor units of [`Self::currency_code`].
+    pub value_minor: i64,
+}
+
 /// One investment summary of a contract — "detailed information about an
 /// investment summary within a contract or a private pricing addendum", holding
 /// the investments it is the parent of.
@@ -282,6 +300,16 @@ pub struct ContractualInvestmentSummary {
     /// against a term in the physical contract" — what a read of an attestation
     /// reports as its `investmentName`.
     pub investment_name: String,
+    /// "The type of the investment summary", one of
+    /// [`INVESTMENT_TYPE_OUTCOME_BASED`] and
+    /// [`INVESTMENT_TYPE_MILESTONE_BASED`] — a term of the contract, like the
+    /// summary's name, so it is recorded with the summary rather than guessed
+    /// from what the summary happens to hold.
+    pub investment_type: String,
+    /// The ceiling the contract puts on what the summary can disburse, or
+    /// `None` for a summary it states none for — which the optional modeled
+    /// member reports as absent rather than as a ceiling of zero.
+    pub max_allowed_disbursement: Option<InvestmentDisbursementCeiling>,
     /// The investments the summary is the parent of, in the order the contract
     /// lists them.
     pub investments: Vec<ContractualInvestment>,
@@ -310,6 +338,17 @@ impl ContractualInvestmentSummary {
     /// rather than the record.
     pub fn key_of(contract_arn: &str, investment_summary_id: &str) -> String {
         format!("{contract_arn}\u{1f}{investment_summary_id}")
+    }
+
+    /// The range of store keys one contract's summaries occupy: the ARN itself
+    /// sorts below every key under it, since the unit separator (`0x1f`)
+    /// [`Self::key_of`] joins the parts with sorts below every character a
+    /// summary id can carry, and the ARN followed by a space (`0x20`) sorts
+    /// above them all — the bounds
+    /// [`ContractualInvestmentAttestation::contract_key_bounds`] takes for the
+    /// same key layout.
+    pub fn contract_key_bounds(contract_arn: &str) -> (String, String) {
+        (contract_arn.to_string(), format!("{contract_arn}\u{20}"))
     }
 
     /// The investment `investment_id` names inside this summary, or `None` when
@@ -546,6 +585,18 @@ impl ComAmazonawsBillingAwsbillingState {
                 contract_arn,
                 investment_summary_id,
             ))
+    }
+
+    /// The investment summaries recorded under the contract `contract_arn`,
+    /// ascending by investment summary id — the contiguous key range
+    /// [`ContractualInvestmentSummary::contract_key_bounds`] bounds, so a
+    /// paginated read of them has stable page boundaries.
+    pub fn contractual_investment_summaries_of(
+        &self,
+        contract_arn: &str,
+    ) -> impl Iterator<Item = (&String, &ContractualInvestmentSummary)> {
+        let (low, high) = ContractualInvestmentSummary::contract_key_bounds(contract_arn);
+        self.contractual_investments.range(low..high)
     }
 
     /// The attestations submitted under the contract `contract_arn`, ascending

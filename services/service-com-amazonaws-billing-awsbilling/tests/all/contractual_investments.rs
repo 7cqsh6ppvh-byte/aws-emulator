@@ -42,7 +42,7 @@ use service_com_amazonaws_billing_awsbilling::state::{
     caller_account_id, contract_arn, encode_page_token, ContractualInvestment,
     ContractualInvestmentSummary, ContractualInvestmentTerms, InvestmentMultiplierTerm,
     MilestoneBasedTerms, MultiplierKind, OutcomeBasedTerms, PrivatePricingContract,
-    ARN_NOT_FOUND_MESSAGE,
+    ARN_NOT_FOUND_MESSAGE, INVESTMENT_TYPE_OUTCOME_BASED,
 };
 use service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState;
 use smithy_server_runtime::MultiServiceRouter;
@@ -164,6 +164,18 @@ fn summary(
         contract_arn: contract.to_string(),
         investment_summary_id: investment_summary_id.to_string(),
         investment_name: format!("{investment_summary_id} outcomes"),
+        // The summary's own type and ceiling are terms of the contract; no
+        // assertion in this suite is about either, so the type recorded here is
+        // the type of the investments the summary lists and no ceiling is
+        // recorded. `ListContractualInvestmentSummaries`' own suite covers
+        // what a summary reports for them.
+        investment_type: investments
+            .first()
+            .map_or(INVESTMENT_TYPE_OUTCOME_BASED, |held| {
+                held.investment_type()
+            })
+            .to_string(),
+        max_allowed_disbursement: None,
         investments,
     }
 }
