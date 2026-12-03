@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateContract
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateContract`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateContract::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the caller account's association with the private pricing contract its
+//! `contractArn` names, dated with the instant the association was taken: a later
+//! read reports that contract as one the account holds associated, and the instant
+//! as the time the contract was last associated with the account. The contract
+//! document id the request carries is what "confirms that you have access to the
+//! contract", so it is weighed against the id printed on the contract the ARN
+//! names and a request presenting another one is refused. The association is
+//! therefore repeatable — a contract the account already holds associated is
+//! answered the same success and left exactly as it was, instant included, since
+//! a retry of a call that already succeeded performs no further action.
 //!
 //! ## Shape of an operation
 //!
@@ -119,6 +121,41 @@ impl From<AssociateContractErrorModeled> for AssociateContractError {
     }
 }
 
+/// The modeled 403 `AccessDeniedException` for a request the contract does not
+/// admit from this caller, in the form this service's other access refusals take
+/// ([`crate::state::cross_account_access_denied`]): the principal the request
+/// authenticates as, the action it asked for, the resource it named and `because`
+/// the reason.
+fn not_authorized<Eng: Send + Sync + 'static>(
+    because: &str,
+    contract_arn: &str,
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> AssociateContractError {
+    AssociateContractErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: format!(
+            "User: {} is not authorized to perform: {}:AssociateContract on resource: \
+             {contract_arn} because {because}",
+            crate::state::caller_identity_arn(engine, ctx),
+            crate::state::BILLING_SERVICE_CODE
+        ),
+    })
+    .into()
+}
+
+/// The modeled 404 `ResourceNotFoundException` for an own-account ARN this store
+/// holds no private pricing contract under: the sentence the model documents for
+/// the error class, with the ARN that resolved to nothing and its resource type in
+/// the error's own members.
+fn arn_not_found(contract_arn: &str) -> AssociateContractError {
+    AssociateContractErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+        resource_id: contract_arn.to_string(),
+        resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
 /// The `AssociateContract` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -155,18 +192,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateContract` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateContractErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The modeled `contractArn` length and pattern and the `contractDocumentId`
+        // length are refused by the request boundary before this runs; what is left
+        // to decide is whose contract the ARN names, whether this store holds it,
+        // and whether the request confirms access to the contract document.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateContract"))
+        // ONE instant for the whole call: the same `now` dates the association this
+        // call takes.
+        let now = std::time::SystemTime::now();
+
+        // The account boundary comes first, as it does for every operation of this
+        // service that identifies a resource by ARN: a well-formed ARN outside the
+        // caller's own account is refused before the store is consulted, so the
+        // answer never depends on what another account holds. It is also what "the
+        // caller must be a payer (management) account listed on the contract" comes
+        // to here, the account a contract belongs to being the account its own ARN
+        // names.
+        if !crate::state::is_caller_account_arn(&input.contract_arn) {
+            return Err(AssociateContractErrorModeled::AccessDeniedException(
+                crate::state::cross_account_access_denied(
+                    Self::NAME,
+                    &input.contract_arn,
+                    &*self.engine,
+                    ctx,
+                ),
+            )
+            .into());
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            AssociateContractErrorModeled::InternalServerException(InternalServerException {
+                message: "the private pricing contract store is unavailable".to_string(),
+            })
+        })?;
+        let mut state = state.lock();
+
+        // "This value confirms that you have access to the contract you are
+        // associating": the id is the contract document's, read off the record the
+        // ARN resolves to, so a request presenting another one is refused — and the
+        // refusal echoes neither value, both being `@sensitive`. An ARN this account
+        // holds no contract under is the modeled 404 instead, decided before the
+        // confirmation value is weighed, so the answer to an absent ARN never
+        // depends on what the request presented.
+        let confirms_access = state
+            .private_pricing_contracts
+            .get(&input.contract_arn)
+            .ok_or_else(|| arn_not_found(&input.contract_arn))?
+            .contract_document_id
+            == input.contract_document_id;
+        if !confirms_access {
+            return Err(not_authorized(
+                "the contractDocumentId in the request does not match the contract document",
+                &input.contract_arn,
+                &*self.engine,
+                ctx,
+            ));
+        }
+
+        // The association is recorded on the stored record and dated `now`, so a
+        // later read reports the contract as one the account holds and reports when
+        // it took it. A contract the account already holds associated is left
+        // exactly as it was and answered the same success, which is what makes
+        // retrying a call that already succeeded safe.
+        let was_associated = state
+            .set_contract_association(&input.contract_arn, now)
+            .ok_or_else(|| arn_not_found(&input.contract_arn))?;
+
+        // The record of a state-changing call: whose association was recorded
+        // against which contract, and whether the account already held one. The id
+        // printed on the contract document is `@sensitive` and is recorded nowhere.
+        tracing::info!(
+            operation = Self::NAME,
+            account_id = %crate::state::caller_account_id(),
+            contract_arn = %input.contract_arn,
+            was_associated,
+            outcome = "associated",
+            "recorded the account's association with a private pricing contract"
+        );
+
+        Ok(AssociateContractOutput {})
     }
 }

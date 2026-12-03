@@ -358,6 +358,30 @@ impl ComAmazonawsBillingAwsbillingState {
         true
     }
 
+    /// Record the account's association with the private pricing contract
+    /// stored under `arn`, dated `at`, answering the association the record
+    /// HELD — `Some(false)` for one the account had not associated and
+    /// `Some(true)` for one it already held — or `None` when this store holds no
+    /// contract under that ARN.
+    ///
+    /// Writes nothing for an ARN no contract is stored under, so a caller
+    /// refuses that ARN as the resource it could not resolve rather than
+    /// reporting an association nothing backs: an agreement is negotiated
+    /// outside this API, so associating one never mints the record it is about.
+    /// A contract the account ALREADY holds associated is left exactly as it
+    /// was, instant included — "retrying a request that already succeeded is
+    /// safe" performs no further action, so the instant the account took the
+    /// association keeps dating that association rather than the retry.
+    pub fn set_contract_association(&mut self, arn: &str, at: SystemTime) -> Option<bool> {
+        let contract = self.private_pricing_contracts.get_mut(arn)?;
+        if contract.associated {
+            return Some(true);
+        }
+        contract.associated = true;
+        contract.last_associated_at = Some(at);
+        Some(false)
+    }
+
     /// Clear the account's association with the private pricing contract stored
     /// under `arn`, answering the association the record HELD — `Some(true)` for
     /// one the account held, `Some(false)` for one it did not — or `None` when
