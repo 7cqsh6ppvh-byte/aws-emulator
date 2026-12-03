@@ -1075,12 +1075,14 @@ impl StoredVpcDns {
     /// The private hosted zones associated with `vpc_id`, with the record sets each answers out
     /// of, read through Route 53's own store.
     ///
-    /// One entry per owner name and type: a name and type a zone holds a ROUTING GROUP at (a
-    /// weighted, failover, multivalue or geolocation group, whose members share a name and type
-    /// and differ by `SetIdentifier`) is answered here from the group's FIRST member in that
-    /// order, which is the member Route 53's own answer path selects for a group carrying no
-    /// policy. Which member a policy selects is that path's own decision (`TestDNSAnswer`), and
-    /// it is not re-decided here.
+    /// One entry per owner name and type, carrying the records of every record set that ANSWERS
+    /// for it: a name and type a zone holds a ROUTING GROUP at (a weighted, failover, multivalue
+    /// or geolocation group, whose members share a name and type and differ by `SetIdentifier`)
+    /// is answered by the members that group's own policy selects. WHICH those are is not
+    /// decided here: it is read through Route 53's one reading of it
+    /// ([`route53::group_answer::answering_record_sets`], the same decision `TestDNSAnswer` and
+    /// the name servers of a public zone answer from), so this resolver and the zone's own
+    /// service cannot disagree about what a group answers.
     fn zones_of_vpc(&self, vpc_id: &str) -> Vec<ViewZone> {
         let Some(state) = self.route53.as_ref() else {
             return Vec::new();
@@ -1097,20 +1099,90 @@ impl StoredVpcDns {
             })
             .take(MAX_VIEW_ZONES)
             .map(|zone| {
-                let mut records: BTreeMap<(String, String), ViewRecordSet> = BTreeMap::new();
+                // The record sets of the zone, gathered into the GROUPS they form: the members of
+                // one group share a name and a type and differ by `SetIdentifier`, and which of
+                // them answer is decided per group below. Bounded by
+                // [`MAX_VIEW_RECORDS_PER_ZONE`] over the whole zone, so one view costs what it
+                // did before whatever a caller wrote into one name.
+                let mut groups: BTreeMap<(String, String), Vec<&ResourceRecordSet>> =
+                    BTreeMap::new();
                 for record in zone.records.values().take(MAX_VIEW_RECORDS_PER_ZONE) {
                     let key = (
                         route53::canonical_dns_name(&record.name),
                         record.r#type.to_ascii_uppercase(),
                     );
-                    records.entry(key).or_insert_with(|| view_record_set(record));
+                    groups.entry(key).or_default().push(record);
                 }
+                let records: BTreeMap<(String, String), ViewRecordSet> = groups
+                    .into_iter()
+                    .map(|(key, group)| {
+                        // WHICH members of the group answer is the zones' own service's decision,
+                        // read through its one reading of it
+                        // ([`route53::group_answer::answering_record_sets`]): every member of a
+                        // multivalue group, the one member a weighted, failover, geolocation,
+                        // latency or CIDR policy selects, and the single record set standing
+                        // there where the name carries no group at all.
+                        let answering =
+                            route53::group_answer::answering_record_sets(&store, &group);
+                        (key, view_record_set_of(&answering))
+                    })
+                    .collect();
                 ViewZone {
                     name: route53::canonical_dns_name(&zone.name),
                     records,
                 }
             })
             .collect()
+    }
+}
+
+/// The record sets ANSWERING one name and type as the view holds them: one entry carrying every
+/// answering member's records, since a client asking one question is answered with one record set
+/// — "Route 53 responds to DNS queries with up to eight healthy records"
+/// (`ResourceRecordSet$MultiValueAnswer`) for a multivalue group, and with the one member its
+/// policy selects for every other group.
+///
+/// The TTL is the SMALLEST of the answering members': the records of one answer are one RRset to
+/// the client, and "should a client receive a response containing RRs with differing TTLs … it
+/// should treat it as if the TTL of all were the minimum" (RFC 2181 §5.2). Members of one Cloud
+/// Map service, which is what makes a group of several answering members here, all carry the TTL
+/// their service declared, so the minimum IS that TTL.
+///
+/// An ALIAS is never one answer among several — `ChangeResourceRecordSets` refuses an alias
+/// record set that carries `MultiValueAnswer`, and every other policy answers with a single
+/// member — so the alias reading is taken for a single-member answer, and a member whose target
+/// names another NAME is LEFT OUT of an answer carrying more than one rather than having that
+/// name served as record data of the type asked for.
+fn view_record_set_of(answering: &[&ResourceRecordSet]) -> ViewRecordSet {
+    match answering {
+        [] => ViewRecordSet {
+            ttl: DEFAULT_TTL,
+            values: Vec::new(),
+            alias_to_name: false,
+        },
+        // One member answers: the alias reading is the answer's own, since what such a target
+        // names is a name the lookup resolves ON rather than record data.
+        [one] => view_record_set(one),
+        several => {
+            let mut values: Vec<String> = Vec::new();
+            let mut ttl: Option<i64> = None;
+            for record in several {
+                let set = view_record_set(record);
+                // A target naming another NAME is no record of the type asked for, so it
+                // answers nothing beside another member.
+                if set.alias_to_name {
+                    continue;
+                }
+                ttl = Some(ttl.map_or(set.ttl, |held: i64| held.min(set.ttl)));
+                values.extend(set.values);
+                values.truncate(MAX_VIEW_VALUES_PER_RECORD_SET);
+            }
+            ViewRecordSet {
+                ttl: ttl.unwrap_or(DEFAULT_TTL),
+                values,
+                alias_to_name: false,
+            }
+        }
     }
 }
 
@@ -1849,6 +1921,124 @@ mod tests {
                 address.as_deref(),
                 *expected,
                 "case {case:?}: expected {expected:?}, got {address:?}"
+            );
+        }
+    }
+
+    /// One record set of a group, with `values` as its records and `ttl` as its TTL.
+    fn member(ttl: i64, values: &[&str]) -> ResourceRecordSet {
+        ResourceRecordSet {
+            name: "web.example.internal.".to_string(),
+            r#type: TYPE_A.to_string(),
+            ttl: Some(ttl),
+            resource_records: Some(
+                values
+                    .iter()
+                    .map(|value| {
+                        ::service_com_amazonaws_route53_awsdnsv20130401::ops::types::shared_types::ResourceRecord {
+                            value: (*value).to_string(),
+                        }
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    /// RULE: the entry the view holds for one name and type carries the records of EVERY member
+    /// the group's policy answers with, at the smallest of their TTLs — and an alias is read as
+    /// an alias only where it is the whole answer, since no policy answers with an alias beside
+    /// another member.
+    #[test]
+    fn the_view_holds_every_answering_member_of_a_group_at_the_smallest_ttl() {
+        let alias = ResourceRecordSet {
+            name: "front.example.internal.".to_string(),
+            r#type: TYPE_A.to_string(),
+            alias_target: Some(
+                ::service_com_amazonaws_route53_awsdnsv20130401::ops::types::shared_types::AliasTarget {
+                    hosted_zone_id: "Z0000000000000000000".to_string(),
+                    dns_name: "origin.example.internal".to_string(),
+                    evaluate_target_health: false,
+                },
+            ),
+            ..Default::default()
+        };
+        let one = member(300, &["192.0.2.10"]);
+        let two = member(10, &["192.0.2.11"]);
+        let three = member(60, &["192.0.2.12", "192.0.2.13"]);
+        let rows: Vec<(&str, Vec<&ResourceRecordSet>, ViewRecordSet)> = vec![
+            (
+                "a group whose policy answers with no member at all",
+                Vec::new(),
+                ViewRecordSet { ttl: DEFAULT_TTL, values: Vec::new(), alias_to_name: false },
+            ),
+            (
+                "the single record set standing at the name",
+                vec![&one],
+                ViewRecordSet {
+                    ttl: 300,
+                    values: vec!["192.0.2.10".to_string()],
+                    alias_to_name: false,
+                },
+            ),
+            (
+                "two answering members, carrying different TTLs",
+                vec![&one, &two],
+                ViewRecordSet {
+                    ttl: 10,
+                    values: vec!["192.0.2.10".to_string(), "192.0.2.11".to_string()],
+                    alias_to_name: false,
+                },
+            ),
+            (
+                "three answering members, one of them holding two records of its own",
+                vec![&two, &three, &one],
+                ViewRecordSet {
+                    ttl: 10,
+                    values: vec![
+                        "192.0.2.11".to_string(),
+                        "192.0.2.12".to_string(),
+                        "192.0.2.13".to_string(),
+                        "192.0.2.10".to_string(),
+                    ],
+                    alias_to_name: false,
+                },
+            ),
+            (
+                "an alias answering on its own, which is a name to resolve on",
+                vec![&alias],
+                ViewRecordSet {
+                    ttl: DEFAULT_TTL,
+                    values: vec!["origin.example.internal".to_string()],
+                    alias_to_name: true,
+                },
+            ),
+            (
+                "an alias to a name beside another answering member, which no policy produces \
+                 and which is never served as record data",
+                vec![&alias, &two],
+                ViewRecordSet {
+                    ttl: 10,
+                    values: vec!["192.0.2.11".to_string()],
+                    alias_to_name: false,
+                },
+            ),
+            (
+                "the same pair the other way round",
+                vec![&two, &alias],
+                ViewRecordSet {
+                    ttl: 10,
+                    values: vec!["192.0.2.11".to_string()],
+                    alias_to_name: false,
+                },
+            ),
+        ];
+        for (case, answering, expected) in rows {
+            let held = view_record_set_of(&answering);
+            assert_eq!(
+                (held.ttl, held.values.clone(), held.alias_to_name),
+                (expected.ttl, expected.values.clone(), expected.alias_to_name),
+                "case {case:?}: expected {expected:?}, got {held:?}"
             );
         }
     }

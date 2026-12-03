@@ -526,7 +526,7 @@ fn weighted_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRe
 /// * geoproximity, and a group that carries no policy member at all — the first
 ///   record set at that name and type, since a group with no rule to apply has
 ///   nothing to choose between its members by.
-fn answering_members<'a>(
+pub(crate) fn answering_members<'a>(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     group: &[&'a ResourceRecordSet],
     origin: QueryOrigin,

@@ -85,6 +85,11 @@ pub mod alias_target_planes;
 /// zone is delegated to answer at, and the DNS message one of them answers a query with.
 pub mod authoritative_dns;
 
+/// Which record sets of one name and type answer a query — the single record set there, or the
+/// members of the routing group there its policy answers with — as a resolver of another crate
+/// that answers out of these zones reads it.
+pub mod group_answer;
+
 /// The health check SOURCE a private health check's probes are sent from, and the lifecycle
 /// status one moves through.
 pub mod health_check_source;
