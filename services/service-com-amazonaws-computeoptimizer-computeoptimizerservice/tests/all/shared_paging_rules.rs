@@ -743,7 +743,8 @@ fn list_member(operation: &'static str, member: &'static str) -> SelectionSpelli
 }
 
 /// Every optional member the paginated readers of this service narrow their selection with,
-/// crossed with the spellings of "this member narrows nothing".
+/// crossed with the spellings of "this member narrows nothing". The table for a member that
+/// NAMES something is [`named_selections`] below; this one is the empty spellings only.
 ///
 /// The members are the ones this service's Smithy model gives those operations
 /// (`smithy_query(query="operation",operation="GetEC2InstanceRecommendations,GetIdleRecommendations")`),
@@ -918,6 +919,202 @@ async fn two_spellings_of_one_selection_resume_each_others_walk() {
                 );
             }
         }
+    }
+}
+
+/// One reader whose answer an identifier list member narrows, and whether an entry naming a
+/// resource of ANOTHER Region is one more spelling of the same selection.
+struct NamedSelection {
+    /// The operation whose input carries the member.
+    operation: &'static str,
+    /// The member, spelled as the wire spells it.
+    member: &'static str,
+    /// Whether an entry naming another Region's resource spells the SAME selection.
+    ///
+    /// It does for every reader that matches a named ARN against the ARN it reports a resource
+    /// of ITS Region under, because such an entry can equal no ARN this endpoint reports and so
+    /// selects nothing. `GetECSServiceRecommendations` instead takes the named ARNs as the
+    /// CANDIDATES it walks — a named service of another Region is a candidate it reports no
+    /// recommendation for, not an entry that drops out of the walk — and
+    /// `DescribeRecommendationExportJobs` takes job ids, which carry no Region at all, so
+    /// neither of those has this spelling.
+    other_region_selects_nothing: bool,
+}
+
+/// An ARN-list row of [`named_selections`].
+fn arn_list(operation: &'static str, member: &'static str) -> NamedSelection {
+    NamedSelection {
+        operation,
+        member,
+        other_region_selects_nothing: true,
+    }
+}
+
+/// Every reader of this service whose selection an identifier list NAMES, with the member it
+/// names it by — the `autoScalingGroupArns`, `instanceArns`, `volumeArns`, `functionArns`,
+/// `serviceArns`, `resourceArns` and `jobIds` members this service's Smithy model gives those
+/// operations
+/// (`smithy_query(query="operation",operation="GetAutoScalingGroupRecommendations,GetECSServiceRecommendations,DescribeRecommendationExportJobs")`).
+///
+/// The rows for a member that names NOTHING — the empty spellings of any selecting member — are
+/// [`selection_spellings`] above; a row belongs here only when the member names identifiers.
+fn named_selections() -> Vec<NamedSelection> {
+    vec![
+        arn_list("GetAutoScalingGroupRecommendations", "autoScalingGroupArns"),
+        arn_list("GetEBSVolumeRecommendations", "volumeArns"),
+        arn_list("GetEC2InstanceRecommendations", "instanceArns"),
+        arn_list("GetIdleRecommendations", "resourceArns"),
+        arn_list("GetLambdaFunctionRecommendations", "functionArns"),
+        arn_list("GetLicenseRecommendations", "resourceArns"),
+        arn_list("GetRDSDatabaseRecommendations", "resourceArns"),
+        NamedSelection {
+            operation: "GetECSServiceRecommendations",
+            member: "serviceArns",
+            other_region_selects_nothing: false,
+        },
+        NamedSelection {
+            operation: "DescribeRecommendationExportJobs",
+            member: "jobIds",
+            other_region_selects_nothing: false,
+        },
+    ]
+}
+
+/// The same ARN as the endpoint in `region` would report it: the region field of
+/// `arn:<partition>:<service>:<region>:<account-id>:<resource>` replaced, leaving every other
+/// field — the resource's own identity included — as it was.
+fn arn_in_region(arn: &str, region: &str) -> String {
+    let mut fields: Vec<&str> = arn.splitn(6, ':').collect();
+    assert_eq!(
+        fields.len(),
+        6,
+        "case {arn:?}: expected the six fields of an ARN, got {fields:?}"
+    );
+    fields[3] = region;
+    fields.join(":")
+}
+
+/// A NAMED SELECTION IS A SET, SO EVERY SPELLING OF IT IS ONE WALK: a reader resumes a
+/// `nextToken` minted for the selection its identifier list names, however that list spelled
+/// it.
+///
+/// A reader admits a resource whose identifier the list HOLDS, so the order the entries arrived
+/// in, a repeated entry, and an entry naming a resource this regional endpoint can never report
+/// (which selects nothing) all name ONE selection and report ONE sequence — and the token any
+/// of them mints therefore names a boundary of every other's walk, instead of being refused as
+/// a token of some other selection. Asserted over a table of every reader whose selection an
+/// identifier list names, crossed with the spellings the rule generalises over (order, repeated
+/// entries, entries that select nothing), with the genuinely narrower selection that names only
+/// the first identifier as the control row: THAT selection is a different result set, so the
+/// token is refused there.
+#[tokio::test]
+async fn every_spelling_of_one_named_selection_resumes_the_same_walk() {
+    let (router, _engine) = paged_emulator().await;
+    let readers = readers();
+
+    for row in named_selections() {
+        let reader = readers
+            .iter()
+            .find(|reader| reader.operation == row.operation)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the row must name a reader of the table",
+                    row.operation
+                )
+            });
+        let whole = page_of(&read(&router, reader, row.operation, None, None).await, reader);
+        assert!(
+            whole.len() >= 2,
+            "case {:?}: this fixture must hold at least two items for a page boundary to be \
+             observable, got {whole:?}",
+            row.operation
+        );
+
+        // The spellings of the one selection that names every identifier the fixture reports:
+        // as reported, in the reverse order, with the first entry repeated, and — where such
+        // an entry selects nothing — with one naming the same resource at another endpoint.
+        let mut reversed = whole.clone();
+        reversed.reverse();
+        let mut repeated = whole.clone();
+        repeated.push(whole[0].clone());
+        let mut spellings = vec![json!(whole), json!(reversed), json!(repeated)];
+        if row.other_region_selects_nothing {
+            let mut elsewhere = whole.clone();
+            elsewhere.push(arn_in_region(&whole[0], OTHER_REGIONS[0]));
+            spellings.push(json!(elsewhere));
+        }
+
+        // Every spelling reports the same sequence, and each hands out the token of its own
+        // one-item page.
+        let mut minted: Vec<(String, String)> = Vec::new();
+        for form in &spellings {
+            let case = format!("{} with {} sent as {form}", row.operation, row.member);
+            let request = spelled_request(reader, row.member, form, None, None);
+            let (status, body) = call(&router, row.operation, request.clone()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 from {request}, got {status}: {body}"
+            );
+            let sequence = page_of(&body, reader);
+            assert_eq!(
+                sequence, whole,
+                "case {case:?}: expected the sequence {whole:?} this selection names, got \
+                 {sequence:?}"
+            );
+
+            let request = spelled_request(reader, row.member, form, Some(1), None);
+            let (status, body) = call(&router, row.operation, request.clone()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 from {request}, got {status}: {body}"
+            );
+            let token = body["nextToken"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: a one-item page of a longer sequence must hand out a \
+                         nextToken, got {body}"
+                    )
+                })
+                .to_string();
+            minted.push((case, token));
+        }
+
+        // So each spelling's token resumes the walk of every spelling, at the item after the
+        // page that minted it.
+        let expected = whole[1..2].to_vec();
+        for (minted_by, token) in &minted {
+            for form in &spellings {
+                let case = format!(
+                    "{} with {} sent as {form}, resuming the token {minted_by:?} minted",
+                    row.operation, row.member
+                );
+                let request = spelled_request(reader, row.member, form, Some(1), Some(token));
+                let (status, body) = call(&router, row.operation, request.clone()).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected {request} to resume the walk with 200, got \
+                     {status}: {body}"
+                );
+                let page = page_of(&body, reader);
+                assert_eq!(
+                    page, expected,
+                    "case {case:?}: expected the page {expected:?}, got {page:?}"
+                );
+            }
+        }
+
+        // The control: a list naming only the FIRST identifier is a narrower selection, a
+        // different result set, so a token minted over the whole one names no boundary of it.
+        let (minted_by, token) = &minted[0];
+        let narrower = json!(whole[..1].to_vec());
+        let case = format!(
+            "{} with {} sent as {narrower}, resuming the token {minted_by:?} minted",
+            row.operation, row.member
+        );
+        let request = spelled_request(reader, row.member, &narrower, Some(1), Some(token));
+        let (status, body) = call(&router, row.operation, request.clone()).await;
+        assert_one_invalid_token_refusal(&case, row.operation, status, &body, reader.items);
     }
 }
 

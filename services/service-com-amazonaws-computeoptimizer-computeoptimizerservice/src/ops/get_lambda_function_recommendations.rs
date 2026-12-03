@@ -420,8 +420,12 @@ fn requested_account_id(
     crate::state::requested_account_id(state, account_ids).map_err(invalid_parameter)
 }
 
-/// The function VERSIONS this request asks about, by the resource part of their ARN, or
-/// `None` when it names none and so asks about the account's whole inventory in this Region.
+/// The function VERSIONS this request asks about, as the SET of ARN resource parts it names,
+/// or `None` when it names none and so asks about the account's whole inventory in this Region.
+///
+/// The selection is membership in that set, so the order the entries arrived in and a repeated
+/// entry name the same selection — which is why it is a set, and why it is also the value the
+/// walk's page tokens are minted for ([`crate::state::selected_identifiers`]).
 ///
 /// A request names none both by leaving `functionArns` out and by sending it EMPTY, the
 /// crate's one rule for an identifier list ([`crate::state::named_identifiers`]) — which is
@@ -443,7 +447,7 @@ fn requested_functions(
     function_arns: Option<&[String]>,
     account_id: &str,
     region: &str,
-) -> Result<Option<Vec<String>>, GetLambdaFunctionRecommendationsError> {
+) -> Result<Option<::std::collections::BTreeSet<String>>, GetLambdaFunctionRecommendationsError> {
     let Some(function_arns) = crate::state::named_identifiers(function_arns) else {
         return Ok(None);
     };
@@ -456,7 +460,7 @@ fn requested_functions(
     {
         return Err(invalid_parameter(reason));
     }
-    let mut selected = Vec::new();
+    let mut selected = ::std::collections::BTreeSet::new();
     for arn in function_arns {
         let Some(function) = crate::state::parse_function_arn(arn) else {
             return Err(invalid_parameter(INVALID_FUNCTION_ARN_MESSAGE.to_string()));
@@ -473,7 +477,7 @@ fn requested_functions(
         if function.region != region || crate::state::arn_names_no_account(function.account_id) {
             continue;
         }
-        selected.push(
+        selected.insert(
             if function.function_version == crate::state::LATEST_FUNCTION_VERSION {
                 format!("function:{}", function.function_name)
             } else {

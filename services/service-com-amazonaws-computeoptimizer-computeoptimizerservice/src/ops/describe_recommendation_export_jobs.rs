@@ -221,9 +221,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // issued, is refused rather than answered with a page of a different result set —
         // worded as the whole crate words that refusal
         // ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]), so no two readers of this service
-        // refuse the same token differently.
+        // refuse the same token differently. `jobIds` goes in as the SELECTION it names — the
+        // SET of job ids ([`crate::state::selected_identifiers`]), the value this reader
+        // selects by below — so the order the entries arrived in and a repeated entry, which
+        // select the same jobs, mint interchangeable tokens.
+        let selected_jobs = crate::state::selected_identifiers(Some(&job_ids));
         let selection_fingerprint =
-            crate::state::fingerprint(&(Self::NAME, &job_ids, &filters, &region));
+            crate::state::fingerprint(&(Self::NAME, &selected_jobs, &filters, &region));
         let Some(offset) =
             crate::state::resume_offset(input.next_token.as_deref(), &selection_fingerprint)
         else {
@@ -298,7 +302,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request omits selects nothing away.
         let selected: Vec<RecommendationExportJob> = reportable
             .into_iter()
-            .filter(|job| job_ids.is_empty() || job_ids.contains(&job.job_id))
+            .filter(|job| {
+                selected_jobs
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(&job.job_id))
+            })
             .filter(|job| crate::state::export_job_matches_filters(job, &filters, now))
             .map(|job| job.to_wire(now))
             .collect();

@@ -250,6 +250,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its answer name the Region its SigV4 credential scope does.
         let region = crate::state::request_region(ctx);
 
+        // The resources the request SELECTS: the set of ARNs it names that this regional
+        // endpoint reports a resource under, or `None` when it names none and so asks about
+        // every analysed resource of the account ([`crate::state::selected_arns_in`]). The
+        // selection is membership in that set, so the order the entries arrived in, a repeated
+        // entry and an entry naming another Region's resource (which can equal no ARN reported
+        // here) all name the SAME selection; this one value is what the walk below is taken
+        // over and what its page tokens are minted for.
+        let selected_resources = crate::state::selected_arns_in(Some(&resource_arns), &region);
+
         // The ordering this request asks for: the dimension to sort the recommendations on,
         // with the direction that dimension is sorted in. "The order to sort the idle
         // resource recommendations" is an ordering only once a dimension names what to sort
@@ -282,7 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tokens.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
-            &resource_arns,
+            &selected_resources,
             &account_id,
             &filters,
             &order_by,
@@ -371,11 +380,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut selected: Vec<IdleRecommendation> = analysed
             .into_iter()
             .filter(|recommendation| {
-                resource_arns.is_empty()
-                    || recommendation
+                selected_resources.as_ref().is_none_or(|selected| {
+                    recommendation
                         .resource_arn
                         .as_ref()
-                        .is_some_and(|arn| resource_arns.contains(arn))
+                        .is_some_and(|arn| selected.contains(arn))
+                })
             })
             // Only the requested account's analysis is reported. This service answers for
             // ONE account (see [`foreign_account`]), so a recommendation recorded against

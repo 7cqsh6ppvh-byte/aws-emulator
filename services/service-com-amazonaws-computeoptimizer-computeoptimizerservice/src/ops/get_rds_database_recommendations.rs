@@ -270,6 +270,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names carry that region.
         let region = crate::state::request_region(ctx);
 
+        // The databases the request SELECTS: the set of ARNs it names that this regional
+        // endpoint reports a database under, or `None` when it names none and so asks about
+        // every analysed database of the account ([`crate::state::selected_arns_in`]). The
+        // selection is membership in that set, so the order the entries arrived in, a repeated
+        // entry and an entry naming another Region's database (which can equal no ARN reported
+        // here) all name the SAME selection; this one value is what the walk below is taken
+        // over and what its page tokens are minted for.
+        let selected_resources =
+            crate::state::selected_arns_in(input.resource_arns.as_deref(), &region);
+
         // The CPU vendor architectures the request asks its answer to be computed under:
         // "Describes the recommendation preferences to return in the response". A request
         // that leaves `recommendationPreferences` out, one that sends the object with no
@@ -293,7 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tokens.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
-            &resource_arns,
+            &selected_resources,
             &account_id,
             &filters,
             &requested_architectures,
@@ -360,7 +370,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let selected: Vec<RDSDBRecommendation> = analysed
             .iter()
             .filter(|resource| {
-                resource_arns.is_empty() || resource_arns.contains(&resource.arn_in(&region))
+                selected_resources
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(&resource.arn_in(&region)))
             })
             .map(|resource| {
                 // How a stored row is reported is the crate's one rule for it

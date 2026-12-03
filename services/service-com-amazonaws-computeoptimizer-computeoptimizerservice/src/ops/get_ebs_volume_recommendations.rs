@@ -415,8 +415,12 @@ fn requested_account_id(
     crate::state::requested_account_id(state, account_ids).map_err(invalid_parameter)
 }
 
-/// The volumes this request asks about, by volume id, or `None` when it names none and so
-/// asks about the account's whole inventory in this Region.
+/// The volumes this request asks about, as the SET of volume ids it names, or `None` when it
+/// names none and so asks about the account's whole inventory in this Region.
+///
+/// The selection is membership in that set, so the order the entries arrived in and a repeated
+/// entry name the same selection — which is why it is a set, and why it is also the value the
+/// walk's page tokens are minted for ([`crate::state::selected_identifiers`]).
 ///
 /// A request names none both by leaving `volumeArns` out and by sending it EMPTY, the crate's
 /// one rule for an identifier list ([`crate::state::named_identifiers`]) — which is also what
@@ -434,7 +438,7 @@ fn requested_volume_ids(
     volume_arns: Option<&[String]>,
     account_id: &str,
     region: &str,
-) -> Result<Option<Vec<String>>, GetEBSVolumeRecommendationsError> {
+) -> Result<Option<::std::collections::BTreeSet<String>>, GetEBSVolumeRecommendationsError> {
     let Some(volume_arns) = crate::state::named_identifiers(volume_arns) else {
         return Ok(None);
     };
@@ -446,7 +450,7 @@ fn requested_volume_ids(
     if let Some(reason) = crate::state::too_many_identifiers("volumeArns", volume_arns.len()) {
         return Err(invalid_parameter(reason));
     }
-    let mut volume_ids = Vec::new();
+    let mut volume_ids = ::std::collections::BTreeSet::new();
     for arn in volume_arns {
         let Some(volume) = crate::state::parse_volume_arn(arn) else {
             return Err(invalid_parameter(INVALID_VOLUME_ARN_MESSAGE.to_string()));
@@ -460,7 +464,7 @@ fn requested_volume_ids(
         // OF this account either: it selects nothing, exactly as an ARN of another Region
         // does, rather than being refused or resolved to this account's volume of the same id.
         if volume.region == region && !crate::state::arn_names_no_account(volume.account_id) {
-            volume_ids.push(volume.volume_id.to_string());
+            volume_ids.insert(volume.volume_id.to_string());
         }
     }
     Ok(Some(volume_ids))

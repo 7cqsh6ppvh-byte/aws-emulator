@@ -258,6 +258,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(foreign_account());
             }
         }
+        // The groups the request SELECTS: the set of ARNs it names that this regional
+        // endpoint reports a group under, or `None` when it names none and so asks about
+        // every analysed group of the account ([`crate::state::selected_arns_in`]). The
+        // selection is membership in that set, so the order the entries arrived in, a
+        // repeated entry and an entry naming another Region's group (which can equal no ARN
+        // reported here) all name the SAME selection; this one value is what the walk below
+        // is taken over and what its page tokens are minted for.
+        let selected_groups =
+            crate::state::selected_arns_in(input.auto_scaling_group_arns.as_deref(), &region);
 
         // The filters are the `Filters` vocabulary of this surface, checked once in
         // [`crate::state::resource_filter_rejection`] so this reader and the export of the
@@ -293,12 +302,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // boundary ARN — and one this reader issued for a different selection are both
         // refused rather than resolved against a sequence they name no position in. Every
         // member goes in as the SELECTION it names rather than as it arrived — `filters`
-        // through [`crate::state::selected_list`], the value this handler reads the member
-        // through — so two spellings of one selection mint interchangeable tokens.
+        // through [`crate::state::selected_list`], and `autoScalingGroupArns` through
+        // [`crate::state::selected_arns_in`], the values this handler reads the members
+        // through and selects by below, so two spellings of one selection mint
+        // interchangeable tokens.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
             &account_id,
-            &requested_arns,
+            &selected_groups,
             crate::state::selected_list(input.filters.as_deref()),
             &requested_architectures,
         ));
@@ -359,7 +370,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .filter(|group| group.account_id == account_id)
             .map(|group| (group, group.arn_in(&region)))
-            .filter(|(_, arn)| requested_arns.is_empty() || requested_arns.contains(arn))
+            .filter(|(_, arn)| {
+                selected_groups
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(arn))
+            })
             .collect();
 
         // Each surviving group with the preferences its recommendation is generated

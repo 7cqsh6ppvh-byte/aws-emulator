@@ -310,13 +310,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // boundary ARN — and one this reader issued for a different selection are both
         // refused rather than applied as an ordering boundary of a sequence they name no
         // position in. Every member goes in as the SELECTION it names rather than as it
-        // arrived — both lists through [`crate::state::selected_list`], the values this
-        // handler reads them through — so two spellings of one selection mint
-        // interchangeable tokens.
+        // arrived — `filters` through [`crate::state::selected_list`] and `serviceArns` through
+        // [`crate::state::selected_identifiers`], the values this handler reads them through
+        // and selects by — so two spellings of one selection mint interchangeable tokens.
+        // `serviceArns` names a SET of services: the candidates below are deduplicated by ARN,
+        // so the order the entries arrived in and a repeated entry name the same selection.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
             &account_id,
-            crate::state::selected_list(input.service_arns.as_deref()),
+            crate::state::selected_identifiers(input.service_arns.as_deref()),
             crate::state::selected_list(input.filters.as_deref()),
         ));
         // A `nextToken` this service did not issue cannot name a page boundary.

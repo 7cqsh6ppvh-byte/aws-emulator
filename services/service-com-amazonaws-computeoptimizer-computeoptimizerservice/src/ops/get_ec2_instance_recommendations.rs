@@ -232,12 +232,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // boundary ARN — and one this reader issued for a different selection are both
         // refused rather than resolved against a sequence they name no position in. Every
         // member goes in as the SELECTION it names rather than as it arrived — `filters`
-        // through [`crate::state::selected_list`], the value this handler reads the member
-        // through — so two spellings of one selection mint interchangeable tokens.
+        // through [`crate::state::selected_list`], and `instanceArns` as the instances it
+        // RESOLVES to ([`requested_instance_ids`]), the values this handler reads the members
+        // through and selects by below, so two spellings of one selection mint interchangeable
+        // tokens.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
             &account_id,
-            &requested_arns,
+            &requested_instances,
             crate::state::selected_list(input.filters.as_deref()),
             &requested_architectures,
         ));
@@ -443,8 +445,12 @@ fn requested_account_id(
     crate::state::requested_account_id(state, account_ids).map_err(invalid_parameter)
 }
 
-/// The instances this request asks about, by instance id, or `None` when it names none and so
-/// asks about the account's whole analysed inventory in this Region.
+/// The instances this request asks about, as the SET of instance ids it names, or `None` when
+/// it names none and so asks about the account's whole analysed inventory in this Region.
+///
+/// The selection is membership in that set, so the order the entries arrived in and a repeated
+/// entry name the same selection — which is why it is a set, and why it is also the value the
+/// walk's page tokens are minted for ([`crate::state::selected_identifiers`]).
 ///
 /// Every ARN has to be an Amazon EC2 instance ARN — `instanceArns` is "the Amazon Resource
 /// Name (ARN) of the instances for which to return recommendations" — so anything else is
@@ -458,7 +464,7 @@ fn requested_instance_ids(
     instance_arns: &[String],
     account_id: &str,
     region: &str,
-) -> Result<Option<Vec<String>>, GetEC2InstanceRecommendationsError> {
+) -> Result<Option<::std::collections::BTreeSet<String>>, GetEC2InstanceRecommendationsError> {
     if instance_arns.is_empty() {
         return Ok(None);
     }
@@ -472,7 +478,7 @@ fn requested_instance_ids(
     {
         return Err(invalid_parameter(reason));
     }
-    let mut instance_ids = Vec::new();
+    let mut instance_ids = ::std::collections::BTreeSet::new();
     for arn in instance_arns {
         let Some(instance) = crate::state::parse_instance_arn(arn) else {
             return Err(invalid_parameter(INVALID_INSTANCE_ARN_MESSAGE.to_string()));
@@ -487,7 +493,7 @@ fn requested_instance_ids(
         // Region does, rather than being refused or resolved to this account's instance of
         // the same id.
         if instance.region == region && !crate::state::arn_names_no_account(instance.account_id) {
-            instance_ids.push(instance.instance_id.to_string());
+            instance_ids.insert(instance.instance_id.to_string());
         }
     }
     Ok(Some(instance_ids))

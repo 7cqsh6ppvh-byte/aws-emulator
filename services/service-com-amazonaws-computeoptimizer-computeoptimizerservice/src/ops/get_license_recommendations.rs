@@ -219,6 +219,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(reason));
         }
         let resource_arns = input.resource_arns.clone().unwrap_or_default();
+        // The resources the request SELECTS: the set of ARNs it names that this regional
+        // endpoint reports a licensed instance under, or `None` when it names none and so asks
+        // about every observed license of the account ([`crate::state::selected_arns_in`]). The
+        // selection is membership in that set, so the order the entries arrived in, a repeated
+        // entry and an entry naming another Region's instance (which can equal no ARN reported
+        // here) all name the SAME selection; this one value is what the walk below is taken
+        // over and what its page tokens are minted for.
+        let selected_resources =
+            crate::state::selected_arns_in(input.resource_arns.as_deref(), &region);
         for value in &resource_arns {
             let Some(parsed) = crate::state::parse_arn(value) else {
                 return Err(invalid_parameter(format!(
@@ -253,7 +262,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refuse the same token differently.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
-            &resource_arns,
+            &selected_resources,
             &account_id,
             &filters,
             &region,
@@ -313,10 +322,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|license| license.account_id == account_id)
             .map(|license| (license, license.instance_arn(&region)))
             .collect();
-        // The ARNs the request named, indexed once so the selection below is a lookup.
-        let requested_arns: ::std::collections::BTreeSet<&str> =
-            resource_arns.iter().map(String::as_str).collect();
-
         // The licenses the request selects: those of the named resources, whose
         // recommendation satisfies every filter. A member the request omits selects nothing
         // away.
@@ -327,7 +332,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let selected: Vec<LicenseRecommendation> = observed
             .iter()
             .filter(|(_, resource_arn)| {
-                requested_arns.is_empty() || requested_arns.contains(resource_arn.as_str())
+                selected_resources
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(resource_arn))
             })
             .map(|(license, _)| {
                 license.to_recommendation(&region, &look_back_period, last_refresh_timestamp)

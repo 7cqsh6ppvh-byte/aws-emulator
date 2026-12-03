@@ -57,7 +57,7 @@
 //! ECS inventory and the utilization published for a service, so the recommendation reader
 //! and the reader of that recommendation's projected metrics cannot disagree about either.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 pub mod export;
@@ -2384,6 +2384,57 @@ pub fn fingerprint<T: std::fmt::Debug>(value: &T) -> String {
 /// in one place for a reader and a writer alike.
 pub fn selected_list<T>(member: Option<&[T]>) -> &[T] {
     stated_preference_list(member).unwrap_or_default()
+}
+
+/// An identifier list member as the SELECTION it names — the SET of identifiers a reader
+/// admits a resource by — or `None` when it names none and so selects the whole inventory
+/// ([`named_identifiers`]).
+///
+/// This is the value a reader both SELECTS by and digests into [`fingerprint`], for the same
+/// reason [`selected_list`] exists: a reader admits a resource whose identifier the list
+/// HOLDS, so the order the entries arrived in and a repeated entry change nothing about the
+/// sequence reported, and must therefore change nothing about the token a walk of that
+/// sequence mints. Digesting the list as it arrived renders two spellings of ONE selection
+/// differently, and a token one of them minted is then refused when the walk is resumed with
+/// the other instead of resuming the same sequence.
+pub fn selected_identifiers(identifiers: Option<&[String]>) -> Option<BTreeSet<String>> {
+    named_identifiers(identifiers).map(|named| named.iter().cloned().collect())
+}
+
+/// The same selection for a list of resource ARNs read at ONE regional endpoint: the set of
+/// ARNs this endpoint could report a resource under, or `None` when the list names none.
+///
+/// Compute Optimizer is regional, so a reader matches a requested ARN against the ARN it
+/// reports a resource of ITS region under ([`resource_arn_in`]): an entry that is not such a
+/// spelling — another Region's resource, another partition's, or one naming no account at all
+/// — can equal no reported ARN, so it selects nothing and is no part of the selection a token
+/// is minted for. A list that names ONLY such entries still names a selection (the empty one),
+/// which is what keeps it apart from a list that names nothing at all.
+pub fn selected_arns_in(arns: Option<&[String]>, region: &str) -> Option<BTreeSet<String>> {
+    named_identifiers(arns).map(|named| {
+        named
+            .iter()
+            .filter(|arn| arn_reported_in(arn, region))
+            .cloned()
+            .collect()
+    })
+}
+
+/// Whether `arn`, as the request spelled it, is a spelling the endpoint in `region` reports a
+/// resource under: the ARN this service would build for the resource it names
+/// ([`resource_arn_in`]), of an account at all.
+///
+/// An ARN whose account field is EMPTY names no account, so it names no resource OF the account
+/// a request asks about and selects nothing wherever it appears — the rule
+/// [`arn_names_no_account`] states, and the one the readers that resolve their ARNs to
+/// identifiers already apply when they build their selection (the volume, instance and function
+/// resolvers each drop such an entry). It is stated here too so the readers that match a
+/// requested ARN against a reported one select, and digest, exactly what those resolvers do.
+pub fn arn_reported_in(arn: &str, region: &str) -> bool {
+    parse_arn(arn).is_some_and(|parsed| {
+        !arn_names_no_account(parsed.account_id)
+            && arn == resource_arn_in(parsed.service, region, parsed.account_id, parsed.resource)
+    })
 }
 
 /// The opaque `nextToken` an offset-paged reader hands out: the cursor itself, hex-encoded,
