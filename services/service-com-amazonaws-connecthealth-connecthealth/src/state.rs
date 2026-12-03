@@ -191,6 +191,19 @@ pub const MAX_SCRIBE_STREAM_EVENTS: usize = 1024;
 /// that was already finished by the time the start returned.
 pub const PATIENT_INSIGHTS_JOB_STEP_SPAN: Duration = Duration::from_millis(400);
 
+/// The MODELLED maximum number of input sources one patient insights job accepts:
+/// `InputDataConfig$s3Sources` targets `S3Sources`, which is `@length max 10`
+/// (`smithy_query(query="shape",shape="InputDataConfig,S3Sources",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`).
+///
+/// Stated here because that member is judged by the handler rather than by the boundary
+/// walk (`skip_validation` in [`crate::state::runtime_input_wire`]): the refusal AWS states
+/// for an over-long list names the KIND of job the request asked for, which is read off
+/// ANOTHER member of the same request, so the comparison belongs where the whole request is
+/// in hand. The bound the handler applies is therefore the modelled one, named once, and the
+/// sentence it is reported with is built in
+/// [`crate::service::error_detail::insights_sources_over_limit_message`].
+pub const MAX_INSIGHTS_INPUT_S3_SOURCES: usize = 10;
+
 /// The MODELLED length bound of an S3 URI this service reports or accepts: `S3Uri` is
 /// `@length max 1024` (`smithy_query(query="shape",shape="S3Uri,InsightsOutput")`), which
 /// holds for `InsightsOutput$uri` as much as for `OutputDataConfig$s3OutputPath`.

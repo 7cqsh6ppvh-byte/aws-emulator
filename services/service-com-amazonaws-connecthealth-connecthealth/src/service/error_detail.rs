@@ -43,7 +43,10 @@
 //! there is no value to name and none to bound. The two sentences its authorization layer
 //! states are fixed in the same way and live with that layer
 //! ([`crate::service::authorizer_refusal`]), because the status and the wire key they travel
-//! under are that layer's too.
+//! under are that layer's too. The one refusal of that endpoint which DOES name values of
+//! the request — a list of input sources longer than its member accepts
+//! ([`insights_sources_over_limit_message`]) — is a constructor like every other sentence
+//! here, and echoes through the same ceiling.
 
 use std::borrow::Cow;
 
@@ -194,6 +197,45 @@ pub fn dataset_not_found_message(dataset_id: &str) -> String {
 /// ([`crate::service::authorizer_refusal::body_refusal`]) and what the handler behind that
 /// door answers for the one member it judges itself.
 pub const REQUEST_VALIDATION_FAILED_MESSAGE: &str = "Request validation failed";
+
+/// The word the patient-insights runtime endpoint names a KIND of insights job by, derived
+/// from the modelled `insightsType` the request carried.
+///
+/// RECORDED: `PRE_VISIT` is named `previsit` — the modelled enum value in lower case with
+/// the separators between its words removed, which is ONE rule for every value
+/// `InsightsType` declares (`PRE_VISIT` today,
+/// `smithy_query(query="shape",shape="InsightsType",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`),
+/// so a value the model adds later is named for itself rather than silently as a pre-visit
+/// job.
+pub fn insights_job_type_word(insights_type: &str) -> String {
+    insights_type.to_lowercase().replace('_', "")
+}
+
+/// The detail text of the `ValidationException` answered when a start carries more input
+/// sources than `InputDataConfig$s3Sources` accepts.
+///
+/// RECORDED behaviour: this endpoint states that bound in ITS OWN sentence rather than as
+/// the framework's per-member constraint clause ([`range_violation_message`]) — it names the
+/// KIND of job the request asked for ([`insights_job_type_word`]), the limit the member
+/// declares ([`crate::state::MAX_INSIGHTS_INPUT_S3_SOURCES`]) and how many sources the
+/// request carried, and nothing from the list's own contents. The fixed text is `A `,
+/// ` job accepts at most `, ` s3Sources, but ` and ` were provided.`; `s3Sources` is the
+/// member as the model spells it, and the three values between are read off the request and
+/// the model.
+///
+/// The job-type word goes out through this module's one bounded rendering ([`echoed`]), as
+/// every sentence here does, so no value read off the request sizes the refusal answering
+/// it. The two counts are numbers this service compared, not text it echoes.
+pub fn insights_sources_over_limit_message(
+    insights_type: &str,
+    limit: usize,
+    provided: usize,
+) -> String {
+    format!(
+        "A {} job accepts at most {limit} s3Sources, but {provided} were provided.",
+        echoed(&insights_job_type_word(insights_type))
+    )
+}
 
 /// The detail text of the `ResourceNotFoundException` answered when a subscription cannot
 /// be resolved — because the subscription is absent, or because its parent domain is.

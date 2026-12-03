@@ -36,7 +36,13 @@
 //! 4. A `jobId` that resolves to no job under a domain that DOES resolve stays the
 //!    modelled 404 `ResourceNotFoundException`, and names the job by the ARN this service
 //!    would hold it under: `Job <jobArn> does not exist.`
-//! 5. Every sentence this endpoint fixes is the one AWS states, character for character,
+//! 5. A list of input sources longer than `InputDataConfig$s3Sources` accepts is the
+//!    modelled 400 `ValidationException` with that bound's OWN sentence — the kind of job the
+//!    request asked for, the modelled limit and the count submitted, and nothing else: no
+//!    member path, no generic constraint clause and nothing from the list's contents. The
+//!    rows span counts past the modelled maximum and, on the accepting side, every count up
+//!    to it.
+//! 6. Every sentence this endpoint fixes is the one AWS states, character for character,
 //!    terminal period included — pinned against literals here, because the TEXT is the
 //!    requirement a client matches on.
 //!
@@ -49,13 +55,17 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_connecthealth_connecthealth::ops::types::INSIGHTS_TYPE_VALUES;
 use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
     AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
     DOMAIN_NOT_VALID_MESSAGE,
 };
-use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE;
+use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::{
+    insights_job_type_word, insights_sources_over_limit_message,
+    REQUEST_VALIDATION_FAILED_MESSAGE,
+};
 use service_com_amazonaws_connecthealth_connecthealth::state::{
-    self, DATASTORE_NOT_FOUND_MESSAGE, MAX_S3_URI_LEN,
+    self, DATASTORE_NOT_FOUND_MESSAGE, MAX_INSIGHTS_INPUT_S3_SOURCES, MAX_S3_URI_LEN,
 };
 
 use crate::arn_resolution_during_domain_deletion::web_app_setup;
@@ -847,6 +857,252 @@ async fn a_job_that_resolves_to_nothing_is_named_by_the_arn_it_would_hold() {
         (200, job_id.as_str()),
         "the real job must stay readable, got {status} with {fetched}"
     );
+}
+
+/// `n` input sources, each a valid `S3Uri`
+/// (`smithy_query(query="shape",shape="S3Source,S3Uri")`: `uri` is `@required`, `@length max
+/// 1024`, pattern `^s3://[a-z0-9][\.\-a-z0-9]{1,61}[a-z0-9](/.*)?$`), so the COUNT is the
+/// only thing a row varies.
+fn input_sources(n: usize) -> Value {
+    Value::Array(
+        (0..n)
+            .map(|index| json!({ "uri": format!("s3://clinic-input/chart-{index}.json") }))
+            .collect(),
+    )
+}
+
+/// A `StartPatientInsightsJob` body whose `inputDataConfig` is `input_config`, carrying
+/// `client_token` so a refusal is asserted for a request that carries that member too.
+fn body_with_input(input_config: Value, client_token: &str) -> Value {
+    let mut body = minimal_body();
+    body["inputDataConfig"] = input_config;
+    body["clientToken"] = json!(client_token);
+    body
+}
+
+#[tokio::test]
+async fn an_over_limit_input_source_list_is_refused_with_that_bounds_own_sentence() {
+    let emulator = Emulator::new("us-east-2");
+    let domain_id = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-input-sources" }))
+            .await,
+        "domainId",
+    );
+
+    // One accepted start first, so every refusal below is asserted against a store that
+    // already holds a record rather than against an empty one.
+    let (status, accepted) = emulator
+        .send(
+            "POST",
+            &start_path(&domain_id),
+            Some(&body_with_input(
+                json!({ "s3Sources": input_sources(1) }),
+                "token-sources-accepted",
+            )),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the control start must be accepted, got {status} with {accepted}"
+    );
+    let before = stored_jobs(&emulator);
+
+    // The rows differ along the COUNT submitted — one past the modelled maximum, two past
+    // it, twice it and far past it — because that count is what the sentence names and what
+    // the bound is compared against.
+    let over_limit = [
+        MAX_INSIGHTS_INPUT_S3_SOURCES + 1,
+        MAX_INSIGHTS_INPUT_S3_SOURCES + 2,
+        2 * MAX_INSIGHTS_INPUT_S3_SOURCES,
+        4 * MAX_INSIGHTS_INPUT_S3_SOURCES + 3,
+    ];
+
+    for count in over_limit {
+        let case = format!("{count} input sources");
+        let sources = input_sources(count);
+        let body = body_with_input(
+            json!({ "s3Sources": sources.clone() }),
+            "token-sources-refused",
+        );
+        // Twice with the SAME body: a refused request binds nothing, so the retry is
+        // refused in exactly the same words rather than answered with a job.
+        for attempt in ["first attempt", "retry of the same request"] {
+            let (status, refused) = emulator
+                .send("POST", &start_path(&domain_id), Some(&body))
+                .await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                INVALID_REQUEST,
+                "case {case:?} ({attempt}): expected {INVALID_REQUEST:?}, got {status} with \
+                 {refused}"
+            );
+            // The sentence AWS states for this bound: the job-type word of the
+            // `insightsType` the request carried (`PRE_VISIT` here), the modelled limit and
+            // the count submitted.
+            let expected = format!(
+                "A previsit job accepts at most {MAX_INSIGHTS_INPUT_S3_SOURCES} s3Sources, \
+                 but {count} were provided."
+            );
+            let stated = detail(&case, &refused);
+            assert_eq!(
+                stated, expected,
+                "case {case:?} ({attempt}): expected {expected:?}, got {stated:?}"
+            );
+            // Neither the wire member path nor the generic constraint clause nor any
+            // rendering of the rejected list: AWS states this bound in its own words and
+            // discloses nothing the request carried beyond the count.
+            let rendered = refused.to_string();
+            for forbidden in [
+                "inputDataConfig",
+                "validation error detected",
+                "failed to satisfy constraint",
+                "items",
+                "clinic-input",
+            ] {
+                assert!(
+                    !rendered.contains(forbidden),
+                    "case {case:?} ({attempt}): the refusal must not state {forbidden:?}, \
+                     got {rendered}"
+                );
+            }
+            // The response's size is fixed by the service rather than by the request, which
+            // submitted every one of those sources.
+            assert!(
+                rendered.len() <= 2 * expected.len(),
+                "case {case:?} ({attempt}): the refusal must not be sized by the request, \
+                 got {} bytes",
+                rendered.len()
+            );
+        }
+        let after = stored_jobs(&emulator);
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused start must persist no job, expected {before:?}, got \
+             {after:?}"
+        );
+    }
+
+    // The other side of the same bound: every count the member DOES allow is accepted, and
+    // the job reports the sources it was started with. The rows span an input config with no
+    // list at all, an empty one, one source, one short of the maximum and the maximum
+    // itself.
+    let mut accepted_rows: Vec<(String, Value)> = vec![(
+        "no s3Sources member at all".to_string(),
+        json!({}),
+    )];
+    for count in [
+        0,
+        1,
+        MAX_INSIGHTS_INPUT_S3_SOURCES - 1,
+        MAX_INSIGHTS_INPUT_S3_SOURCES,
+    ] {
+        accepted_rows.push((
+            format!("{count} input sources"),
+            json!({ "s3Sources": input_sources(count) }),
+        ));
+    }
+
+    for (case, input_config) in &accepted_rows {
+        let body = body_with_input(input_config.clone(), &format!("token-{case}"));
+        let (status, started) = emulator
+            .send("POST", &start_path(&domain_id), Some(&body))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a count within the modelled maximum must be accepted, got \
+             {status} with {started}"
+        );
+        let (status, read_back) = emulator
+            .send(
+                "GET",
+                &job_path(&domain_id, &string_at(&started, "jobId")),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the job that request started must be readable, got {status} with \
+             {read_back}"
+        );
+        assert_eq!(
+            read_back["inputDataConfig"], body["inputDataConfig"],
+            "case {case:?}: the stored job must report the input sources the request \
+             carried, got {read_back}"
+        );
+    }
+}
+
+/// RULE: the sentence that bound is refused with names the KIND of job the request asked
+/// for, the limit the member declares and the count submitted — the job-type word being the
+/// modelled `insightsType` in lower case with the separators between its words removed.
+///
+/// Pinned against literals, because the TEXT is the requirement a client matches on, and
+/// driven over the whole modelled `InsightsType` catalog plus a value of the form the model
+/// may add, so no row is keyed to one enum value.
+#[test]
+fn the_over_limit_sources_sentence_names_the_job_type_the_limit_and_the_count() {
+    // The recorded sentence, and the same template at other limits and counts: the fixed
+    // text never moves and each value is interpolated where the recording carries it.
+    for (case, insights_type, limit, provided, expected) in [
+        (
+            "the recorded refusal",
+            "PRE_VISIT",
+            10,
+            11,
+            "A previsit job accepts at most 10 s3Sources, but 11 were provided.",
+        ),
+        (
+            "a larger submitted count",
+            "PRE_VISIT",
+            10,
+            41,
+            "A previsit job accepts at most 10 s3Sources, but 41 were provided.",
+        ),
+        (
+            "another limit",
+            "PRE_VISIT",
+            3,
+            4,
+            "A previsit job accepts at most 3 s3Sources, but 4 were provided.",
+        ),
+        (
+            "a job type of three words",
+            "POST_VISIT_FOLLOW_UP",
+            10,
+            12,
+            "A postvisitfollowup job accepts at most 10 s3Sources, but 12 were provided.",
+        ),
+    ] {
+        let stated = insights_sources_over_limit_message(insights_type, limit, provided);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+    }
+
+    // The catalog the word is derived from is the model's own (`INSIGHTS_TYPE_VALUES`), so a
+    // value the model adds is named for itself rather than as the one value recorded today.
+    for insights_type in INSIGHTS_TYPE_VALUES {
+        let word = insights_job_type_word(insights_type);
+        assert!(
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+            "case {insights_type:?}: the job-type word must be the modelled value in lower \
+             case with its separators removed, got {word:?}"
+        );
+        let stated = insights_sources_over_limit_message(
+            insights_type,
+            MAX_INSIGHTS_INPUT_S3_SOURCES,
+            MAX_INSIGHTS_INPUT_S3_SOURCES + 1,
+        );
+        assert!(
+            stated.starts_with(&format!("A {word} job accepts at most ")),
+            "case {insights_type:?}: the sentence must name that job type, got {stated:?}"
+        );
+    }
 }
 
 /// RULE: every sentence this endpoint fixes is AWS's own, character for character — the

@@ -133,10 +133,16 @@
 //!   `ValidationException` with the fixed
 //!   `crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE`.
 //!
-//! What is left to this handler is what only state can answer. `OutputDataConfig$s3OutputPath`
-//! carries `skip_validation` (see `super::types::shared_types`) and is judged here, after
+//! What is left to this handler is what only state can answer, plus the two members of the
+//! request this endpoint words a refusal of ITSELF (`skip_validation` in
+//! `crate::state::runtime_input_wire`). `OutputDataConfig$s3OutputPath` is judged here, after
 //! the domain is resolved and before anything is written, with that same fixed sentence — the
-//! door and the handler state one sentence for one class. A domain that stopped resolving
+//! door and the handler state one sentence for one class; `InputDataConfig$s3Sources` is
+//! judged against the `@length` max its member declares
+//! (`crate::state::MAX_INSIGHTS_INPUT_S3_SOURCES`) and refused with the sentence AWS states
+//! for that bound (`crate::service::error_detail::insights_sources_over_limit_message`),
+//! which names the KIND of job the request asked for, the limit and the count submitted, and
+//! nothing from the list's contents. A domain that stopped resolving
 //! between the door and this handler is the modelled `ResourceNotFoundException` naming the
 //! requested id, exactly as every other resource this service cannot resolve is answered:
 //! the request HAS been authorized by then, so what is left to say is about the resource.
@@ -273,16 +279,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(domain_not_found(&input.domain_id));
             };
 
-            // With the domain resolved, the one value of the request this handler judges
-            // itself is judged: the output location, against the rules its own shape
-            // declares (`crate::state::output_location_within_shape`), which the boundary
-            // walk does not see (`skip_validation` on `OutputDataConfig`) because this
-            // endpoint states such a refusal with ONE fixed sentence instead of the control
-            // plane's per-member clause — the same sentence the door in front of this
+            // With the domain resolved, the values of the request this handler judges itself
+            // are judged — the two the boundary walk does not see (`skip_validation` in
+            // `crate::state::runtime_input_wire`), because this endpoint states each of their
+            // refusals in its OWN words rather than in the control plane's per-member clause.
+            // Nothing has been written yet, so a request refused here leaves no job behind,
+            // and an identical retry is refused again.
+            //
+            // The first is the list of input sources, against the `@length` max its own member
+            // declares (`crate::state::MAX_INSIGHTS_INPUT_S3_SOURCES`): the sentence that bound
+            // is stated with names the KIND of job the request asked for, read off
+            // `insightsContext.insightsType` of the same request, which is why the comparison
+            // belongs here rather than in a walk that judges one member at a time.
+            let submitted_sources = input.input_data_config.source_count();
+            if submitted_sources > crate::state::MAX_INSIGHTS_INPUT_S3_SOURCES {
+                return Err(input_sources_over_limit(
+                    &input.insights_context.insights_type,
+                    submitted_sources,
+                ));
+            }
+
+            // The second is the output location, against the rules its own shape declares
+            // (`crate::state::output_location_within_shape`) — this endpoint states such a
+            // refusal with ONE fixed sentence, the same sentence the door in front of this
             // handler states for the members that walk DOES judge
-            // (`crate::service::authorizer_refusal::body_refusal`). Nothing has been written
-            // yet, so a request refused here leaves no job behind, and an identical retry is
-            // refused again.
+            // (`crate::service::authorizer_refusal::body_refusal`).
             if !crate::state::output_location_within_shape(
                 &input.output_data_config.s3_output_path,
             ) {
@@ -343,7 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             insights_context: input.insights_context,
             encounter_context: input.encounter_context,
             user_context: input.user_context,
-            input_data_config: input.input_data_config,
+            input_data_config: input.input_data_config.as_modelled(),
             // The one member this endpoint reads through its own shape is stored as the
             // MODELLED one every reader of a job projects.
             output_data_config: input.output_data_config.as_modelled(),
@@ -405,6 +426,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: Some(crate::state::to_timestamp(stored.created_at)),
         })
     }
+}
+
+/// The refusal a start carrying more input sources than `InputDataConfig$s3Sources` accepts
+/// earns: the modelled `ValidationException` with this endpoint's own sentence for that bound
+/// (`crate::service::error_detail::insights_sources_over_limit_message`), which names the
+/// kind of job the request asked for, the modelled limit and the count the request carried —
+/// and nothing from the list itself.
+fn input_sources_over_limit(insights_type: &str, provided: usize) -> StartPatientInsightsJobError {
+    StartPatientInsightsJobErrorModeled::ValidationException(crate::state::invalid_request(
+        crate::service::error_detail::insights_sources_over_limit_message(
+            insights_type,
+            crate::state::MAX_INSIGHTS_INPUT_S3_SOURCES,
+            provided,
+        ),
+    ))
+    .into()
 }
 
 /// The refusal a value of the request's own BODY outside the rules its shape declares
