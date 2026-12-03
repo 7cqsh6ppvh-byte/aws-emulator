@@ -40,9 +40,12 @@
 //! Kubernetes service account token is three base64url segments — a JOSE header naming
 //! the signing algorithm and key (`alg`, `kid`), a claim set, and a signature — and the
 //! real service rejects a value that is not one before it looks anything up. So the
-//! tokens this module mints carry a real header and a real claim set (see
-//! [`Cluster::issue_service_account_token`]) and [`parse_service_account_token`] checks
-//! that form on a presented token. Only the HEADER segment of a presented token is read,
+//! tokens this module mints carry a real header, a real claim set and a real SIGNATURE of
+//! the issuing cluster's own key (see [`Cluster::issue_service_account_token`]), whose
+//! public half that cluster's OIDC provider publishes ([`Cluster::jwks`]): a relying party
+//! that follows the cluster's issuer verifies such a token offline, which is what every
+//! IRSA-style consumer of it does. [`parse_service_account_token`] checks that form on a
+//! presented token. Only the HEADER segment of a presented token is read,
 //! though: reading a token stops at the key its header names, so neither the claim set
 //! nor the signature of a presented value is decoded or judged, and nothing in them can
 //! change how the value is refused. The claims a minted token carries are descriptive
@@ -102,25 +105,12 @@ pub const KEY_ID_HEADER: &str = "kid";
 /// a presented token's `alg` may name, since no cluster publishes a key for any other.
 pub const TOKEN_SIGNING_ALGORITHM: &str = "RS256";
 
-/// Bytes in the signature segment of a minted token.
+/// Characters in a signing key id: the unpadded base64url of a SHA-256 digest, which is
+/// 43.
 ///
-/// The emulator holds no signing key — a token is authenticated by the issuing cluster's
-/// record, not by its signature — so the segment is random bytes of a plausible length
-/// rather than a signature over the other two segments.
-const TOKEN_SIGNATURE_BYTES: usize = 32;
-
-/// Bytes a signing key id is the digest of.
-///
-/// A Kubernetes API server derives a key's id from the key itself: the id is the
-/// base64url-encoded SHA-256 digest of the public key's DER encoding, which is why every
-/// kid in a cluster's JWKS is [`SIGNING_KEY_ID_LEN`] unpadded base64url characters. This
-/// emulator holds no key pair — a token is authenticated by the issuing cluster's record,
-/// not by a signature — so a cluster's key id is a digest-sized value of its own instead,
-/// rendered in exactly that form.
-const SIGNING_KEY_DIGEST_BYTES: usize = 32;
-
-/// Characters in a signing key id: base64url of [`SIGNING_KEY_DIGEST_BYTES`] without
-/// padding, which is 43.
+/// A Kubernetes API server names a key by a digest OF THAT KEY, which is why every `kid`
+/// in a cluster's JWKS has this width; the key a cluster here signs with names itself the
+/// same way ([`Cluster::signing_key`]).
 const SIGNING_KEY_ID_LEN: usize = 43;
 
 /// Whether `value` is a key id a service account token can name — the form a Kubernetes
@@ -444,13 +434,29 @@ pub struct Cluster {
     /// name in their `iss` claim. EKS gives every cluster one of the form
     /// `https://oidc.eks.<region>.amazonaws.com/id/<cluster identity>`.
     pub oidc_issuer: String,
-    /// The id of the key this cluster's Kubernetes API server signs service account
-    /// tokens with — the `kid` header of every token it issues.
+    /// The key pair this cluster's Kubernetes API server SIGNS projected service account
+    /// tokens with, and whose public half its OIDC provider publishes.
     ///
-    /// It identifies a key; it does not authenticate a token. A caller can copy it into a
-    /// token of its own and that token still names nobody, because the identity comes
-    /// from [`Self::issued_tokens`].
-    pub signing_key_id: String,
+    /// A relying party that holds one of those tokens verifies it offline against the
+    /// key set the cluster's issuer publishes, so the signature has to be a real one over
+    /// the token's own header and claim set ([`::service_common::jws_signing`], the one
+    /// signer every issuer of this emulator mints its keys and tokens through). The key's
+    /// `kid` is its own thumbprint, so the entry the key set publishes and the header of a
+    /// token signed with it cannot name different keys ([`Self::signing_key_id`]).
+    ///
+    /// Generated ONCE, on the first call that needs it — the first token this cluster
+    /// signs, the first fetch of its key set, or the first token presented to it — and the
+    /// same key for the rest of the cluster's life. A key pair is CPU-bound work measured
+    /// in milliseconds, and most clusters never have a token asked of them, so it is not
+    /// minted on the registration that creates the cluster: that would make every
+    /// `CreateCluster` pay for key material nothing reads. It never leaves this record
+    /// either: only the PUBLIC half is published, and only a signature — never the key —
+    /// comes back out of it.
+    ///
+    /// Holds `None` only when the cryptography library could not generate a key, in which
+    /// case this cluster publishes no key and issues no token rather than one nothing
+    /// could verify.
+    signing_key: ::std::sync::OnceLock<Option<::service_common::jws_signing::SigningKey>>,
     /// Every projected service account token this cluster's Kubernetes API server issued,
     /// by the token itself: who it names, what it was issued to, and when it expires.
     ///
@@ -472,10 +478,57 @@ impl Cluster {
             arn: cluster_arn(region, name),
             region: region.to_string(),
             oidc_issuer: format!("https://oidc.eks.{region}.amazonaws.com/id/{identity}"),
-            signing_key_id: encode_jwt_segment(random_bytes(SIGNING_KEY_DIGEST_BYTES)),
+            // The key this cluster signs with is minted on the first call that needs it;
+            // see [`Self::signing_key`].
+            signing_key: ::std::sync::OnceLock::new(),
             issued_tokens: HashMap::new(),
             associations: Vec::new(),
         }
+    }
+
+    /// The key this cluster's Kubernetes API server signs projected service account tokens
+    /// with, minting it if this is the first call that needs it — see
+    /// [`Self::signing_key`].
+    ///
+    /// `None` only for a cryptography library that could not produce a key.
+    fn signing_key(&self) -> Option<&::service_common::jws_signing::SigningKey> {
+        self.signing_key
+            .get_or_init(|| ::service_common::jws_signing::SigningKey::generate(
+                TOKEN_SIGNING_ALGORITHM,
+            ))
+            .as_ref()
+    }
+
+    /// The id of the key this cluster's Kubernetes API server signs service account tokens
+    /// with — the `kid` header of every token it issues, and the name of the entry its key
+    /// set publishes for that key ([`Self::jwks`]). Empty only for a cluster that holds no
+    /// key at all.
+    ///
+    /// It identifies a key; it does not authenticate a token. A caller can copy it into a
+    /// token of its own and that token still names nobody, because the identity comes from
+    /// [`Self::issued_tokens`].
+    #[must_use]
+    pub fn signing_key_id(&self) -> &str {
+        self.signing_key().map_or("", |key| key.kid())
+    }
+
+    /// The JSON Web Key Set (RFC 7517 §5) this cluster's OIDC provider publishes: the
+    /// PUBLIC half of the one key its Kubernetes API server signs projected service
+    /// account tokens with, under the `kid` those tokens name
+    /// ([`Self::signing_key_id`]).
+    ///
+    /// This is what a relying party following the cluster's announced issuer fetches, and
+    /// what verifies such a token offline. Rendered by the shared key-set renderer every
+    /// issuer of this emulator publishes through
+    /// ([`::service_common::jws_signing::key_set`]), so no private parameter can reach it.
+    /// A cluster that holds no key publishes an empty set rather than an entry describing
+    /// nothing.
+    ///
+    /// Reading only: it publishes the cluster's own key, minting it on the first call that
+    /// needs it, and records nothing.
+    #[must_use]
+    pub fn jwks(&self) -> ::serde_json::Value {
+        ::service_common::jws_signing::key_set(self.signing_key())
     }
 
     /// Publish `issuer` as the OIDC issuer URL this cluster's tokens name, replacing the
@@ -574,15 +627,21 @@ impl Cluster {
     ///
     /// The token is a JSON Web Token, as [`parse_service_account_token`] requires of any
     /// token presented to this service: a JOSE header naming this cluster's signing
-    /// algorithm and key, the claim set a projected token carries, and a signature
-    /// segment. What the token NAMES, though, lives in this cluster's record and not in
-    /// its claims — the claims describe the token, and rewriting them changes nothing
-    /// about who it names, because the record is keyed by the whole token value.
+    /// algorithm and key, the claim set a projected token carries, and the SIGNATURE of
+    /// this cluster's own key over the two ([`Self::signing_key`]) — so a relying party
+    /// that fetched the key set the cluster's issuer publishes verifies the token
+    /// offline, exactly as it does one a real cluster issued. What the token NAMES to
+    /// THIS service, though, lives in this cluster's record and not in its claims — the
+    /// claims describe the token, and rewriting them changes nothing about who it names,
+    /// because the record is keyed by the whole token value (and a rewritten claim set no
+    /// longer verifies either).
     ///
     /// Returns `None` for a request a Kubernetes API server would not serve: one naming
     /// no service account it could issue for (a namespace that is not a DNS label or a
-    /// service account that is not a DNS subdomain, which includes the empty name), or
-    /// one whose validity window is empty (`expires_at` at or before `issued_at`).
+    /// service account that is not a DNS subdomain, which includes the empty name), one
+    /// whose validity window is empty (`expires_at` at or before `issued_at`), and one
+    /// made of a cluster that holds no signing key — which issues no token rather than
+    /// one carrying bytes that are not a signature.
     pub fn issue_service_account_token(
         &mut self,
         request: &ServiceAccountTokenRequest,
@@ -593,11 +652,7 @@ impl Cluster {
         {
             return None;
         }
-        let header = ::serde_json::json!({
-            "alg": TOKEN_SIGNING_ALGORITHM,
-            "kid": self.signing_key_id,
-            "typ": "JWT",
-        });
+        let signing_key = self.signing_key().cloned()?;
         // The service account the token names, as the `kubernetes.io.serviceaccount`
         // claim object states it: the account's NAME, and the `uid` of the stored
         // object that name resolved to when the token was issued — which is what binds
@@ -634,12 +689,10 @@ impl Cluster {
                 })),
             },
         });
-        let token = format!(
-            "{}.{}.{}",
-            encode_jwt_segment(header.to_string()),
-            encode_jwt_segment(claims.to_string()),
-            encode_jwt_segment(random_bytes(TOKEN_SIGNATURE_BYTES))
-        );
+        // RFC 7515 §3.1's compact serialization over those claims, signed with this
+        // cluster's key: the header it writes names that key's algorithm and `kid`, which
+        // is what leads a verifier to the entry [`Self::jwks`] publishes for it.
+        let token = signing_key.signed_compact_jws(&claims)?;
         self.issued_tokens.insert(
             token.clone(),
             IssuedToken {
@@ -666,7 +719,7 @@ impl Cluster {
     /// authenticate the token, which [`Self::verify_service_account_token`] does from
     /// this cluster's record.
     pub fn publishes_signing_key(&self, key_id: &str) -> bool {
-        self.signing_key_id == key_id
+        self.signing_key_id() == key_id
     }
 
     /// Report whose service account `token` names, as of `now`.

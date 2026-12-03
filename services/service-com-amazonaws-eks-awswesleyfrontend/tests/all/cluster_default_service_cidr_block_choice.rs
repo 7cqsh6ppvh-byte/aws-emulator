@@ -4,20 +4,21 @@
 //! `kubernetesNetworkConfig.serviceIpv4Cidr` is assigned.
 //!
 //! RULE under test: "If you don't specify a block, Kubernetes assigns addresses from
-//! either the `10.100.0.0/16` or `172.20.0.0/16` CIDR blocks"
+//! either the `10.100.0.0/16` or `172.20.0.0/16` CIDR blocks" and such a block "doesn't
+//! overlap with any CIDR block assigned to the VPC that you selected"
 //! (`smithy_query(query="shape", shape="KubernetesNetworkConfigRequest")`, member
-//! `serviceIpv4Cidr`) — the member names those two blocks in that order and makes the
-//! choice between them a property of neither the request nor the network the cluster is
-//! placed in, so a create that named no block is assigned the FIRST of them. The VPC's
-//! own address space bounds only a block a CALLER names ("Doesn't overlap with any CIDR
-//! block assigned to the VPC that you selected"), which `cluster_admission_rules` drives:
-//! a service range is internal to Kubernetes rather than allocated out of the VPC, so a
-//! cluster the service placed is not moved onto the other block by it.
+//! `serviceIpv4Cidr`) — the member names those two blocks in that order, and they sit in
+//! different RFC 1918 private ranges, so the block a create that named none is assigned is
+//! the FIRST of them whose private range the cluster's VPC does not draw from. A VPC whose
+//! ranges this emulator can read nothing about leaves the choice open, which is the
+//! preferred block.
 //!
-//! WHICH block that is comes from the recorded answers of this service's own wire units
-//! (`eks-ekscc-traj-lenient-scalar-coercion`,
-//! `eks-ekscc-traj-reference-create-retry-and-delete`): `10.100.0.0/16`, on the create and
-//! on the delete echo alike.
+//! This suite drives the half that needs no VPC: the rule over a table of VPC address
+//! spaces, and the end-to-end calls of an emulator with no Amazon EC2 beside it — where a
+//! cluster's subnets resolve to no VPC at all, so nothing is known about its address space
+//! and every such cluster is assigned the preferred block. The END-TO-END choice over a
+//! real VPC is `core/router/tests/all/eks_cluster_default_service_cidr.rs`, which is where
+//! a VPC can be created at all.
 //!
 //! `cluster_plane_reported_members.rs` asserts the member every call that reports a cluster
 //! carries; this suite pins the two blocks, and WHICH of them a create is handed, to the
@@ -39,11 +40,12 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use crate::cluster_lifecycle::{create, delete, describe, minimal_request};
 use crate::wire::emulator;
 
-/// The block every cluster that named none is assigned, which is also the block the member
-/// names first.
+/// The block a cluster whose VPC draws from no `10.0.0.0/8` range is assigned, which is
+/// also the block the member names first.
 const PREFERRED_BLOCK: &str = "10.100.0.0/16";
 
-/// The other block the member documents: a cluster carries it only because its own
+/// The other block the member documents: the one a cluster is assigned when its VPC draws
+/// from the preferred block's own private range, and the one a cluster carries when its
 /// request named it.
 const FALLBACK_BLOCK: &str = "172.20.0.0/16";
 
@@ -64,17 +66,55 @@ fn the_offered_blocks_are_the_two_documented_ones_preferred_first() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the block a create that named none is handed is the first of the two,
-// written out literally here so the direction cannot drift.
+// RULE: the block a create that named none is handed is the documented one whose
+// private range the VPC does not draw from.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_create_that_names_no_block_is_handed_the_preferred_one() {
-    let assigned = default_service_ipv4_cidr();
-    assert_eq!(
-        assigned, PREFERRED_BLOCK,
-        "case \"a create naming no block\": expected {PREFERRED_BLOCK}, got {assigned:?}"
-    );
+fn the_assigned_block_avoids_the_private_range_the_vpc_draws_from() {
+    // (case, the VPC's associated CIDR blocks, the block such a cluster is assigned) —
+    // the rows differ along which private range the VPC draws from, how many ranges it
+    // has, how wide they are, and whether anything is known about them at all. The three
+    // private ranges are the member's own
+    // (`smithy_query(query="shape", shape="KubernetesNetworkConfigRequest")`: "within one
+    // of the following private IP address blocks: 10.0.0.0/8, 172.16.0.0/12, or
+    // 192.168.0.0/16").
+    let rows: &[(&str, &[&str], &str)] = &[
+        ("a VPC nothing is known about", &[], PREFERRED_BLOCK),
+        ("the default VPC's range", &["172.31.0.0/16"], PREFERRED_BLOCK),
+        ("a VPC that IS the other block", &["172.20.0.0/16"], PREFERRED_BLOCK),
+        ("a VPC at the edge of the /12", &["172.16.0.0/16"], PREFERRED_BLOCK),
+        ("a VPC in the third private range", &["192.168.0.0/16"], PREFERRED_BLOCK),
+        ("a VPC in the ten range", &["10.0.0.0/16"], FALLBACK_BLOCK),
+        ("a VPC that IS the preferred block", &["10.100.0.0/16"], FALLBACK_BLOCK),
+        ("a narrow VPC inside the preferred block", &["10.100.8.0/22"], FALLBACK_BLOCK),
+        ("a VPC at the top of the ten range", &["10.255.0.0/16"], FALLBACK_BLOCK),
+        (
+            "a VPC whose SECOND range is in the ten one",
+            &["192.168.0.0/16", "10.7.0.0/16"],
+            FALLBACK_BLOCK,
+        ),
+        (
+            "a VPC drawing from both ranges, which excludes both blocks",
+            &["10.4.0.0/16", "172.19.0.0/16"],
+            PREFERRED_BLOCK,
+        ),
+        (
+            "a range outside every private one",
+            &["203.0.113.0/24"],
+            PREFERRED_BLOCK,
+        ),
+        ("a value that is no block at all", &["not-a-cidr"], PREFERRED_BLOCK),
+    ];
+    for (case, vpc_cidr_blocks, expected) in rows {
+        let blocks: Vec<String> = vpc_cidr_blocks.iter().map(|&b| b.to_string()).collect();
+        let assigned = default_service_ipv4_cidr(&blocks);
+        assert_eq!(
+            assigned, *expected,
+            "case {case:?}: a VPC with {vpc_cidr_blocks:?} must be assigned {expected}, got \
+             {assigned:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -89,7 +129,8 @@ async fn every_read_of_a_cluster_reports_the_block_its_create_assigned() {
     // (case, the `kubernetesNetworkConfig` the create carries) — the rows differ
     // along the shapes a request can take while still naming NO block: the member
     // absent entirely, present but empty, carrying the IP family the block is for,
-    // and carrying an unrelated sibling member.
+    // and carrying an unrelated sibling member. No Amazon EC2 is mounted beside this
+    // service, so these clusters' subnets resolve to no VPC and the choice is open.
     let rows: Vec<(&str, serde_json::Value)> = vec![
         ("no kubernetesNetworkConfig at all", serde_json::Value::Null),
         ("an empty kubernetesNetworkConfig", serde_json::json!({})),

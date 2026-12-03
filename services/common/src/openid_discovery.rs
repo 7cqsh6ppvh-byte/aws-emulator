@@ -58,6 +58,28 @@ pub fn jwks_uri(issuer: &str) -> String {
     format!("{}/{JWKS_DOCUMENT_PATH}", issuer.trim_end_matches('/'))
 }
 
+/// The PATH a request target addresses: the locator with its query and fragment dropped,
+/// and with the scheme and authority of an absolute target dropped too.
+///
+/// A request for one of these documents may arrive either way — a client that dialled the
+/// host sends an origin-form target, and a proxy or a client built from the issuer URL sends
+/// the absolute form — and the route readings below are about the path in both cases. One
+/// reading of it, so an issuer that publishes its documents under a path shape of its own
+/// ([`well_known_route`] is the single-segment one) does not write a second.
+///
+/// `None` for an absolute target that carries no path at all.
+#[must_use]
+pub fn request_path(uri: &str) -> Option<&str> {
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    match path.split_once("://") {
+        Some((_, authority_and_path)) => {
+            let slash = authority_and_path.find('/')?;
+            authority_and_path.get(slash..)
+        }
+        None => Some(path),
+    }
+}
+
 /// The issuer segment and the document `uri` addresses, and `None` for every other path.
 ///
 /// An issuer this emulator serves is the endpoint it is reached at followed by ONE opaque
@@ -76,15 +98,7 @@ pub fn well_known_route<'u>(
     uri: &'u str,
     addresses_an_issuer: &dyn Fn(&str) -> bool,
 ) -> Option<(&'u str, WellKnownDocument)> {
-    let path = uri.split(['?', '#']).next().unwrap_or(uri);
-    let path = match path.split_once("://") {
-        Some((_, authority_and_path)) => {
-            let slash = authority_and_path.find('/')?;
-            authority_and_path.get(slash..)?
-        }
-        None => path,
-    };
-    let (segment, tail) = path.strip_prefix('/')?.split_once('/')?;
+    let (segment, tail) = request_path(uri)?.strip_prefix('/')?.split_once('/')?;
     if !addresses_an_issuer(segment) {
         return None;
     }

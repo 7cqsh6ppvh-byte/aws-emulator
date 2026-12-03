@@ -4723,6 +4723,9 @@ pub mod kubernetes_workloads;
 mod nodegroup_ami_releases;
 mod nodegroup_capacity;
 mod nodegroups;
+// What the OIDC provider of a cluster publishes about itself, and the routes those
+// documents are fetched on.
+mod oidc_provider;
 // The settlement of the moves this service's clock owes its records: what is still
 // owed at an instant, and the wait a reporting call makes for it.
 mod owed_moves;
@@ -4780,6 +4783,7 @@ pub use kubernetes_services::{
     ServiceNetwork, ServiceObject, MAX_PORTS_PER_SERVICE, MAX_SERVICES_PER_NAMESPACE,
 };
 pub use nodegroup_ami_releases::*;
+pub use oidc_provider::*;
 pub use nodegroup_capacity::*;
 pub use nodegroups::*;
 pub use owed_moves::*;

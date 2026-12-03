@@ -39,9 +39,12 @@
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
 //! - `override_routing_error` — how this service words a request that reached it
-//!   but named no modeled operation. The default returns `None`, so the entry
-//!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
-//!   404, …). Return `Some(resp)` to answer in your own envelope if desired.
+//!   but named no modeled operation. EDITED HERE: the two documents a cluster's OIDC
+//!   provider publishes under the issuer this service announces for it — its OpenID
+//!   Connect discovery document and its key set — are fetched anonymously on paths the
+//!   model describes no operation for, and are answered through this seam (see
+//!   [`cluster_oidc_provider`]). Every other unrouted request keeps the entry's
+//!   protocol-correct default (query -> 400 InvalidAction, awsJson -> 404, …).
 //! - `override_framework_error` — how this service words a transport-level
 //!   failure the orchestrator detects up front (e.g. a malformed `aws-chunked`
 //!   body). The default returns `None`, keeping the entry's protocol-correct
@@ -60,6 +63,7 @@
 
 pub mod authorization;
 pub mod body_binding;
+pub mod cluster_oidc_provider;
 pub mod lenient_json;
 pub mod lenient_scalars;
 pub mod off_enum_member_contract;
@@ -117,6 +121,12 @@ pub fn read_input<T: DeserializableStruct>(
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The shared engine, as the seams that answer a request from OUTSIDE the modelled
+    /// surface reach this emulator's stores: the two documents a cluster's OIDC provider
+    /// publishes are served from the cluster record and the plane that signs its projected
+    /// tokens (see [`cluster_oidc_provider`]). The same engine the generated entry and the
+    /// pipeline below are built from, so there is one store rather than a copy per seam.
+    engine: Arc<Eng>,
     /// What this service does with a request before a handler runs, in the order
     /// it does it: the IAM authorization decision, then the pre-dispatch
     /// contracts, then the modelled operation (see [`request_pipeline`]). Held on
@@ -140,8 +150,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            pipeline: request_pipeline::RequestPipeline::new(engine),
+            pipeline: request_pipeline::RequestPipeline::new(Arc::clone(&engine)),
             protocol: lenient_json::LenientRestJson::new(),
+            engine,
         }
     }
 }
@@ -160,6 +171,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // name shared by several services, or access-key-id-based routing.
         smithy_server_runtime::resolve_route_key(parts)
             .is_some_and(|key| key == self.entry.identity().signing_name())
+            // The two documents a cluster's OIDC provider publishes are fetched by whatever
+            // relying party follows the issuer this service announced for that cluster —
+            // anonymously, with no credential scope and no `X-Amz-Target`, at whatever
+            // address that issuer named, which is this emulator's own and names no service
+            // either. A GET of exactly those paths is therefore claimed here, so each
+            // document resolves where the issuer said it would
+            // ([`cluster_oidc_provider`]); every other path still needs the routing key
+            // above.
+            || cluster_oidc_provider::is_provider_document(parts)
     }
 
     fn override_operation(
@@ -274,13 +294,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
         //
-        // This service serves no address of its own outside the modelled surface:
-        // every URL it reports is either an address of this emulator a modelled
-        // operation publishes or, for a Marketplace add-on's product page, the AWS
-        // Marketplace address the add-on catalog carries for that listing (see
+        // This service serves two addresses of its own outside the modelled surface: the
+        // OpenID Connect discovery document and the key set of a cluster's OIDC provider,
+        // under the issuer `Cluster$identity.oidc.issuer` publishes for that cluster. Both
+        // are fetched anonymously by whatever relying party follows that issuer, and this
+        // seam is consulted before the router authenticates anything, so each is reachable
+        // exactly as it is on AWS (see [`cluster_oidc_provider`]). Every other URL it
+        // reports is either an address of this emulator a modelled operation publishes or,
+        // for a Marketplace add-on's product page, the AWS Marketplace address the add-on
+        // catalog carries for that listing (see
         // `crate::state::addon_marketplace_listing`).
-        let _ = req;
-        None
+        cluster_oidc_provider::answer(&*self.engine, req)
     }
 
     fn override_framework_error(

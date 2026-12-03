@@ -641,22 +641,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The VPC's own address space, which both halves of the `serviceIpv4Cidr` rule
+        // read: the block the request NAMED is judged against it — the last of that
+        // member's rules, "Doesn't overlap with any CIDR block assigned to the VPC that
+        // you selected" — and the block the SERVICE assigns when the request named none
+        // is chosen by it ([`state::default_service_ipv4_cidr`]). The VPC is the one
+        // those subnets resolved to and its address space is EC2's to report
+        // ([`state::resolve_vpc_cidr_blocks`]), so it is read here, once, with no lock
+        // held; a VPC nothing answered for reports no block, which grounds no refusal and
+        // leaves the choice of block open.
+        let vpc_cidr_blocks = match resolved_subnets.vpc_id.as_deref() {
+            Some(vpc_id) => state::resolve_vpc_cidr_blocks(ctx, &region, vpc_id).await,
+            None => Vec::new(),
+        };
         if let Some(cidr) = input
             .kubernetes_network_config
             .as_ref()
             .and_then(|network| network.service_ipv4_cidr.as_deref())
         {
-            // The VPC's own address space, which the block the request NAMED is judged
-            // against: the last of that member's rules — "Doesn't overlap with any CIDR
-            // block assigned to the VPC that you selected".
-            // The VPC is the one those subnets resolved to and its address space is
-            // EC2's to report ([`state::resolve_vpc_cidr_blocks`]), so it is read here,
-            // with no lock held; a VPC nothing answered for reports no block, which
-            // grounds no refusal.
-            let vpc_cidr_blocks = match resolved_subnets.vpc_id.as_deref() {
-                Some(vpc_id) => state::resolve_vpc_cidr_blocks(ctx, &region, vpc_id).await,
-                None => Vec::new(),
-            };
             if let Some(why) =
                 state::service_ipv4_cidr_vpc_overlap_refusal(&input.name, cidr, &vpc_cidr_blocks)
             {
@@ -675,21 +677,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ipFamily` decides which of the two service CIDRs the cluster reports: an
         // `ipv4` cluster gets the requested block, or the one Amazon EKS assigns when the
-        // request named none ([`state::default_service_ipv4_cidr`]); an `ipv6` cluster
-        // gets a server-assigned IPv6 block and no IPv4 one. The family itself was read
-        // off the request above, where the members that depend on it are judged.
+        // request named none — the documented block the VPC's own address space leaves
+        // free ([`state::default_service_ipv4_cidr`], over the ranges read above); an
+        // `ipv6` cluster gets a server-assigned IPv6 block and no IPv4 one. The family
+        // itself was read off the request above, where the members that depend on it are
+        // judged.
         let requested_network = input.kubernetes_network_config.unwrap_or_default();
         let is_ipv6 = ip_family.eq_ignore_ascii_case(IP_FAMILY_IPV6);
         let kubernetes_network_config = KubernetesNetworkConfigResponse {
             service_ipv4_cidr: if is_ipv6 {
                 None
             } else {
-                Some(
-                    requested_network
-                        .service_ipv4_cidr
-                        .clone()
-                        .unwrap_or_else(state::default_service_ipv4_cidr),
-                )
+                Some(requested_network.service_ipv4_cidr.clone().unwrap_or_else(
+                    || state::default_service_ipv4_cidr(&vpc_cidr_blocks),
+                ))
             },
             service_ipv6_cidr: is_ipv6.then(|| state::derive_service_ipv6_cidr(&resource_id)),
             ip_family: Some(ip_family),

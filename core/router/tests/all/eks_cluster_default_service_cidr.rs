@@ -1,28 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The Kubernetes service CIDR Amazon EKS ASSIGNS a cluster that was created without
-//! one, whatever the address space of the VPC it is created in.
+//! one, out of the address space of the VPC it is created in.
 //!
 //! RULE under test: "If you didn't specify a CIDR block when you created the cluster,
 //! then Kubernetes assigns addresses from either the `10.100.0.0/16` or
 //! `172.20.0.0/16` CIDR blocks"
-//! (`smithy_query(query="shape", shape="KubernetesNetworkConfigResponse")`) — the
-//! member names the two blocks in that order and makes the choice between them a
-//! property of neither the request nor the network the cluster is placed in, so a
-//! create that named no block reports the FIRST of them, and a cluster that named a
-//! block of its own keeps exactly that one. A service range is internal to Kubernetes
-//! rather than allocated out of the VPC, so a VPC whose own ranges overlap the assigned
-//! block does not move the cluster onto the other one; the VPC's ranges bound only a
-//! block a CALLER names, which the EKS crate's `cluster_admission_rules` drives.
+//! (`smithy_query(query="shape", shape="KubernetesNetworkConfigResponse")`), and such a
+//! block "doesn't overlap with any CIDR block assigned to the VPC that you selected"
+//! (`KubernetesNetworkConfigRequest$serviceIpv4Cidr`) — the member names the two blocks in
+//! that order and they sit in different RFC 1918 private ranges, so a create that named no
+//! block is assigned the FIRST of them whose private range the cluster's VPC does not draw
+//! from, and a cluster that named a block of its own keeps exactly that one.
 //!
 //! The VPC is what this suite varies, which is why it lives here rather than in the EKS
 //! crate: a VPC's associated CIDR blocks are Amazon EC2's to report, so only an emulator
 //! with EC2 mounted beside Amazon EKS can place a cluster in one at all.
 //!
-//! The table spans what the rule generalises over: a VPC that overlaps neither block,
-//! one whose range IS the assigned block, one that sits inside it, one that overlaps
-//! only the other block, one whose SECOND associated range is what overlaps, and a
-//! cluster that named a block of its own — so no row is about one recorded VPC.
+//! The table spans what the rule generalises over: a VPC in each of the three private
+//! ranges, one whose range IS a documented block, one that sits inside one, one whose
+//! SECOND associated range is what excludes a block, one that excludes both, and a cluster
+//! that named a block of its own — so no row is about one recorded VPC.
 //!
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so it is built —
 //! and the requests driven — on a sized thread.
@@ -41,8 +39,8 @@ use crate::query_wire::element;
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
-/// The two blocks the model documents, as this service orders them: the one every
-/// cluster that named none is assigned, and the other one.
+/// The two blocks the model documents, as this service orders them: the one a cluster
+/// whose VPC draws from no `10.0.0.0/8` range is assigned, and the other one.
 const PREFERRED: &str = "10.100.0.0/16";
 /// See [`PREFERRED`].
 const ALTERNATE: &str = "172.20.0.0/16";
@@ -67,34 +65,34 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "a VPC that overlaps neither block",
-        cluster: "default-cidr-free",
+        case: "a VPC in the ten range, which the preferred block comes out of",
+        cluster: "default-cidr-ten",
         vpc_cidr: "10.30.0.0/16",
         secondary_cidr: None,
         subnet_cidrs: ["10.30.1.0/24", "10.30.2.0/24"],
         requested: None,
-        assigned: PREFERRED,
+        assigned: ALTERNATE,
     },
     Row {
-        case: "a VPC whose range IS the assigned block",
+        case: "a VPC whose range IS the preferred block",
         cluster: "default-cidr-same",
         vpc_cidr: "10.100.0.0/16",
         secondary_cidr: None,
         subnet_cidrs: ["10.100.1.0/24", "10.100.2.0/24"],
         requested: None,
-        assigned: PREFERRED,
+        assigned: ALTERNATE,
     },
     Row {
-        case: "a VPC whose range sits INSIDE the assigned block",
+        case: "a VPC whose range sits INSIDE the preferred block",
         cluster: "default-cidr-inside",
         vpc_cidr: "10.100.8.0/22",
         secondary_cidr: None,
         subnet_cidrs: ["10.100.8.0/24", "10.100.9.0/24"],
         requested: None,
-        assigned: PREFERRED,
+        assigned: ALTERNATE,
     },
     Row {
-        case: "a VPC that overlaps only the other documented block",
+        case: "a VPC whose range IS the alternate block",
         cluster: "default-cidr-other",
         vpc_cidr: "172.20.0.0/16",
         secondary_cidr: None,
@@ -103,7 +101,16 @@ const ROWS: &[Row] = &[
         assigned: PREFERRED,
     },
     Row {
-        case: "a VPC whose SECOND associated range overlaps the assigned block",
+        case: "the default VPC's range, in the alternate block's private range",
+        cluster: "default-cidr-default-vpc",
+        vpc_cidr: "172.31.0.0/16",
+        secondary_cidr: None,
+        subnet_cidrs: ["172.31.1.0/24", "172.31.2.0/24"],
+        requested: None,
+        assigned: PREFERRED,
+    },
+    Row {
+        case: "a VPC whose SECOND associated range is the one in the ten range",
         cluster: "default-cidr-secondary",
         vpc_cidr: "172.16.0.0/16",
         secondary_cidr: Some("10.100.0.0/16"),
@@ -112,7 +119,7 @@ const ROWS: &[Row] = &[
         assigned: PREFERRED,
     },
     Row {
-        case: "a VPC in another private range altogether",
+        case: "a VPC in the third private range, which excludes neither block",
         cluster: "default-cidr-elsewhere",
         vpc_cidr: "192.168.0.0/16",
         secondary_cidr: None,
@@ -132,7 +139,7 @@ const ROWS: &[Row] = &[
 ];
 
 #[test]
-fn eks_assigns_the_documented_service_cidr_whatever_the_vpc_address_space() {
+fn eks_assigns_the_documented_service_cidr_the_vpc_leaves_free() {
     std::thread::Builder::new()
         .name("eks-default-service-cidr".to_string())
         .stack_size(BOOT_STACK_SIZE)

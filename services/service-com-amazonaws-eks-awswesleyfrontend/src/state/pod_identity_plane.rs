@@ -233,6 +233,28 @@ pub fn issue_service_account_token(
     Some(token)
 }
 
+/// The JSON Web Key Set the cluster `cluster_name` publishes, as the plane that SIGNS its
+/// projected service account tokens holds it.
+///
+/// A cluster's OIDC provider publishes the public half of the key its Kubernetes API server
+/// signs those tokens with, and that key lives on the plane the tokens are minted on
+/// ([`issue_service_account_token`]) — so the document this control plane serves under the
+/// cluster's announced issuer is read from there rather than kept a second time here, and
+/// a token this emulator issued cannot be signed by one key and published under another.
+///
+/// `None` when this emulator carries no such plane and when the cluster is not registered
+/// there: there is then no key to publish, which is not the same as publishing an empty
+/// set.
+///
+/// Reading only: it renders the stored key and mints nothing.
+#[must_use]
+pub fn published_key_set(
+    plane: Option<&AuthPlane>,
+    cluster_name: &str,
+) -> Option<::serde_json::Value> {
+    Some(plane?.lock().cluster(cluster_name)?.jwks())
+}
+
 /// The registry of web identity tokens this emulator ITSELF issued, as this service
 /// reaches it: one store in the shared engine, written by the service that issues
 /// such a token and read by the service that redeems it

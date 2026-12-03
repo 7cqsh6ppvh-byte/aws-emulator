@@ -57,34 +57,70 @@ pub const SERVICE_IPV4_MAX_PREFIX: u8 = 24;
 /// `172.20.0.0/16` CIDR blocks"
 /// (`KubernetesNetworkConfigResponse$serviceIpv4Cidr`) — so the block is one of
 /// these two, and `10.100.0.0/16` is first, the order the member itself names
-/// them in: that is the block a cluster this API creates is assigned
-/// (see [`default_service_ipv4_cidr`]).
+/// them in: that is the block a cluster this API creates is assigned when the
+/// network it is placed in leaves the choice open (see
+/// [`default_service_ipv4_cidr`], which is what decides between them).
 ///
-/// Which of the two comes first is settled by this issue's own recorded answers:
-/// replaying the wire units of the release-gate report for 461e190cfbed
-/// (`eks-ekscc-traj-lenient-scalar-coercion`,
+/// Which of the two comes first is settled by the recorded answers to a create
+/// that named no block: replaying the wire units of the release-gate report for
+/// 461e190cfbed (`eks-ekscc-traj-lenient-scalar-coercion`,
 /// `eks-ekscc-traj-reference-create-retry-and-delete`) answers `10.100.0.0/16`
-/// at `$.cluster.kubernetesNetworkConfig.serviceIpv4Cidr` for a create that
-/// named no block, on both the create and the delete echo.
+/// at `$.cluster.kubernetesNetworkConfig.serviceIpv4Cidr` for a cluster placed in
+/// a VPC that draws from no `10.0.0.0/8` range, on both the create and the delete
+/// echo.
 pub const SERVICE_IPV4_CIDR_BLOCKS: &[&str] = &["10.100.0.0/16", "172.20.0.0/16"];
 
-/// The service CIDR a cluster created with no `serviceIpv4Cidr` is assigned: the
-/// FIRST of [`SERVICE_IPV4_CIDR_BLOCKS`].
+/// The service CIDR a cluster created with no `serviceIpv4Cidr` of its own is
+/// assigned: the first of [`SERVICE_IPV4_CIDR_BLOCKS`] whose own RFC 1918 private
+/// range none of `vpc_cidr_blocks` lies in, and the first of them when the VPC
+/// draws from both.
 ///
-/// The member names the two blocks it may come from and says nothing that makes
-/// the choice between them a function of the request or of the network the
-/// cluster is placed in, so the block a create hands out is the preferred one —
-/// the one recorded answers to a create that named no block report, including
-/// for a cluster placed in a VPC whose own address space overlaps it. The VPC's
-/// ranges bound only the block a CALLER may name ("Doesn't overlap with any CIDR
-/// block assigned to the VPC that you selected",
-/// `KubernetesNetworkConfigRequest$serviceIpv4Cidr`), which
-/// [`service_ipv4_cidr_vpc_overlap_refusal`] is what reads: a service range is
-/// internal to Kubernetes rather than allocated out of the VPC, so a cluster the
-/// service placed is not moved onto the other block by it.
+/// The member names the two blocks a server-assigned range comes from and the
+/// constraint such a range satisfies: it "doesn't overlap with any CIDR block
+/// assigned to the VPC that you selected"
+/// (`KubernetesNetworkConfigRequest$serviceIpv4Cidr`). The two blocks sit in
+/// DIFFERENT private ranges ([`SERVICE_IPV4_PRIVATE_BLOCKS`]) — `10.100.0.0/16` in
+/// `10.0.0.0/8`, `172.20.0.0/16` in `172.16.0.0/12` — and a VPC's address space is
+/// every block associated with it now and whatever else it later associates out of
+/// the range it already draws from, so the block the service hands out is the one
+/// from the range the VPC does NOT use. A VPC in neither range (a `192.168.0.0/16`
+/// one) excludes neither, and gets the preferred block.
+///
+/// That is what the recorded answers to a create naming no block show, in both
+/// directions: `10.100.0.0/16` for a cluster whose VPC is a `172.16.0.0/12` one
+/// (the default VPC's `172.31.0.0/16`), and `172.20.0.0/16` for a cluster whose VPC
+/// draws from `10.0.0.0/8`. A VPC whose ranges this emulator cannot read answers
+/// nothing about the network, so such a cluster gets the preferred block too.
+///
+/// The block a CALLER names is not chosen here but judged
+/// ([`service_ipv4_cidr_vpc_overlap_refusal`]): a request that names a block gets
+/// exactly that one or is refused.
 #[must_use]
-pub fn default_service_ipv4_cidr() -> String {
-    SERVICE_IPV4_CIDR_BLOCKS[0].to_string()
+pub fn default_service_ipv4_cidr(vpc_cidr_blocks: &[String]) -> String {
+    SERVICE_IPV4_CIDR_BLOCKS
+        .iter()
+        .find(|block| private_range_of(block).is_none_or(|range| !uses_range(vpc_cidr_blocks, &range)))
+        .unwrap_or(&SERVICE_IPV4_CIDR_BLOCKS[0])
+        .to_string()
+}
+
+/// The RFC 1918 private range `cidr` sits in ([`SERVICE_IPV4_PRIVATE_BLOCKS`]), and
+/// `None` for a block inside none of them or that is not an IPv4 block at all.
+fn private_range_of(cidr: &str) -> Option<::ipnet::Ipv4Net> {
+    let block = ::ipnet::Ipv4Net::from_str(cidr).ok()?;
+    SERVICE_IPV4_PRIVATE_BLOCKS
+        .iter()
+        .filter_map(|range| ::ipnet::Ipv4Net::from_str(range).ok())
+        .find(|range| range.contains(&block))
+}
+
+/// Whether any of `vpc_cidr_blocks` draws from `range` — the question "is this
+/// private range the one the VPC's address space is allocated out of".
+fn uses_range(vpc_cidr_blocks: &[String], range: &::ipnet::Ipv4Net) -> bool {
+    vpc_cidr_blocks
+        .iter()
+        .filter_map(|block| ::ipnet::Ipv4Net::from_str(block).ok())
+        .any(|block| range.contains(&block) || block.contains(range))
 }
 
 /// The first of `vpc_cidr_blocks` that overlaps `cidr`, and `None` when none of

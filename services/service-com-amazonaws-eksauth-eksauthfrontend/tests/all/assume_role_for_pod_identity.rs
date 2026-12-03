@@ -159,8 +159,8 @@ impl Harness {
         guard
             .cluster(cluster)
             .unwrap_or_else(|| panic!("cluster {cluster} is seeded"))
-            .signing_key_id
-            .clone()
+            .signing_key_id()
+            .to_string()
     }
 
     /// The issuer URL `cluster`'s OIDC provider publishes, which its tokens name in their
