@@ -159,6 +159,12 @@ pub const EXECUTION_STATUS_CANCELLED: &str = "CANCELLED";
 /// ([`ComAmazonawsSsmAmazonssmState::observe_performed_maintenance_window_work`]). A dispatch
 /// that handed over nothing, and one whose work is kept by a component this service holds no
 /// record of, are left to the clock.
+///
+/// A dispatch that has not made its call YET has handed nothing over, so its work has not even
+/// started and the dispatch cannot have finished: that is read off the call it still owes
+/// rather than stored here
+/// ([`super::maintenance_window_execution_task_invocations::MaintenanceWindowExecutionTaskInvocationRecord::work_in_hand`]),
+/// which is what every read of a run waits on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DispatchWork {
     /// Nothing this service is waiting on: the clock alone places the dispatch's end. Every
@@ -627,16 +633,22 @@ impl ComAmazonawsSsmAmazonssmState {
     /// shortest period a window may be open for ("the duration of the maintenance window in
     /// hours", `CreateMaintenanceWindowRequest$Duration`, range 1..24), so a run never outlives
     /// the window it belongs to however long the work it started goes on.
+    ///
+    /// A call a dispatch still OWES is waited on the same way
+    /// ([`super::maintenance_window_execution_task_invocations::MaintenanceWindowExecutionTaskInvocationRecord::work_in_hand`]),
+    /// so a call nothing has made inside that span is given up here too: the dispatch stops
+    /// owing it and the work nothing performed ended when the bound ran out.
     fn lapse_abandoned_maintenance_window_work(&mut self, now: SystemTime) {
         for record in self
             .maintenance_window_execution_task_invocations
             .values_mut()
         {
-            let DispatchWork::Running(since) = record.work else {
+            let DispatchWork::Running(since) = record.work_in_hand() else {
                 continue;
             };
             let lapsed = since.checked_add(WORK_CEILING).unwrap_or(since);
             if lapsed <= now {
+                record.owed_start = None;
                 record.work = DispatchWork::Ended(lapsed);
             }
         }
@@ -861,7 +873,7 @@ impl ComAmazonawsSsmAmazonssmState {
                     &task.task_execution_id,
                 )
                 .into_iter()
-                .map(|invocation| invocation.work),
+                .map(|invocation| invocation.work_in_hand()),
             );
         }
         RunPhases::following(opened_at, &work)
@@ -940,7 +952,7 @@ impl ComAmazonawsSsmAmazonssmState {
                     // This dispatch's own end: the clock's span, or the instant the work it
                     // handed over ended where that is later — and no end at all while that
                     // work is still being performed.
-                    phases.invocation_end_at(group, invocation.work),
+                    phases.invocation_end_at(group, invocation.work_in_hand()),
                     cancelled_at,
                 );
                 let stood_at = invocation.status.clone();

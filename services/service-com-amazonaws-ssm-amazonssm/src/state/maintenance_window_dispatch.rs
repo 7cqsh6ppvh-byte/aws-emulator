@@ -331,11 +331,12 @@ impl ComAmazonawsSsmAmazonssmState {
     /// invocation reports — is reported as running for exactly as long as that execution is not
     /// terminal, and as having ended at the instant it reports ending at.
     ///
-    /// A dispatch that still OWES its call is read the same way, and is the same thing: the
-    /// work has not been handed over at all, so nothing has performed it and it cannot have
-    /// finished — however long ago the clock alone would have ended it. That is what keeps a
-    /// run first read long after the occurrence it opened at from reporting work as done before
-    /// anything was asked to do it.
+    /// A dispatch that still OWES its call has handed nothing over at all, so nothing has
+    /// performed its work and it cannot have finished — however long ago the clock alone would
+    /// have ended it. That holds for every task type alike and is where every read of a run
+    /// waits on it
+    /// ([`super::maintenance_window_execution_task_invocations::MaintenanceWindowExecutionTaskInvocationRecord::work_in_hand`]),
+    /// so there is no serving record to read for one here.
     ///
     /// Every other dispatch is left exactly as it stands. One whose call RAN the work reports
     /// the end of it by answering ([`StartKind::Awaited`]); one whose work another component
@@ -361,27 +362,26 @@ impl ComAmazonawsSsmAmazonssmState {
             {
                 continue;
             }
+            // A dispatch that has not made its call yet has handed nothing over, so the
+            // serving service keeps no record of it to read: what such a dispatch waits on is
+            // the call itself, which every read of the run already waits on.
+            if record.owed_start.is_some() {
+                continue;
+            }
             // A dispatch of any other type is left exactly as it was.
             if record.task_type != TASK_TYPE_AUTOMATION {
                 continue;
             }
-            let work = if record.owed_start.is_some() {
-                // The call has not been made yet, so nothing has been handed over at all: the
-                // dispatch is waiting on work that has not even started, from the instant the
-                // run dispatched it.
-                DispatchWork::Running(record.started_at)
-            } else {
-                // The call has been made. A dispatch that started work is as far along as that
-                // work is; one that started none — a call the serving service refused, or a
-                // task with nothing to run the work on — is left to the clock.
-                record
-                    .execution_id
-                    .as_deref()
-                    .and_then(|execution_id| {
-                        self.performed_work(&record.region, &record.task_type, execution_id, now)
-                    })
-                    .unwrap_or_default()
-            };
+            // The call has been made. A dispatch that started work is as far along as that work
+            // is; one that started none — a call the serving service refused, or a task with
+            // nothing to run the work on — is left to the clock.
+            let work = record
+                .execution_id
+                .as_deref()
+                .and_then(|execution_id| {
+                    self.performed_work(&record.region, &record.task_type, execution_id, now)
+                })
+                .unwrap_or_default();
             if work != record.work {
                 observed.push((key.clone(), work));
             }

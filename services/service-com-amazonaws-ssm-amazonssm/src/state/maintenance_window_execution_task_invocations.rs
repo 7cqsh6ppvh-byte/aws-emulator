@@ -96,6 +96,24 @@ pub struct MaintenanceWindowExecutionTaskInvocationRecord {
 }
 
 impl MaintenanceWindowExecutionTaskInvocationRecord {
+    /// The work this dispatch is WAITING ON, for every task type alike.
+    ///
+    /// A call this dispatch still OWES is work nothing has handed over at all, so the work has
+    /// not been performed and cannot have finished — however long ago the clock alone would
+    /// have ended the dispatch ([`super::maintenance_window_runs::DispatchWork`]). That is what
+    /// keeps a run first read long after the occurrence it opened at from reporting work as
+    /// done before anything was asked to do it, whatever the task's `TaskType`: the dispatch,
+    /// the task execution holding it and the run itself are reported as running until the
+    /// service the `TaskArn` names has really been asked. Once the call has been made, the work
+    /// the record holds is what the dispatch waits on.
+    #[must_use]
+    pub fn work_in_hand(&self) -> super::maintenance_window_runs::DispatchWork {
+        if self.owed_start.is_some() {
+            return super::maintenance_window_runs::DispatchWork::Running(self.started_at);
+        }
+        self.work
+    }
+
     /// This invocation as the single read of one reports it.
     ///
     /// Every member comes off the record: the two instants are stated at the resolution this
