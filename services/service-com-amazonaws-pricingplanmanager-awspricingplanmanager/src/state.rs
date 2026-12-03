@@ -46,6 +46,10 @@ pub mod subscription_resources;
 /// one.
 pub mod subscription_identity;
 
+/// Which statuses a stored subscription admits a change in — the rule every operation that
+/// changes a subscription weighs the record's own status by, stated once.
+pub mod subscription_change_admission;
+
 pub use resource_eligibility::{
     ineligible_resources, prerequisite_unmet_message, resources_incompatible_with_plan_tier_message,
     IneligibleResources, CLOUDFRONT_PLAN_FAMILY,
@@ -68,6 +72,11 @@ pub use subscription_resources::{
 };
 
 pub use subscription_identity::{client_token_parameters_differ, SubscriptionIdentity};
+
+pub use subscription_change_admission::{
+    admits as status_admits_change, refusal as status_admission_refusal, SubscriptionChange,
+    CHANGE_ADMITTING_STATUS,
+};
 
 /// The region an unsigned request is served in. A signed request carries its own
 /// region in the SigV4 credential scope; see [`request_region`].

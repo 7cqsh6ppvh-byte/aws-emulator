@@ -4,7 +4,9 @@
 //!
 //! Cancels a subscription under `If-Match`. An active subscription keeps its status and
 //! gains a pending `CANCELLATION` change, still undated until the change is confirmed; a
-//! subscription still awaiting approval is deleted outright.
+//! subscription still awaiting approval is deleted outright. A subscription in any other
+//! status — one applying a change, or a failed one — is in neither documented branch, so
+//! the request is refused and nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -203,6 +205,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         };
+
+        // A change is made from a state this operation acts on: the model documents a branch
+        // for an active subscription and one for a subscription waiting for approval, and
+        // documents that a subscription applying a change is one to wait out — "SYNC_IN_PROGRESS
+        // — A change is being applied to the subscription. Wait for the operation to complete
+        // before making additional changes." So the status is weighed before anything is
+        // written, by the same rule every other mutator of a subscription asks.
+        if !crate::state::status_admits_change(
+            crate::state::SubscriptionChange::Cancellation,
+            record.status,
+        ) {
+            return Err(CancelSubscriptionErrorModeled::ValidationException(
+                crate::state::status_admission_refusal(
+                    crate::state::SubscriptionChange::Cancellation,
+                    &arn,
+                    record.status,
+                ),
+            )
+            .into());
+        }
 
         // "For subscriptions in PENDING_APPROVAL status, the subscription is deleted
         // immediately without scheduling." Nothing is scheduled and nothing is left to

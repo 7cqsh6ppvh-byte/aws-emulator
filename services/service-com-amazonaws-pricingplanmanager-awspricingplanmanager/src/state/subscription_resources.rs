@@ -51,11 +51,17 @@
 //! resource ARN in exactly one place. Whether the subscription's own state admits a change
 //! at all is stated once in the same spirit: `state_admits_a_resource_change` answers it
 //! for either direction, so a growing and a shrinking resource set are never weighed against
-//! two different readings of the same record.
+//! two different readings of the same record — and the half of that question that is about
+//! the record's STATUS is [`super::subscription_change_admission`]'s, which every operation
+//! that changes a subscription asks, so this module holds no second reading of it either.
 
 use super::resource_eligibility::{
     distribution_id, names_a_web_acl, resources_incompatible_with_plan_tier_message,
     CLOUDFRONT_PLAN_FAMILY,
+};
+use super::subscription_change_admission::{
+    admits as status_admits_change, refusal as status_admission_refusal, SubscriptionChange,
+    CHANGE_ADMITTING_STATUS,
 };
 use super::{scheduled_change_pending, Status, SubscriptionRecord, MAX_SUBSCRIPTION_RESOURCES};
 use crate::ops::types::{ConflictException, ValidationException};
@@ -64,7 +70,12 @@ use crate::ops::types::{ConflictException, ValidationException};
 /// "resources are covered by flat-rate pricing" (`smithy_query(query="doc",
 /// shape="Status")`). A subscription waiting for approval, applying a change, or failed
 /// is not in the state such a request requires.
-pub const RESOURCE_CHANGE_STATUS: Status = Status::Active;
+///
+/// Which statuses a change is admitted in is the rule
+/// [`super::subscription_change_admission`] states for every mutator of a subscription, so
+/// this names that rule's answer for a change to the resource set rather than a second
+/// reading of it.
+pub const RESOURCE_CHANGE_STATUS: Status = CHANGE_ADMITTING_STATUS;
 
 /// A kind of resource a plan family requires every one of its subscriptions to cover.
 ///
@@ -206,15 +217,13 @@ impl ResourceChangeRefusal {
             Self::ChangePending => {
                 ResourceChangeError::Conflict(scheduled_change_pending(arn))
             }
-            Self::Status(status) => ResourceChangeError::Validation(ValidationException {
-                message: format!(
-                    "Cannot change the resources of subscription {arn}: the subscription \
-                     is {}; its resources can be changed only while it is {}.",
-                    status.wire(),
-                    RESOURCE_CHANGE_STATUS.wire()
-                ),
-                resource_id: Some(arn.to_string()),
-            }),
+            // Worded by the rule that decided it, so every mutator of a subscription
+            // states a status that admits no change in the same sentence family.
+            Self::Status(status) => ResourceChangeError::Validation(status_admission_refusal(
+                SubscriptionChange::Resources,
+                arn,
+                status,
+            )),
             Self::AlreadyAssociated(resource) => {
                 ResourceChangeError::Validation(ValidationException {
                     message: format!(
@@ -284,7 +293,7 @@ impl ResourceChangeRefusal {
 fn state_admits_a_resource_change(
     record: &SubscriptionRecord,
 ) -> Result<(), ResourceChangeRefusal> {
-    if record.status != RESOURCE_CHANGE_STATUS {
+    if !status_admits_change(SubscriptionChange::Resources, record.status) {
         return Err(ResourceChangeRefusal::Status(record.status));
     }
     // A subscription with a downgrade or a cancellation already scheduled is pending one.
