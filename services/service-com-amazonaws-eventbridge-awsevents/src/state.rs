@@ -716,14 +716,14 @@ fn json_text(value: &str) -> String {
 /// so the statement is that grant written in the IAM policy language: the
 /// request's `StatementId` as the `Sid`, [`POLICY_EFFECT_ALLOW`], the principal
 /// under `Principal`, the action and the bus ARN as the `Resource`, in that
-/// member order. The principal is written AS THE REQUEST GAVE IT — "the
-/// 12-digit Amazon Web Services account ID that you are permitting to put events
-/// to your default event bus. Specify "*" to permit any account" — so an account
-/// id stays an account id (the policy language also admits that account's
-/// root-user ARN, but EventBridge installs what it was given) and `*` stays the
-/// wildcard. The WILDCARD is rendered the way the policy language writes "every
-/// principal", the bare string `"*"` ([`wildcard_principal`]); a named account is
-/// an Amazon Web Services principal and is rendered under `AWS`. `condition` is
+/// member order. `Principal` is "the 12-digit Amazon Web Services account ID
+/// that you are permitting to put events to your default event bus. Specify "*"
+/// to permit any account", and a NAMED account goes into the statement in the
+/// spelling a policy store writes an account principal in — that account's
+/// root-user ARN ([`rendered_principal`]) — while `*` stays the wildcard. The
+/// WILDCARD is rendered the way the policy language writes "every principal",
+/// the bare string `"*"` ([`WILDCARD_PRINCIPAL`]); a named account is an Amazon
+/// Web Services principal and is rendered under `AWS`. `condition` is
 /// `Condition`'s `Type`, `Key` and `Value`, which "must contain Type, Key, and
 /// Value fields" and render as the IAM condition block
 /// `{<Type>: {<Key>: <Value>}}`.
@@ -768,15 +768,23 @@ pub const WILDCARD_PRINCIPAL: &str = "*";
 ///
 /// The policy language writes "every principal" as the bare string `"*"` and a
 /// NAMED principal as an object keyed by the kind of principal it is, so an
-/// account id is an Amazon Web Services principal under `AWS`
-/// (`{"AWS":"<account>"}`) while the wildcard is the string itself. A document a
-/// client reads back is therefore the one the policy language defines, which is
-/// what lets policy diffing compare it with the document the client submitted.
+/// account is an Amazon Web Services principal under `AWS` while the wildcard is
+/// the string itself. A whole ACCOUNT named by its bare id is written in the
+/// spelling a policy store keeps an account principal in — that account's
+/// root-user ARN (`{"AWS":"arn:aws:iam::<account id>:root"}`,
+/// [`::service_common::iam_policy_principals::account_root_principal`]), which
+/// is the same account the bare id names in the one form every read of the
+/// document reports. The rendering is a FIXED POINT — a value already in that
+/// form is left as it stands — so a document a client reads back, diffs against
+/// the IAM document it intended, or re-submits is the one the policy language
+/// defines.
 fn rendered_principal(principal: &str) -> String {
     if principal == WILDCARD_PRINCIPAL {
         return json_text(principal);
     }
-    format!("{{\"AWS\":{}}}", json_text(principal))
+    let named = ::service_common::iam_policy_principals::account_root_principal(principal)
+        .unwrap_or_else(|| principal.to_string());
+    format!("{{\"AWS\":{}}}", json_text(&named))
 }
 
 /// The policy a caller supplied as one whole document, or why it is not a

@@ -288,10 +288,11 @@ fn role_principal() -> Value {
     json!({ "AWS": ADMITTED_ROLE_ARN })
 }
 
-/// The principal `PutPermission`'s own members produce for a named account: the account id
-/// as the request gave it, under `AWS`.
+/// The principal `PutPermission`'s own members produce for a named account: a whole
+/// account is written in the spelling a policy store keeps an account principal in, that
+/// account's root-user ARN, under `AWS`.
 fn account_principal() -> Value {
-    json!({ "AWS": ADMITTED_ACCOUNT })
+    json!({ "AWS": format!("arn:aws:iam::{ADMITTED_ACCOUNT}:root") })
 }
 
 const ROWS: &[Row] = &[
