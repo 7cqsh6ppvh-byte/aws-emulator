@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What a stage's `AccessLogSettings` has to say for this service to configure access
+//! logging from it: a `Format` that identifies the request each record is about, and a
+//! `DestinationArn` that names a destination records can actually be delivered to.
+//!
+//! A module of its own under [`crate::state`], because every operation that STORES those
+//! settings — `CreateStage` and `UpdateStage` — holds them to the same requirements, so the
+//! rules cannot differ between them. [`crate::state`] re-exports every public item here, so
+//! a handler reaches them the way it reaches the rest of this service's state helpers.
+//!
+//! Two rules decided from the REQUEST alone, each about one member:
+//!
+//! * the `Format` has to identify the request: "the format must include at least
+//!   $context.requestId" (`AccessLogSettings$Format`), and API Gateway accepts EITHER
+//!   identifier of the request in its place — the shared reading of which variables those are
+//!   ([`::service_common::api_gateway_access_logs::identifies_the_request`]), so the REST
+//!   plane of API Gateway and this one cannot require different things of one format;
+//! * the `DestinationArn` has to be an ARN: "the ARN of the CloudWatch Logs log group to
+//!   receive access logs" (`AccessLogSettings$DestinationArn`), so a value that is not one —
+//!   a bare log group name, say — names no destination at all.
+//!
+//! And one that only the service OWNING log groups can answer: an ARN naming a log group names
+//! a group of the ACCOUNT's, so one CloudWatch Logs does not hold is a destination no record
+//! could ever reach. This module says WHICH group the settings point at
+//! ([`access_log_destination_group`]) and how that refusal is worded
+//! ([`absent_access_log_destination_message`]); the handler asks CloudWatch Logs about the
+//! group before it reaches the store, so a refused request has written nothing.
+
+use super::*;
+
+/// The `$context` variable an access log format must select, so an access log entry can
+/// be tied to the request that produced it: "The format must include at least
+/// $context.requestId" (`AccessLogSettings$Format`).
+///
+/// The one this sentence names; a format may identify the request by the other identifier
+/// instead ([`::service_common::api_gateway_access_logs::REQUEST_IDENTIFIER_VARIABLES`]).
+pub const REQUIRED_ACCESS_LOG_CONTEXT_VARIABLE: &str = "$context.requestId";
+
+/// How this service refuses `AccessLogSettings` whose `Format` identifies the request by
+/// neither identifier.
+///
+/// The fixed text is `The following errors are found in Access Log Format: ` followed by the
+/// one sentence both API Gateway planes word that requirement in
+/// ([`::service_common::api_gateway_access_logs::format_must_identify_the_request`]), whose
+/// own only variable part is the REJECTED format between single quotes — the value the
+/// request carried, written out exactly as the caller wrote it, so the caller can see which
+/// of its formats was refused.
+fn access_log_format_refused(format: &str) -> String {
+    format!(
+        "{ACCESS_LOG_FORMAT_ERRORS_PREFIX}{}",
+        ::service_common::api_gateway_access_logs::format_must_identify_the_request(format)
+    )
+}
+
+/// The clause this service states the errors found in an access log format under, which every
+/// such refusal opens with.
+const ACCESS_LOG_FORMAT_ERRORS_PREFIX: &str = "The following errors are found in Access Log \
+     Format: ";
+
+/// Refuse `AccessLogSettings` the service would not configure logging from: see the module
+/// docs for the two rules this decides from the request alone.
+///
+/// A settings block that names no format at all configures no access logging, so there is no
+/// format to require anything of; one that names no destination asks for no delivery, so
+/// there is no ARN to read.
+///
+/// `Ok(())` or the message for the operation's `BadRequestException`.
+pub fn validate_access_log_settings(settings: &wire::AccessLogSettings) -> Result<(), String> {
+    if let Some(format) = settings.format.as_ref() {
+        if !::service_common::api_gateway_access_logs::identifies_the_request(format) {
+            return Err(access_log_format_refused(format));
+        }
+    }
+    if let Some(destination) = carried_destination(settings) {
+        // "The ARN of the CloudWatch Logs log group to receive access logs"
+        // (`AccessLogSettings$DestinationArn`): the destination is named by an ARN, so a value
+        // that is none — a bare log group name, say — names no destination at all. Both planes
+        // of API Gateway word that condition in ONE sentence, which is the tree's one
+        // statement of this family's ARN refusal
+        // ([`::service_common::arn::api_gateway_require_arn`]): its fixed text states the rule
+        // the value broke and its one variable part is the value the request carried.
+        ::service_common::arn::api_gateway_require_arn(destination)?;
+    }
+    Ok(())
+}
+
+/// The `DestinationArn` these settings carry, or `None` when they name no destination.
+///
+/// The empty value names nothing either — it is how a caller CLEARS an optional string member
+/// of this service ([`cleared_by_empty`]) — so it asks for no delivery and no ARN is read off
+/// it.
+fn carried_destination(settings: &wire::AccessLogSettings) -> Option<&str> {
+    settings
+        .destination_arn
+        .as_deref()
+        .filter(|destination| !destination.is_empty())
+}
+
+/// The log group these settings point at, for the caller to resolve where CloudWatch Logs
+/// holds it, or `None` when they point at no log group: settings naming no destination, a
+/// destination that is not an ARN at all, and a destination of another kind (a Kinesis Data
+/// Firehose delivery stream), which names no group.
+///
+/// The name is read through the tree's one reading of a log group's ARN
+/// ([`::service_common::api_gateway_access_logs::destination_log_group`]) — the same one the
+/// delivery itself resolves the group with, so a configuration this admits and the delivery it
+/// is stored for cannot disagree about which group was named — and the Region is the one that
+/// ARN's own field names, because an ARN addresses the group in the Region it was created in.
+pub fn access_log_destination_group(
+    settings: &wire::AccessLogSettings,
+) -> Option<AccessLogDestinationGroup<'_>> {
+    let destination = carried_destination(settings)?;
+    Some(AccessLogDestinationGroup {
+        region: ::service_common::arn::region_of(destination, LOGS_ARN_NAMESPACE)?,
+        name: ::service_common::api_gateway_access_logs::destination_log_group(destination)?,
+    })
+}
+
+/// The CloudWatch Logs log group a stage's access logs are delivered into, as its
+/// `DestinationArn` addresses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessLogDestinationGroup<'a> {
+    /// The Region the ARN names, which is where that group lives.
+    pub region: &'a str,
+    /// The group's own name.
+    pub name: &'a str,
+}
+
+/// The ARN namespace of the service that owns log groups, as its own model states it
+/// (`awsService.arnNamespace`).
+const LOGS_ARN_NAMESPACE: &str = "logs";
+
+/// How this service refuses a `DestinationArn` whose log group CloudWatch Logs does not hold.
+///
+/// A destination is a log group of the ACCOUNT's, named by whoever configures the stage, so
+/// one that is not there is a RESOURCE the request named and nothing holds — the condition the
+/// operations' `NotFoundException` (HTTP 404) is for.
+///
+/// The sentence is the one the service that OWNS log groups states that condition in,
+/// RELAYED: whether a group exists at all is CloudWatch Logs' answer and not this service's,
+/// so the caller is told what that service says about such a group — the sentence its own
+/// `ResourceNotFoundException` carries, which is how this service words every reference it
+/// holds to another service's resource ([`crate::state::ec2_subnets`] relays the owner of
+/// subnets for a VPC link). It is fixed text: the sentence that service states has no
+/// variable part.
+pub fn absent_access_log_destination_message() -> String {
+    ABSENT_LOG_GROUP_MESSAGE.to_string()
+}
+
+/// CloudWatch Logs' own sentence for a log group it does not hold, which the refusal above
+/// relays.
+const ABSENT_LOG_GROUP_MESSAGE: &str = "The specified log group does not exist.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The settings block carrying `destination_arn` and `format`.
+    fn settings(destination_arn: Option<&str>, format: Option<&str>) -> wire::AccessLogSettings {
+        wire::AccessLogSettings {
+            destination_arn: destination_arn.map(str::to_string),
+            format: format.map(str::to_string),
+        }
+    }
+
+    /// RULE: a format identifies the request by EITHER identifier, and one that names neither
+    /// is refused with the service's own sentence carrying that format.
+    #[test]
+    fn a_format_must_identify_the_request_by_either_identifier() {
+        // (case, the format the settings carry, whether it is accepted)
+        let rows: &[(&str, &str, bool)] = &[
+            ("the documented identifier alone", "$context.requestId", true),
+            (
+                "the other identifier alone",
+                "$context.extendedRequestId",
+                true,
+            ),
+            (
+                "the identifier among other variables",
+                r#"{"rid":"$context.requestId","status":"$context.status"}"#,
+                true,
+            ),
+            (
+                "a longer member name that merely starts with it",
+                "$context.requestIdentity",
+                false,
+            ),
+            ("other variables only", "$context.status", false),
+            ("the empty format", "", false),
+        ];
+        for (case, format, accepted) in rows {
+            let carried = settings(None, Some(format));
+            let got = validate_access_log_settings(&carried);
+            assert_eq!(
+                got.is_ok(),
+                *accepted,
+                "case {case:?}: expected accepted={accepted}, got {got:?}"
+            );
+            if !*accepted {
+                let expected = format!(
+                    "{ACCESS_LOG_FORMAT_ERRORS_PREFIX}Access Log format must include either \
+                     $context.requestId or $context.extendedRequestId : '{format}'"
+                );
+                assert_eq!(
+                    got,
+                    Err(expected.clone()),
+                    "case {case:?}: expected {expected:?}, got {got:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a `DestinationArn` is an ARN, and the group it points at is the one a delivery
+    /// would be made into.
+    #[test]
+    fn a_destination_is_an_arn_and_names_the_group_a_record_would_reach() {
+        /// One row: the destination the settings carry, whether it is accepted, and the
+        /// `(Region, name)` of the log group it points at.
+        struct Row {
+            case: &'static str,
+            destination: Option<&'static str>,
+            accepted: bool,
+            group: Option<(&'static str, &'static str)>,
+        }
+        let rows: &[Row] = &[
+            Row {
+                case: "a log group ARN",
+                destination: Some("arn:aws:logs:us-east-1:000000000000:log-group:/apigwv2/access"),
+                accepted: true,
+                group: Some(("us-east-1", "/apigwv2/access")),
+            },
+            Row {
+                case: "a log group ARN naming everything under the group",
+                destination: Some(
+                    "arn:aws:logs:eu-west-1:000000000000:log-group:/apigwv2/access:*",
+                ),
+                accepted: true,
+                group: Some(("eu-west-1", "/apigwv2/access")),
+            },
+            Row {
+                case: "a destination of another kind, which names no log group",
+                destination: Some(
+                    "arn:aws:firehose:us-east-1:000000000000:deliverystream/amazon-apigateway-logs",
+                ),
+                accepted: true,
+                group: None,
+            },
+            Row {
+                case: "a bare log group name, which is no ARN",
+                destination: Some("/apigwv2/access"),
+                accepted: false,
+                group: None,
+            },
+            Row {
+                case: "a value carrying the ARN's fields without its prefix",
+                destination: Some("aws:logs:us-east-1:000000000000:log-group:/apigwv2/access"),
+                accepted: false,
+                group: None,
+            },
+            Row {
+                case: "no destination at all",
+                destination: None,
+                accepted: true,
+                group: None,
+            },
+            Row {
+                case: "the empty destination, which names nothing",
+                destination: Some(""),
+                accepted: true,
+                group: None,
+            },
+        ];
+        for row in rows {
+            let Row {
+                case,
+                destination,
+                accepted,
+                group,
+            } = row;
+            let carried = settings(*destination, Some(REQUIRED_ACCESS_LOG_CONTEXT_VARIABLE));
+            let got = validate_access_log_settings(&carried);
+            assert_eq!(
+                got.is_ok(),
+                *accepted,
+                "case {case:?}: expected accepted={accepted}, got {got:?}"
+            );
+            if !*accepted {
+                let expected =
+                    ::service_common::arn::api_gateway_invalid_arn_prefix(
+                        destination.unwrap_or_default(),
+                    );
+                assert_eq!(
+                    got,
+                    Err(expected.clone()),
+                    "case {case:?}: expected {expected:?}, got {got:?}"
+                );
+            }
+            let pointed = access_log_destination_group(&carried)
+                .map(|group| (group.region, group.name));
+            assert_eq!(
+                pointed, *group,
+                "case {case:?}: expected the destination group {group:?}, got {pointed:?}"
+            );
+        }
+    }
+}

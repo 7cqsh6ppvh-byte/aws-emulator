@@ -215,6 +215,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(bad_request(denial));
             }
+            // And the destination has to BE there, exactly as `UpdateStage` requires of the
+            // same member: a `DestinationArn` names a log group of the account's, so one
+            // CloudWatch Logs does not hold is a resource the request named and nothing holds
+            // — the modelled `NotFoundException`. Asked of the service that owns log groups
+            // with no store lock held, so a refused create mints no stage.
+            if let Some(group) = crate::state::access_log_destination_group(settings) {
+                if ::service_common::cloudwatch_logs::log_group_is_absent(
+                    ctx,
+                    group.region,
+                    group.name,
+                )
+                .await
+                {
+                    return Err(CreateStageErrorModeled::NotFoundException(NotFoundException {
+                        message: Some(crate::state::absent_access_log_destination_message()),
+                        resource_type: ::std::option::Option::None,
+                    })
+                    .into());
+                }
+            }
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

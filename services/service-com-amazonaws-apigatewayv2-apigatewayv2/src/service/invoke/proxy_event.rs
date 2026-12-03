@@ -41,7 +41,13 @@ const COOKIE_SEPARATOR: char = ';';
 /// The protocol an event reports the request arrived over. The transport the emulator's
 /// front door serves is HTTP/1.1, and the event reports what carried the request rather
 /// than what the api could carry.
-const REQUEST_PROTOCOL: &str = "HTTP/1.1";
+///
+/// `pub(crate)` because it is the ONE reading this plane has of the protocol a request
+/// arrived over: the invocation's own event reports it as `requestContext.http.protocol`, and
+/// the stage's access-log record reports the same value as `$context.protocol`
+/// ([`crate::service::invoke::access_logs`]), so the two cannot disagree about what carried
+/// one request.
+pub(crate) const REQUEST_PROTOCOL: &str = "HTTP/1.1";
 
 /// The address an event reports as the caller's when the request carries nothing that
 /// states it: the loopback address, which is where a client of this emulator reaches it
@@ -688,22 +694,48 @@ pub(crate) fn epoch_millis(received: SystemTime) -> i64 {
         .unwrap_or_default()
 }
 
-/// A fresh id for one invoke, in the shape `requestId` carries: lowercase hex, long enough
-/// that two invokes of the same api never share one.
+/// How many BYTES one of this api's ids encodes, which is what gives it its published
+/// length: an id of this family is [`REQUEST_ID_BYTES`] bytes rendered as padded base64, so
+/// it is 15 characters of the alphabet followed by the single padding character — the shape
+/// of every id an HTTP api hands out (`N4bOJE_PoAMEJrA=`), the same width and encoding as the
+/// `ConnectionId` a WebSocket api's endpoint issues
+/// (`::service_com_amazonaws_apigatewaymanagementapi_apigatewaymanagementapi::state::CONNECTION_ID_BYTES`).
+const REQUEST_ID_BYTES: usize = 11;
+
+/// A fresh id for one invoke, in the shape `requestId` carries: the base64 of
+/// [`REQUEST_ID_BYTES`] bytes in the URL-safe alphabet AWS renders a request id in, long
+/// enough that two invokes of the same api never share one.
 ///
 /// It is a value the GATEWAY mints per request rather than anything derived from the
-/// request, so it is minted from the clock and from a count that no two invokes of this
-/// process share.
+/// request, so the bytes are mixed from the clock and from a count that no two invokes of
+/// this process share. TWO mixings, because one carries 8 bytes and an id of this family is
+/// [`REQUEST_ID_BYTES`]: each multiplier is odd, so every byte of the id differs between two
+/// invokes of the same nanosecond, and the second is domain-separated from the first by the
+/// rotation, so the halves of an id are not the same 8 bytes twice. The rendering is the
+/// maintained codec's, in its URL-safe alphabet with padding — the one an id of this family is
+/// written in, where `-` and `_` stand in for the standard alphabet's last two characters.
 pub fn mint_request_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNT: AtomicU64 = AtomicU64::new(0);
+    /// The two odd multipliers the count is mixed with (the 64-bit golden-ratio constant and
+    /// the mix constant beside it).
+    const FIRST_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+    const SECOND_MIX: u64 = 0xD6E8_FEB8_6659_FD93;
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_nanos())
         .unwrap_or_default();
-    let mixed = (nanos as u64) ^ (count.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    format!("{mixed:016x}")
+    let clock = nanos as u64;
+    let mixed = clock ^ (count.wrapping_mul(FIRST_MIX));
+    let again = clock.rotate_left(32) ^ (count.wrapping_mul(SECOND_MIX));
+    let mut bytes = [0u8; REQUEST_ID_BYTES];
+    let first = mixed.to_be_bytes();
+    let second = again.to_be_bytes();
+    for (slot, byte) in bytes.iter_mut().zip(first.iter().chain(second.iter())) {
+        *slot = *byte;
+    }
+    ::base64::engine::general_purpose::URL_SAFE.encode(bytes)
 }
 
 #[cfg(test)]
@@ -1035,10 +1067,40 @@ mod tests {
             "case {:?}: two invokes must not share one request id",
             "two invokes of the same process"
         );
-        assert!(
-            first.len() == 16 && first.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "case {:?}: expected 16 hex digits, got {first:?}",
-            "a minted request id"
-        );
+        // The SHAPE is the requirement: 15 characters of the URL-safe base64 alphabet and
+        // the single padding character, which is how an HTTP api names a request. The
+        // characters themselves are per-request, so nothing here asserts on them.
+        for (case, minted) in [("the first id", &first), ("the next id", &second)] {
+            let (body, padding) = minted.split_at(minted.len().saturating_sub(1));
+            assert!(
+                minted.len() == 16
+                    && padding == "="
+                    && body.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                        || byte == b'-'
+                        || byte == b'_'),
+                "case {case:?}: expected 15 url-safe base64 characters and one '=', got \
+                 {minted:?}"
+            );
+            assert!(
+                ::base64::engine::general_purpose::URL_SAFE
+                    .decode(minted)
+                    .is_ok_and(|bytes| bytes.len() == REQUEST_ID_BYTES),
+                "case {case:?}: expected the base64 of {REQUEST_ID_BYTES} bytes, got {minted:?}"
+            );
+        }
+        // EVERY byte of an id carries something: a run of mints differs in its last characters
+        // too, so no part of the id is a constant the shape test would not notice.
+        let minted: Vec<String> = (0..16).map(|_| mint_request_id()).collect();
+        for span in [0..4, 4..8, 8..12, 12..16] {
+            let case = format!("the characters {span:?} of a run of minted ids");
+            let seen: ::std::collections::BTreeSet<&str> = minted
+                .iter()
+                .filter_map(|id| id.get(span.clone()))
+                .collect();
+            assert!(
+                seen.len() > 1,
+                "case {case:?}: expected that part of an id to vary between mints, got {seen:?}"
+            );
+        }
     }
 }

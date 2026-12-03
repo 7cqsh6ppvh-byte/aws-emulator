@@ -111,6 +111,42 @@ pub fn parse(value: &str) -> Option<Arn<'_>> {
 /// partition, the vendor, the Region, the account and the resource.
 pub const ARN_FIELDS: usize = 6;
 
+/// The prefix every ARN begins with: `arn:`, the first field of the Amazon Resource Name
+/// format, which is what a value has to carry to be read as one at all.
+pub const ARN_PREFIX: &str = "arn:";
+
+/// How the API GATEWAY family states that a member documented as an ARN holds a value it
+/// could not read as one: fixed text, naming neither the member nor the value.
+///
+/// Both of its planes — the REST api's own control plane and API Gateway v2 — bind
+/// ARN-valued members the model constrains by length alone, so the ARN form is checked by
+/// the service, and both refuse it in the SAME sentence (a value on a stage's access-log
+/// `destinationArn`, a route's integration URI, a tag operation's resource ARN). It is
+/// stated here once rather than per plane; the envelope it travels in (the error shape and
+/// its status) stays with each of them, as the module header says.
+pub const API_GATEWAY_INVALID_ARN: &str = "Invalid ARN specified in the request";
+
+/// How that family refuses a value set on an ARN-valued member that is no ARN at all: it
+/// does not begin with [`ARN_PREFIX`].
+///
+/// The family's sentence ([`API_GATEWAY_INVALID_ARN`]), and then — for the one condition it
+/// states in full — the rule the value broke and the value exactly as the request spelled it,
+/// which is its only variable part.
+#[must_use]
+pub fn api_gateway_invalid_arn_prefix(value: &str) -> String {
+    format!("{API_GATEWAY_INVALID_ARN}. ARNs must start with '{ARN_PREFIX}': {value}")
+}
+
+/// Refuse a value set on an ARN-valued member of that family that is no ARN: every ARN
+/// begins with [`ARN_PREFIX`], so a value that does not is not one, whichever member carried
+/// it ([`api_gateway_invalid_arn_prefix`] is the message).
+pub fn api_gateway_require_arn(value: &str) -> Result<(), String> {
+    if value.starts_with(ARN_PREFIX) {
+        return Ok(());
+    }
+    Err(api_gateway_invalid_arn_prefix(value))
+}
+
 /// How the Amazon EventBridge family states that a member documented as an ARN holds text
 /// that is not one: the value the request carried, and the form that was expected.
 ///

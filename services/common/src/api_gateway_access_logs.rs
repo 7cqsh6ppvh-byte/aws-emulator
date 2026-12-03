@@ -111,6 +111,55 @@ fn is_member_path_character(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '.'
 }
 
+/// The `$context` variables an access log format may identify the request with, one of which
+/// every format has to name.
+///
+/// `AccessLogSettings$format` states the requirement — "The format must include at least
+/// `$context.requestId`" — and API Gateway accepts EITHER identifier of the request in its
+/// place: `$context.extendedRequestId` is the same request's id under the member API Gateway
+/// reports it as on the response, so a format naming it identifies the request the line is
+/// about just as well. Both planes configure the same `AccessLogSettings`, so they are held
+/// to one list.
+pub const REQUEST_IDENTIFIER_VARIABLES: &[&str] =
+    &["$context.requestId", "$context.extendedRequestId"];
+
+/// Whether `format` names one of [`REQUEST_IDENTIFIER_VARIABLES`] as a REFERENCE rather than
+/// as the prefix of a longer name.
+///
+/// A `$context` reference ends where its member name ends, so a format naming
+/// `$context.requestIdentity` names a different member and satisfies nothing: an occurrence
+/// counts only when what follows it is not another character a member NAME may carry (a
+/// letter, a digit or an underscore), which is also true at the very end of the format.
+#[must_use]
+pub fn identifies_the_request(format: &str) -> bool {
+    REQUEST_IDENTIFIER_VARIABLES.iter().any(|variable| {
+        format.match_indices(variable).any(|(at, _)| {
+            format[at + variable.len()..]
+                .chars()
+                .next()
+                .is_none_or(|next| !next.is_ascii_alphanumeric() && next != '_')
+        })
+    })
+}
+
+/// The sentence API Gateway states the requirement [`identifies_the_request`] decides in,
+/// which is the one both planes word a format identifying the request by neither identifier
+/// with.
+///
+/// Its fixed text is "Access Log format must include either &lt;identifiers&gt; : " and the
+/// single-quoted REJECTED format after it is its only variable part: the value the request
+/// carried, written out exactly as the caller wrote it, so the caller can see which of its
+/// formats was refused. The identifiers are named from [`REQUEST_IDENTIFIER_VARIABLES`]
+/// rather than written out, so the sentence and the check can never name different ones. A
+/// plane that wraps this in a clause of its own does so around the whole sentence.
+#[must_use]
+pub fn format_must_identify_the_request(format: &str) -> String {
+    format!(
+        "Access Log format must include either {} : '{format}'",
+        REQUEST_IDENTIFIER_VARIABLES.join(" or ")
+    )
+}
+
 /// Write one access-log record into `log_group`, in the stream `log_stream`.
 ///
 /// The one vended-logs write this crate holds, in its POINTED-AT form
@@ -235,6 +284,60 @@ mod tests {
             assert_eq!(
                 got, expected,
                 "case {case:?}: expected {expected:?} for {arn:?}, got {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_format_identifies_the_request_by_either_identifier_named_as_a_reference() {
+        // The rows differ along which identifier the format names and HOW it names it: each
+        // identifier alone, one among other text, one that is merely the prefix of a longer
+        // member name, and formats naming neither.
+        for (case, format, expected) in [
+            ("the documented identifier", "$context.requestId", true),
+            ("the other identifier", "$context.extendedRequestId", true),
+            (
+                "the identifier among other variables",
+                r#"{"rid":"$context.requestId","status":"$context.status"}"#,
+                true,
+            ),
+            (
+                "the identifier followed by punctuation the format owns",
+                "[$context.requestId]",
+                true,
+            ),
+            (
+                "a longer member name that starts with the identifier",
+                "$context.requestIdentity.sourceIp",
+                false,
+            ),
+            ("a longer member name with an underscore", "$context.requestId_2", false),
+            ("other variables only", "$context.status $context.path", false),
+            ("no reference at all", "a literal line", false),
+            ("the empty format", "", false),
+        ] {
+            let got = identifies_the_request(format);
+            assert_eq!(
+                got, expected,
+                "case {case:?}: expected {expected} for {format:?}, got {got}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_requirement_sentence_names_both_identifiers_and_the_rejected_format() {
+        for (case, format) in [
+            ("a json format", r#"{"path":"$context.path"}"#),
+            ("a format naming nothing at all", ""),
+        ] {
+            let got = format_must_identify_the_request(format);
+            let expected = format!(
+                "Access Log format must include either $context.requestId or \
+                 $context.extendedRequestId : '{format}'"
+            );
+            assert_eq!(
+                got, expected,
+                "case {case:?}: expected {expected:?}, got {got:?}"
             );
         }
     }

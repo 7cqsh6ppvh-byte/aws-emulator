@@ -42,9 +42,16 @@ const REQUEST_ID_VARIABLE: &str = "$context.requestId";
 
 /// An access log format of exactly [`MAX_FORMAT_LEN`] characters that still selects the
 /// request id, so the bound is exercised by a format the service accepts.
+///
+/// The filler is SEPARATED from the variable, because a `$context` reference ends where its
+/// member name ends: text run straight onto it would name a longer member and select no
+/// request id at all.
 fn format_at_upper_bound() -> String {
-    let filler = "x".repeat(MAX_FORMAT_LEN - REQUEST_ID_VARIABLE.len());
-    format!("{REQUEST_ID_VARIABLE}{filler}")
+    let separator = ' ';
+    let filler = "x".repeat(
+        MAX_FORMAT_LEN - REQUEST_ID_VARIABLE.len() - separator.len_utf8(),
+    );
+    format!("{REQUEST_ID_VARIABLE}{separator}{filler}")
 }
 
 /// One stage whose access log settings get deleted.

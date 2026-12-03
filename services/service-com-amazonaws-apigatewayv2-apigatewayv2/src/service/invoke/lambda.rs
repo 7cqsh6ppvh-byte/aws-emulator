@@ -100,8 +100,9 @@ pub struct FunctionTarget {
     pub region: String,
 }
 
-/// What the function RETURNED: the payload bytes, and the error signal Lambda sets for a
-/// handler that raised rather than returned.
+/// What the function RETURNED: the payload bytes, the error signal Lambda sets for a
+/// handler that raised rather than returned, and the status Lambda answered the invocation
+/// with.
 #[derive(Debug, Clone)]
 pub struct Ran {
     /// The function's own response bytes — `Invoke`'s `Payload`, which for a handler that
@@ -110,6 +111,15 @@ pub struct Ran {
     /// `FunctionError`: "If present, indicates that an error occurred during function
     /// execution. Details about the error are included in the response payload."
     pub function_error: Option<String>,
+    /// `Invoke`'s own `StatusCode`: "The HTTP status code is in the 200 range for a
+    /// successful request" — the status of the CALL the gateway made, which is what a Lambda
+    /// proxy integration reports as its integration status, and `None` for an answer that
+    /// carried no status to read.
+    pub status: Option<u16>,
+    /// The request id LAMBDA answered the invocation under, which is that service's own name
+    /// for the call the gateway made — what a stage's record reports as the integration's
+    /// request id. `None` for an answer that named no request.
+    pub request_id: Option<String>,
 }
 
 impl Ran {
@@ -249,12 +259,20 @@ pub async fn invoke_function(
             ));
         }
     };
+    // The id Lambda named this invocation by, read off the answer the way an SDK client reads
+    // it (`RequestId`), so it is the id that service reported and nothing minted here. Read
+    // BEFORE the answer's own members are taken, which is what leaves them to move rather than
+    // to copy.
+    let request_id =
+        ::aws_sdk_lambda::operation::RequestId::request_id(&output).map(str::to_string);
     Ok(Ran {
         payload: output
             .payload
             .map(::aws_smithy_types::Blob::into_inner)
             .unwrap_or_default(),
         function_error: output.function_error,
+        status: u16::try_from(output.status_code).ok(),
+        request_id,
     })
 }
 
@@ -474,6 +492,8 @@ mod tests {
             let ran = Ran {
                 payload: Vec::new(),
                 function_error: signal.map(str::to_string),
+                status: Some(200),
+                request_id: Some("7a1b2c3d-0000-4000-8000-00000000000f".to_string()),
             };
             assert_eq!(
                 ran.failed(),

@@ -365,52 +365,25 @@ fn patch_cache_ttl(current: &mut i32, patch: &Patch) -> Result<(), PatchFailure>
 /// account can have raised, so no maximum is a contract and only those rules are refusals.
 const INVALID_THROTTLING_SETTING: &str = "Invalid throttling setting";
 
-/// The context variables an access log format may carry the REQUEST IDENTIFIER as, one of
-/// which every format has to name.
+/// How API Gateway refuses an access log `format` that identifies the request by neither
+/// identifier of it.
 ///
-/// `AccessLogSettings$format` states the requirement — "The format must include at least
-/// `$context.requestId`" — and API Gateway accepts EITHER identifier of the request in its
-/// place: `$context.extendedRequestId` is the same request's id under the member API
-/// Gateway reports it as on the response, so a format naming it identifies the request the
-/// line is about just as well. A recorded refusal of a format naming neither enumerates
-/// both, which is what [`access_log_format_refused`] words: a caller told to add one
-/// of two variables can satisfy the rule with either, where one told to add a single
-/// variable may apply a fix that is still refused.
-const ACCESS_LOG_REQUEST_IDENTIFIERS: &[&str] =
-    &["$context.requestId", "$context.extendedRequestId"];
-
-/// How API Gateway refuses an access log `format` that identifies the request by neither of
-/// [`ACCESS_LOG_REQUEST_IDENTIFIERS`].
-///
-/// The sentence is the service's own, fixed text — "Access Log format must include either
-/// &lt;identifiers&gt; : " — followed by the REJECTED format between single quotes, which is
-/// the only variable part of it: the value the patch operation carried, written out exactly
-/// as the caller wrote it so the caller can see which of its formats was refused. The
-/// variables are named from [`ACCESS_LOG_REQUEST_IDENTIFIERS`] rather than written out, so
-/// the sentence and the check can never name different ones.
+/// Both the REQUIREMENT and the sentence are the tree's one statement of them
+/// (`::service_common::api_gateway_access_logs`): both API Gateway planes configure the same
+/// `AccessLogSettings`, so one format cannot be required to name different variables by each
+/// of them, and the sentence's only variable part is the REJECTED format between single
+/// quotes — the value the patch operation carried, written out exactly as the caller wrote it
+/// so the caller can see which of its formats was refused.
 fn access_log_format_refused(format: &str) -> String {
-    format!(
-        "Access Log format must include either {} : '{format}'",
-        ACCESS_LOG_REQUEST_IDENTIFIERS.join(" or ")
-    )
+    ::service_common::api_gateway_access_logs::format_must_identify_the_request(format)
 }
 
-/// Whether `format` names one of [`ACCESS_LOG_REQUEST_IDENTIFIERS`] as a REFERENCE rather
-/// than as the prefix of a longer name.
-///
-/// A `$context` reference ends where its member name ends, so a format naming
-/// `$context.requestIdentity` names a different member and satisfies nothing: an occurrence
-/// counts only when what follows it is not another character a member name may carry (a
-/// letter, a digit or an underscore), which is also true at the very end of the format.
+/// Whether `format` identifies the request, read through that same shared statement of the
+/// requirement
+/// (`::service_common::api_gateway_access_logs::identifies_the_request`): an identifier named
+/// as a REFERENCE rather than as the prefix of a longer member name.
 fn identifies_the_request(format: &str) -> bool {
-    ACCESS_LOG_REQUEST_IDENTIFIERS.iter().any(|variable| {
-        format.match_indices(variable).any(|(at, _)| {
-            format[at + variable.len()..]
-                .chars()
-                .next()
-                .is_none_or(|next| !next.is_ascii_alphanumeric() && next != '_')
-        })
-    })
+    ::service_common::api_gateway_access_logs::identifies_the_request(format)
 }
 
 /// The sentence API Gateway refuses an `op` a stage supports no path for with.
@@ -1056,11 +1029,11 @@ fn apply_access_log_patch(entry: &mut StageEntry, patch: &Patch) -> Result<(), P
             }
             patch_optional_string(&mut settings.format, &nested, MAX_STRING_CHARS)?;
             // From `AccessLogSettings$format`: "The format must include at least
-            // $context.requestId." EITHER identifier of the request satisfies it
-            // ([`ACCESS_LOG_REQUEST_IDENTIFIERS`]), named as a reference rather than as the
-            // prefix of a longer member ([`identifies_the_request`]), and the refusal names
-            // them all ([`access_log_format_refused`]), so the caller is told the whole rule
-            // rather than one half of it.
+            // $context.requestId." EITHER identifier of the request satisfies it, named as a
+            // reference rather than as the prefix of a longer member
+            // ([`identifies_the_request`]), and the refusal names them all
+            // ([`access_log_format_refused`]), so the caller is told the whole rule rather
+            // than one half of it.
             if let Some(format) = &settings.format {
                 if !identifies_the_request(format) {
                     return Err(PatchFailure::BadRequest(access_log_format_refused(format)));

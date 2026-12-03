@@ -224,6 +224,7 @@ async fn a_property_an_update_no_longer_states_is_cleared_on_the_resource() {
         let router = router();
         let template = |properties: &Value| template_for(&row, properties);
 
+        given_the_log_destination(&router, case, &row).await;
         let (code, body) = create_stack(&router, stack, &template(&row.created), &[]).await;
         assert_eq!(
             code, 200,
@@ -297,6 +298,37 @@ async fn a_property_an_update_no_longer_states_is_cleared_on_the_resource() {
             );
         }
     }
+}
+
+/// Create the log group a row's access log settings point at, through CloudWatch Logs' OWN
+/// operation, for the rows that name one.
+///
+/// A stage's `AccessLogSettings.DestinationArn` names a log group of the ACCOUNT's, so API
+/// Gateway v2 refuses a stage pointed at one CloudWatch Logs does not hold — the group is the
+/// prerequisite an operator satisfies before declaring the stage, and not part of what this
+/// suite asserts.
+async fn given_the_log_destination(router: &MultiServiceRouter, case: &str, row: &Row) {
+    let Some(destination) = row
+        .created
+        .pointer("/AccessLogSettings/DestinationArn")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    let group = destination
+        .split(":log-group:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("case {case:?}: {destination:?} names a log group"));
+    let (status, created) = crate::logs_group_children_resources::logs(
+        router,
+        "CreateLogGroup",
+        &json!({ "logGroupName": group }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: setup CreateLogGroup {group:?} must answer 200, got {status} {created}"
+    );
 }
 
 /// The template of one row, with `properties` declared for the resource under test: the api

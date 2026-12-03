@@ -209,6 +209,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(bad_request(denial));
             }
+            // And the destination has to BE there: a `DestinationArn` names a log group of
+            // the account's, so one CloudWatch Logs does not hold is a resource the request
+            // named and nothing holds — the modelled `NotFoundException` — and the stage would
+            // otherwise be configured to deliver nowhere. The question is put to the service
+            // that owns log groups, with no store lock held, so a refused patch leaves the
+            // stage exactly as it was.
+            if let Some(group) = crate::state::access_log_destination_group(settings) {
+                if ::service_common::cloudwatch_logs::log_group_is_absent(
+                    ctx,
+                    group.region,
+                    group.name,
+                )
+                .await
+                {
+                    return Err(UpdateStageErrorModeled::NotFoundException(NotFoundException {
+                        message: Some(crate::state::absent_access_log_destination_message()),
+                        resource_type: ::std::option::Option::None,
+                    })
+                    .into());
+                }
+            }
         }
 
         // Does this request configure anything the stage record keeps? A patch naming no

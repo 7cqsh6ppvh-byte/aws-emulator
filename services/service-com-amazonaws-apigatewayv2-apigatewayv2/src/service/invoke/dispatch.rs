@@ -75,10 +75,12 @@
 //! stage carries no variable for names no backend at all, so it is the "produced no
 //! response" class rather than a call to a URI carrying an unresolved reference.
 //!
-//! Beside the answer, this step reports how long the route's BACKEND took to answer the
-//! invocation the gateway relayed to it ([`Performed`]), which is the one measurement only the
-//! step that made the call can take — and the one the stage's backend-latency series is
-//! published from ([`super::request_metrics`]).
+//! Beside the answer, this step reports what only the step that CALLED the backend can know
+//! ([`Reported`]): how long that backend took to answer the invocation the gateway relayed to
+//! it — the one the stage's backend-latency series is published from
+//! ([`super::request_metrics`]) — the status the call to it answered with, and what an
+//! authorizer in front of the route published about the caller. The stage's access-log record
+//! reports all three ([`super::access_logs`]).
 //!
 //! The answer a BACKEND gave is then transformed by the integration's own
 //! `ResponseParameters` before the client reads it ([`response_parameters`]) — "you use
@@ -98,6 +100,7 @@ mod throttle;
 use std::time::Duration;
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
+use serde_json::Value;
 use smithy_server_runtime::OperationContext;
 
 use super::super::data_plane::{json_response, resolve_stage_variables, UNPLACEABLE_STATUS};
@@ -146,31 +149,69 @@ pub struct Dispatch {
     pub route_key: String,
 }
 
-/// What step 7 produced: the answer the caller is told, and how long the route's BACKEND took
-/// to answer the invocation the gateway relayed to it.
+/// What only the step that CALLED the backend can report about one invoke, beside the answer
+/// itself.
 ///
-/// The latency is `None` for a request whose backend ANSWERED NOTHING — one refused before any
-/// backend was reached (the authorizer's decision, the stage's throttle, a mapping the request
-/// cannot satisfy), one whose route names an `HTTP_PROXY` upstream this emulator serves
-/// nothing at, so the caller is sent there and no backend of this process was reached at all,
-/// and one whose backend was invoked and never answered. That is the reading `IntegrationLatency` is published by
-/// ([`crate::service::metrics::INTEGRATION_LATENCY_METRIC`]): it measures the time between the
-/// gateway relaying the request and the backend's answer reaching it, so only a relayed
-/// invocation the backend answered has one.
+/// Every member is `None`/absent for a request that did not get that far, which is what a
+/// reader of it reports as the value it has none for: a stage's access-log record renders an
+/// unresolved `$context` variable as the placeholder rather than as a value invented for it.
+#[derive(Debug, Clone, Default)]
+pub struct Reported {
+    /// How long the backend took to answer, for a request one answered.
+    ///
+    /// `None` for a request whose backend ANSWERED NOTHING — one refused before any backend
+    /// was reached (the authorizer's decision, the stage's throttle, a mapping the request
+    /// cannot satisfy), one whose route names an `HTTP_PROXY` upstream this emulator serves
+    /// nothing at, so the caller is sent there and no backend of this process was reached at
+    /// all, and one whose backend was invoked and never answered. That is the reading
+    /// `IntegrationLatency` is published by
+    /// ([`crate::service::metrics::INTEGRATION_LATENCY_METRIC`]): it measures the time between
+    /// the gateway relaying the request and the backend's answer reaching it, so only a
+    /// relayed invocation the backend answered has one.
+    pub integration_latency: Option<Duration>,
+    /// The status the CALL to the backend was answered with, for a request one answered.
+    ///
+    /// It is the status of the call the gateway made, not of what the gateway then answers the
+    /// client: for a Lambda proxy integration it is the status `Invoke` answered the gateway
+    /// with — Lambda answered the invocation, whatever the function's own payload asks the
+    /// gateway to answer the client with — and for an integration that relays another
+    /// endpoint's answer it is the status that endpoint gave. `None` for every request no
+    /// backend answered, exactly as the latency beside it is.
+    pub integration_status: Option<u16>,
+    /// The id the service that PERFORMED the integration reported for the call the gateway
+    /// made to it — for a Lambda proxy integration the request id Lambda answered the
+    /// invocation under, and for a hop into an endpoint of this plane the id that endpoint
+    /// named its own request by.
+    ///
+    /// It is the id of THAT call, not of this request, which is what lets a client join a
+    /// record of this api to the invocation record of its backend. `None` for a call whose
+    /// backend reported no id, exactly as the two above are for a request no backend answered.
+    pub integration_request_id: Option<String>,
+    /// The `context` a `REQUEST` authorizer returned with its decision, for a request one
+    /// decided, and the principal it identified.
+    ///
+    /// The same values the integration's own event carries ([`Invocation`]), because they are
+    /// what that one authorizer published about this one request.
+    pub authorizer_context: Option<Value>,
+    pub authorizer_principal: Option<String>,
+}
+
+/// What step 7 produced: the answer the caller is told, and what the call to the route's
+/// backend reported ([`Reported`]).
 pub struct Performed {
     /// The answer, as the caller reads it.
     pub response: RtResponse,
-    /// How long the backend took to answer, for a request one answered.
-    pub integration_latency: Option<Duration>,
+    /// What the call to the backend reported.
+    pub reported: Reported,
 }
 
 impl Performed {
-    /// An answer this step decided WITHOUT a backend answering it, which has no integration
-    /// latency to report.
+    /// An answer this step decided WITHOUT a backend answering it, which has nothing of a
+    /// backend's to report.
     pub fn gateway(response: RtResponse) -> Self {
         Self {
             response,
-            integration_latency: None,
+            reported: Reported::default(),
         }
     }
 }
@@ -186,25 +227,21 @@ pub async fn perform<Eng: Send + Sync + 'static>(
     dispatch: Dispatch,
     hop: u8,
 ) -> Performed {
-    // The backend's own latency is reported by the ONE step that relayed the request to it and
+    // What the backend reported is written by the ONE step that relayed the request to it and
     // read its answer, which is why it is written through here rather than returned up each of
     // the refusals below: every one of those is an answer no backend gave.
-    let mut integration_latency: Option<Duration> = None;
-    let response = answered(engine, ctx, dispatch, hop, &mut integration_latency).await;
-    Performed {
-        response,
-        integration_latency,
-    }
+    let mut reported = Reported::default();
+    let response = answered(engine, ctx, dispatch, hop, &mut reported).await;
+    Performed { response, reported }
 }
 
-/// The answer itself, recording into `integration_latency` how long a backend that ANSWERED
-/// took.
+/// The answer itself, recording into `reported` what the call to the backend said.
 async fn answered<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
     mut dispatch: Dispatch,
     hop: u8,
-    integration_latency: &mut Option<Duration>,
+    reported: &mut Reported,
 ) -> RtResponse {
     if let Some((authorizer, identity)) = dispatch.authorizer.clone() {
         let method = dispatch.request.method.clone();
@@ -223,6 +260,12 @@ async fn answered<Eng: Send + Sync + 'static>(
             Outcome::Allowed(decided) => {
                 dispatch.invocation.authorizer_context = decided.context;
                 dispatch.invocation.authorizer_principal = decided.principal_id;
+                // What the authorizer published reaches the integration's event AND the
+                // stage's record, so both report the one decision this request was admitted
+                // by.
+                reported.authorizer_context = dispatch.invocation.authorizer_context.clone();
+                reported.authorizer_principal =
+                    dispatch.invocation.authorizer_principal.clone();
             }
         }
     }
@@ -253,15 +296,7 @@ async fn answered<Eng: Send + Sync + 'static>(
         &integration.integration_type,
         integration.integration_subtype.as_deref(),
     ) {
-        return service_action(
-            engine,
-            ctx,
-            &dispatch,
-            &integration,
-            subtype,
-            integration_latency,
-        )
-        .await;
+        return service_action(engine, ctx, &dispatch, &integration, subtype, reported).await;
     }
     let Some(upstream) = resolved_uri(&dispatch, &integration) else {
         return json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None);
@@ -282,7 +317,7 @@ async fn answered<Eng: Send + Sync + 'static>(
         &integration.integration_type,
         integration.integration_subtype.as_deref(),
     ) {
-        return lambda_proxy(ctx, &dispatch, &integration, &upstream, integration_latency).await;
+        return lambda_proxy(ctx, &dispatch, &integration, &upstream, reported).await;
     }
     if integration.integration_type == crate::state::HTTP_PROXY_INTEGRATION_TYPE {
         return http_proxy_hop(
@@ -293,7 +328,7 @@ async fn answered<Eng: Send + Sync + 'static>(
             &upstream,
             mapped_path.as_deref(),
             hop,
-            integration_latency,
+            reported,
         )
         .await;
     }
@@ -313,11 +348,25 @@ async fn answered<Eng: Send + Sync + 'static>(
 /// Lambda proxy integration cannot be performed from there, so the class it falls into is
 /// reported.
 ///
-/// Everything that does not need the transport is unchanged — the throttle, and the `307`
-/// that sends the caller to an `HTTP_PROXY` upstream, which from here is the answer for EVERY
-/// upstream: forwarding the request into this plane's own serving performs the route's
-/// integration, which is what this seam has no transport for.
+/// A route whose authorization is still OWED is refused here whatever it fronts: the decision
+/// a `REQUEST` authorizer owes is the only credential check in front of such a route, and it
+/// is a call this seam has no transport to make — so the request is answered as an invoke
+/// nothing could be performed for, rather than served past a gate nothing evaluated. Every
+/// other route is unchanged: the throttle is metered, and an `HTTP_PROXY` upstream is answered
+/// with the `307` that sends the caller there, which from here is the answer for EVERY upstream
+/// — forwarding the request into this plane's own serving performs the route's integration,
+/// which is what this seam has no transport for.
 pub fn unperformable<Eng: Send + Sync + 'static>(engine: &Eng, dispatch: &Dispatch) -> Performed {
+    if dispatch.authorizer.is_some() {
+        ::tracing::warn!(
+            api_id = %dispatch.request.api_id,
+            stage = %dispatch.request.stage_name,
+            route_key = %dispatch.route_key,
+            "refusing an invoke of a route a REQUEST authorizer gates: this seam carries no \
+             transport to ask the authorizer for its decision, so the request is not served"
+        );
+        return Performed::gateway(json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None));
+    }
     let submission = throttle::metered(engine, dispatch);
     if let Some(refusal) = submission
         .as_ref()
@@ -413,7 +462,7 @@ async fn http_proxy_hop<Eng: Send + Sync + 'static>(
     upstream: &str,
     mapped_path: Option<&str>,
     hop: u8,
-    integration_latency: &mut Option<Duration>,
+    reported: &mut Reported,
 ) -> RtResponse {
     let Some(forwarded) =
         http_proxy::forwarded_request(&dispatch.request, integration, upstream, mapped_path)
@@ -459,7 +508,16 @@ async fn http_proxy_hop<Eng: Send + Sync + 'static>(
         );
         return json_response(UNAVAILABLE_STATUS, UNAVAILABLE_MESSAGE, None);
     };
-    *integration_latency = Some(relayed.elapsed());
+    reported.integration_latency = Some(relayed.elapsed());
+    // The status the UPSTREAM answered the forwarded request with, read before the
+    // integration's own `ResponseParameters` transform it: the integration's status is the
+    // answer that endpoint gave this gateway, and the id it named its own request by is the
+    // id of the call this integration made.
+    reported.integration_status = Some(answered.status().as_u16());
+    reported.integration_request_id = answered
+        .headers()
+        .get(super::GATEWAY_REQUEST_ID_HEADER)
+        .map(str::to_string);
     response_parameters::transformed(
         answered,
         &integration.response_parameters,
@@ -477,7 +535,7 @@ async fn lambda_proxy(
     dispatch: &Dispatch,
     integration: &Integration,
     upstream: &str,
-    integration_latency: &mut Option<Duration>,
+    reported: &mut Reported,
 ) -> RtResponse {
     let payload_format = integration
         .payload_format_version
@@ -549,7 +607,14 @@ async fn lambda_proxy(
         .await
     {
         Ok(ran) => {
-            *integration_latency = Some(relayed.elapsed());
+            reported.integration_latency = Some(relayed.elapsed());
+            // The status LAMBDA answered the invocation with, which is what
+            // `$context.integrationStatus` reports for a Lambda proxy integration: it is the
+            // status of the call the gateway made, so a run that answered carries it whatever
+            // the function's own payload then asks the client to be told. The id Lambda named
+            // that invocation by is the integration's own request id.
+            reported.integration_status = ran.status;
+            reported.integration_request_id = ran.request_id.clone();
             ran
         }
         Err(unreached) => return unanswered(dispatch, unreached),
@@ -611,7 +676,7 @@ async fn service_action<Eng: Send + Sync + 'static>(
     dispatch: &Dispatch,
     integration: &Integration,
     subtype: &str,
-    integration_latency: &mut Option<Duration>,
+    reported: &mut Reported,
 ) -> RtResponse {
     // MEASURED from the action being called, like every other backend this plane relays a
     // request to: the service ANSWERED both the call it performed and the call it refused, so
@@ -632,10 +697,15 @@ async fn service_action<Eng: Send + Sync + 'static>(
         &performed,
         Ok(_) | Err(Unperformed::Answered(_))
     ) {
-        *integration_latency = Some(called.elapsed());
+        reported.integration_latency = Some(called.elapsed());
     }
     let unperformed = match performed {
-        Ok(answered) => return answered,
+        Ok(answered) => {
+            // The status the SERVICE answered the action with, which is the status of the call
+            // this integration made.
+            reported.integration_status = Some(answered.status().as_u16());
+            return answered;
+        }
         Err(unperformed) => unperformed,
     };
     let reason = unperformed.reason();
@@ -660,7 +730,10 @@ async fn service_action<Eng: Send + Sync + 'static>(
                 "the service serving this route's integration refused the action, so its own \
                  answer is what the caller is told"
             );
-            answered.relayed()
+            let relayed = answered.relayed();
+            // That refusal IS the answer the call got, so it is the integration's status.
+            reported.integration_status = Some(relayed.status().as_u16());
+            relayed
         }
         Unperformed::Unmappable(_) => {
             ::tracing::info!(

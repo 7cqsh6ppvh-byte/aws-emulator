@@ -331,7 +331,11 @@ const CONTENT_LENGTH_HEADER: &str = "content-length";
 /// protocol-independent `x-amzn-requestid` every answer of this emulator reports
 /// (`service_common::query_error_envelope`), and it is what a client correlating a refusal it
 /// holds with the record of it reads.
-const GATEWAY_REQUEST_ID_HEADER: &str = "apigw-requestid";
+///
+/// `pub(super)` because a hop into one of this plane's OWN endpoints reads it back off that
+/// endpoint's answer ([`dispatch`]): the id it carries is the id of the CALL the integration
+/// made, which the stage's record reports as the integration's request id.
+pub(super) const GATEWAY_REQUEST_ID_HEADER: &str = "apigw-requestid";
 
 /// The request header that carries the chain of addresses a request was forwarded through,
 /// the leftmost being the client's, which this gateway's own hop appends to
@@ -910,15 +914,20 @@ async fn served<Eng: Send + Sync + 'static>(
     // MEASURED over the whole invoke, because that is what the access log reports as the
     // latency of answering this request.
     let started = ::std::time::Instant::now();
-    let (answered, integration_latency) = match resolved(engine, req, &request_id, Some(ctx)) {
-        Err(answered) => (*answered, None),
-        Ok((_decoration, Answer::Unmatched(response))) => (*response, None),
-        Ok((decoration, Answer::Now(response))) => (decorated(*response, &decoration), None),
+    let (answered, reported) = match resolved(engine, req, &request_id, Some(ctx)) {
+        Err(answered) => (*answered, dispatch::Reported::default()),
+        Ok((_decoration, Answer::Unmatched(response))) => {
+            (*response, dispatch::Reported::default())
+        }
+        Ok((decoration, Answer::Now(response))) => (
+            decorated(*response, &decoration),
+            dispatch::Reported::default(),
+        ),
         Ok((decoration, Answer::Dispatch(dispatch))) => {
             let performed = dispatch::perform(engine, ctx, *dispatch, hop).await;
             (
                 decorated(performed.response, &decoration),
-                performed.integration_latency,
+                performed.reported,
             )
         }
     };
@@ -928,8 +937,8 @@ async fn served<Eng: Send + Sync + 'static>(
     // what it LOGS about it ([`access_logs`]), delivered to the destination the stage names.
     // After the response is computed and never before: a counter counts a request that was
     // answered, and a record is about one.
-    request_metrics::published(engine, req, &served, latency, integration_latency);
-    access_logs::delivered(engine, req, ctx, &request_id, &served, latency).await;
+    request_metrics::published(engine, req, &served, latency, reported.integration_latency);
+    access_logs::delivered(engine, req, ctx, &request_id, &served, latency, &reported).await;
     served
 }
 
@@ -984,7 +993,7 @@ pub fn serve_without_transport<Eng: Send + Sync + 'static>(
                     performed_over_the_remembered_transport(engine, identity, req, *dispatch);
                 (
                     decorated(performed.response, &decoration),
-                    performed.integration_latency,
+                    performed.reported.integration_latency,
                 )
             }
         };
@@ -1025,9 +1034,10 @@ fn naming_the_request(answered: RtResponse, request_id: &str) -> RtResponse {
         .headers_mut()
         .try_insert(GATEWAY_REQUEST_ID_HEADER, request_id.to_string())
     {
-        // Unreachable for a minted id, which is lowercase hex: the header value is always one
-        // the HTTP layer carries. Traced rather than dropped silently, because an answer that
-        // does not name its request is the defect this states the rule against.
+        // Unreachable for a minted id, whose characters are the base64 alphabet's: the header
+        // value is always one the HTTP layer carries. Traced rather than dropped silently,
+        // because an answer that does not name its request is the defect this states the rule
+        // against.
         ::tracing::debug!(
             %error,
             "this answer could not be named with the request id the invoke was minted with"

@@ -4285,8 +4285,10 @@ pub fn rest_api_in_use_by_base_path_mapping(
 /// request carried a value this API could not read as an ARN and quotes NEITHER the value
 /// nor the member that carried it, as a recorded refusal of an unreadable `resourceArn`
 /// shows. One copy for every member an ARN rides on, so the same unreadable value is
-/// refused the same way whichever one carried it.
-pub const INVALID_ARN: &str = "Invalid ARN specified in the request";
+/// refused the same way whichever one carried it — and the sentence itself is the tree's one
+/// statement of this family's ([`::service_common::arn::API_GATEWAY_INVALID_ARN`]), shared
+/// with the other plane of API Gateway, which refuses such a value identically.
+pub const INVALID_ARN: &str = ::service_common::arn::API_GATEWAY_INVALID_ARN;
 
 /// The `BadRequestException` message for a value carried on a member typed as the ARN of
 /// a PRIVATE CUSTOM DOMAIN NAME that this service could not READ as one — the
@@ -4305,25 +4307,23 @@ pub const INVALID_DOMAIN_NAME_ARN: &str = "Invalid domain name ARN specified.";
 
 /// The prefix every ARN begins with: "arn:", the first field of the Amazon Resource Name
 /// format, which is what a value has to carry to be read as one at all.
-pub const ARN_PREFIX: &str = "arn:";
+pub const ARN_PREFIX: &str = ::service_common::arn::ARN_PREFIX;
 
 /// The `BadRequestException` message for a value set on an ARN-valued member that is no
 /// ARN at all: it does not begin with [`ARN_PREFIX`].
 ///
 /// The service's own unreadable-ARN sentence ([`INVALID_ARN`]), and then — for the one
 /// condition it can state in full — the rule the value broke and the value exactly as the
-/// request spelled it, which is the only variable part.
+/// request spelled it, which is the only variable part. Both are the shared statement of
+/// this family's refusal ([`::service_common::arn::api_gateway_invalid_arn_prefix`]).
 pub fn invalid_arn_prefix(value: &str) -> String {
-    format!("{INVALID_ARN}. ARNs must start with '{ARN_PREFIX}': {value}")
+    ::service_common::arn::api_gateway_invalid_arn_prefix(value)
 }
 
 /// Refuse a value an ARN-valued member was set to that is no ARN: every ARN begins with
 /// [`ARN_PREFIX`], so a value that does not is not one, whichever member carried it.
 pub fn require_arn(value: &str) -> Result<(), String> {
-    if value.starts_with(ARN_PREFIX) {
-        return Ok(());
-    }
-    Err(invalid_arn_prefix(value))
+    ::service_common::arn::api_gateway_require_arn(value)
 }
 
 /// Refuse a value set on a member that names an Amazon Web Services-managed CERTIFICATE.

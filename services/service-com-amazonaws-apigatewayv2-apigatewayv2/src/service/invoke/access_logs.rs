@@ -65,8 +65,9 @@ pub(super) async fn delivered<Eng: Send + Sync + 'static>(
     request_id: &str,
     response: &RtResponse,
     latency: Duration,
+    reported: &super::dispatch::Reported,
 ) {
-    let Some(planned) = planned(engine, req, request_id, response, latency) else {
+    let Some(planned) = planned(engine, req, request_id, response, latency, reported) else {
         return;
     };
     ::service_common::api_gateway_access_logs::delivered(
@@ -104,6 +105,7 @@ fn planned<Eng: Send + Sync + 'static>(
     request_id: &str,
     response: &RtResponse,
     latency: Duration,
+    reported: &super::dispatch::Reported,
 ) -> Option<Planned> {
     let state = crate::state::service_state(engine)?;
     let store = state.lock();
@@ -146,6 +148,7 @@ fn planned<Eng: Send + Sync + 'static>(
         request_id,
         response,
         latency,
+        reported,
     );
     Some(Planned {
         region: super::api_region(api),
@@ -176,11 +179,12 @@ pub(crate) fn log_stream_name(api_id: &str, stage: &str) -> String {
 /// The `$context` values of this call, keyed by the member path an access log format writes
 /// after `$context.`.
 ///
-/// Only what the api's own records, the request and the ANSWER say about the call: which api
-/// and stage served it, the route key it matched, the path the api's own endpoint was
-/// addressed at and the verb it used, WHICH REQUEST it is and WHEN it arrived, the account
-/// the api belongs to, the endpoint it was addressed on, the address it came from, and what
-/// it was answered with.
+/// Only what the api's own records, the request, the CALL the route's integration made and the
+/// ANSWER say about the call: which api and stage served it, the route key it matched, the
+/// path the api's own endpoint was addressed at and the verb it used, WHICH REQUEST it is and
+/// WHEN it arrived, the protocol it arrived over, the account the api belongs to, the endpoint
+/// it was addressed on, the address it came from, what an authorizer in front of the route
+/// published about it, what the call to the backend answered, and what the stage answered.
 /// A member no value here names is one the format renders as the unresolved placeholder,
 /// rather than a value invented for it.
 #[allow(clippy::too_many_arguments)]
@@ -193,6 +197,7 @@ fn context_of(
     request_id: &str,
     response: &RtResponse,
     latency: Duration,
+    reported: &super::dispatch::Reported,
 ) -> BTreeMap<String, String> {
     let received = SystemTime::now();
     let status = response.status().as_u16();
@@ -205,6 +210,15 @@ fn context_of(
         ("domainPrefix", api.api_id.clone()),
         ("httpMethod", req.method().to_string()),
         ("path", path.to_string()),
+        // `$context.protocol` is "the request protocol": what CARRIED this request, which is
+        // the one protocol this plane's front door serves — the same value the invocation's
+        // own event reports as `requestContext.http.protocol`
+        // ([`super::proxy_event::REQUEST_PROTOCOL`]), so a record and the event of one request
+        // cannot disagree about it.
+        (
+            "protocol",
+            crate::service::invoke::proxy_event::REQUEST_PROTOCOL.to_string(),
+        ),
         ("requestId", request_id.to_string()),
         ("routeKey", route_key.to_string()),
         ("extendedRequestId", request_id.to_string()),
@@ -218,12 +232,63 @@ fn context_of(
         ("responseLength", body.len().to_string()),
         ("responseLatency", latency.as_millis().to_string()),
         ("identity.sourceIp", source_ip()),
+        // `$context.dataProcessed` is "the amount of data processed in bytes": the bytes this
+        // stage moved for this one request ([`data_processed`]), which is what a stage is
+        // metered on.
+        ("dataProcessed", data_processed(req, response).to_string()),
     ]
     .into_iter()
     .map(|(member, value)| (member.to_string(), value))
     .collect();
     if let Some(agent) = req.headers().get(USER_AGENT_HEADER) {
         context.insert("identity.userAgent".to_string(), agent.to_string());
+    }
+    // What the CALL to the route's integration answered, for a request one answered:
+    // `$context.integrationStatus` is the status that call got and `$context.integrationLatency`
+    // is how long it took ([`super::dispatch::Reported`]). A request no backend answered — one
+    // refused ahead of the integration, one whose route fronts nothing this gateway could call
+    // — leaves both unresolved, where the format renders the placeholder rather than a status
+    // nothing answered.
+    if let Some(integration_status) = reported.integration_status {
+        context.insert(
+            "integrationStatus".to_string(),
+            integration_status.to_string(),
+        );
+    }
+    if let Some(integration_latency) = reported.integration_latency {
+        context.insert(
+            "integrationLatency".to_string(),
+            integration_latency.as_millis().to_string(),
+        );
+    }
+    // And WHICH call it was: `$context.integration.requestId` is the id the service that
+    // performed the integration named that call by — Lambda's own request id for the
+    // invocation — which is what joins this record to the record the backend left of the same
+    // call.
+    if let Some(integration_request_id) = reported.integration_request_id.as_deref() {
+        context.insert(
+            "integration.requestId".to_string(),
+            integration_request_id.to_string(),
+        );
+    }
+    // What the request's own AUTHORIZER published, under the `$context.authorizer.<member>`
+    // paths a format reads it by: "a Lambda authorizer's returned context map" is addressable
+    // per key, and the principal a policy-document authorizer identified is
+    // `$context.authorizer.principalId`. The nesting is flattened into member paths by the ONE
+    // reading this service has of that ([`super::proxy_event::flattened_context`]), so a
+    // handler's `requestContext.authorizer` and the record of the same request name one set of
+    // values. A request no authorizer decided publishes nothing, so such a reference stays
+    // unresolved.
+    if let Some(published) = reported.authorizer_context.as_ref() {
+        context.extend(crate::service::invoke::proxy_event::flattened_context(
+            &::serde_json::json!({ AUTHORIZER_MEMBER: published }),
+        ));
+    }
+    if let Some(principal) = reported.authorizer_principal.as_deref() {
+        context.insert(
+            format!("{AUTHORIZER_MEMBER}.principalId"),
+            principal.to_string(),
+        );
     }
     // `$context.error.message` is the message a REFUSED call was answered with — every
     // refusal this data plane renders carries a `message` member in its body — so it is read
@@ -244,6 +309,53 @@ fn context_of(
         }
     }
     context
+}
+
+/// The `$context` member every value an authorizer published sits under.
+const AUTHORIZER_MEMBER: &str = "authorizer";
+
+/// How many bytes this stage PROCESSED for one request, which `$context.dataProcessed`
+/// reports: the measure this plane derives from the two messages of the exchange.
+///
+/// Derived from the messages themselves — the request's method and target, the answer's
+/// status, each header field as the `name: value` line it is sent as, and each body — rather
+/// than from a figure estimated for the call, and from BOTH directions of the exchange, since
+/// that is what a stage is metered on. It is not the byte-exact wire length of the two
+/// messages: the parts of the framing neither message carries a value for (the request line's
+/// version, the status line's reason phrase, the blank line that ends a header block) are not
+/// counted.
+///
+/// The sums SATURATE, so a figure this large is reported as the largest count there is rather
+/// than wrapping: the quota on what one request may carry
+/// ([`crate::state::MAX_HTTP_API_PAYLOAD_BYTES`]) keeps a real call far below that, and a count
+/// is never a negative or a wrapped number.
+fn data_processed(req: &RtRequest, response: &RtResponse) -> usize {
+    let request_bytes = req
+        .method()
+        .len()
+        .saturating_add(req.uri().len())
+        .saturating_add(header_bytes(req.headers().iter()))
+        .saturating_add(req.body().bytes().map_or(0, <[u8]>::len));
+    let answer_bytes = response
+        .status()
+        .as_u16()
+        .to_string()
+        .len()
+        .saturating_add(header_bytes(response.headers().iter()))
+        .saturating_add(response.body().bytes().map_or(0, <[u8]>::len));
+    request_bytes.saturating_add(answer_bytes)
+}
+
+/// How many bytes these header fields carry: each one is sent as `name: value` followed by the
+/// line break that ends a field (RFC 9112 §5), so that framing is counted with it.
+fn header_bytes<'a>(fields: impl Iterator<Item = (&'a str, &'a str)>) -> usize {
+    const FIELD_FRAMING_BYTES: usize = ": \r\n".len();
+    fields.fold(0usize, |carried, (name, value)| {
+        carried
+            .saturating_add(name.len())
+            .saturating_add(value.len())
+            .saturating_add(FIELD_FRAMING_BYTES)
+    })
 }
 
 /// The address this call came from, as `$context.identity.sourceIp` reports it: the address
