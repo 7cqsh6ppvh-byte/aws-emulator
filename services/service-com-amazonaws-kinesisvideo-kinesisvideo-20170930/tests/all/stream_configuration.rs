@@ -5,8 +5,9 @@
 //! `DescribeImageGenerationConfiguration`, `DescribeMappedResourceConfiguration` and
 //! `DescribeEdgeConfiguration`, together with the three updates that write the state
 //! they report (`UpdateNotificationConfiguration`,
-//! `UpdateImageGenerationConfiguration`, `UpdateMediaStorageConfiguration`) and
-//! `StartEdgeConfigurationUpdate`.
+//! `UpdateImageGenerationConfiguration`, `UpdateMediaStorageConfiguration`),
+//! `StartEdgeConfigurationUpdate` and `ListEdgeAgentConfigurations`, which reports the
+//! stored edge configurations of one hub device.
 //!
 //! Every case drives the real request walk (route -> deserialize -> validate ->
 //! handle -> serialize) through [`MultiServiceRouter::dispatch`], so a response here
@@ -2323,6 +2324,354 @@ async fn a_configuration_write_over_persisted_media_needs_the_stream_to_retain_d
             answer.body
         );
     }
+}
+
+/// The account and region every `HubDeviceArn` in the edge-agent listing cases names an
+/// IoT thing under, in the one form `HubDeviceArn`'s modeled `@pattern`
+/// `^arn:[a-z\d-]+:iot:[a-z0-9-]+:[0-9]+:thing/[a-zA-Z0-9_.-]+$` accepts — so the
+/// boundary validator is the oracle for the pattern rather than this file.
+const HUB_DEVICE_ARN_PREFIX: &str = "arn:aws:iot:us-east-1:000000000000:thing/";
+
+/// An `EdgeConfig` naming the hub device `hub_device_arn`, recording from a source of
+/// `media_uri_type`. Every value satisfies its member's modeled constraint
+/// (`MediaUriSecretArn`'s Secrets Manager pattern, `MediaUriType`'s enum), so the
+/// boundary validator passes the request through to the rule under test.
+fn edge_config_on(hub_device_arn: &str, media_uri_type: &str) -> serde_json::Value {
+    serde_json::json!({
+        "HubDeviceArn": hub_device_arn,
+        "RecorderConfig": {
+            "MediaSourceConfig": {
+                "MediaUriSecretArn":
+                    "arn:aws:secretsmanager:us-east-1:000000000000:secret:edge-list",
+                "MediaUriType": media_uri_type
+            }
+        }
+    })
+}
+
+/// Create a stream that retains data (which an edge-configuration submission requires),
+/// wait for it to be `ACTIVE`, and submit `config` for it.
+async fn store_edge_configuration(
+    router: &MultiServiceRouter,
+    name: &str,
+    config: &serde_json::Value,
+) {
+    create_stream(
+        router,
+        name,
+        serde_json::json!({ "DataRetentionInHours": 24 }),
+    )
+    .await;
+    poll_until_active(router, name).await;
+    let answer = call(
+        router,
+        "/startEdgeConfigurationUpdate",
+        serde_json::json!({ "StreamName": name, "EdgeConfig": config }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {name:?}: StartEdgeConfigurationUpdate failed with {:?}",
+        answer.body
+    );
+}
+
+/// One page of `ListEdgeAgentConfigurations` for `hub_device_arn`, resumed at `token`
+/// when there is one and bounded by `max_results` when the row names one.
+async fn list_edge_agent_configurations(
+    router: &MultiServiceRouter,
+    hub_device_arn: &str,
+    max_results: Option<i64>,
+    token: Option<&str>,
+) -> Answer {
+    let mut request = serde_json::json!({ "HubDeviceArn": hub_device_arn });
+    if let Some(object) = request.as_object_mut() {
+        if let Some(bound) = max_results {
+            object.insert("MaxResults".to_string(), serde_json::json!(bound));
+        }
+        if let Some(token) = token {
+            object.insert("NextToken".to_string(), serde_json::json!(token));
+        }
+    }
+    call(router, "/listEdgeAgentConfigurations", request).await
+}
+
+/// The `StreamName` of every item of an `EdgeConfigs` list, in the order the listing
+/// returned them.
+fn listed_stream_names(answer: &Answer) -> Vec<String> {
+    answer
+        .body
+        .get("EdgeConfigs")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("StreamName").and_then(serde_json::Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// RULE: `ListEdgeAgentConfigurations` reports the stored edge configurations whose own
+/// `EdgeConfig.HubDeviceArn` is the one the request names — every one of them, and
+/// nothing else — each carrying the same state `DescribeEdgeConfiguration` reports for
+/// that stream.
+///
+/// The rows differ along how many configurations the named hub device holds (none, one,
+/// several), and the store also holds a stream carrying no edge configuration at all, so
+/// a listing that returned every stream would fail on each row.
+#[tokio::test]
+async fn edge_agent_configurations_are_listed_for_the_hub_device_they_name() {
+    let router = harness();
+
+    let hub_with_three = format!("{HUB_DEVICE_ARN_PREFIX}list-hub-three");
+    let hub_with_one = format!("{HUB_DEVICE_ARN_PREFIX}list-hub-one");
+    let hub_with_none = format!("{HUB_DEVICE_ARN_PREFIX}list-hub-none");
+
+    // (the stream, the hub device its edge configuration names, the source type it
+    // records from) — created out of name order, so the listing's own order is not the
+    // order of submission.
+    let stored: &[(&str, &String, &str)] = &[
+        ("list-edge-charlie", &hub_with_three, "RTSP_URI"),
+        ("list-edge-alpha", &hub_with_three, "FILE_URI"),
+        ("list-edge-bravo", &hub_with_one, "RTSP_URI"),
+        ("list-edge-delta", &hub_with_three, "RTSP_URI"),
+    ];
+    for (name, hub, media_uri_type) in stored {
+        store_edge_configuration(&router, name, &edge_config_on(hub, media_uri_type)).await;
+    }
+    // A stream of its own, with no edge configuration: it belongs to no hub device, so no
+    // listing may report it.
+    create_stream(
+        &router,
+        "list-edge-unconfigured",
+        serde_json::json!({ "DataRetentionInHours": 24 }),
+    )
+    .await;
+
+    // (case, the hub device the request names, the streams whose configurations it holds)
+    let rows: Vec<(&str, &String, Vec<&str>)> = vec![
+        (
+            "a hub device holding several configurations",
+            &hub_with_three,
+            vec!["list-edge-alpha", "list-edge-charlie", "list-edge-delta"],
+        ),
+        (
+            "a hub device holding one configuration",
+            &hub_with_one,
+            vec!["list-edge-bravo"],
+        ),
+        (
+            "a hub device holding none",
+            &hub_with_none,
+            Vec::new(),
+        ),
+    ];
+
+    for (case, hub, expected) in &rows {
+        let answer = list_edge_agent_configurations(&router, hub, None, None).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        let listed = listed_stream_names(&answer);
+        assert_eq!(
+            listed, *expected,
+            "case {case:?}: expected the configurations of that hub device, got {listed:?} \
+             in {:?}",
+            answer.body
+        );
+        // Everything fits in one page here, so the listing issues no resume token — and
+        // the member is JSON `null` rather than an absent key.
+        assert!(
+            answer.reports_null("NextToken"),
+            "case {case:?}: expected NextToken null on a single-page listing, got {:?}",
+            answer.body
+        );
+
+        // Each item carries the state the per-stream read reports for the same stream,
+        // which is what makes the listing a read of the ONE stored configuration.
+        for name in expected {
+            let described = call(
+                &router,
+                "/describeEdgeConfiguration",
+                serde_json::json!({ "StreamName": name }),
+            )
+            .await;
+            let item = answer
+                .body
+                .get("EdgeConfigs")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|items| {
+                    items.iter().find(|item| {
+                        item.get("StreamName").and_then(serde_json::Value::as_str) == Some(name)
+                    })
+                })
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: {name:?} is listed: {:?}", answer.body)
+                });
+            for member in [
+                "StreamARN",
+                "CreationTime",
+                "LastUpdatedTime",
+                "SyncStatus",
+                "EdgeConfig",
+            ] {
+                assert_eq!(
+                    item.get(member),
+                    described.body.get(member),
+                    "case {case:?}, stream {name:?}: expected the listed {member} to be the \
+                     stored one, got {:?} against {:?}",
+                    item.get(member),
+                    described.body.get(member)
+                );
+            }
+            // Nothing has failed, so the item describes no failure.
+            assert!(
+                item.get("FailedStatusDetails")
+                    .is_none_or(serde_json::Value::is_null),
+                "case {case:?}, stream {name:?}: expected no FailedStatusDetails, got {item:?}"
+            );
+        }
+    }
+
+    // The unconfigured stream is in no listing at all.
+    for (case, hub, _) in &rows {
+        let listed = listed_stream_names(&list_edge_agent_configurations(&router, hub, None, None).await);
+        assert!(
+            !listed.contains(&"list-edge-unconfigured".to_string()),
+            "case {case:?}: a stream with no edge configuration belongs to no hub device, \
+             got {listed:?}"
+        );
+    }
+
+    // The sync status in the listing is the live one: every configuration above was just
+    // submitted, so each reported SYNCING, and once the clock owes the terminal status
+    // the SAME listing reports that instead.
+    for (name, _, _) in stored {
+        poll_until_edge_synced(&router, name).await;
+    }
+    let settled = list_edge_agent_configurations(&router, &hub_with_three, None, None).await;
+    let statuses: Vec<String> = settled
+        .body
+        .get("EdgeConfigs")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("SyncStatus").and_then(serde_json::Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        statuses,
+        vec![kvs::state::SYNC_STATUS_IN_SYNC.to_string(); 3],
+        "case \"a settled hub device\": expected every listed SyncStatus to be the terminal \
+         one, got {:?}",
+        settled.body
+    );
+}
+
+/// RULE: the listing is paginated — one call returns at most `MaxResults` items (the
+/// documented default when the request names none) and a `NextToken` only while
+/// configurations are left over, and walking the tokens returns every configuration of
+/// the hub device exactly once; a token the listing never issued is refused as an invalid
+/// argument.
+///
+/// The rows differ along the page bound: absent (the documented default), the modeled
+/// minimum, an intermediate one, and the modeled maximum, which exceeds the stored set.
+#[tokio::test]
+async fn an_edge_agent_configuration_listing_paginates_by_max_results() {
+    let router = harness();
+
+    let hub = format!("{HUB_DEVICE_ARN_PREFIX}page-hub");
+    // Six configurations: one more than the default page of 5 that
+    // `ListEdgeAgentConfigurationsInput$MaxResults` documents, so the default paginates.
+    let names: Vec<String> = (0..6).map(|index| format!("page-edge-{index}")).collect();
+    for name in &names {
+        store_edge_configuration(&router, name, &edge_config_on(&hub, "RTSP_URI")).await;
+    }
+
+    // (case, the bound the request names, the most items one page may carry)
+    let rows: &[(&str, Option<i64>, usize)] = &[
+        ("no MaxResults, the documented default of 5", None, 5),
+        ("the modeled minimum page bound", Some(1), 1),
+        ("an intermediate page bound", Some(2), 2),
+        ("the modeled maximum page bound", Some(10), 10),
+    ];
+
+    for (case, max_results, bound) in rows {
+        let mut walked: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        // One page per configuration is the most a correct walk can take; the guard is
+        // what turns a listing that never terminates into a failure rather than a hang.
+        for page in 0..=names.len() {
+            let answer =
+                list_edge_agent_configurations(&router, &hub, *max_results, token.as_deref()).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}, page {page}: expected HTTP 200, got {} {:?}",
+                answer.status, answer.body
+            );
+            let listed = listed_stream_names(&answer);
+            assert!(
+                listed.len() <= *bound,
+                "case {case:?}, page {page}: expected at most {bound} items, got {listed:?}"
+            );
+            walked.extend(listed);
+            token = answer
+                .body
+                .get("NextToken")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            if token.is_none() {
+                assert!(
+                    answer.reports_null("NextToken"),
+                    "case {case:?}, page {page}: expected NextToken null on the last page, got \
+                     {:?}",
+                    answer.body
+                );
+                break;
+            }
+        }
+        assert!(
+            token.is_none(),
+            "case {case:?}: the walk did not end within {} pages, last token {token:?}",
+            names.len() + 1
+        );
+        assert_eq!(
+            walked, names,
+            "case {case:?}: expected every configuration of the hub device exactly once, got \
+             {walked:?}"
+        );
+    }
+
+    // A token this listing never issued is not a resume point: it satisfies `NextToken`'s
+    // modeled pattern (it is base64), so it reaches the handler and is refused there.
+    let answer = list_edge_agent_configurations(
+        &router,
+        &hub,
+        None,
+        Some(&aws_smithy_types::base64::encode("not-a-token-this-listing-minted")),
+    )
+    .await;
+    assert_eq!(
+        (answer.status, answer.error_code().as_str()),
+        (400, "InvalidArgumentException"),
+        "case \"a NextToken this listing never issued\": expected a 400 invalid argument, got \
+         {} {:?}",
+        answer.status,
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        "The NextToken provided is not valid.",
+        "case \"a NextToken this listing never issued\": got {:?}",
+        answer.body
+    );
 }
 
 /// Assert `answer` is the refusal every stream mutation of a non-`ACTIVE` stream gets:

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListEdgeAgentConfigurations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListEdgeAgentConfigurations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListEdgeAgentConfigurations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports a page of the stored edge configurations whose `EdgeConfig.HubDeviceArn` is the
+//! one the request names, in sorted `StreamName` order. Reporting only: the single write it
+//! performs is
+//! [`crate::state::ComAmazonawsKinesisvideoKinesisvideo20170930State::settle_clock`],
+//! which materialises the sync moves the clock already owed.
 //!
 //! ## Shape of an operation
 //!
@@ -141,7 +137,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for ListEdgeAgentConfigurations<Eng>
 {
     type Input = ListEdgeAgentConfigurationsInput;
-    type Output = ListEdgeAgentConfigurationsOutput;
+    type Output = Report<ListEdgeAgentConfigurationsOutput>;
     type Error = ListEdgeAgentConfigurationsError;
 
     const NAME: &'static str = "ListEdgeAgentConfigurations";
@@ -154,18 +150,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListEdgeAgentConfigurations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListEdgeAgentConfigurationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListEdgeAgentConfigurationsErrorModeled::ClientLimitExceededException(
+                    ClientLimitExceededException {
+                        message: Some(
+                            "The stream store is unavailable. Try again later.".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `MaxResults` is the page bound; absent, the documented default applies.
+        let page_size = usize::try_from(input.max_results.unwrap_or(DEFAULT_PAGE_SIZE))
+            .unwrap_or(1)
+            .max(1);
+
+        // An empty token is the modeled "start from the beginning" value (`NextToken`
+        // has a minimum length of 0); anything else must decode.
+        let resume_after = match input.next_token.as_deref() {
+            None | Some("") => None,
+            Some(token) => Some(decode_token(token).ok_or_else(|| {
+                ListEdgeAgentConfigurationsError::from(
+                    ListEdgeAgentConfigurationsErrorModeled::InvalidArgumentException(
+                        InvalidArgumentException {
+                            message: Some("The NextToken provided is not valid.".to_string()),
+                        },
+                    ),
+                )
+            })?),
+        };
+
+        let mut store = state.lock();
+        store.settle_clock();
+
+        // "Returns an array of edge configurations associated with the specified Edge
+        // Agent. In the request, you must specify the Edge Agent HubDeviceArn": the
+        // listing is the stored edge configurations whose own `HubDeviceArn` names that
+        // device, so a stream carrying no edge configuration, and one whose
+        // configuration names another device, are both outside it.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListEdgeAgentConfigurations"))
+        // `streams` is sorted by name, so the token resolves against the live key set
+        // rather than against a snapshot: a configuration deleted between pages simply
+        // is not there.
+        let mut matching = store
+            .streams
+            .values()
+            .filter(|stream| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| stream.stream_name.as_str() > after)
+            })
+            .filter_map(|stream| {
+                let edge = stream.edge.as_ref()?;
+                (edge.config.hub_device_arn == input.hub_device_arn)
+                    .then(|| edge_agent_configuration(stream, edge))
+            });
+
+        let page: Vec<ListEdgeAgentConfigurationsEdgeConfig> =
+            matching.by_ref().take(page_size).collect();
+        // The token is emitted only when a configuration is actually left over, so the
+        // last page carries none.
+        let next_token = matching.next().and_then(|_| {
+            page.last()
+                .and_then(|last| last.stream_name.as_deref())
+                .map(encode_token)
+        });
+
+        Ok(Report::of(ListEdgeAgentConfigurationsOutput {
+            edge_configs: Some(page),
+            // Absent on the last page, where it reaches the wire as JSON `null` (see
+            // [`Report`]) rather than as a missing key.
+            next_token,
+        }))
     }
+}
+
+/// One stored edge configuration, as this listing reports it.
+///
+/// The same state `DescribeEdgeConfiguration` reports for one stream, in this listing's
+/// own modeled item shape: the stream the configuration belongs to, when it was first
+/// created and last updated, and its current `SyncStatus`.
+fn edge_agent_configuration(
+    stream: &crate::state::Stream,
+    edge: &crate::state::EdgeConfiguration,
+) -> ListEdgeAgentConfigurationsEdgeConfig {
+    ListEdgeAgentConfigurationsEdgeConfig {
+        stream_name: Some(stream.stream_name.clone()),
+        stream_arn: Some(stream.stream_arn.clone()),
+        creation_time: Some(::aws_smithy_types::DateTime::from_millis(
+            edge.creation_time_millis,
+        )),
+        last_updated_time: Some(::aws_smithy_types::DateTime::from_millis(
+            edge.last_updated_time_millis,
+        )),
+        sync_status: Some(edge.sync_status.clone()),
+        // `FailedStatusDetails` describes a sync that FAILED. No Edge Agent runs against
+        // this emulator and no stored sync has failed, so there is nothing to describe.
+        failed_status_details: None,
+        edge_config: Some(edge.config.clone()),
+    }
+}
+
+/// The page bound a request that names no `MaxResults` gets: "The maximum number of edge
+/// configurations to return in the response. The default is 5"
+/// (`ListEdgeAgentConfigurationsInput$MaxResults` docs), so the value is AWS's rather than
+/// chosen here. It sits inside `ListEdgeAgentConfigurationsInputLimit`'s modeled range
+/// 1..10.
+const DEFAULT_PAGE_SIZE: i32 = 5;
+
+/// The marker every `NextToken` this listing mints carries, before the resume key.
+/// It is what makes a token verifiable: a string that merely happens to be base64 is
+/// not a resume point.
+const PAGE_TOKEN_PREFIX: &str = "kinesisvideo/edge-agent-configurations/v1/";
+
+/// Encode the last-returned stream name as an opaque `NextToken`.
+///
+/// Base64 because `NextToken`'s modeled `@pattern` is `^[a-zA-Z0-9+/=]*$` — exactly
+/// the standard base64 alphabet — so an encoded name of any shape satisfies it. The
+/// codec is `aws_smithy_types::base64`, as on this service's other listings.
+fn encode_token(stream_name: &str) -> String {
+    ::aws_smithy_types::base64::encode(format!("{PAGE_TOKEN_PREFIX}{stream_name}"))
+}
+
+/// The stream name an opaque `NextToken` carries, or `None` when it is not one this
+/// listing issued.
+fn decode_token(token: &str) -> Option<String> {
+    let decoded = String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
+    decoded.strip_prefix(PAGE_TOKEN_PREFIX).map(str::to_string)
 }
