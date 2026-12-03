@@ -210,8 +210,8 @@ async fn states_hash_returns_the_published_digest_of_its_input() {
     }
 }
 
-/// What `States.Hash` refuses: an algorithm outside the five the language names, and
-/// an input past its documented character bound.
+/// What `States.Hash` refuses: an algorithm outside the five the language names, data
+/// that carries no value at all, and an input past its documented character bound.
 #[tokio::test]
 async fn states_hash_refuses_an_unnamed_algorithm_and_an_oversized_input() {
     let emulator = Emulator::new();
@@ -231,9 +231,9 @@ async fn states_hash_refuses_an_unnamed_algorithm_and_an_oversized_input() {
             "Invalid arguments in States.Hash",
         ),
         (
-            "data that is not a string".to_string(),
+            "data that carries no value".to_string(),
             "States.Hash($.data, 'MD5')".to_string(),
-            json!({ "data": 17 }),
+            json!({ "data": Value::Null }),
             "Invalid arguments in States.Hash",
         ),
         (

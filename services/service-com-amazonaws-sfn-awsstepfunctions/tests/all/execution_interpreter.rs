@@ -29,8 +29,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{MAX_CAUSE_BYTES, MAX_ERROR_BYTES};
 
 use crate::state_machine_lifecycle::{
-    create_machine, describe_execution, error_code, start_execution, string, Emulator,
-    PAST_THE_EXECUTION_DELAY,
+    create_machine, describe_execution, error_code, settled_execution, start_execution, string,
+    Emulator, PAST_THE_EXECUTION_DELAY,
 };
 
 /// What a row expects the execution to end as.
@@ -994,9 +994,12 @@ async fn an_execution_waiting_at_a_task_past_its_definition_timeout_times_out() 
 /// in a modelled `States.*` failure, and the emulator keeps serving.
 ///
 /// Rows vary along WHICH ceiling is asked past — the bytes and the nesting of the
-/// document a state produces, the nesting of `Map` iterations, the nesting and the
-/// length of an intrinsic invocation, the segment count of a reference path — and
-/// along the malformed forms of each parser's own syntax.
+/// document a state produces, the nesting of `Map` iterations, the length of an
+/// intrinsic invocation, the segment count of a reference path — and
+/// along the malformed forms of each parser's own syntax. How deeply an intrinsic
+/// invocation NESTS is a rule of the definition, so it is refused when the state
+/// machine is created and is pinned where that refusal is
+/// (`tests/all/intrinsic_argument_rules.rs`).
 #[tokio::test]
 async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running() {
     /// `levels` `Map` states nested one inside the next, around a `Pass`.
@@ -1018,16 +1021,6 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
 
     // (case, definition, input, the error the execution must report)
     let cases: Vec<(&str, String, String, &str)> = vec![
-        (
-            "an intrinsic invocation nested past the depth this service evaluates",
-            format!(
-                r#"{{"StartAt":"A","States":{{"A":{{"Type":"Pass","Parameters":{{"x.$":"{}1{}"}},"End":true}}}}}}"#,
-                "States.Array(".repeat(20),
-                ")".repeat(20)
-            ),
-            "{}".to_string(),
-            "States.Runtime",
-        ),
         (
             "an intrinsic invocation longer than this service evaluates",
             format!(
@@ -1225,10 +1218,9 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
         let machine = create_machine(&emulator, &format!("bounded-{index}"), definition).await;
         started.push(start_execution(&emulator, &machine, "only", input).await);
     }
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
 
     for ((case, _, _, expected), execution) in cases.iter().zip(started) {
-        let described = describe_execution(&emulator, &execution).await;
+        let described = settled_execution(&emulator, case, &execution).await;
         assert_eq!(
             described.get("status").and_then(Value::as_str),
             Some("FAILED"),
@@ -1254,8 +1246,7 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
     )
     .await;
     let run = start_execution(&emulator, &healthy, "only", "{}").await;
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
-    let described = describe_execution(&emulator, &run).await;
+    let described = settled_execution(&emulator, "still serving", &run).await;
     assert_eq!(
         described.get("status").and_then(Value::as_str),
         Some("SUCCEEDED"),

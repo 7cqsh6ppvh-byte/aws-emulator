@@ -92,6 +92,9 @@ pub(super) fn invoke_intrinsic(
                 // "Invalid arguments in <function>": the one detail every way an
                 // argument can be wrong is reported under.
                 Invalid::Arguments => invalid_intrinsic_arguments(name),
+                // The same sentence, and then the ARGUMENT RULE that was broken, for
+                // the two rules the service states a reason for.
+                Invalid::ArgumentsBecause(rule) => invalid_intrinsic_arguments_because(name, rule),
                 // The function itself failed on the arguments it was given, and says
                 // what it could not do with them, naming itself.
                 Invalid::Function(why) => why,
@@ -284,16 +287,154 @@ fn hash_hex(algorithm: &str, data: &[u8]) -> Option<String> {
     })
 }
 
-/// Why one intrinsic function could not be applied, in the two classes the service
+/// Why one intrinsic function could not be applied, in the classes the service
 /// reports them under ([`invoke_intrinsic`]).
 pub(super) enum Invalid {
     /// The arguments are not the ones this function takes: one is missing, one is of
     /// another type, one is a figure outside the function's domain. The service reports
     /// every one of those the same way ([`invalid_intrinsic_arguments`]).
     Arguments,
+    /// The arguments are not the ones this function takes, and the broken rule is one
+    /// the service states a REASON for, after the sentence naming the function
+    /// ([`invalid_intrinsic_arguments_because`]).
+    ArgumentsBecause(&'static str),
     /// The function itself could not do what the arguments asked of it, and says what
     /// it could not do ([`intrinsic_function_error`]).
     Function(String),
+}
+
+/// The argument COUNTS each intrinsic function takes, or `None` for one whose count is
+/// not fixed.
+///
+/// Every intrinsic the Amazon States Language defines has a fixed arity, written in the
+/// signature the language documents it with (`States.ArrayGetItem(array, index)`,
+/// `States.MathRandom(start, end[, seed])`), and a call made with any other number of
+/// arguments is not a call of that function — so it is refused before the function is
+/// applied rather than evaluated on whatever arguments happen to be there.
+///
+/// Two functions are written with no fixed count and so are not listed: `States.Array`
+/// builds an array OF its arguments, however many it is given, and `States.Format`
+/// takes a template plus exactly one argument per `{}` occurrence IN that template,
+/// which only rendering it counts ([`format_rendered`]).
+fn argument_counts(name: &str) -> Option<&'static [usize]> {
+    Some(match name {
+        // `States.ArrayGetItem(array, index)`, `States.ArrayContains(array, value)`,
+        // `States.ArrayPartition(array, chunkSize)`, `States.StringSplit(string,
+        // splitter)`, `States.MathAdd(value1, value2)`, `States.Hash(data, algorithm)`.
+        "States.ArrayGetItem"
+        | "States.ArrayContains"
+        | "States.ArrayPartition"
+        | "States.StringSplit"
+        | "States.MathAdd"
+        | "States.Hash" => &[2],
+        // `States.ArrayLength(array)`, `States.ArrayUnique(array)`,
+        // `States.Base64Encode(data)`, `States.Base64Decode(base64)`,
+        // `States.StringToJson(string)`, `States.JsonToString(value)`.
+        "States.ArrayLength"
+        | "States.ArrayUnique"
+        | "States.Base64Encode"
+        | "States.Base64Decode"
+        | "States.StringToJson"
+        | "States.JsonToString" => &[1],
+        // `States.ArrayRange(start, end, step)`, `States.JsonMerge(json1, json2,
+        // isDeepMerge)`.
+        "States.ArrayRange" | "States.JsonMerge" => &[3],
+        // `States.MathRandom(start, end)`, with the seed as an optional third.
+        "States.MathRandom" => &[2, 3],
+        // `States.UUID()` takes none.
+        "States.UUID" => &[0],
+        _ => return None,
+    })
+}
+
+/// The reason the service words after the sentence naming the function, for the
+/// functions whose argument-COUNT rule it states a reason for.
+///
+/// The sentence naming the function is the whole of what a wrong count is reported
+/// with for almost every intrinsic ([`invalid_intrinsic_arguments`]); the functions
+/// listed here are the ones the service follows it with the rule that was broken, so
+/// the clause is stated for exactly those and never derived from the count.
+fn stated_count_rule(name: &str) -> Option<&'static str> {
+    match name {
+        "States.JsonToString" => Some(ONE_ARGUMENT_ONLY),
+        _ => None,
+    }
+}
+
+/// How `States.Format` renders its template, and what it reports when the arguments it
+/// was handed are not one per `{}` occurrence in it.
+///
+/// `raw` carries each argument's own TEXT ([`apply_intrinsic`]), because the backslash
+/// escaping of `'`, `{`, `}` and `\` is syntax of that text: a brace pair is a
+/// placeholder only where the invocation wrote it BARE, so inside a quoted literal
+/// `\{`, `\}`, `\'` and `\\` stand for themselves and consume no argument. The escapes
+/// are therefore applied HERE, over the literal's own text, and not a second time over
+/// the value it denotes. A template that came from a path or a nested invocation is not
+/// invocation text, so a backslash in it is data of its own.
+fn format_rendered(arguments: &[Value], raw: &[String]) -> Result<Value, Invalid> {
+    let selected = arguments
+        .first()
+        .and_then(Value::as_str)
+        .ok_or(Invalid::Arguments)?;
+    let literal = raw.first().and_then(|text| quoted_literal(text));
+    let template = literal.unwrap_or(selected);
+    let mut rendered = String::with_capacity(template.len());
+    let mut next = 1usize;
+    let mut characters = template.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' if literal.is_some() => {
+                if let Some(escaped) = characters.next() {
+                    rendered.push(escaped);
+                }
+            }
+            '{' if characters.peek() == Some(&'}') => {
+                characters.next();
+                let value = arguments.get(next).ok_or(Invalid::Arguments)?;
+                next += 1;
+                match value {
+                    Value::String(text) => rendered.push_str(text),
+                    other => rendered.push_str(&other.to_string()),
+                }
+            }
+            other => rendered.push(other),
+        }
+    }
+    // The template plus ONE argument per occurrence: an argument the template has no
+    // placeholder for is as wrong as a placeholder with no argument, so a call carrying
+    // a surplus one is refused rather than rendered without it.
+    if next != arguments.len() {
+        return Err(Invalid::Arguments);
+    }
+    Ok(Value::String(rendered))
+}
+
+/// `value` with every object under it holding its members in NAME order.
+///
+/// A JSON object is the same value whatever order its members are written in, so two
+/// documents that differ only in that order have the same reading here — which is what
+/// makes a comparison of these STRUCTURAL ([`apply_intrinsic`]'s `States.ArrayUnique`)
+/// rather than a comparison of how each document happened to be written. The walk is
+/// the document's own, and a document reaching it was parsed by the maintained JSON
+/// reader, so its nesting is bounded by that reader's own recursion limit.
+fn with_members_in_name_order(value: &Value) -> Value {
+    match value {
+        Value::Object(members) => {
+            let mut names: Vec<&String> = members.keys().collect();
+            names.sort();
+            Value::Object(
+                names
+                    .into_iter()
+                    .filter_map(|name| {
+                        let held = members.get(name)?;
+                        Some((name.clone(), with_members_in_name_order(held)))
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(with_members_in_name_order).collect()),
+        scalar => scalar.clone(),
+    }
 }
 
 /// Apply one intrinsic function to its evaluated arguments.
@@ -343,44 +484,37 @@ pub(super) fn apply_intrinsic(
         Ok(items)
     };
 
-    match name {
-        "States.Format" => {
-            // A brace pair is a placeholder only where the invocation wrote it BARE:
-            // inside a quoted literal a backslash makes the character after it data,
-            // so `\{`, `\}`, `\'` and `\\` stand for themselves and consume no
-            // argument. The escapes are therefore applied HERE, over the literal's
-            // own text, and not a second time over the value it denotes. A template
-            // that came from a path or a nested invocation is not invocation text, so
-            // a backslash in it is data of its own.
-            let selected = string(0)?;
-            let literal = raw.first().and_then(|text| quoted_literal(text));
-            let template = literal.unwrap_or(selected.as_str());
-            let mut rendered = String::with_capacity(template.len());
-            let mut next = 1usize;
-            let mut characters = template.chars().peekable();
-            while let Some(character) = characters.next() {
-                match character {
-                    '\\' if literal.is_some() => {
-                        if let Some(escaped) = characters.next() {
-                            rendered.push(escaped);
-                        }
-                    }
-                    '{' if characters.peek() == Some(&'}') => {
-                        characters.next();
-                        let value = argument(next)?;
-                        next += 1;
-                        match value {
-                            Value::String(text) => rendered.push_str(text),
-                            other => rendered.push_str(&other.to_string()),
-                        }
-                    }
-                    other => rendered.push(other),
-                }
-            }
-            Ok(Value::String(rendered))
+    // Every intrinsic the language defines has a fixed arity ([`argument_counts`]), so
+    // a call made with another number of arguments is refused here — before the
+    // function is applied — rather than evaluated on the arguments that are there.
+    if let Some(counts) = argument_counts(name) {
+        if !counts.contains(&arguments.len()) {
+            return Err(match stated_count_rule(name) {
+                // The reason the service words for this function's count rule.
+                Some(rule) => Invalid::ArgumentsBecause(rule),
+                // Every other count is reported without one.
+                None => Invalid::Arguments,
+            });
         }
+    }
+
+    match name {
+        // Every way this function's arguments can be wrong is the same rule: a template
+        // and one argument per `{}` occurrence in it.
+        "States.Format" => format_rendered(arguments, raw).map_err(|why| match why {
+            Invalid::Arguments => Invalid::ArgumentsBecause(FORMAT_PLACEHOLDER_COUNT),
+            stated => stated,
+        }),
         "States.StringToJson" => {
             let text = string(0)?;
+            // A document of nothing but whitespace carries NO value, which is the
+            // absence of one rather than a document that failed to parse: the maintained
+            // reader is handed only text that has a value to read. Every other document
+            // — a bare scalar, an object, an array, text in any script — is that reader's
+            // to parse, and what it could not read is reported as it reported it.
+            if text.trim().is_empty() {
+                return Ok(Value::Null);
+            }
             serde_json::from_str(&text).map_err(|error| {
                 Invalid::Function(format!(
                     "Cannot convert String to Json in {name}, caused by: {}",
@@ -409,7 +543,14 @@ pub(super) fn apply_intrinsic(
             Ok(Value::Bool(items.iter().any(|item| item == looked_for)))
         }
         "States.ArrayRange" => {
-            let (start, end, step) = (number(0)?, number(1)?, number(2)?);
+            // "the start, end and step arguments must be integers": a fractional one is
+            // TRUNCATED to the integer it holds, so the range is built from whole
+            // numbers whatever figures the arguments carried.
+            let (start, end, step) = (
+                number(0)?.trunc(),
+                number(1)?.trunc(),
+                number(2)?.trunc(),
+            );
             if step == 0.0 {
                 return Err(Invalid::Arguments);
             }
@@ -442,13 +583,15 @@ pub(super) fn apply_intrinsic(
         }
         "States.ArrayLength" => Ok(json!(array(0)?.len())),
         "States.ArrayUnique" => {
-            // Compared by the canonical TEXT of each value, through a set, so the
+            // Compared by the canonical TEXT of each element — its members in name
+            // order, so two objects that differ only in the order they were written in
+            // are ONE element ([`with_members_in_name_order`]) — through a set, so the
             // pass is O(n log n) rather than the O(n^2) a linear scan per item would
             // cost on an array the execution input sized.
             let mut seen = BTreeSet::new();
             let mut unique: Vec<Value> = Vec::new();
             for item in array(0)? {
-                if seen.insert(item.to_string()) {
+                if seen.insert(with_members_in_name_order(&item).to_string()) {
                     unique.push(item);
                 }
             }
@@ -471,19 +614,31 @@ pub(super) fn apply_intrinsic(
             }
             Ok(Value::Object(merged))
         }
-        "States.MathAdd" => Ok(json_number(number(0)? + number(1)?)),
+        // "States.MathAdd(value1, value2) ... returns the sum of two numbers". Each
+        // argument is read as the integer nearest it and is held to the 32-bit signed
+        // range, and so is the sum: a figure outside that range is a figure this
+        // function does not add rather than one carried forward into the data.
+        "States.MathAdd" => {
+            let sum = whole_int32(number(0)?)? + whole_int32(number(1)?)?;
+            if !int32_range().contains(&sum) {
+                return Err(Invalid::Arguments);
+            }
+            Ok(json!(sum))
+        }
         "States.MathRandom" => {
             let (start, end) = (number(0)?, number(1)?);
-            if end < start {
+            // The draw is in `[start, end)`, so a range whose bounds meet — or whose
+            // end precedes its start — holds no value to draw, and is an argument pair
+            // this function does not take rather than a draw of its own start.
+            if end <= start {
                 return Err(Invalid::Arguments);
             }
             let mut seed = match arguments.get(2).and_then(Value::as_f64) {
                 Some(seed) => seed as u64,
                 None => super::super::now_nanos(),
             };
-            // The draw is in `[start, end)`: the end of the range is EXCLUSIVE, so
-            // the span is the DISTANCE between the bounds rather than one more than
-            // it, and a range whose bounds meet carries only its start.
+            // The end of the range is EXCLUSIVE, so the span is the DISTANCE between
+            // the bounds rather than one more than it.
             //
             // Both bounds are caller-chosen finite numbers, so every step of this is
             // saturating: a float-to-integer cast saturates, and the addition would
@@ -541,7 +696,18 @@ pub(super) fn apply_intrinsic(
         // input", returned as the hex digest of one of the algorithms the language
         // names, with a documented 10,000-character input limit.
         "States.Hash" => {
-            let data = string(0)?;
+            // The data argument is a JSON VALUE rather than a string member: whatever
+            // the document carries is hashed as the text that value is serialized as, so
+            // a number, a flag, an array or an object has a digest exactly as a string
+            // does. A string is hashed as the characters it holds and not as the
+            // quoted literal it would be written as.
+            let data = match argument(0)? {
+                Value::String(text) => text.clone(),
+                // A JSON null carries no value, so there is nothing to hash: that is an
+                // argument this function does not take.
+                Value::Null => return Err(Invalid::Arguments),
+                held => held.to_string(),
+            };
             let characters = data.chars().count();
             if characters > MAX_HASH_CHARS {
                 return Err(Invalid::Function(format!(
@@ -576,3 +742,73 @@ pub(super) fn json_number(value: f64) -> Value {
     }
     json!(value)
 }
+
+/// The 32-bit signed integers `States.MathAdd` adds, as the range its arguments and its
+/// result are held to.
+fn int32_range() -> ::std::ops::RangeInclusive<i64> {
+    i64::from(i32::MIN)..=i64::from(i32::MAX)
+}
+
+/// `value` as the 32-bit signed integer `States.MathAdd` reads one of its arguments as:
+/// the integer NEAREST it, which is how a non-integer argument becomes one; a figure
+/// outside that range is an argument the function does not take.
+fn whole_int32(value: f64) -> Result<i64, Invalid> {
+    let rounded = value.round();
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&rounded) {
+        return Err(Invalid::Arguments);
+    }
+    Ok(rounded as i64)
+}
+
+/// Whether `text`, written where the language takes an expression, is an
+/// intrinsic-function invocation a DEFINITION may carry — the two rules of the
+/// invocation's own grammar that hold whatever the state's data turns out to be.
+///
+/// The two are the ones a definition can be judged by without running it: a chain may
+/// nest at most [`MAX_INTRINSIC_NESTING`] functions, and every argument is a path, a
+/// quoted string, a scalar literal or another invocation, so a JSON object or array
+/// written as an argument is not an argument of one. Everything else about an
+/// invocation — whether its name is a function this service carries, whether it was
+/// handed the arguments that function takes, whether the paths in it select anything —
+/// is what EVALUATING it answers, and a definition carrying such an invocation is
+/// created and fails at the state that evaluates it. Text this parser cannot read as an
+/// invocation at all (one never closed, one whose quoted string never ends) is left to
+/// that evaluation too, so a definition is refused here only for a rule it is SHOWN to
+/// break.
+pub(super) fn admissible_intrinsic_call(text: &str) -> bool {
+    admissible_call(text.trim(), 1)
+}
+
+/// [`admissible_intrinsic_call`], carrying how many functions the chain this
+/// invocation sits in has already nested.
+fn admissible_call(text: &str, nested: usize) -> bool {
+    if nested > MAX_INTRINSIC_NESTING {
+        return false;
+    }
+    let Some(open) = text.find('(') else {
+        return true;
+    };
+    if !text.ends_with(')') {
+        return true;
+    }
+    let Ok(arguments) = split_arguments(&text[open + 1..text.len() - 1]) else {
+        return true;
+    };
+    arguments
+        .iter()
+        .all(|argument| admissible_argument(argument.trim(), nested))
+}
+
+/// Whether one ARGUMENT of an invocation is one of the forms the language writes an
+/// intrinsic argument in.
+fn admissible_argument(text: &str, nested: usize) -> bool {
+    if text.starts_with(INTRINSIC_NAME_PREFIX) && text.contains('(') {
+        return admissible_call(text, nested + 1);
+    }
+    // A path, a quoted string and a scalar literal are what is left; a composite JSON
+    // literal is written with the mark it opens with, and is none of them.
+    !text.starts_with('{') && !text.starts_with('[')
+}
+
+/// What every intrinsic function the Amazon States Language defines is named with.
+pub(super) const INTRINSIC_NAME_PREFIX: &str = "States.";

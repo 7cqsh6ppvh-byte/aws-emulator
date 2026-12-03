@@ -4682,26 +4682,33 @@ fn reference_field_message(field: &str) -> String {
 }
 
 /// Whether `text` is written as something the language EVALUATES: a reference path, or
-/// an invocation of an intrinsic function.
+/// an invocation of an intrinsic function a definition may carry.
 ///
-/// The two forms the language spells an evaluated value in, read off the text's
-/// OPENING: a path starts at the state's data or at the context object
-/// ([`looks_like_a_path`]), and every intrinsic the language defines is named
-/// `States.<Name>`. Whether the invocation itself is well formed — its arguments
-/// closed, its name one this service carries — is not decided here: that is what
-/// evaluating it answers, and a definition carrying such an invocation is created and
-/// fails at the state that evaluates it.
+/// The two forms the language spells an evaluated value in: a path starts at the
+/// state's data or at the context object ([`looks_like_a_path`]), and every intrinsic
+/// the language defines is named `States.<Name>`. An invocation is judged by the two
+/// rules of its own grammar that hold whatever the state's data turns out to be — how
+/// many functions it nests, and the forms its arguments are written in
+/// ([`super::intrinsics::admissible_intrinsic_call`]). Everything else about it —
+/// whether its name is a function this service carries, whether it was handed the
+/// arguments that function takes — is not decided here: that is what evaluating it
+/// answers, and a definition carrying such an invocation is created and fails at the
+/// state that evaluates it.
 fn reads_as_an_expression(text: &str) -> bool {
-    looks_like_a_path(text) || text.starts_with(INTRINSIC_PREFIX)
+    if looks_like_a_path(text) {
+        return true;
+    }
+    text.starts_with(INTRINSIC_PREFIX) && super::intrinsics::admissible_intrinsic_call(text)
 }
 
-/// What every intrinsic function the Amazon States Language defines is named with.
-const INTRINSIC_PREFIX: &str = "States.";
+/// What every intrinsic function the Amazon States Language defines is named with,
+/// which is the name the evaluator reads one by ([`super::intrinsics`]).
+const INTRINSIC_PREFIX: &str = super::intrinsics::INTRINSIC_NAME_PREFIX;
 
 /// Whether `text` reads as an intrinsic-function invocation, which the language
 /// spells `States.<Name>(<arguments>)`.
 fn looks_like_an_intrinsic(text: &str) -> bool {
-    text.starts_with("States.") && text.contains('(') && text.ends_with(')')
+    text.starts_with(INTRINSIC_PREFIX) && text.contains('(') && text.ends_with(')')
 }
 
 /// One transition a state declares: where it goes, where in the state the member that

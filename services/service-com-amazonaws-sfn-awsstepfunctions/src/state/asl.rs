@@ -983,6 +983,26 @@ pub(super) fn invalid_intrinsic_arguments(name: &str) -> String {
     format!("Invalid arguments in {name}")
 }
 
+/// [`invalid_intrinsic_arguments`], and then the ARGUMENT RULE the call broke.
+///
+/// Two of the language's argument rules are reported with the reason stated after the
+/// sentence naming the function, because the sentence alone does not say WHICH rule a
+/// reader has to correct: `States.JsonToString`'s single argument
+/// ([`ONE_ARGUMENT_ONLY`]) and `States.Format`'s one argument per placeholder
+/// ([`FORMAT_PLACEHOLDER_COUNT`]). The clause is fixed text for its reason class.
+pub(super) fn invalid_intrinsic_arguments_because(name: &str, rule: &str) -> String {
+    format!("{}: {rule}", invalid_intrinsic_arguments(name))
+}
+
+/// The rule a `States.JsonToString` call handed more than the one argument it takes
+/// broke: RECORDED text, word for word.
+pub(super) const ONE_ARGUMENT_ONLY: &str = "only a single argument is allowed.";
+
+/// The rule a `States.Format` call whose arguments are not one per `{}` occurrence in
+/// its template broke: RECORDED text, word for word.
+pub(super) const FORMAT_PLACEHOLDER_COUNT: &str =
+    "number of arguments do not match the occurrences of {}.";
+
 /// The detail an intrinsic function that FAILED on its arguments reports: the
 /// invocation, and the error the function itself raised.
 ///
@@ -1175,6 +1195,15 @@ pub const MAX_LIVE_MAP_ITERATIONS: usize = 256;
 /// so `serde_json`'s own recursion limit does not bound it. A deeper invocation is
 /// reported with [`RUNTIME_ERROR`].
 pub const MAX_EXPRESSION_DEPTH: usize = 16;
+
+/// The most intrinsic functions one field may NEST: the language's published limit of
+/// ten ("you can nest up to 10 intrinsic functions within a field").
+///
+/// It is a rule of the DEFINITION rather than of a run, so a field nesting more is
+/// refused when the state machine is created ([`admissible_intrinsic_call`]);
+/// [`MAX_EXPRESSION_DEPTH`] is this emulator's own ceiling on the hand-written parser,
+/// which a definition admitted under this limit never reaches.
+pub const MAX_INTRINSIC_NESTING: usize = 10;
 
 /// The most characters one intrinsic-function invocation may carry.
 ///
