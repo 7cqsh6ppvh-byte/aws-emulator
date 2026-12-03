@@ -16,6 +16,10 @@
 //! beside the connectors ([`VoiceConnectorGroupRecord`]), and the question a group's write
 //! asks of the connector store — does every connector this group routes to exist — is
 //! answered in one place ([`ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState::first_absent_voice_connector`]).
+//! The REVERSE question — is this connector still referenced by a group, which is what makes
+//! a connector undeletable — is answered in one place beside it
+//! ([`ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState::referenced_by_voice_connector_group`]),
+//! so neither direction of the reference is judged twice.
 //!
 //! One thing this service reads is NOT in the struct below, because the other Chime
 //! services read and write it too and the engine keys state by type: the family's
@@ -218,6 +222,26 @@ pub fn voice_connector_not_found(voice_connector_id: &str) -> NotFoundException 
 pub fn voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
     not_found(format!(
         "Could not find VoiceConnectorGroup for Id: '{voice_connector_group_id}'"
+    ))
+}
+
+/// `BadRequestException`'s payload for a delete of a Voice Connector a stored group still
+/// routes to: a resource another resource of this service references cannot be destroyed
+/// while the reference stands, so the delete is refused and nothing is written.
+///
+/// The fixed halves of the sentence are the wire's for exactly that refusal, recorded in the
+/// `chime-sdk-voice.voice-connector-in-group-delete-rejected` trace of the
+/// `simparity-behavioral-aws-v1` corpus; the only variable part is the id the request named.
+///
+/// The `Code` is the generic [`BAD_REQUEST_CODE`]: what the recording pins for this refusal is
+/// the status, the error shape and that sentence, and it shows no `Code` of its own, so the
+/// code is the one every other `BadRequestException` of this service carries rather than a
+/// value of the model's `ErrorCode` enum picked here. A recording that shows a `Code` for it
+/// replaces this choice.
+pub fn voice_connector_still_grouped(voice_connector_id: &str) -> BadRequestException {
+    bad_request(format!(
+        "Could not delete VoiceConnector '{voice_connector_id}' with associated \
+         VoiceConnectorGroups"
     ))
 }
 
@@ -569,6 +593,24 @@ impl ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState {
             .into_iter()
             .find(|id| !self.voice_connectors.contains_key(*id))
             .map(str::to_string)
+    }
+
+    /// Whether a stored group's routing still references `voice_connector_id`.
+    ///
+    /// The other direction of [`Self::first_absent_voice_connector`]: that one answers
+    /// "does this group's routing reference a connector that exists", this one answers
+    /// "is this connector still referenced by a group" — the question every write that
+    /// would destroy a referenced connector has to ask. Answered in one place so a
+    /// connector's delete and any later operation that has to honour the same reference
+    /// cannot disagree about it. A yes/no, because the refusal it drives names the
+    /// connector the request addressed and no group.
+    pub fn referenced_by_voice_connector_group(&self, voice_connector_id: &str) -> bool {
+        self.voice_connector_groups.values().any(|group| {
+            group
+                .voice_connector_items
+                .iter()
+                .any(|(id, _)| id == voice_connector_id)
+        })
     }
 
     /// Every stored id in the one stable order `ListVoiceConnectors` pages over.

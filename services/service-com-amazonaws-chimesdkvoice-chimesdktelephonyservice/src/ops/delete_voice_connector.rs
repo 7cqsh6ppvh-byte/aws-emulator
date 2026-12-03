@@ -3,7 +3,9 @@
 //! @op DeleteVoiceConnector
 //! Removes the stored record the path names and answers 204 with an empty body, so a
 //! following `GetVoiceConnector` reports `NotFoundException` and `ListVoiceConnectors`
-//! no longer carries it. An id no record holds is a `NotFoundException` (404).
+//! no longer carries it. An id no record holds is a `NotFoundException` (404). A connector
+//! a stored Voice Connector group still routes to is REFERENCED and is not removed: that
+//! request is a `BadRequestException` (400) and the store is left as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -190,6 +192,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
+        // A connector a stored group still routes to is REFERENCED, and a referenced
+        // resource is not destroyed on request: the delete is refused with the modelled bad
+        // request, and neither the connector nor the group holding the reference is written —
+        // so a later read still finds both, and the caller is told to clear the reference
+        // first. Only once no group routes to it does the same delete succeed.
+        //
+        // Judged BEFORE the record is taken out of the store, which is what makes the refusal
+        // write nothing. A reference can only name a connector that exists — every write that
+        // stores a group's routing resolves it first — so an id this answers for is one the
+        // store holds, and an id nothing references falls through to the removal below, which
+        // is where an id no connector holds is reported as absent.
+        if store.referenced_by_voice_connector_group(&input.voice_connector_id) {
+            return Err(DeleteVoiceConnectorErrorModeled::BadRequestException(
+                crate::state::voice_connector_still_grouped(&input.voice_connector_id),
+            )
+            .into());
+        }
         let Some(removed) = store.voice_connectors.remove(&input.voice_connector_id) else {
             return Err(DeleteVoiceConnectorErrorModeled::NotFoundException(
                 crate::state::voice_connector_not_found(&input.voice_connector_id),
