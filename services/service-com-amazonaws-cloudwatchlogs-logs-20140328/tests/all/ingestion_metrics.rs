@@ -8,7 +8,8 @@
 //! * **every `PutLogEvents` that stores events publishes, for the log group it stored them in,
 //!   how many they were (`IncomingLogEvents`) and what they weighed in uncompressed bytes
 //!   (`IncomingBytes`) — the service's own metrics, in the `AWS/Logs` namespace under the
-//!   `LogGroupName` dimension — and a call that stored nothing publishes neither;**
+//!   `LogGroupName` dimension and, for the account as a whole, under no dimensions at all —
+//!   and a call that stored nothing publishes neither;**
 //! * **an ingested log event that declared itself an Embedded Metric Format document (it
 //!   carries the format's `_aws` member) whose metadata this service could not read counts one
 //!   `EMFParsingErrors` for that log group, while an event that is not such a document counts
@@ -157,11 +158,12 @@ async fn an_ingestion_publishes_what_the_log_group_took_in() {
         let sets = dimension_sets(&logs, INCOMING_LOG_EVENTS);
         assert_eq!(
             sets,
-            vec![vec![(
-                LOG_GROUP_NAME_DIMENSION.to_string(),
-                group.clone()
-            )]],
-            "case {:?}: the count is published under the log group alone, got {sets:?}",
+            vec![
+                Vec::new(),
+                vec![(LOG_GROUP_NAME_DIMENSION.to_string(), group.clone())]
+            ],
+            "case {:?}: the count is published for the account and for the log group, got \
+             {sets:?}",
             row.case
         );
     }

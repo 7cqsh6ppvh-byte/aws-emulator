@@ -19,11 +19,14 @@
 //! whose selection admits it ([`crate::state::live_tail`]), which is what makes a session
 //! carry the events ingested while it was open and only those.
 //! Each accepted batch also publishes what the log group took IN — the count of the stored
-//! events and their uncompressed bytes — as the service's own `AWS/Logs` metric data.
+//! events and their uncompressed bytes — as the service's own `AWS/Logs` metric data, at both
+//! the log group's scope and the account's ([`crate::state::emf::ingestion_datapoints`]).
 //! A stored event the log group's DATA PROTECTION POLICY finds sensitive data in is stored
 //! with that data masked ([`crate::state::data_protection`]) AND recorded as an audit finding
 //! in the log group the policy's Audit action names as its findings destination
-//! ([`crate::state::audit_findings`]) — the two halves of one policy, on one ingestion.
+//! ([`crate::state::audit_findings`]) — the two halves of one policy, on one ingestion —
+//! and counted as the policy's own `AWS/Logs` audit figure
+//! ([`crate::state::emf::audit_findings_datapoints`]).
 //! This is the ONLY file to touch for this operation.
 //!
 //! THE INGESTION WINDOW is per event, not per batch: an event more than
@@ -612,11 +615,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
         // version is the SAME detection the Audit half records, so the message is scanned
         // once.
         let mut findings: Vec<String> = Vec::new();
+        // How many of the stored events the policies in force found sensitive data IN: the
+        // audit figure of the policy, counted off the same detection the masking and the
+        // findings are made from, so one event counts once however many identifiers it carried.
+        let mut events_with_findings: usize = 0;
         for (event, admission) in input.log_events.iter().zip(&admissions) {
             if *admission != Admission::Accepted {
                 continue;
             }
             let found = crate::state::data_protection::detected(&event.message, &data_identifiers);
+            if !found.is_empty() {
+                events_with_findings = events_with_findings.saturating_add(1);
+            }
             if !findings_destinations.is_empty() {
                 findings.extend(crate::state::audit_findings::finding(
                     &audited_group_arn,
@@ -796,6 +806,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
         extracted.extend(crate::state::emf::ingestion_datapoints(
             &input.log_group_name,
             &stored_messages,
+            ingestion_time,
+        ));
+        // And the AUDIT figure of the data protection policies in force for the group: how many
+        // of those events sensitive data was found in, which is what makes the audit half of a
+        // policy observable as a metric beside the findings it delivers.
+        extracted.extend(crate::state::emf::audit_findings_datapoints(
+            &input.log_group_name,
+            events_with_findings,
             ingestion_time,
         ));
         crate::state::emf::publish(&*self.engine, &extracted);

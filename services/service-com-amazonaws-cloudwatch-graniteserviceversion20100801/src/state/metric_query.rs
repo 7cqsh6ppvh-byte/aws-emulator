@@ -17,8 +17,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::metric_math::{
-    AnomalyModel, Evaluation, Expression, MathError, MathScope, MathSeries, MathValue,
-    SearchResult, SeriesMetric, SeriesSource,
+    AnomalyModel, Evaluation, Expression, InsightRuleSeries, MathError, MathScope, MathSeries,
+    MathValue, SearchResult, SeriesMetric, SeriesSource,
 };
 use super::{ComAmazonawsCloudwatchGraniteserviceversion20100801State as State, MetricKey};
 use crate::ops::types::{MetricDataQuery, MetricStat};
@@ -740,6 +740,48 @@ impl SeriesSource for StoreSeriesSource<'_> {
         super::anomaly_model_of(stored, &history, &series.points, self.now)
     }
 
+    fn insight_rule_metric(
+        &self,
+        rule_name: &str,
+        metric_name: &str,
+        period: f64,
+    ) -> Result<InsightRuleSeries, MathError> {
+        #[allow(clippy::cast_possible_truncation)]
+        let period_secs = period.trunc() as i32;
+        if let Some(message) = super::period_error(period_secs) {
+            return Err(MathError { message });
+        }
+        // The statistics a rule reports are a published set, so a name outside it asks for a
+        // series nothing computes.
+        if !super::insight_rules::is_rule_metric(metric_name) {
+            return Err(MathError {
+                message: insight_rule_metric_refusal(metric_name),
+            });
+        }
+        // A rule the store holds none of has collected nothing, so it reads the way a metric
+        // nothing has published reads: a series with no points, rather than a refusal.
+        let Some(rule) = self.store.insight_rules.get(rule_name) else {
+            return Ok(InsightRuleSeries {
+                series: MathSeries::new(String::new(), Vec::new()),
+                visited: 0,
+            });
+        };
+        let points = super::insight_rules::metric_series(
+            rule,
+            metric_name,
+            self.requested_start,
+            self.end,
+            i64::from(period_secs),
+        )
+        .unwrap_or_default();
+        Ok(InsightRuleSeries {
+            series: MathSeries::new(String::new(), points),
+            // What the fold VISITED: the observations the rule holds, which is what bucketing
+            // them into the window's periods costs.
+            visited: rule.observations.len(),
+        })
+    }
+
     fn anomaly_training_datapoints(&self, series: &MathSeries) -> usize {
         // What the fold above will VISIT: the datapoints the metric's own series holds, which
         // is the same count [`Resolution::retrieve`] and the alarm evaluator charge a fold of
@@ -791,6 +833,20 @@ fn anomaly_training_history(store: &State, metric: &SeriesMetric, now: f64) -> V
         // one the metric's history holds, so the fold reaches the end of that period.
         now + f64::from(period),
         now,
+    )
+}
+
+/// How a request asking a Contributor Insights rule for a statistic it does not report is
+/// refused: the name it asked for, and the statistics a rule has.
+///
+/// The set is the one the rule's own reader publishes
+/// ([`super::insight_rules::INSIGHT_RULE_METRICS`], as
+/// `GetInsightRuleReportInput$Metrics` documents them), so the names this refusal lists and the
+/// names a report accepts cannot drift apart.
+fn insight_rule_metric_refusal(metric_name: &str) -> String {
+    format!(
+        "'{metric_name}' is not a metric of a Contributor Insights rule: the metrics are {}",
+        super::insight_rules::INSIGHT_RULE_METRICS.join(", ")
     )
 }
 

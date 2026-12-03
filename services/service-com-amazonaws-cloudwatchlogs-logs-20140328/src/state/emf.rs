@@ -21,6 +21,11 @@
 //! because extraction is off for its log group is COUNTED, as the service's own
 //! [`EMF_DISABLED_ERRORS_METRIC`] metric in [`LOGS_NAMESPACE`], so a client can tell a
 //! suppressing policy from a broken pipeline.
+//!
+//! Beside that path it holds the other figures this service publishes about an INGESTION into
+//! its own namespace: what the log group took in ([`ingestion_datapoints`], at the log group's
+//! scope and the account's) and what the data protection policies in force for it found
+//! ([`audit_findings_datapoints`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,6 +85,11 @@ pub const INCOMING_LOG_EVENTS_METRIC: &str = "IncomingLogEvents";
 /// The metric measuring what those events WEIGHED: "the volume of log events in uncompressed
 /// bytes uploaded to CloudWatch Logs". See [`LOGS_NAMESPACE`].
 pub const INCOMING_BYTES_METRIC: &str = "IncomingBytes";
+
+/// The metric counting the ingested log events a log group's DATA PROTECTION POLICY found
+/// sensitive data in: the audit figure of that policy, counting the events in which at least one
+/// of the data identifiers it names matched. See [`LOGS_NAMESPACE`].
+pub const LOG_EVENTS_WITH_FINDINGS_METRIC: &str = "LogEventsWithFindings";
 
 /// The dimension [`EMF_DISABLED_ERRORS_METRIC`] is published under: the log group whose
 /// documents were skipped, which is the granularity a metric extraction policy selects at.
@@ -290,9 +300,11 @@ pub fn suppressed_datapoints(
 }
 
 /// One datapoint of this service's own metric for the log group `log_group_name`, in
-/// [`LOGS_NAMESPACE`] and under [`LOG_GROUP_NAME_DIMENSION`] — the dimension the `AWS/Logs`
-/// metrics of an ingestion are published under, since the ingestion belongs to a log group
-/// rather than to any one message.
+/// [`LOGS_NAMESPACE`] and under [`LOG_GROUP_NAME_DIMENSION`] — the dimension a figure about one
+/// log group's own configuration is published under, since what the figure reports is a
+/// property of that group rather than of the account (for a figure about what the account took
+/// IN, which is published at the account's scope as well, see
+/// [`ingestion_scoped_datapoints`]).
 fn service_datapoint(
     metric_name: &str,
     log_group_name: &str,
@@ -314,6 +326,40 @@ fn service_datapoint(
     }
 }
 
+/// One figure of an INGESTION, at the two scopes such a figure is published at: under the log
+/// group that took the events in, and for the ACCOUNT as a whole under no dimensions at all —
+/// the granularity this service publishes an account-wide figure at, the same two scopes its API
+/// counters are published under ([`super::api_usage::datapoints`]).
+///
+/// What an account took in is not a property of any one of its log groups, so the account-wide
+/// series carries NO dimensions: that is the series a reader asking what the account ingested
+/// reads, and it is published by the ingestion itself rather than derived from the per-group
+/// series at read time.
+fn ingestion_scoped_datapoints(
+    metric_name: &str,
+    log_group_name: &str,
+    timestamp_ms: i64,
+    value: f64,
+    unit: &str,
+) -> Vec<ExtractedDatapoint> {
+    let per_log_group = BTreeMap::from([(
+        LOG_GROUP_NAME_DIMENSION.to_string(),
+        log_group_name.to_string(),
+    )]);
+    [per_log_group, BTreeMap::new()]
+        .into_iter()
+        .map(|dimensions| ExtractedDatapoint {
+            namespace: LOGS_NAMESPACE.to_string(),
+            metric_name: metric_name.to_string(),
+            dimensions,
+            timestamp_ms,
+            value,
+            unit: Some(unit.to_string()),
+            storage_resolution: DEFAULT_STORAGE_RESOLUTION,
+        })
+        .collect()
+}
+
 /// The `AWS/Logs` datapoints an ingestion into `log_group_name` publishes for the log events it
 /// STORED: how many they were ([`INCOMING_LOG_EVENTS_METRIC`]) and what they weighed
 /// ([`INCOMING_BYTES_METRIC`], the messages' own uncompressed bytes).
@@ -322,6 +368,10 @@ fn service_datapoint(
 /// an ingestion that stored nothing publishes neither: there was no incoming log event to
 /// count. This is a property of every ingestion rather than of what a message carries, so it
 /// is independent of the Embedded Metric Format path above.
+///
+/// Each is published at BOTH scopes an ingestion figure has
+/// ([`ingestion_scoped_datapoints`]): the log group that took the events in, and the account as
+/// a whole.
 #[must_use]
 pub fn ingestion_datapoints(
     log_group_name: &str,
@@ -336,22 +386,82 @@ pub fn ingestion_datapoints(
         .iter()
         .map(|(_timestamp, message)| message.len())
         .sum();
-    vec![
-        service_datapoint(
-            INCOMING_LOG_EVENTS_METRIC,
-            log_group_name,
-            ingestion_time_ms,
-            events,
-            NO_UNIT,
-        ),
-        service_datapoint(
-            INCOMING_BYTES_METRIC,
-            log_group_name,
-            ingestion_time_ms,
-            bytes as f64,
-            BYTES_UNIT,
-        ),
-    ]
+    let mut datapoints = ingestion_scoped_datapoints(
+        INCOMING_LOG_EVENTS_METRIC,
+        log_group_name,
+        ingestion_time_ms,
+        events,
+        NO_UNIT,
+    );
+    datapoints.extend(ingestion_scoped_datapoints(
+        INCOMING_BYTES_METRIC,
+        log_group_name,
+        ingestion_time_ms,
+        bytes as f64,
+        BYTES_UNIT,
+    ));
+    datapoints
+}
+
+/// The dimension naming the data-protection OPERATION a figure about a data protection policy
+/// reports on, which such a figure carries beside the log group
+/// ([`LOG_GROUP_NAME_DIMENSION`]): a policy's statements each declare one
+/// ("Operation.Audit", "Operation.Deidentify"), so a figure about what one of them did is that
+/// operation's own.
+pub const DATA_PROTECTION_OPERATION_DIMENSION: &str = "DataProtectionOperation";
+
+/// The [`DATA_PROTECTION_OPERATION_DIMENSION`] value of the operation that REPORTS the sensitive
+/// data a policy found — the `Audit` action, which "must contain a `FindingsDestination` object"
+/// and is the half of a policy that records what was seen
+/// (`PutDataProtectionPolicy$policyDocument`); the other half, `Deidentify`, masks rather than
+/// reports.
+pub const AUDIT_OPERATION: &str = "Audit";
+
+/// The `AWS/Logs` datapoint an ingestion publishes for the AUDIT half of the data protection
+/// policies in force for `log_group_name`: how many of the events it stored at least one of the
+/// policies' data identifiers was found in ([`LOG_EVENTS_WITH_FINDINGS_METRIC`]).
+///
+/// One event counts once however many identifiers, or terms of one, were found in it: the figure
+/// counts the log EVENTS a finding was made in, so the `Sum` over a window is how many of that
+/// window's events carried the data. An ingestion nothing was found in publishes nothing — there
+/// was no log event with a finding to count — which is what makes such a period of the metric
+/// empty rather than zero, exactly as a group that took in no event publishes no incoming count.
+///
+/// The figure is the AUDIT operation's, for the log group the data was found in, so it carries
+/// both of those as its dimensions ([`DATA_PROTECTION_OPERATION_DIMENSION`]) rather than the log
+/// group alone: it is not a property of the group's whole traffic but of what one operation of
+/// one policy did to it.
+///
+/// It carries the instant the batch was AUDITED, which is the instant it was ingested — the same
+/// instant the findings that ingestion delivered state as their own
+/// ([`super::audit_findings`]), so the datapoint and the findings behind it fall in one period.
+#[must_use]
+pub fn audit_findings_datapoints(
+    log_group_name: &str,
+    events_with_findings: usize,
+    audit_time_ms: i64,
+) -> Vec<ExtractedDatapoint> {
+    if events_with_findings == 0 {
+        return Vec::new();
+    }
+    vec![ExtractedDatapoint {
+        namespace: LOGS_NAMESPACE.to_string(),
+        metric_name: LOG_EVENTS_WITH_FINDINGS_METRIC.to_string(),
+        dimensions: BTreeMap::from([
+            (
+                LOG_GROUP_NAME_DIMENSION.to_string(),
+                log_group_name.to_string(),
+            ),
+            (
+                DATA_PROTECTION_OPERATION_DIMENSION.to_string(),
+                AUDIT_OPERATION.to_string(),
+            ),
+        ]),
+        timestamp_ms: audit_time_ms,
+        value: events_with_findings as f64,
+        unit: Some(NO_UNIT.to_string()),
+        storage_resolution: DEFAULT_STORAGE_RESOLUTION,
+    }]
 }
 
 /// The datapoint an ingested log event publishes when it WAS an Embedded Metric Format

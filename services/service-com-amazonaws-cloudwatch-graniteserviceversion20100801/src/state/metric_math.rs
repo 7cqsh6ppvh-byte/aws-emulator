@@ -129,6 +129,30 @@ pub trait SeriesSource {
     /// Reported separately so the caller charges that work to its budget BEFORE the fold runs
     /// ([`Evaluation::charge`]), the way every other loop over a series' points is charged.
     fn anomaly_training_datapoints(&self, series: &MathSeries) -> usize;
+
+    /// The series the Contributor Insights rule `rule_name` comes to for the statistic
+    /// `metric_name`, folded into `period`-wide windows of the request's range, and what
+    /// answering it COST — which its caller charges to the evaluation's budget.
+    ///
+    /// `Err` is a statistic that is no statistic of a rule: the rule's own statistics are a
+    /// published set, so a name outside it asks for a series nothing computes. A rule the store
+    /// holds none of has collected nothing, so it answers with a series of no points, the same
+    /// way a metric nothing has published reads.
+    fn insight_rule_metric(
+        &self,
+        rule_name: &str,
+        metric_name: &str,
+        period: f64,
+    ) -> Result<InsightRuleSeries, MathError>;
+}
+
+/// One Contributor Insights rule's series, and what folding it cost.
+pub struct InsightRuleSeries {
+    /// The series the rule's statistic comes to over the request's range.
+    pub series: MathSeries,
+    /// How many of the rule's observations the fold visited, so an expression pays for the walk
+    /// over what the rule has collected rather than only for the points it got back.
+    pub visited: usize,
 }
 
 /// What an anomaly detector's trained model says a series is expected to be.
@@ -320,6 +344,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "FLOOR",
     "HOUR",
     "IF",
+    "INSIGHT_RULE_METRIC",
     "INTEGRAL",
     "LAST",
     "LOG",
@@ -691,6 +716,21 @@ fn keywords_at(function: &str, position: usize) -> &'static [&'static str] {
     }
 }
 
+/// Whether the `position`th argument of `function` is a NAME — of a resource, or of one of that
+/// resource's statistics — rather than a query id.
+///
+/// Every bare word in such a position names the thing it spells, so no reader of the parse
+/// resolves it as a reference to another query of the request: a Contributor Insights rule and
+/// the statistic asked of it are named, and a rule's name is a caller's string rather than a
+/// value out of a published set, which is why this answers for the POSITION and
+/// [`keywords_at`] answers for a word.
+fn names_at(function: &str, position: usize) -> bool {
+    matches!(
+        (function.to_ascii_uppercase().as_str(), position),
+        ("INSIGHT_RULE_METRIC", 0 | 1)
+    )
+}
+
 /// How long an expression may be: "Expression (MetricExpression, len 1..2048)"
 /// (`MetricDataQuery$Expression`). Stated here as well, so the bound the parse relies on does
 /// not depend on the boundary validator having run.
@@ -809,12 +849,15 @@ impl Parser {
                     // A bare word in one of this function's KEYWORD positions names no query:
                     // it is the fill mode, or the statistic and order a sort takes. Marking it
                     // here is what keeps every reader of the parse — the evaluator and the
-                    // alarm's id check alike — from reading it as a reference.
+                    // alarm's id check alike — from reading it as a reference. A word in a NAME
+                    // position is marked the same way, for the same reason: it names the
+                    // resource or the statistic it spells ([`names_at`]).
                     for (position, argument) in arguments.iter_mut().enumerate() {
                         if let Expression::Reference(spelled) = argument {
-                            if keywords_at(&word, position)
-                                .iter()
-                                .any(|keyword| keyword.eq_ignore_ascii_case(spelled))
+                            if names_at(&word, position)
+                                || keywords_at(&word, position)
+                                    .iter()
+                                    .any(|keyword| keyword.eq_ignore_ascii_case(spelled))
                             {
                                 *argument = Expression::Keyword(spelled.clone());
                             }
@@ -1257,6 +1300,9 @@ impl<'a> Evaluation<'a> {
             "METRICS" => return self.metrics(arguments),
             "SEARCH" => return self.search(arguments),
             "FILL" => return self.fill(arguments),
+            // A rule's name and the statistic asked of it are NAMES rather than values, so
+            // neither argument is evaluated as one.
+            "INSIGHT_RULE_METRIC" => return self.insight_rule_metric(arguments),
             // `SORT`'s statistic and order are bare words rather than values, so only its
             // first argument is evaluated as one.
             "SORT" => return self.sort(arguments),
@@ -1448,6 +1494,43 @@ impl<'a> Evaluation<'a> {
             return Err(MathError::new(BUDGET_SPENT));
         }
         Ok(MathValue::Array(found.series))
+    }
+
+    /// `INSIGHT_RULE_METRIC(ruleName, metricName)` — the series one Contributor Insights rule
+    /// comes to for the statistic the call names, over the request's own window and at its
+    /// granularity.
+    ///
+    /// ONE time series, not an array: the call names one rule and one of that rule's statistics,
+    /// so what it answers is that rule's series — which is what lets it stand where any other
+    /// series does in an expression, and what an alarm can watch.
+    fn insight_rule_metric(&mut self, arguments: &[Expression]) -> Result<MathValue, MathError> {
+        let [rule, metric] = arguments else {
+            return Err(MathError::new(
+                "INSIGHT_RULE_METRIC takes the name of a Contributor Insights rule and the name \
+                 of one of its metrics",
+            ));
+        };
+        let rule_name = name_argument(rule).ok_or_else(|| {
+            MathError::new("INSIGHT_RULE_METRIC's first argument is a rule's name")
+        })?;
+        let metric_name = name_argument(metric).ok_or_else(|| {
+            MathError::new("INSIGHT_RULE_METRIC's second argument is a metric's name")
+        })?;
+        let answered = self
+            .scope
+            .source
+            .insight_rule_metric(&rule_name, &metric_name, self.scope.period)?;
+        // A rule's series is not computed from what the expression already holds, so BOTH the
+        // observations the fold visited and the points it answered with are charged: an
+        // expression cannot pay nothing for a walk over what a rule has collected.
+        if !self.charge(
+            answered
+                .visited
+                .saturating_add(answered.series.points.len()),
+        ) {
+            return Err(MathError::new(BUDGET_SPENT));
+        }
+        Ok(MathValue::Series(answered.series))
     }
 
     /// `FILL(series, value)` — the same series with the window's empty periods filled.
@@ -2133,6 +2216,19 @@ fn period_of(series: &MathSeries, fallback: f64) -> f64 {
         spacing
     } else {
         fallback
+    }
+}
+
+/// The NAME an argument spells, for a function whose arguments are names rather than values: a
+/// quoted string, or a bare word, which in such a position names the thing it spells rather than
+/// a query of the request.
+///
+/// `None` for an argument that is neither, which names nothing.
+fn name_argument(argument: &Expression) -> Option<String> {
+    match argument {
+        Expression::Text(text) => Some(text.clone()),
+        Expression::Reference(word) | Expression::Keyword(word) => Some(word.clone()),
+        _ => None,
     }
 }
 

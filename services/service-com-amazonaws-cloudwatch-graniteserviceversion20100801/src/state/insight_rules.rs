@@ -333,6 +333,26 @@ impl ParsedBatch {
     }
 }
 
+/// The character a log-group selector of a rule definition ends in to select by PREFIX rather
+/// than by name: the Contributor Insights rule syntax lets a rule name the log groups it
+/// evaluates with a prefix followed by it.
+const LOG_GROUP_PREFIX_WILDCARD: char = '*';
+
+/// Whether the selector `selected` — one entry of a rule definition's log-group list — names the
+/// log group `log_group_name`.
+///
+/// A selector is a log group's NAME, or a PREFIX of one written with
+/// [`LOG_GROUP_PREFIX_WILDCARD`] at its end: that form selects every log group whose name begins
+/// with the text before it, which is what makes one rule collect from a whole family of groups,
+/// including the ones created after the rule was written — nothing about the selection is decided
+/// when the rule is stored, so each ingest is matched against the selectors as they stand.
+fn selects(selected: &str, log_group_name: &str) -> bool {
+    match selected.strip_suffix(LOG_GROUP_PREFIX_WILDCARD) {
+        Some(prefix) => log_group_name.starts_with(prefix),
+        None => selected == log_group_name,
+    }
+}
+
 impl LogRuleDefinition {
     /// The rule `definition` describes, or `None` for a document that is not a log rule this
     /// evaluation can read — a managed rule's definition, which names no log group and no
@@ -409,7 +429,7 @@ impl LogRuleDefinition {
     pub fn selects_log_group(&self, log_group_name: &str) -> bool {
         self.log_group_names
             .iter()
-            .any(|selected| selected == log_group_name)
+            .any(|selected| selects(selected, log_group_name))
     }
 
     /// The observation the log event `record` came from contributes to this rule, or `None`
@@ -746,6 +766,80 @@ pub fn report(rule: &StoredInsightRule, request: &ReportRequest) -> InsightRepor
         approximate_unique_count: i64::try_from(contributors.len()).unwrap_or(i64::MAX),
         contributors: ranked_contributors(&contributors, request),
         metric_datapoints: metric_datapoints(&periods, request),
+    }
+}
+
+/// Whether `metric_name` is one of the statistics a Contributor Insights rule reports
+/// ([`INSIGHT_RULE_METRICS`]) — the question a reader that is handed a statistic's NAME asks
+/// before it folds anything.
+#[must_use]
+pub fn is_rule_metric(metric_name: &str) -> bool {
+    INSIGHT_RULE_METRICS.contains(&metric_name)
+}
+
+/// The series one rule's `metric_name` comes to over `[start_secs, end_secs)` at a
+/// `period_secs`-wide period: `(instant in epoch seconds, value)`, oldest first, one point per
+/// period of the window.
+///
+/// `None` names a statistic that is not one a Contributor Insights rule reports
+/// ([`INSIGHT_RULE_METRICS`]), which is what lets a reader refuse such a request rather than
+/// answer it with an empty series.
+///
+/// The SAME fold `GetInsightRuleReport` answers from ([`report`]), so a rule's series read as a
+/// report and read as a metric cannot disagree; and read-only for the same reason, since it is
+/// that fold.
+#[must_use]
+pub fn metric_series(
+    rule: &StoredInsightRule,
+    metric_name: &str,
+    start_secs: f64,
+    end_secs: f64,
+    period_secs: i64,
+) -> Option<Vec<(f64, f64)>> {
+    if !INSIGHT_RULE_METRICS.contains(&metric_name) {
+        return None;
+    }
+    let answered = report(
+        rule,
+        &ReportRequest {
+            start_secs,
+            end_secs,
+            period_secs,
+            // The series alone is asked for, so no contributor is carried: a statistic of a
+            // period is the fold of its observations, which the ranking of the contributors
+            // behind it does not enter into.
+            max_contributors: 0,
+            order_by_maximum: false,
+            metrics: vec![metric_name.to_string()],
+        },
+    );
+    Some(
+        answered
+            .metric_datapoints
+            .iter()
+            .filter_map(|datapoint| {
+                Some((
+                    super::from_timestamp(&datapoint.timestamp),
+                    datapoint_statistic(datapoint, metric_name)?,
+                ))
+            })
+            .collect(),
+    )
+}
+
+/// The value one datapoint of a report carries for the statistic `metric_name`, or `None` for a
+/// statistic the datapoint does not carry — one the report was not asked for
+/// ([`metric_datapoints`]), or a name that is no statistic of a rule at all.
+fn datapoint_statistic(datapoint: &InsightRuleMetricDatapoint, metric_name: &str) -> Option<f64> {
+    match metric_name {
+        UNIQUE_CONTRIBUTORS_METRIC => datapoint.unique_contributors,
+        MAX_CONTRIBUTOR_VALUE_METRIC => datapoint.max_contributor_value,
+        SAMPLE_COUNT_METRIC => datapoint.sample_count,
+        SUM_METRIC => datapoint.sum,
+        MINIMUM_METRIC => datapoint.minimum,
+        MAXIMUM_METRIC => datapoint.maximum,
+        AVERAGE_METRIC => datapoint.average,
+        _ => None,
     }
 }
 
