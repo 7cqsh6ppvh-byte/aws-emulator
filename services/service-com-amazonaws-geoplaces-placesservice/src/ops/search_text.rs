@@ -310,11 +310,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ];
         let present_areas = crate::state::members_present(&crate::state::AREA_GROUP, &areas_set);
 
-        let query_text = input
-            .query_text
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty());
+        // Whether a member was SUPPLIED is whether the request sent it, never what
+        // its value spells: a query the caller typed that names no word at all is a
+        // value the service read and matched — against no record — not an input
+        // that is missing.
+        let query_text = input.query_text.as_deref().map(str::trim);
         let query_text = match (query_text, input.query_id.as_deref()) {
             (None, None) => {
                 return Err(SearchTextErrorModeled::ValidationException(

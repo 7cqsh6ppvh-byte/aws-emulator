@@ -223,10 +223,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A geocode query is either free-form text or a structured set of address
-        // components; with neither there is nothing to match against.
-        let query_text = input.query_text.as_deref().unwrap_or_default().trim();
-        let components = supplied_components(input.query_components.as_ref());
-        if query_text.is_empty() && components.is_empty() {
+        // components; with neither there is nothing to match against. Whether a
+        // member was SUPPLIED is whether the request sent it, never what its value
+        // spells: a query the caller typed that names no word at all is a value the
+        // service read and matched — against no record, so it matches nothing — not
+        // an input that is missing.
+        let query_text = input.query_text.as_deref().map(str::trim);
+        let supplied = supplied_components(input.query_components.as_ref());
+        if query_text.is_none() && supplied.is_empty() {
             return Err(GeocodeErrorModeled::ValidationException(
                 crate::state::validation_exception_for(
                     crate::state::REASON_MISSING,
@@ -236,16 +240,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A component that names no word names nothing for its address level to be
+        // matched against, so it narrows the catalog by nothing.
+        let components: Vec<(&'static str, String)> = supplied
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty())
+            .collect();
 
         // Candidates: records matching the text, the components, or — when both are
         // given — both.
         let mut candidates = Vec::new();
-        if !query_text.is_empty() {
+        if let Some(query_text) = query_text {
             candidates = state.text_candidates(query_text);
         }
         if !components.is_empty() {
             let by_component = state.component_candidates(&components);
-            candidates = if query_text.is_empty() {
+            candidates = if query_text.is_none() {
                 by_component
             } else {
                 crate::state::ComAmazonawsGeoplacesPlacesserviceState::intersect(
@@ -273,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "country, region, locality" asks for that locality, not for the streets
         // and businesses inside it. Free-form text names a place rather than a
         // level, so a query that carries QueryText is not restricted this way.
-        if query_text.is_empty() {
+        if query_text.is_none() {
             if let Some(place_types) = crate::state::granularity_place_types(&components) {
                 candidates.retain(|candidate| {
                     place_types
@@ -345,7 +355,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "a list of BCP 47 compliant language codes for the results to be rendered
         // in. If there is no data for the result in the requested language, data
         // will be returned in the default language for the entry."
-        let query = crate::state::QueryTokens::new(query_text);
+        let query = crate::state::QueryTokens::new(query_text.unwrap_or_default());
         let query_tokens = query.normalized();
         let language =
             crate::state::ResultLanguage::matched(input.language.as_deref(), &query_tokens);
@@ -398,9 +408,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The `QueryComponents` members the caller actually set, each named as the model
-/// names it so [`crate::state::AddressRecord::component_texts`] can resolve the
-/// address component it must match.
+/// The `QueryComponents` members the caller actually SET, whatever their value,
+/// each named as the model names it so
+/// [`crate::state::AddressRecord::component_texts`] can resolve the address
+/// component it must match. A member whose value names no word is still a member
+/// the request supplied, so it is reported here and dropped from the matching set
+/// by the caller.
 fn supplied_components(components: Option<&GeocodeQueryComponents>) -> Vec<(&'static str, String)> {
     let Some(components) = components else {
         return Vec::new();
@@ -417,7 +430,6 @@ fn supplied_components(components: Option<&GeocodeQueryComponents>) -> Vec<(&'st
     ]
     .into_iter()
     .filter_map(|(name, value)| value.map(|value| (name, value.trim().to_string())))
-    .filter(|(_, value)| !value.is_empty())
     .collect()
 }
 
