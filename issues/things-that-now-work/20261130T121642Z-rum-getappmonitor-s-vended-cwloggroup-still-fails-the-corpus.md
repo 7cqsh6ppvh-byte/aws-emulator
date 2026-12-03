@@ -11,6 +11,52 @@ Issue-Commit: 3853897b7abf9690bc2cbdf250a2d4d63438cce6
 
 # GetAppMonitor's vended CwLogGroup still fails the corpus binding after three closed fixes
 
+## Resolution (cause declined: a per-run, service-drawn vended log-group name)
+
+The one cause is DECLINED, not implemented: the emulator's behaviour is already the rule, and
+the step's expectation is the name ONE recorded run's service drew.
+
+`CwLog$CwLogGroup` is an unconstrained `String` in the model (no `@pattern`, no `@length`),
+documented only as "The name of the log group where the copies are stored", so what is pinned
+is the name's family and its invariants, not its text. This service already satisfies every
+one of them: the name is the vended-logs prefix, the monitor's own name and a part the service
+draws once for that monitor (`state.rs` `mint_cw_log_group`), held on the record
+(`AppMonitorRecord::vended_log_group`), provisioned in CloudWatch Logs under exactly that name
+(`state/cw_log_delivery.rs` `provision_log_group`), and read back through the single projection
+`GetAppMonitor` answers from — so every read of a monitor reports the one name its group
+exists under, and no two monitors share one. The part the service draws is therefore a
+server-generated per-run value of the modelled type: a different value in every run of the
+same calls, and not reconstructible from anything the request carried or the read reports.
+Nothing may derive it from the request or from a recording to make the comparison match.
+
+Both hypotheses this report left open were tested against the replay in this checkout, and
+neither is the cause:
+
+- Hypothesis A (the name is not observable where the corpus captures it) is wrong. Reporting
+  the stored name whatever `CwLogEnabled` says makes a THIRD step of these two fixtures
+  diverge, i.e. the recorded session also reports `CwLog` without `CwLogGroup` for a monitor
+  that keeps no copies. `AppMonitorRecord::cw_log_group()` returning `None` while delivery is
+  off is the recorded behaviour and stays. There is also no other response the name could be
+  captured from: `CreateAppMonitor` answers `Id` alone, `UpdateAppMonitor` answers an empty
+  body and `AppMonitorSummary` carries no `DataStorage`
+  (`smithy_query(query="operation", operation="CreateAppMonitor,UpdateAppMonitor")`), so
+  `GetAppMonitor` of a monitor that keeps copies is the only place in this API where the group
+  is observable at all — which is the step that diverges.
+- Hypothesis B (the form is rejected) does not hold either: the replay answers identically for
+  four different shapes of the service-chosen part — the 12-hex run in place, the monitor's
+  creation instant in epoch milliseconds, a 36-character UUID, and a name carrying no monitor
+  name at all. The key compares against one run's generated literal, so it stays failing by
+  construction, as it did for the three earlier behaviours.
+
+What the resolution adds instead are the two tests that pin the rule, in
+`tests/all/vended_cw_log_group.rs` beside the suite that already pins the family, the stability
+across reads and toggles, the per-monitor distinctness and the identity with the group
+CloudWatch Logs holds: over a table of monitor-name shapes and both calls that turn delivery
+on, two independent services driven through byte-identical calls in the same order vend
+DIFFERENT names for the same monitor (which a part computed from the request could not do),
+and the part a service chose cannot be read out of the monitor's name, its `Id` (with or
+without its hyphens) or its `Created` instant.
+
 > _Note: this issue was identified against the code base at commit `3853897b7abf9690bc2cbdf250a2d4d63438cce6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

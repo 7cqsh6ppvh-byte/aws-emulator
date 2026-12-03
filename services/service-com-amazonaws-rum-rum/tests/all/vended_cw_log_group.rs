@@ -21,12 +21,20 @@
 //! other characters `AppMonitorName` admits, and the longest name the model admits), which
 //! call turns delivery on (the create or a later update), how many monitors share a name
 //! prefix or a name across regions, and whether delivery has been toggled since.
+//!
+//! The part the SERVICE chooses is the half of that name no client can predict: it is
+//! drawn by the service for the monitor it vends the group for, so it is a different value
+//! in every run of the same calls and cannot be read back out of anything the request
+//! carried or the read reports (the monitor's name, its `Id` or its `Created` instant). The
+//! last two tests pin that, which is what makes one run's name one run's value: what a
+//! later read of the monitor has to agree with is the name THIS run vended, never a name
+//! recorded from another one.
 
 use bytes::Bytes;
 use serde_json::json;
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use crate::support::{call_in, emulator, Reply, REGION};
+use crate::support::{call_in, emulator, get_app_monitor, Reply, REGION};
 
 /// The prefix a RUM-managed log group's name carries: RUM is a vended-logs service.
 const CW_LOG_GROUP_PREFIX: &str = "/aws/vendedlogs/RUMService_";
@@ -447,4 +455,153 @@ async fn toggling_delivery_readvertises_the_one_group_the_monitor_was_vended() {
         vec![vended.clone()],
         "case {case:?}: exactly one group may back the advertised name, got {groups:?}"
     );
+}
+
+/// The part of `advertised` the SERVICE chose: what is left of the vended name once the
+/// documented prefix and the monitor's own name — the two halves a client already holds —
+/// are taken off it.
+fn service_chosen_part<'a>(case: &str, name: &str, advertised: &'a str) -> &'a str {
+    assert_vended_shape(case, name, advertised);
+    &advertised[format!("{CW_LOG_GROUP_PREFIX}{name}").len()..]
+}
+
+/// One whole run of the monitor's lifecycle in its own emulator: create it, turn delivery
+/// on the way the row says, and answer the group the read advertises.
+async fn vended_group_of_a_fresh_run(case: &str, name: &str, turned_on_by: TurnedOnBy) -> String {
+    let (router, _engine) = emulator();
+    create_in(
+        &router,
+        case,
+        REGION,
+        name,
+        turned_on_by == TurnedOnBy::TheCreate,
+    )
+    .await;
+    if turned_on_by == TurnedOnBy::AnUpdate {
+        set_delivery_in(&router, case, REGION, name, true).await;
+    }
+    vended_group_in(&router, case, REGION, name).await
+}
+
+#[tokio::test]
+async fn the_service_chosen_part_is_drawn_for_the_monitor_not_computed_from_the_request() {
+    // Each row drives TWO independent services through byte-identical calls in the same
+    // order, so everything a client supplies — the monitor's name, its domain, which call
+    // turns delivery on — is the same on both sides and the only difference is which
+    // service vended the group. The rows span the `AppMonitorName` surface and both calls
+    // that turn delivery on, because the rule holds for every monitor a service vends for.
+    // Each service draws the part from its own state rather than from the request, so the
+    // two draws differ for the same reason two accounts' groups do.
+    let longest = "l".repeat(MAX_APP_MONITOR_NAME_LEN);
+    let rows: [(&str, &str, TurnedOnBy); 4] = [
+        (
+            "a one-character name, delivery on at create",
+            "d",
+            TurnedOnBy::TheCreate,
+        ),
+        (
+            "a one-character name, delivery on by update",
+            "e",
+            TurnedOnBy::AnUpdate,
+        ),
+        (
+            "the punctuation the name pattern admits",
+            "drawn.per_run-1",
+            TurnedOnBy::TheCreate,
+        ),
+        (
+            "the longest name the model admits",
+            longest.as_str(),
+            TurnedOnBy::TheCreate,
+        ),
+    ];
+
+    for (case, name, turned_on_by) in rows {
+        let first = vended_group_of_a_fresh_run(case, name, turned_on_by).await;
+        let second = vended_group_of_a_fresh_run(case, name, turned_on_by).await;
+
+        // Both are vended names for this monitor...
+        let first_part = service_chosen_part(case, name, &first).to_string();
+        let second_part = service_chosen_part(case, name, &second).to_string();
+        // ...and they differ, which a part computed from the request could not do: the
+        // request was the same one twice.
+        assert_ne!(
+            first_part, second_part,
+            "case {case:?}: the part the service chooses is drawn for the monitor it vends \
+             for, so two services driven through the identical request must not both answer \
+             the same name, got {first:?} and {second:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_service_chosen_part_cannot_be_read_out_of_the_monitor_a_client_holds() {
+    let (router, _engine) = emulator();
+    // The monitors compared: a plain name, a name the first is a prefix of, and the
+    // punctuation `AppMonitorName`'s pattern admits — so the rows differ only in what the
+    // client supplied, while the part under test is the service's.
+    let mut chosen: Vec<(String, String)> = Vec::new();
+
+    for (case, name) in [
+        ("a plain name", "derivation-a"),
+        ("a name the first is a prefix of", "derivation-a2"),
+        ("the punctuation the name pattern admits", "derivation.b_c-1"),
+    ] {
+        create_in(&router, case, REGION, name, true).await;
+        let monitor = get_app_monitor(&router, case, name).await;
+        let advertised = monitor["DataStorage"]["CwLog"]["CwLogGroup"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: a monitor with delivery on advertises a CwLogGroup")
+            });
+        let part = service_chosen_part(case, name, advertised).to_string();
+
+        // Nothing the client already holds carries that part: not the name it sent, not the
+        // id the create minted for the monitor (with or without the hyphens the
+        // `AppMonitorId` pattern places), not the instant the monitor was created, in the
+        // form a read reports it or as the digits a client would render it from. A client
+        // therefore learns the group's name only by reading it, which is why the one value
+        // a later read has to agree with is the one THIS service vended. This row set rules
+        // out a part lifted out of what the client holds; the test above rules out one
+        // computed from it, by driving two services through the identical request.
+        let id = monitor["Id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a read reports the monitor's Id"))
+            .to_string();
+        let created = monitor["Created"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a read reports the monitor's Created"))
+            .to_string();
+        let created_digits: String = created
+            .chars()
+            .filter(|character| character.is_ascii_digit())
+            .collect();
+        for (what, held) in [
+            ("the name the request carried", name.to_string()),
+            ("the monitor's Id", id.clone()),
+            ("that Id without its hyphens", id.replace('-', "")),
+            ("the instant the monitor was created", created),
+            ("the digits of that instant", created_digits),
+        ] {
+            assert!(
+                !held.contains(&part),
+                "case {case:?}: the service-chosen part {part:?} must not be readable out of \
+                 {what} ({held:?})"
+            );
+        }
+
+        chosen.push((case.to_string(), part));
+    }
+
+    // And no two monitors of one service share that part, so the name identifies the
+    // monitor the group was vended for.
+    for (left, (left_case, left_part)) in chosen.iter().enumerate() {
+        for (right_case, right_part) in chosen.iter().skip(left + 1) {
+            assert_ne!(
+                left_part, right_part,
+                "case {left_case:?} vs {right_case:?}: two monitors must not be vended one \
+                 service-chosen part, got {left_part:?} twice"
+            );
+        }
+    }
 }
