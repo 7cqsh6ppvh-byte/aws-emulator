@@ -241,12 +241,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource naming the product no path could be resolved for. This is NOT a
         // parameter error about the optional `PathId`/`PathName`: no path can be named for
         // a product that has none.
-        let paths: Vec<(String, String)> = product
+        let paths: Vec<(String, String, String)> = product
             .map(|product| {
                 state
-                    .launch_path_portfolios(&product.id, &caller)
+                    .launch_paths(&product.id, &caller)
                     .into_iter()
-                    .map(|portfolio| (portfolio.id.clone(), portfolio.display_name.clone()))
+                    .map(|path| {
+                        (
+                            path.id.to_string(),
+                            path.portfolio.id.clone(),
+                            path.portfolio.display_name.clone(),
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -262,7 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ProductViewSummary$HasDefaultPath` reports. A request that names neither
         // member for a product with several paths names no path this service can
         // infer, which is the parameter error the shared sentence states.
-        let path_id = match crate::state::addressed(
+        let (path_id, path_portfolio_id) = match crate::state::addressed(
             input.path_id.as_deref(),
             input.path_name.as_deref(),
             "PathId",
@@ -271,17 +277,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(invalid_parameters)?
         {
             Some(addressed_path) => {
-                let found = paths.iter().find(|(id, name)| match addressed_path {
+                let found = paths.iter().find(|(id, _, name)| match addressed_path {
                     Addressed::Id(path_id) => id == path_id,
                     Addressed::Name(path_name) => name == path_name,
                 });
                 match found {
-                    Some((id, _)) => id.clone(),
+                    Some((id, portfolio_id, _)) => (id.clone(), portfolio_id.clone()),
                     None => return Err(not_found(KIND_LAUNCH_PATH, addressed_path.identifier())),
                 }
             }
             None => match paths.as_slice() {
-                [(id, _)] => id.clone(),
+                [(id, portfolio_id, _)] => (id.clone(), portfolio_id.clone()),
                 _ => return Err(invalid_parameters(crate::state::PATH_REQUIRED.to_string())),
             },
         };
@@ -323,13 +329,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::provisioned_product_type(&product.product_type).to_string();
         let portfolio_arn = state
             .portfolios
-            .get(&path_id)
+            .get(&path_portfolio_id)
             .map(|portfolio| portfolio.arn.clone())
             .unwrap_or_default();
         // The TagOptions this launch path forces onto everything launched through it, read
         // through the same function `DescribeProvisioningParameters` offers them with, so
         // what a caller was offered is what the launch applies.
-        let offered_tag_options = crate::state::launch_tag_options(&state, &path_id, &product_id);
+        let offered_tag_options =
+            crate::state::launch_tag_options(&state, &path_portfolio_id, &product_id);
 
         // `ProvisionedProductName` "must be unique for the Amazon Web Services account
         // and cannot be updated after the product is provisioned", so a name this

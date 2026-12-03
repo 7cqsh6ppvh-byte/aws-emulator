@@ -139,12 +139,15 @@ struct PlanCase {
     parameters: &'static [Parameter],
 }
 
-/// The launch one row plans a provisioning of: the product, its version, and the
-/// portfolios it can be launched through, in the order they were associated.
+/// The launch one row plans a provisioning of: the product, its version, and the id
+/// minted for each launch path it can be provisioned through, in the order the
+/// portfolios behind them were associated.
 struct Launch {
     product_id: String,
     artifact_id: String,
-    portfolio_ids: Vec<String>,
+    /// The launch-path id of each associated portfolio, in association order: what a
+    /// request names as its `PathId`.
+    path_ids: Vec<String>,
 }
 
 /// Stage `template`, create one product of `product_type` whose only version names it,
@@ -170,7 +173,7 @@ async fn seed_launch(
     )
     .await;
     let artifact_id = first_provisioning_artifact_id(router, &product_id).await;
-    let mut portfolio_ids = Vec::new();
+    let mut path_ids = Vec::new();
     for index in 0..portfolios {
         let portfolio_id = create_portfolio(
             router,
@@ -180,13 +183,12 @@ async fn seed_launch(
             &format!("{slug}-portfolio-{index}"),
         )
         .await;
-        seed_launch_path(router, &product_id, &portfolio_id).await;
-        portfolio_ids.push(portfolio_id);
+        path_ids.push(seed_launch_path(router, &product_id, &portfolio_id).await);
     }
     Launch {
         product_id,
         artifact_id,
-        portfolio_ids,
+        path_ids,
     }
 }
 
@@ -305,11 +307,11 @@ fn plan_request(
 /// product's only path.
 fn expected_path(case: &PlanCase, launch: &Launch) -> String {
     let index = if case.names_path {
-        launch.portfolio_ids.len() - 1
+        launch.path_ids.len() - 1
     } else {
         0
     };
-    launch.portfolio_ids[index].clone()
+    launch.path_ids[index].clone()
 }
 
 /// Describe one plan.
@@ -1293,7 +1295,7 @@ async fn a_plan_for_a_product_with_several_paths_requires_the_path() {
     );
 
     // Each of the product's two paths is a path a plan CAN name.
-    for (index, portfolio_id) in launch.portfolio_ids.iter().enumerate() {
+    for (index, path_id) in launch.path_ids.iter().enumerate() {
         let (status, created) = call(
             &router,
             "CreateProvisionedProductPlan",
@@ -1301,7 +1303,7 @@ async fn a_plan_for_a_product_with_several_paths_requires_the_path() {
                 "PlanName": format!("path-{index}-plan"),
                 "PlanType": PLAN_TYPE,
                 "ProductId": launch.product_id,
-                "PathId": portfolio_id,
+                "PathId": path_id,
                 "ProvisionedProductName": format!("ambiguous-pp-{index}"),
                 "ProvisioningArtifactId": launch.artifact_id,
                 "IdempotencyToken": format!("ambiguous-token-{index}"),
@@ -1310,7 +1312,7 @@ async fn a_plan_for_a_product_with_several_paths_requires_the_path() {
         .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected the plan through path {portfolio_id} to be created, got \
+            "case {case:?}: expected the plan through path {path_id} to be created, got \
              {status} with {created}"
         );
         let plan_id = created["PlanId"]
@@ -1319,7 +1321,7 @@ async fn a_plan_for_a_product_with_several_paths_requires_the_path() {
         let (_, described) = describe_plan(&router, plan_id).await;
         assert_eq!(
             described["ProvisionedProductPlanDetails"]["PathId"].as_str(),
-            Some(portfolio_id.as_str()),
+            Some(path_id.as_str()),
             "case {case:?}: expected the plan to be provisioned through the path it named, got \
              {described}"
         );

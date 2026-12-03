@@ -167,7 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whether the view is visible at all and the `HasDefaultPath` it reports come from
         // this one set.
         let paths = found
-            .map(|product| state.launch_path_portfolios(&product.id, &caller))
+            .map(|product| state.launch_paths(&product.id, &caller))
             .unwrap_or_default();
         let product = match found.filter(|_| !paths.is_empty()) {
             Some(product) => product,

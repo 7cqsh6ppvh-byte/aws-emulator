@@ -157,7 +157,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal as ONE sentence for the whole class — it names the product and the
         // kinds of association that can hold it, not the one that did — so the message
         // is the same whichever of them is in the way.
-        let in_use = !product.portfolio_ids.is_empty()
+        let in_use = !product.launch_path_ids.is_empty()
             || state
                 .constraints
                 .values()

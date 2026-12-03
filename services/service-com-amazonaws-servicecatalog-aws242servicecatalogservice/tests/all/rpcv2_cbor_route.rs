@@ -585,9 +585,14 @@ async fn a_portfolio_written_on_the_json_route_reads_back_on_the_cbor_route() {
         .chain(second_page.portfolio_details.unwrap_or_default())
         .filter_map(|detail| detail.id)
         .collect();
+    // The list pages in id order, which the order the two creates ran in need not match,
+    // so the two pages together are the two portfolios the JSON route wrote, in the
+    // ascending-id order a page of this list walks.
+    let mut expected = written.clone();
+    expected.sort();
     assert_eq!(
-        paged, written,
-        "case {:?}: expected the two portfolios the JSON route wrote, got {paged:?}",
+        paged, expected,
+        "case {:?}: expected the two portfolios the JSON route wrote, in id order, got {paged:?}",
         "two pages of one"
     );
 }

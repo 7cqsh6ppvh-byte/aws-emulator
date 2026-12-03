@@ -185,8 +185,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing resolves none either, and neither does a product id nothing stored
         // carries: that is what this operation's path resolution refuses, rather than
         // answering an empty page.
-        let paths: Vec<&crate::state::Portfolio> =
-            state.launch_path_portfolios(&input.product_id, &caller);
+        let paths: Vec<crate::state::LaunchPathEntry<'_>> =
+            state.launch_paths(&input.product_id, &caller);
         if paths.is_empty() {
             return Err(ListLaunchPathsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -230,24 +230,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut launch_path_summaries = Vec::new();
         let mut next_page_token = None;
-        // `Product::portfolio_ids` is a `BTreeSet`, so the paths are walked in ascending
-        // portfolio-id order — the order the cursor below compares against, which is
-        // what makes a resumed page pick up exactly where the previous one stopped and
-        // report every path across the pages exactly once.
-        for portfolio in paths
-            .into_iter()
-            .filter(|portfolio| resume_at.as_deref().is_none_or(|at| portfolio.id.as_str() >= at))
-        {
+        // `Product::launch_path_ids` is a `BTreeMap` keyed by portfolio id, so the paths
+        // are walked in ascending portfolio-id order — the order the cursor below compares
+        // against, which is what makes a resumed page pick up exactly where the previous
+        // one stopped and report every path across the pages exactly once.
+        for path in paths.into_iter().filter(|path| {
+            resume_at
+                .as_deref()
+                .is_none_or(|at| path.portfolio.id.as_str() >= at)
+        }) {
+            let portfolio = path.portfolio;
             if launch_path_summaries.len() == page_size {
                 // More remain: hand back a cursor that resumes at this path.
                 next_page_token = Some(crate::state::encode_page_cursor(&portfolio.id));
                 break;
             }
             launch_path_summaries.push(LaunchPathSummary {
-                // The path IS the portfolio-product relationship, so the path's
-                // identifier and name are the portfolio's — the pair a later
-                // `PathId`/`PathName` names.
-                id: Some(portfolio.id.clone()),
+                // The path IS the portfolio-product relationship: its identifier is the
+                // one minted for that relationship, which a later `PathId` names, and its
+                // name is the portfolio's, which a later `PathName` names.
+                id: Some(path.id.to_string()),
                 name: Some(portfolio.display_name.clone()),
                 // "The constraints on the portfolio-product relationship": the stored
                 // constraints that name BOTH this portfolio and this product.

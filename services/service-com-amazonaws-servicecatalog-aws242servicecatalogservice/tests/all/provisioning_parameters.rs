@@ -830,7 +830,8 @@ struct Seed {
     path_name: String,
     /// A product this account holds that sits in no portfolio, so it has no launch path.
     unreachable_product: String,
-    /// A second portfolio the two-path product is in, so that product has no default path.
+    /// A launch path of the two-path product and NOT of the product under test, so a
+    /// request that names it for that product names none of its paths.
     second_path: String,
     two_path_product: String,
     two_path_version: String,
@@ -846,7 +847,8 @@ async fn a_launch_is_addressed_by_id_or_by_name_and_refused_otherwise() {
     stage_template(&router, "refusals.json", &json_template()).await;
     let url = Style::PathStyle.url("refusals.json");
 
-    let path = create_portfolio(&router, "addressed portfolio", "acme", &[], "addressed").await;
+    let path_portfolio =
+        create_portfolio(&router, "addressed portfolio", "acme", &[], "addressed").await;
     let product = create_product_with_info(
         &router,
         "addressed-product",
@@ -855,7 +857,7 @@ async fn a_launch_is_addressed_by_id_or_by_name_and_refused_otherwise() {
         "addressed-product",
     )
     .await;
-    seed_launch_path(&router, &product, &path).await;
+    let path = seed_launch_path(&router, &product, &path_portfolio).await;
     let version = only_version(&router, &product).await;
 
     let unreachable_product = create_product_with_info(
@@ -867,7 +869,8 @@ async fn a_launch_is_addressed_by_id_or_by_name_and_refused_otherwise() {
     )
     .await;
 
-    let second_path = create_portfolio(&router, "second portfolio", "acme", &[], "second").await;
+    let second_portfolio =
+        create_portfolio(&router, "second portfolio", "acme", &[], "second").await;
     let two_path_product = create_product_with_info(
         &router,
         "two-path-product",
@@ -876,8 +879,8 @@ async fn a_launch_is_addressed_by_id_or_by_name_and_refused_otherwise() {
         "two-path-product",
     )
     .await;
-    seed_launch_path(&router, &two_path_product, &path).await;
-    seed_launch_path(&router, &two_path_product, &second_path).await;
+    seed_launch_path(&router, &two_path_product, &path_portfolio).await;
+    let second_path = seed_launch_path(&router, &two_path_product, &second_portfolio).await;
     let two_path_version = only_version(&router, &two_path_product).await;
 
     let seed = Seed {

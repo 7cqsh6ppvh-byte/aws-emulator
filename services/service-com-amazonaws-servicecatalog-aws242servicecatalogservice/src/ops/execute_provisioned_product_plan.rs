@@ -271,8 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this service's own store.
             let launch_graph = crate::state::LaunchGraph {
                 portfolio_arn: state
-                    .portfolios
-                    .get(&plan.path_id)
+                    .launch_path_portfolio(&plan.product_id, &plan.path_id)
                     .map(|portfolio| portfolio.arn.clone())
                     .unwrap_or_default(),
                 product_arn: state

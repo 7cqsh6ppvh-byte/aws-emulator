@@ -95,7 +95,8 @@ fn template_of(resources: &[(&str, &str)]) -> String {
 struct Launch {
     product_id: String,
     artifact_id: String,
-    portfolio_id: String,
+    /// The id minted for the product's one launch path, which a plan names as `PathId`.
+    path_id: String,
 }
 
 /// Stage `template`, create one product of `product_type` whose only version names it,
@@ -129,11 +130,11 @@ async fn seed_launch(
         &format!("{slug}-portfolio"),
     )
     .await;
-    seed_launch_path(router, &product_id, &portfolio_id).await;
+    let path_id = seed_launch_path(router, &product_id, &portfolio_id).await;
     Launch {
         product_id,
         artifact_id,
-        portfolio_id,
+        path_id,
     }
 }
 
@@ -168,7 +169,7 @@ async fn create_plan(
         "IdempotencyToken": format!("{slug}-plan-token"),
     });
     if names_path {
-        request["PathId"] = json!(launch.portfolio_id);
+        request["PathId"] = json!(launch.path_id);
     }
     if !tags.is_empty() {
         request["Tags"] = tag_list(tags);

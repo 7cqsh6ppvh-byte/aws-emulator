@@ -352,7 +352,7 @@ async fn a_product_out_of_view_is_refused_whatever_minted_it() {
     // The grant is what brings each row into view, reporting the product's own versions
     // and the launch path it was reached through.
     for row in &rows {
-        seed_launch_path(&router, &row.product_id, &portfolio_id).await;
+        let path_id = seed_launch_path(&router, &row.product_id, &portfolio_id).await;
         for (member, identifier) in [
             ("Id", row.product_id.clone()),
             ("Name", row.product_name.clone()),
@@ -389,7 +389,7 @@ async fn a_product_out_of_view_is_refused_whatever_minted_it() {
                 .collect();
             assert_eq!(
                 paths,
-                BTreeSet::from([portfolio_id.clone()]),
+                BTreeSet::from([path_id.clone()]),
                 "case {case:?}: the read must report the launch path it was reached through, got \
                  {described}"
             );

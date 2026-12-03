@@ -160,9 +160,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal does not tell the two apart, so a caller cannot learn from it that a
         // product it has no access to exists. The admin view, `DescribeProductAsAdmin`, is
         // what reads a product that sits in no portfolio.
-        let reachable = |product: &&crate::state::Product| {
-            !state.launch_path_portfolios(&product.id, &caller).is_empty()
-        };
+        let reachable =
+            |product: &&crate::state::Product| !state.launch_paths(&product.id, &caller).is_empty();
         let product = match (
             input.id.as_deref().filter(|id| !id.is_empty()),
             input.name.as_deref().filter(|name| !name.is_empty()),
@@ -213,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The launch paths this product was reached THROUGH: one per portfolio that
         // carries it and grants this caller access, resolved ONCE so the response's
         // `LaunchPaths` and the `HasDefaultPath` of its summary are the same set.
-        let paths = state.launch_path_portfolios(&product.id, &caller);
+        let paths = state.launch_paths(&product.id, &caller);
 
         Ok(DescribeProductOutput {
             product_view_summary: Some(product.view_summary_with_paths(paths.len())),
@@ -228,15 +227,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // back from the same set a portfolio's are: one resource's associations,
             // rendered one way.
             budgets: Some(state.resource_budget_details(&product.id)),
-            // Each path named by its portfolio, from the same set
-            // `ProductViewSummary$HasDefaultPath` is derived from above, so the two
-            // members of one response cannot contradict each other.
+            // Each path named by its own minted id and the portfolio it leads through,
+            // from the same set `ProductViewSummary$HasDefaultPath` is derived from above,
+            // so the two members of one response cannot contradict each other.
             launch_paths: Some(
                 paths
                     .into_iter()
-                    .map(|portfolio| LaunchPath {
-                        id: Some(portfolio.id.clone()),
-                        name: Some(portfolio.display_name.clone()),
+                    .map(|path| LaunchPath {
+                        id: Some(path.id.to_string()),
+                        name: Some(path.portfolio.display_name.clone()),
                     })
                     .collect(),
             ),

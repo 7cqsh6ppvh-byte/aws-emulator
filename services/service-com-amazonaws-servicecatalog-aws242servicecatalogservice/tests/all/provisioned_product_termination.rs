@@ -722,14 +722,19 @@ async fn the_launch_path_members_are_validated_as_parameters_of_the_launch() {
         let second_portfolio = create_portfolio(&router, second_name, "globex", &[], "p2").await;
         let stored_product = create_product(&router, "path-source-product", "product-token").await;
         let artifact_id = first_provisioning_artifact_id(&router, &stored_product).await;
+        // The id minted for each seeded path. A row that seeds no path still names one, so
+        // the value it names is a well-formed launch-path id nothing minted.
+        let unminted = "lpv2-000000000000".to_string();
+        let mut first_path = unminted.clone();
+        let mut second_path = unminted;
         match row.paths {
             Paths::Unknown | Paths::None => {}
             Paths::Default => {
-                seed_launch_path(&router, &stored_product, &first_portfolio).await
+                first_path = seed_launch_path(&router, &stored_product, &first_portfolio).await;
             }
             Paths::Two => {
-                seed_launch_path(&router, &stored_product, &first_portfolio).await;
-                seed_launch_path(&router, &stored_product, &second_portfolio).await;
+                first_path = seed_launch_path(&router, &stored_product, &first_portfolio).await;
+                second_path = seed_launch_path(&router, &stored_product, &second_portfolio).await;
             }
         }
         let product_id = match row.paths {
@@ -744,9 +749,9 @@ async fn the_launch_path_members_are_validated_as_parameters_of_the_launch() {
         // The member the row names the path by, and the value it carries — the variable
         // part of the refusal that names it.
         let named = match row.names {
-            Some(PathArg::FirstById) => Some(("PathId", first_portfolio.clone())),
+            Some(PathArg::FirstById) => Some(("PathId", first_path.clone())),
             Some(PathArg::FirstByName) => Some(("PathName", first_name.to_string())),
-            Some(PathArg::SecondById) => Some(("PathId", second_portfolio.clone())),
+            Some(PathArg::SecondById) => Some(("PathId", second_path.clone())),
             Some(PathArg::SecondByName) => Some(("PathName", second_name.to_string())),
             None => None,
         };
@@ -1043,12 +1048,25 @@ async fn every_reported_timestamp_carries_the_resolution_the_protocol_serves() {
         "a record still in flight was last updated when it was created: {provisioned}"
     );
 
-    // Two reporters of ONE provisioned product report the same creation instant.
+    // Two reporters of ONE provisioned product report the same creation instant. The
+    // search answers every provisioned product whose name CONTAINS the query, ordered
+    // by the ids the service minted, so the entry under test is picked by NAME rather
+    // than by its position in the page.
+    let searched = found["ProvisionedProducts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected a ProvisionedProducts list, got {found}"));
+    let at = searched
+        .iter()
+        .position(|entry| entry["Name"] == json!("pp-timestamped"))
+        .unwrap_or_else(|| {
+            panic!("expected pp-timestamped among the searched products, got {found}")
+        })
+        .to_string();
     assert_eq!(
         timestamp(
             "the search",
             &found,
-            &["ProvisionedProducts", "0", "CreatedTime"]
+            &["ProvisionedProducts", at.as_str(), "CreatedTime"]
         ),
         timestamp(
             "the describe",

@@ -174,7 +174,7 @@ async fn launch(router: &MultiServiceRouter, row: &Row) -> Launched {
         create_product_of_type(router, row.name, row.product_type, row.name).await
     };
     let version = first_provisioning_artifact_id(router, &product_id).await;
-    seed_launch_path(router, &product_id, &portfolio_id).await;
+    let path_id = seed_launch_path(router, &product_id, &portfolio_id).await;
 
     // The ARNs the catalogue itself reports for the two resources of the launch path.
     let (status, portfolio) = call(router, "DescribePortfolio", &json!({"Id": portfolio_id})).await;
@@ -201,7 +201,7 @@ async fn launch(router: &MultiServiceRouter, row: &Row) -> Launched {
     let mut request = json!({
         "ProductId": product_id,
         "ProvisioningArtifactId": version,
-        "PathId": portfolio_id,
+        "PathId": path_id,
         "ProvisionedProductName": row.name,
         "ProvisionToken": format!("{}-provision", row.name),
     });

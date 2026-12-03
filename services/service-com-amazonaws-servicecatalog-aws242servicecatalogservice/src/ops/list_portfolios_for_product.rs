@@ -197,16 +197,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_PORTFOLIOS
         };
 
-        // The associated ids are held in an ordered set, so the reported order is
-        // portfolio-id order — the same order `ListPortfolios` walks — and the cursor is
+        // The associations are held in a map keyed by portfolio id, so the reported order
+        // is portfolio-id order — the same order `ListPortfolios` walks — and the cursor is
         // a position in it, so a resumed walk skips exactly the pages already handed
         // out. Each id is resolved against the live portfolio store, so every reported
         // record is the one `DescribePortfolio` reports.
         let mut portfolio_details = Vec::new();
         let mut next_page_token = None;
         for (id, portfolio) in product
-            .portfolio_ids
-            .iter()
+            .launch_path_ids
+            .keys()
             .filter(|id| resume_at.as_deref().is_none_or(|resume| id.as_str() >= resume))
             .filter_map(|id| state.portfolios.get(id).map(|portfolio| (id, portfolio)))
         {

@@ -170,7 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
         }
-        let Some(product) = state.products.get_mut(&input.product_id) else {
+        let Some(product) = state.products.get(&input.product_id) else {
             return Err(
                 AssociateProductWithPortfolioErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -184,8 +184,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The association is the PAIR, so associating a pair already associated
         // leaves the store as it is — the product is in that portfolio once — and the
         // quota is only consulted for a portfolio the product is not in yet.
-        if !product.portfolio_ids.contains(&input.portfolio_id)
-            && product.portfolio_ids.len() >= crate::state::MAX_PORTFOLIOS
+        if !product.launch_path_ids.contains_key(&input.portfolio_id)
+            && product.launch_path_ids.len() >= crate::state::MAX_PORTFOLIOS
         {
             return Err(
                 AssociateProductWithPortfolioErrorModeled::LimitExceededException(
@@ -199,7 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        product.portfolio_ids.insert(input.portfolio_id);
+        let already_associated = product.launch_path_ids.contains_key(&input.portfolio_id);
+        if !already_associated {
+            // The new association IS a new launch path, so the path gets its own minted
+            // id here and keeps it for as long as the association stands: every later
+            // read of the path, and every `PathId` a launch names, is that one id.
+            let path_id = state.next_launch_path_id();
+            if let Some(product) = state.products.get_mut(&input.product_id) {
+                product.launch_path_ids.insert(input.portfolio_id, path_id);
+            }
+        }
 
         Ok(AssociateProductWithPortfolioOutput {})
     }

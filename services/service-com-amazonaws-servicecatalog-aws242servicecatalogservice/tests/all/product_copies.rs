@@ -746,7 +746,7 @@ async fn the_end_user_view_reaches_a_product_only_through_a_portfolio() {
     // One portfolio carries the copy: that is its launch path, and the end-user view
     // reaches it through that path — and through it alone, so the source stays out of
     // view.
-    seed_launch_path(&router, &target_id, &portfolio_id).await;
+    let path_id = seed_launch_path(&router, &target_id, &portfolio_id).await;
     for (case, body) in [
         ("the carried copy by id", json!({"Id": target_id.clone()})),
         ("the carried copy by name", json!({"Name": "access-copy"})),
@@ -763,8 +763,9 @@ async fn the_end_user_view_reaches_a_product_only_through_a_portfolio() {
         );
         assert_eq!(
             string_at(case, &described, "/LaunchPaths/0/Id"),
-            portfolio_id,
-            "case {case:?}: the launch path is the carrying portfolio, got {described}"
+            path_id,
+            "case {case:?}: the launch path is the one minted for the carrying portfolio, got \
+             {described}"
         );
     }
     let (status, refused) = call(&router, "DescribeProduct", &json!({"Id": source_id})).await;

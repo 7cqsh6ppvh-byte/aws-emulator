@@ -150,6 +150,8 @@ struct Launch {
     product_id: String,
     artifact_id: String,
     portfolio_id: String,
+    /// The id minted for the product's one launch path, which a plan names as `PathId`.
+    path_id: String,
 }
 
 /// Stage `template`, create one product of `product_type` whose only version names it, put
@@ -182,11 +184,12 @@ async fn seed_launch(
         &format!("{slug}-portfolio"),
     )
     .await;
-    seed_launch_path(router, &product_id, &portfolio_id).await;
+    let path_id = seed_launch_path(router, &product_id, &portfolio_id).await;
     Launch {
         product_id,
         artifact_id,
         portfolio_id,
+        path_id,
     }
 }
 
@@ -476,7 +479,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             "ProductId": launch.product_id,
             "ProvisionedProductName": provisioned_name,
             "ProvisioningArtifactId": launch.artifact_id,
-            "PathId": launch.portfolio_id,
+            "PathId": launch.path_id,
             "ProvisioningParameters": plan_parameters(&planned),
             "IdempotencyToken": format!("{slug}-plan-token"),
         });
@@ -564,7 +567,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
         );
         assert_eq!(
             detail["PathId"].as_str(),
-            Some(launch.portfolio_id.as_str()),
+            Some(launch.path_id.as_str()),
             "case {:?}: expected the launch path the plan provisions through, got {executed}",
             case.case
         );

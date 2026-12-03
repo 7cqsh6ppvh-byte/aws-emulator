@@ -397,9 +397,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // sync would next fetch.
                     source_connection: None,
                     provisioning_artifacts,
-                    // A copied product lives in no portfolio and carries no TagOption
-                    // and no budget until something associates it with one.
-                    portfolio_ids: std::collections::BTreeSet::new(),
+                    // A copied product lives in no portfolio — so it has no launch path —
+                    // and carries no TagOption and no budget until something associates it
+                    // with one.
+                    launch_path_ids: std::collections::BTreeMap::new(),
                     tag_option_ids: std::collections::BTreeSet::new(),
                     budget_names: std::collections::BTreeSet::new(),
                 };

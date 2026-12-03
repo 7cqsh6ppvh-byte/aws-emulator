@@ -348,11 +348,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }),
             provisioning_artifacts,
-            // A new product lives in no portfolio until
+            // A new product lives in no portfolio — so it has no launch path — until
             // `AssociateProductWithPortfolio` puts it in one, carries no TagOption
             // until `AssociateTagOptionWithResource` associates one, and carries no
             // budget until `AssociateBudgetWithResource` associates one.
-            portfolio_ids: std::collections::BTreeSet::new(),
+            launch_path_ids: std::collections::BTreeMap::new(),
             tag_option_ids: std::collections::BTreeSet::new(),
             budget_names: std::collections::BTreeSet::new(),
         };

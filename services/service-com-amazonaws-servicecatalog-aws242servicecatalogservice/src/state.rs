@@ -345,6 +345,25 @@ pub fn access_or_existence_message(identifier: &str) -> String {
 /// The resource kind a launch path is, as its not-found names it.
 pub const KIND_LAUNCH_PATH: &str = "Launch path";
 
+/// The type prefix of a launch-path id, which AWS writes with the generation digit its
+/// path identifiers carry (`lpv2-…`, as `ListLaunchPaths` answers them).
+pub const LAUNCH_PATH_ID_PREFIX: &str = "lpv2";
+
+/// One launch path of a product: the id minted for the product's association with a
+/// portfolio, and the portfolio that path leads through.
+///
+/// A path is "dependent on a specific product, porfolio, and principal"
+/// (`ListLaunchPaths`), so the two halves travel together: `PathId` names the minted id
+/// and `PathName` the portfolio's display name, while the constraints, TagOptions and
+/// ARN a launch through the path reports all come from that portfolio.
+#[derive(Debug, Clone, Copy)]
+pub struct LaunchPathEntry<'a> {
+    /// The minted path id (`lpv2-…`) a request's `PathId` names.
+    pub id: &'a str,
+    /// The portfolio the path leads through, whose display name `PathName` names.
+    pub portfolio: &'a Portfolio,
+}
+
 /// The prefix every ARN carries, which is what tells a member that takes a name OR an
 /// ARN which of the two it was given.
 pub const ARN_PREFIX: &str = "arn:";
@@ -523,10 +542,12 @@ pub struct Product {
     /// This product's provisioning artifacts, keyed by artifact id. A `BTreeMap` so
     /// every list of them has a stable, deterministic order.
     pub provisioning_artifacts: BTreeMap<String, ProvisioningArtifact>,
-    /// The portfolios this product is associated with, by portfolio id. A product may
-    /// live in several, and `AssociateProductWithPortfolio` addresses one association
-    /// by the PAIR, so the set holds each portfolio once.
-    pub portfolio_ids: std::collections::BTreeSet<String>,
+    /// The LAUNCH PATHS of this product: the id minted for each portfolio the product is
+    /// associated with, keyed by that portfolio's id. A product may live in several, and
+    /// `AssociateProductWithPortfolio` addresses one association by the PAIR, so the map
+    /// holds each portfolio once — and the path through it keeps the one id minted when
+    /// the association was made, which is what a later `PathId` names.
+    pub launch_path_ids: BTreeMap<String, String>,
     /// The TagOptions associated with this product, by TagOption id — the same
     /// association [`Portfolio::tag_option_ids`] holds, because
     /// `AssociateTagOptionWithResource` takes either kind of resource.
@@ -565,7 +586,7 @@ impl Product {
     /// from the portfolios that carry the product — the reading an ADMIN view takes,
     /// which is about the product rather than about one caller's access.
     pub fn view_summary(&self) -> ProductViewSummary {
-        self.view_summary_with_paths(self.portfolio_ids.len())
+        self.view_summary_with_paths(self.launch_path_ids.len())
     }
 
     /// This record as the modelled `ProductViewSummary` for a reader that has already
@@ -1750,7 +1771,7 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         self.provision_idempotency.insert(token, record_id);
     }
 
-    /// The portfolios `product_id` can be launched through BY `caller` — its launch paths.
+    /// The launch paths `product_id` can be launched through BY `caller`.
     ///
     /// "A path is dependent on a specific product, porfolio, and principal"
     /// (`ListLaunchPaths`), so a path is a portfolio that satisfies BOTH halves of that
@@ -1767,18 +1788,41 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
     /// `LaunchPaths`, the `HasDefaultPath` of an end-user product view, and the path a
     /// provisioning request names — is derived from the same set and cannot contradict
     /// another.
-    pub fn launch_path_portfolios(
+    pub fn launch_paths(
         &self,
         product_id: &str,
         caller: &CallerPrincipal,
-    ) -> Vec<&Portfolio> {
+    ) -> Vec<LaunchPathEntry<'_>> {
         self.products
             .get(product_id)
             .into_iter()
-            .flat_map(|product| product.portfolio_ids.iter())
-            .filter_map(|portfolio_id| self.portfolios.get(portfolio_id))
-            .filter(|portfolio| portfolio.grants(caller))
+            .flat_map(|product| product.launch_path_ids.iter())
+            .filter_map(|(portfolio_id, path_id)| {
+                self.portfolios
+                    .get(portfolio_id)
+                    .map(|portfolio| LaunchPathEntry {
+                        id: path_id.as_str(),
+                        portfolio,
+                    })
+            })
+            .filter(|path| path.portfolio.grants(caller))
             .collect()
+    }
+
+    /// The portfolio the launch path `path_id` of `product_id` leads through, or `None`
+    /// when that product has no such path.
+    ///
+    /// The inverse of the id minted in [`Product::launch_path_ids`], which is what a
+    /// stored `PathId` — the one a record, a provisioned product and a plan each keep —
+    /// is read back through: the portfolio-product pair a path IS carries the
+    /// constraints, the TagOptions and the ARN a launch through it reports.
+    pub fn launch_path_portfolio(&self, product_id: &str, path_id: &str) -> Option<&Portfolio> {
+        self.products
+            .get(product_id)?
+            .launch_path_ids
+            .iter()
+            .find(|(_, id)| id.as_str() == path_id)
+            .and_then(|(portfolio_id, _)| self.portfolios.get(portfolio_id))
     }
 
     /// The provisioned product `name` addresses, which the model makes unique for the
@@ -2407,8 +2451,8 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         details
     }
 
-    /// Mint an unused portfolio id of AWS's form: `port-` followed by 12
-    /// lowercase base-36 characters, which satisfies the modelled `Id` pattern
+    /// Mint an unused portfolio id of AWS's form: `port-` followed by 13
+    /// lowercase base-32 characters, which satisfies the modelled `Id` pattern
     /// `^[a-zA-Z0-9_\-]*$` and its 1..100 length.
     pub fn next_portfolio_id(&mut self) -> String {
         loop {
@@ -2529,12 +2573,31 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         }
     }
 
-    /// One id of the form `<prefix>-<12 lowercase base-36 characters>`, advancing the
+    /// Mint an unused launch-path id (`lpv2-…`), the id a product's association with one
+    /// portfolio — the launch path through it — is addressed by.
+    ///
+    /// A path id carries the launch-path type prefix, which AWS spells with the generation
+    /// digit its path identifiers carry, and the same random part every other identifier
+    /// of this service carries.
+    pub fn next_launch_path_id(&mut self) -> String {
+        loop {
+            let id = self.mint_id(LAUNCH_PATH_ID_PREFIX);
+            if !self
+                .products
+                .values()
+                .any(|product| product.launch_path_ids.values().any(|minted| *minted == id))
+            {
+                return id;
+            }
+        }
+    }
+
+    /// One id of the form `<prefix>-<13 lowercase base-32 characters>`, advancing the
     /// shared counter. Collision against the live set is the caller's check, which is
     /// what the `next_*_id` methods above add.
     fn mint_id(&mut self, prefix: &str) -> String {
         self.next_id_seed = self.next_id_seed.wrapping_add(1);
-        format!("{prefix}-{}", base36_12(scramble(self.next_id_seed)))
+        format!("{prefix}-{}", base32_13(scramble_wide(self.next_id_seed)))
     }
 }
 
@@ -2547,16 +2610,24 @@ fn scramble(counter: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// `value` as exactly 12 lowercase base-36 digits (`0-9a-z`), most significant
-/// first. 36^12 > 4.7e18, so the modulo keeps the full width of the alphabet.
-fn base36_12(value: u64) -> String {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    const WIDTH: usize = 12;
-    let mut n = value % 36u64.pow(WIDTH as u32);
-    let mut out = [b'0'; WIDTH];
+/// Two finalizer rounds over one counter, widened to 128 bits so all 13 base-32
+/// digits of an id carry scrambled bits (32^13 = 2^65 does not fit in a `u64`).
+/// Deterministic, and distinct counters give distinct values.
+fn scramble_wide(counter: u64) -> u128 {
+    (u128::from(scramble(counter)) << 64) | u128::from(scramble(!counter))
+}
+
+/// `value` as exactly 13 lowercase base-32 digits, most significant first, over
+/// the alphabet `a-z2-7` an AWS Service Catalog id uses (lowercase letters plus
+/// the digits 2 to 7; 0, 1, 8 and 9 never appear in one).
+fn base32_13(value: u128) -> String {
+    const DIGITS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    const WIDTH: usize = 13;
+    let mut n = value % 32u128.pow(WIDTH as u32);
+    let mut out = [b'a'; WIDTH];
     for slot in out.iter_mut().rev() {
-        *slot = DIGITS[(n % 36) as usize];
-        n /= 36;
+        *slot = DIGITS[(n % 32) as usize];
+        n /= 32;
     }
     out.iter().map(|digit| char::from(*digit)).collect()
 }

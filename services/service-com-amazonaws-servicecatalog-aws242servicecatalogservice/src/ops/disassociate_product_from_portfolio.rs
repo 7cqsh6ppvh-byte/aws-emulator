@@ -179,8 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Removing an association that is not there is not an error: the request's
-        // outcome — this product not in that portfolio — already holds.
-        product.portfolio_ids.remove(&input.portfolio_id);
+        // outcome — this product not in that portfolio — already holds. The launch path
+        // through that portfolio goes with the association, and so does its id.
+        product.launch_path_ids.remove(&input.portfolio_id);
 
         Ok(DisassociateProductFromPortfolioOutput {})
     }

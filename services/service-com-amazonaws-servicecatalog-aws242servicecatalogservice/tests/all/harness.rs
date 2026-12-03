@@ -418,7 +418,8 @@ pub(crate) async fn first_provisioning_artifact_id(
 }
 
 /// Give `product_id` a LAUNCH PATH through `portfolio_id`: both halves of the triple a
-/// path is dependent on ("a specific product, porfolio, and principal").
+/// path is dependent on ("a specific product, porfolio, and principal"). Answers the id
+/// of the path it seeded, which is what a later `PathId` names.
 ///
 /// `AssociateProductWithPortfolio` puts the product in the portfolio, and
 /// `AssociatePrincipalWithPortfolio` grants the principal this harness's own credential
@@ -431,7 +432,7 @@ pub(crate) async fn seed_launch_path(
     router: &MultiServiceRouter,
     product_id: &str,
     portfolio_id: &str,
-) {
+) -> String {
     let (status, body) = call(
         router,
         "AssociateProductWithPortfolio",
@@ -444,6 +445,51 @@ pub(crate) async fn seed_launch_path(
          with {body}"
     );
     grant_principal_on_portfolio(router, portfolio_id, &harness_principal_arn(), "IAM").await;
+    launch_path_id(router, product_id, portfolio_id).await
+}
+
+/// The type prefix every launch-path id carries, as `ListLaunchPaths` answers them
+/// (`lpv2-…`).
+pub(crate) const LAUNCH_PATH_PREFIX: &str = "lpv2";
+
+/// The id of the launch path `product_id` has through `portfolio_id` — the value a
+/// request's `PathId` names.
+///
+/// A path is the product's relationship with ONE portfolio, and `ListLaunchPaths` reports
+/// each path's own id beside the display name of the portfolio it leads through
+/// (`LaunchPathSummary$Name`), so the path is picked out by that portfolio's stored
+/// display name. The one reader every suite of this crate learns a `PathId` through.
+pub(crate) async fn launch_path_id(
+    router: &MultiServiceRouter,
+    product_id: &str,
+    portfolio_id: &str,
+) -> String {
+    let (status, portfolio) = call(router, "DescribePortfolio", &json!({"Id": portfolio_id})).await;
+    assert_eq!(
+        status, 200,
+        "DescribePortfolio({portfolio_id}): expected 200, got {status} with {portfolio}"
+    );
+    let display_name = portfolio["PortfolioDetail"]["DisplayName"]
+        .as_str()
+        .unwrap_or_else(|| panic!("DescribePortfolio({portfolio_id}): no DisplayName in {portfolio}"))
+        .to_string();
+    let (status, listed) = call(router, "ListLaunchPaths", &json!({"ProductId": product_id})).await;
+    assert_eq!(
+        status, 200,
+        "ListLaunchPaths({product_id}): expected 200, got {status} with {listed}"
+    );
+    listed["LaunchPathSummaries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ListLaunchPaths({product_id}): no summaries in {listed}"))
+        .iter()
+        .find(|summary| summary["Name"].as_str() == Some(display_name.as_str()))
+        .and_then(|summary| summary["Id"].as_str())
+        .unwrap_or_else(|| {
+            panic!(
+                "ListLaunchPaths({product_id}): no path through {display_name:?} in {listed}"
+            )
+        })
+        .to_string()
 }
 
 /// The principal every call of this harness speaks for: the IAM user this emulator
@@ -523,13 +569,14 @@ pub(crate) async fn create_constraint(
     );
 }
 
-/// AWS mints a Service Catalog id as a `<prefix>-` followed by 12 lowercase base-36
-/// characters, which the modelled `Id` pattern `^[a-zA-Z0-9_\-]*$` admits.
+/// AWS mints a Service Catalog id as a `<prefix>-` followed by exactly 13 lowercase
+/// base-32 characters (`a-z` plus the digits `2-7`), which the modelled `Id` pattern
+/// `^[a-zA-Z0-9_\-]*$` admits.
 pub(crate) fn is_catalog_id(prefix: &str, id: &str) -> bool {
     id.strip_prefix(&format!("{prefix}-")).is_some_and(|rest| {
-        rest.len() == 12
+        rest.len() == 13
             && rest
                 .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                .all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c))
     })
 }

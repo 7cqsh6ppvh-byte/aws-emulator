@@ -28,8 +28,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, call_signed_by, create_portfolio, create_product, emulator, error_code,
-    grant_principal_on_portfolio, harness_principal_arn, seed_launch_path, ACCOUNT_ID,
-    DEFAULT_REGION, HARNESS_ACCESS_KEY_ID,
+    grant_principal_on_portfolio, harness_principal_arn, is_catalog_id, launch_path_id,
+    seed_launch_path, ACCOUNT_ID, DEFAULT_REGION, HARNESS_ACCESS_KEY_ID, LAUNCH_PATH_PREFIX,
 };
 
 /// The awsQuery API version an IAM request carries
@@ -177,6 +177,13 @@ async fn listed_paths(
         !summaries.is_empty(),
         "case {case:?}: a served page carries at least one path, got {body}"
     );
+    for (id, name) in &summaries {
+        assert!(
+            is_catalog_id(LAUNCH_PATH_PREFIX, id),
+            "case {case:?}: the path named {name:?} must carry a minted launch-path id, got \
+             {id:?} in {body}"
+        );
+    }
     Some(summaries)
 }
 
@@ -293,6 +300,10 @@ async fn a_path_needs_the_product_and_the_principal_association_and_follows_both
         ("the grant made again", Step::Grant, true),
     ];
 
+    // The id minted for the product's association with this portfolio, learned the first
+    // time the path is visible and reused for every later row: the id belongs to the
+    // association, so revoking the grant and making it again does not mint another.
+    let mut path_id: Option<String> = None;
     for (index, (case, step, launchable)) in steps.into_iter().enumerate() {
         match step {
             Step::Nothing => {}
@@ -303,8 +314,14 @@ async fn a_path_needs_the_product_and_the_principal_association_and_follows_both
         }
 
         let listed = listed_paths(&router, case, HARNESS_ACCESS_KEY_ID, &product_id).await;
+        if launchable && path_id.is_none() {
+            path_id = Some(launch_path_id(&router, &product_id, &portfolio_id).await);
+        }
         let expected = launchable.then(|| {
-            PathSet::from([(portfolio_id.clone(), "granting-portfolio".to_string())])
+            PathSet::from([(
+                path_id.clone().expect("a visible path carries its minted id"),
+                "granting-portfolio".to_string(),
+            )])
         });
         assert_eq!(
             listed, expected,
@@ -445,12 +462,16 @@ async fn only_the_granting_portfolios_of_a_product_are_its_paths() {
         }
 
         let listed = listed_paths(&router, case, HARNESS_ACCESS_KEY_ID, &product_id).await;
-        let wanted: Option<PathSet> = (!expected.is_empty()).then(|| {
-            expected
-                .iter()
-                .map(|index| (portfolio_ids[*index].clone(), PORTFOLIOS[*index].to_string()))
-                .collect()
-        });
+        // The id of each expected path is the one minted for that product-portfolio
+        // association, which is what the path is addressed by from here on.
+        let mut wanted_paths = PathSet::new();
+        for index in expected {
+            wanted_paths.insert((
+                launch_path_id(&router, &product_id, &portfolio_ids[*index]).await,
+                PORTFOLIOS[*index].to_string(),
+            ));
+        }
+        let wanted: Option<PathSet> = (!expected.is_empty()).then_some(wanted_paths);
         assert_eq!(
             listed, wanted,
             "case {case:?}: expected the paths {wanted:?}, got {listed:?}"
@@ -585,8 +606,14 @@ async fn a_grant_names_the_caller_by_its_arn_or_by_a_pattern() {
         grant_principal_on_portfolio(&router, &portfolio_id, &principal_arn, principal_type).await;
 
         let listed = listed_paths(&router, case, HARNESS_ACCESS_KEY_ID, &product_id).await;
-        let wanted = grants
-            .then(|| PathSet::from([(portfolio_id.clone(), "pattern-portfolio".to_string())]));
+        let wanted = if grants {
+            Some(PathSet::from([(
+                launch_path_id(&router, &product_id, &portfolio_id).await,
+                "pattern-portfolio".to_string(),
+            )]))
+        } else {
+            None
+        };
         assert_eq!(
             listed, wanted,
             "case {case:?}: {principal_arn} as {principal_type} must make the product \
@@ -680,8 +707,14 @@ async fn a_grant_to_a_group_reaches_the_users_it_holds() {
             );
         }
         let listed = listed_paths(&router, case, HARNESS_ACCESS_KEY_ID, &product_id).await;
-        let wanted = launchable
-            .then(|| PathSet::from([(portfolio_id.clone(), "group-portfolio".to_string())]));
+        let wanted = if launchable {
+            Some(PathSet::from([(
+                launch_path_id(&router, &product_id, &portfolio_id).await,
+                "group-portfolio".to_string(),
+            )]))
+        } else {
+            None
+        };
         assert_eq!(
             listed, wanted,
             "case {case:?}: expected the paths {wanted:?}, got {listed:?}"
@@ -794,8 +827,10 @@ async fn a_grant_to_a_role_is_a_path_for_the_sessions_of_that_role() {
         }
 
         let listed = listed_paths(&router, case, &session_key, &product_id).await;
-        let wanted = launchable
-            .then(|| PathSet::from([(portfolio_id.clone(), "session-portfolio".to_string())]));
+        // The one path this product has, under the id minted for its association.
+        let path_id = launch_path_id(&router, &product_id, &portfolio_id).await;
+        let wanted =
+            launchable.then(|| PathSet::from([(path_id.clone(), "session-portfolio".to_string())]));
         assert_eq!(
             listed, wanted,
             "case {case:?}: expected the session's paths {wanted:?}, got {listed:?}"
@@ -807,7 +842,7 @@ async fn a_grant_to_a_role_is_a_path_for_the_sessions_of_that_role() {
         assert_eq!(
             harness_sees,
             Some(PathSet::from([(
-                portfolio_id.clone(),
+                path_id,
                 "session-portfolio".to_string()
             )])),
             "case {case:?}: the granted harness principal must keep its path, got \

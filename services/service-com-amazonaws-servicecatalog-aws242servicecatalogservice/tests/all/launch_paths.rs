@@ -161,9 +161,10 @@ fn paths_by_id(case: &str, listed: &Value) -> ListedPaths {
         .collect()
 }
 
-/// A product's launch paths are the portfolios that carry it: each path is identified
-/// and named by its portfolio, carries that portfolio's tags and the constraints stored
-/// for the portfolio-product pair, and a product no portfolio carries has no path.
+/// A product's launch paths are the portfolios that carry it: each path carries its own
+/// minted id, is named by its portfolio, carries that portfolio's tags and the
+/// constraints stored for the portfolio-product pair, and a product no portfolio carries
+/// has no path.
 #[tokio::test]
 async fn launch_paths_are_the_portfolios_that_carry_the_product() {
     for row in path_cases() {
@@ -201,8 +202,14 @@ async fn launch_paths_are_the_portfolios_that_carry_the_product() {
         )
         .await;
 
+        // The id minted for each seeded path, by the index of the portfolio it leads
+        // through: a path is identified by its OWN id, not by that portfolio's.
+        let mut seeded_path_ids: BTreeMap<usize, String> = BTreeMap::new();
         for index in row.portfolios {
-            seed_launch_path(&router, &product_id, &portfolio_ids[*index]).await;
+            seeded_path_ids.insert(
+                *index,
+                seed_launch_path(&router, &product_id, &portfolio_ids[*index]).await,
+            );
         }
         for (position, (index, constraint_type, description)) in row.constraints.iter().enumerate() {
             create_constraint(
@@ -247,15 +254,16 @@ async fn launch_paths_are_the_portfolios_that_carry_the_product() {
             "case {case:?}: one page carries every path, so NextPageToken must be absent: {listed}"
         );
 
-        // What the earlier calls persisted: one path per carrying portfolio, named by
-        // that portfolio, with its tags and the constraints on the pair.
+        // What the earlier calls persisted: one path per carrying portfolio, under the id
+        // minted for that association, named by that portfolio, with its tags and the
+        // constraints on the pair.
         let expected: ListedPaths = row
             .portfolios
             .iter()
             .map(|index| {
                 let seed = &PORTFOLIOS[*index];
                 (
-                    portfolio_ids[*index].clone(),
+                    seeded_path_ids[index].clone(),
                     ListedPath {
                         name: seed.display_name.to_string(),
                         tags: seed
@@ -330,12 +338,17 @@ async fn a_path_lives_exactly_as_long_as_its_association() {
         ("both disassociated", &[], &[]),
     ];
     let ids = [portfolio_id.clone(), second_id.clone()];
+    // The id minted for a path the moment its association is made, by portfolio index.
+    let mut path_ids: BTreeMap<usize, String> = BTreeMap::new();
     let mut held: BTreeSet<usize> = BTreeSet::new();
 
     for (case, want_held, expected) in steps {
         let want: BTreeSet<usize> = want_held.iter().copied().collect();
         for index in want.difference(&held).copied().collect::<Vec<_>>() {
-            seed_launch_path(&router, &product_id, &ids[index]).await;
+            path_ids.insert(
+                index,
+                seed_launch_path(&router, &product_id, &ids[index]).await,
+            );
         }
         for index in held.difference(&want).copied().collect::<Vec<_>>() {
             let (status, body) = call(
@@ -370,7 +383,10 @@ async fn a_path_lives_exactly_as_long_as_its_association() {
             "case {case:?}: expected 200, got {status} with {listed}"
         );
         let served: BTreeSet<String> = paths_by_id(case, &listed).into_keys().collect();
-        let want_ids: BTreeSet<String> = expected.iter().map(|index| ids[*index].clone()).collect();
+        let want_ids: BTreeSet<String> = expected
+            .iter()
+            .map(|index| path_ids[index].clone())
+            .collect();
         assert_eq!(
             served, want_ids,
             "case {case:?}: expected the paths {want_ids:?}, got {served:?} in {listed}"
@@ -407,8 +423,8 @@ async fn paging_walks_every_launch_path_exactly_once() {
                 &format!("portfolio-{i}"),
             )
             .await;
-            seed_launch_path(&router, &product_id, &portfolio_id).await;
-            created.insert(portfolio_id);
+            let path_id = seed_launch_path(&router, &product_id, &portfolio_id).await;
+            created.insert(path_id);
         }
 
         let mut seen = Vec::new();
@@ -454,7 +470,7 @@ async fn paging_walks_every_launch_path_exactly_once() {
         );
         assert_eq!(
             unique, created,
-            "case {case:?}: expected every associated portfolio {created:?}, got {unique:?}"
+            "case {case:?}: expected every seeded path {created:?}, got {unique:?}"
         );
         // A token is handed back only while more remain, so the number of pages is
         // exactly the number the bound requires.
@@ -487,8 +503,8 @@ async fn the_default_page_size_bounds_nothing() {
                 &format!("portfolio-{i}"),
             )
             .await;
-            seed_launch_path(&router, &product_id, &portfolio_id).await;
-            created.insert(portfolio_id);
+            let path_id = seed_launch_path(&router, &product_id, &portfolio_id).await;
+            created.insert(path_id);
         }
 
         let mut request = json!({"ProductId": product_id});
@@ -522,8 +538,7 @@ async fn a_bad_token_and_an_unknown_product_take_their_own_refusals() {
     let router = emulator();
     let portfolio_id = create_portfolio(&router, "alpha-portfolio", "acme", &[], "portfolio").await;
     let product_id = create_product(&router, "listed-product", "product-token").await;
-    seed_launch_path(&router, &product_id, &portfolio_id).await;
-
+    let path_id = seed_launch_path(&router, &product_id, &portfolio_id).await;
     // Rows differ along HOW the token is malformed: not hex at all, odd-length hex, hex
     // that is not UTF-8, and hex of a value no id form admits.
     for (case, token) in [
@@ -545,7 +560,7 @@ async fn a_bad_token_and_an_unknown_product_take_their_own_refusals() {
             let served: BTreeSet<String> = paths_by_id(case, &body).into_keys().collect();
             assert_eq!(
                 served,
-                BTreeSet::from([portfolio_id.clone()]),
+                BTreeSet::from([path_id.clone()]),
                 "case {case:?}: expected the stored path, got {served:?} in {body}"
             );
             continue;

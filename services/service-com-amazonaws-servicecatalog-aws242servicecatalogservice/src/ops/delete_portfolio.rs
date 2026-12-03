@@ -162,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let in_use = if state
             .products
             .values()
-            .any(|product| product.portfolio_ids.contains(&input.id))
+            .any(|product| product.launch_path_ids.contains_key(&input.id))
         {
             Some("Products")
         } else if state

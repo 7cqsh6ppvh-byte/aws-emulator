@@ -272,12 +272,18 @@ fn resolve(
     // through BY THIS CALLER, so the paths a request's `PathId`/`PathName` is validated
     // against are the product's portfolios that also grant the caller access — and a
     // product id or name nothing stored carries resolves none of them.
-    let paths: Vec<(String, String)> = product
+    let paths: Vec<(String, String, String)> = product
         .map(|product| {
             state
-                .launch_path_portfolios(&product.id, caller)
+                .launch_paths(&product.id, caller)
                 .into_iter()
-                .map(|portfolio| (portfolio.id.clone(), portfolio.display_name.clone()))
+                .map(|path| {
+                    (
+                        path.id.to_string(),
+                        path.portfolio.id.clone(),
+                        path.portfolio.display_name.clone(),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -301,7 +307,7 @@ fn resolve(
     // product has more than one path", and a product reachable through exactly one
     // portfolio needs no disambiguation: the same derivation
     // `ProductViewSummary$HasDefaultPath` reports.
-    let path_id = resolve_path(&paths, addressed_path).map_err(invalid_parameters)?;
+    let path_portfolio_id = resolve_path(&paths, addressed_path).map_err(invalid_parameters)?;
 
     // A path resolved out of the product's own paths, and a product that does not
     // resolve has none, so this is the product that path belongs to. (The refusal is
@@ -351,7 +357,7 @@ fn resolve(
         .constraints
         .values()
         .filter(|constraint| {
-            constraint.portfolio_id == path_id && constraint.product_id == product.id
+            constraint.portfolio_id == path_portfolio_id && constraint.product_id == product.id
         })
         .collect();
 
@@ -364,32 +370,34 @@ fn resolve(
         // The ONE reading of a launch's TagOptions (`crate::state::launch_tag_options`),
         // which is also the set `ProvisionProduct` applies to the stack it deploys: what a
         // caller is offered here and what the deployed stack carries cannot disagree.
-        tag_options: crate::state::launch_tag_options(state, &path_id, &product.id),
+        tag_options: crate::state::launch_tag_options(state, &path_portfolio_id, &product.id),
         preferences: stack_set_preferences(&constraints),
     })
 }
 
-/// The id of the launch path this request goes through, or the sentence the request is
-/// refused with.
+/// The portfolio of the launch path this request goes through, or the sentence the
+/// request is refused with.
 ///
 /// The one reading of the `PathId`/`PathName` pair this operation makes: the pair is a
 /// PARAMETER, so a request that names a path identifying none of `paths` and one that
 /// names neither member where no default path can be inferred are both wrong requests
-/// rather than reads of a missing resource. `paths` is the (id, portfolio name) pair of
-/// every launch path the product resolves, which is empty for a product that resolves
-/// none at all.
+/// rather than reads of a missing resource. `paths` is the (path id, portfolio id,
+/// portfolio name) triple of every launch path the product resolves, which is empty for a
+/// product that resolves none at all; what this read reports about a path — its
+/// constraints and its TagOptions — belongs to the portfolio the path leads through, so
+/// that is what resolving one answers.
 fn resolve_path(
-    paths: &[(String, String)],
+    paths: &[(String, String, String)],
     addressed_path: Option<Addressed<'_>>,
 ) -> Result<String, String> {
     match addressed_path {
         Some(addressed_path) => paths
             .iter()
-            .find(|(id, name)| match addressed_path {
+            .find(|(id, _, name)| match addressed_path {
                 Addressed::Id(path_id) => id == path_id,
                 Addressed::Name(path_name) => name == path_name,
             })
-            .map(|(id, _)| id.clone())
+            .map(|(_, portfolio_id, _)| portfolio_id.clone())
             .ok_or_else(|| match addressed_path {
                 Addressed::Id(id) => crate::state::invalid_path_message("PathId", id),
                 Addressed::Name(name) => crate::state::invalid_path_message("PathName", name),
@@ -397,7 +405,7 @@ fn resolve_path(
         // The product's one path is its default path; anything else leaves the pair
         // required.
         None => match paths {
-            [(id, _)] => Ok(id.clone()),
+            [(_, portfolio_id, _)] => Ok(portfolio_id.clone()),
             _ => Err(crate::state::PATH_REQUIRED.to_string()),
         },
     }

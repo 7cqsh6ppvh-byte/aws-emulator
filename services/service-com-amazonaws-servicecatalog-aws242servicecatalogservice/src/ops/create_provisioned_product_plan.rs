@@ -225,10 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // launched through BY THIS CALLER, so a product that sits in no portfolio that
             // grants the caller access — and a product id nothing stored carries, which
             // resolves no path either — has no path to provision through.
-            let paths: Vec<String> = state
-                .launch_path_portfolios(&input.product_id, &caller)
+            let paths: Vec<(String, String)> = state
+                .launch_paths(&input.product_id, &caller)
                 .into_iter()
-                .map(|portfolio| portfolio.id.clone())
+                .map(|path| (path.id.to_string(), path.portfolio.id.clone()))
                 .collect();
             let product = match state
                 .products
@@ -246,13 +246,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // derivation `ProductViewSummary$HasDefaultPath` reports. A request that
             // names no path for a product with several names no path this service can
             // infer, which is the parameter error the shared sentence states.
-            let path_id = match input.path_id.as_deref().filter(|id| !id.is_empty()) {
-                Some(requested) => match paths.iter().find(|id| *id == requested) {
-                    Some(id) => id.clone(),
+            let (path_id, path_portfolio_id) = match input
+                .path_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+            {
+                Some(requested) => match paths.iter().find(|(id, _)| id == requested) {
+                    Some((id, portfolio_id)) => (id.clone(), portfolio_id.clone()),
                     None => return Err(not_found(KIND_LAUNCH_PATH, requested)),
                 },
                 None => match paths.as_slice() {
-                    [only] => only.clone(),
+                    [(id, portfolio_id)] => (id.clone(), portfolio_id.clone()),
                     _ => return Err(invalid_parameters(crate::state::PATH_REQUIRED.to_string())),
                 },
             };
@@ -285,14 +289,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::provisioned_product_type(&product.product_type).to_string();
             let portfolio_arn = state
                 .portfolios
-                .get(&path_id)
+                .get(&path_portfolio_id)
                 .map(|portfolio| portfolio.arn.clone())
                 .unwrap_or_default();
             // The TagOptions this launch path forces onto everything launched through it,
             // read through the same function `DescribeProvisioningParameters` offers them
             // with, so what a caller was offered is what the change would apply.
             let offered_tag_options =
-                crate::state::launch_tag_options(&state, &path_id, &product_id);
+                crate::state::launch_tag_options(&state, &path_portfolio_id, &product_id);
 
             // A plan holds each tag key once, so a repeated key in `Tags` collapses to
             // its last value. The modelled 0..50 bound on the input list is already

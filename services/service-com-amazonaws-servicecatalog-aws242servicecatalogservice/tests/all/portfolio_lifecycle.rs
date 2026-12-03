@@ -19,7 +19,7 @@ use crate::harness::{
     DEFAULT_REGION,
 };
 
-/// AWS mints a portfolio id as `port-` followed by 12 lowercase base-36
+/// AWS mints a portfolio id as `port-` followed by 13 lowercase base-32
 /// characters, which the modelled `Id` pattern `^[a-zA-Z0-9_\-]*$` admits.
 fn is_portfolio_id(id: &str) -> bool {
     is_catalog_id("port", id)

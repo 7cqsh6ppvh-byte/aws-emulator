@@ -260,7 +260,7 @@ async fn provisioning_a_product_with_no_launch_path_is_refused_and_has_no_effect
         // The positive control: once a portfolio carries the product, the SAME request
         // resolves a path and is served.
         if row.stored.is_some() {
-            seed_launch_path(&router, &product_id, &portfolio_id).await;
+            let path_id = seed_launch_path(&router, &product_id, &portfolio_id).await;
             let (status, provisioned) = call(&router, "ProvisionProduct", &request).await;
             assert_eq!(
                 status, 200,
@@ -269,7 +269,7 @@ async fn provisioning_a_product_with_no_launch_path_is_refused_and_has_no_effect
             );
             assert_eq!(
                 provisioned["RecordDetail"]["PathId"].as_str(),
-                Some(portfolio_id.as_str()),
+                Some(path_id.as_str()),
                 "case {case:?}: the record must name the path the product resolved: {provisioned}"
             );
             let (names, total) = search(&router, &by_name(provisioned_name)).await;
@@ -364,8 +364,7 @@ async fn provisioning_persists_the_provisioned_product_and_its_record() {
         let product_id =
             create_product_of_type(&router, product_name, row.product_type, "product-token").await;
         let artifact_id = first_provisioning_artifact_id(&router, &product_id).await;
-        seed_launch_path(&router, &product_id, &portfolio_id).await;
-
+        let path_id = seed_launch_path(&router, &product_id, &portfolio_id).await;
         let provisioned_name = "pp-under-test";
         let token = "provision-token";
         let mut request = json!({
@@ -379,7 +378,7 @@ async fn provisioning_persists_the_provisioned_product_and_its_record() {
         }
         match row.path {
             PathArg::Omitted => {}
-            PathArg::ById => request["PathId"] = Value::String(portfolio_id.clone()),
+            PathArg::ById => request["PathId"] = Value::String(path_id.clone()),
             PathArg::ByName => request["PathName"] = Value::String(portfolio_name.to_string()),
         }
         if !row.tags.is_empty() {
@@ -418,7 +417,7 @@ async fn provisioning_persists_the_provisioned_product_and_its_record() {
             "ProvisionedProductType": row.provisioned_type,
             "ProductId": product_id,
             "ProvisioningArtifactId": artifact_id,
-            "PathId": portfolio_id,
+            "PathId": path_id,
         });
         for (member, want) in expected_record.as_object().into_iter().flatten() {
             assert_eq!(
@@ -594,12 +593,12 @@ async fn ambiguous_or_unresolvable_references_are_refused() {
     let product_name = "provisioned-source-product";
     let product_id = create_product(&router, product_name, "product-token").await;
     let artifact_id = first_provisioning_artifact_id(&router, &product_id).await;
-    seed_launch_path(&router, &product_id, &portfolio_id).await;
+    let path_id = seed_launch_path(&router, &product_id, &portfolio_id).await;
     // Another product, in another portfolio, with its own version: its path and its
     // version belong to it and must not resolve for the product under test.
     let other_product_id = create_product(&router, "other-product", "other-token").await;
     let other_artifact_id = first_provisioning_artifact_id(&router, &other_product_id).await;
-    seed_launch_path(&router, &other_product_id, &other_portfolio_id).await;
+    let other_path_id = seed_launch_path(&router, &other_product_id, &other_portfolio_id).await;
 
     // Rows differ along WHICH pair of members is ambiguous or unresolvable, and along
     // whether the refusal is about the request (parameter) or about the store
@@ -617,12 +616,12 @@ async fn ambiguous_or_unresolvable_references_are_refused() {
         ),
         (
             "both PathId and PathName",
-            json!({"ProductId": product_id, "PathId": portfolio_id, "PathName": portfolio_name}),
+            json!({"ProductId": product_id, "PathId": path_id, "PathName": portfolio_name}),
             "InvalidParametersException",
         ),
         (
-            "a PathId that is a portfolio the product is not in",
-            json!({"ProductId": product_id, "PathId": other_portfolio_id}),
+            "a PathId that is another product's launch path",
+            json!({"ProductId": product_id, "PathId": other_path_id}),
             "ResourceNotFoundException",
         ),
         (
@@ -730,8 +729,8 @@ async fn a_product_with_several_paths_needs_the_path_named() {
     let second_id = create_portfolio(&router, second_name, "globex", &[], "portfolio-2").await;
     let product_id = create_product(&router, "provisioned-source-product", "product-token").await;
     let artifact_id = first_provisioning_artifact_id(&router, &product_id).await;
-    seed_launch_path(&router, &product_id, &first_id).await;
-    seed_launch_path(&router, &product_id, &second_id).await;
+    let first_path = seed_launch_path(&router, &product_id, &first_id).await;
+    let second_path = seed_launch_path(&router, &product_id, &second_id).await;
 
     // Rows: no path named (ambiguous), each path named by id, and each path named by
     // its portfolio's name.
@@ -739,23 +738,23 @@ async fn a_product_with_several_paths_needs_the_path_named() {
         ("no path named, two paths exist", json!({}), None),
         (
             "the first path by id",
-            json!({"PathId": first_id}),
-            Some(&first_id),
+            json!({"PathId": first_path}),
+            Some(&first_path),
         ),
         (
             "the second path by id",
-            json!({"PathId": second_id}),
-            Some(&second_id),
+            json!({"PathId": second_path}),
+            Some(&second_path),
         ),
         (
             "the first path by name",
             json!({"PathName": first_name}),
-            Some(&first_id),
+            Some(&first_path),
         ),
         (
             "the second path by name",
             json!({"PathName": second_name}),
-            Some(&second_id),
+            Some(&second_path),
         ),
     ];
 

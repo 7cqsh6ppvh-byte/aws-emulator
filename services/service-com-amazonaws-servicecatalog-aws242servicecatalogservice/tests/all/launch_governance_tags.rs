@@ -379,6 +379,8 @@ const TAG_CASES: &[TagCase] = &[
 
 /// What one seeded launch path resolved to.
 struct Path {
+    /// The id minted for the path itself, which a launch names as its `PathId`.
+    id: String,
     portfolio_id: String,
     portfolio_arn: String,
     product_id: String,
@@ -406,7 +408,7 @@ async fn seed_path(
     )
     .await;
     let version = first_provisioning_artifact_id(router, &product_id).await;
-    seed_launch_path(router, &product_id, &portfolio_id).await;
+    let path_id = seed_launch_path(router, &product_id, &portfolio_id).await;
 
     for seed in tag_options {
         let id = create_tag_option(router, seed.key, seed.value).await;
@@ -449,6 +451,7 @@ async fn seed_path(
         .to_string();
 
     Path {
+        id: path_id,
         portfolio_id,
         portfolio_arn,
         product_id,
@@ -470,7 +473,7 @@ async fn offered_tag_options(
         &json!({
             "ProductId": path.product_id,
             "ProvisioningArtifactId": path.version,
-            "PathId": path.portfolio_id,
+            "PathId": path.id,
         }),
     )
     .await;
@@ -525,7 +528,7 @@ async fn provision(
     let mut request = json!({
         "ProductId": path.product_id,
         "ProvisioningArtifactId": path.version,
-        "PathId": path.portfolio_id,
+        "PathId": path.id,
         "ProvisionedProductName": name,
         "ProvisionToken": format!("{name}-provision"),
     });
@@ -764,7 +767,7 @@ async fn the_change_set_a_plan_is_carries_the_same_composed_tags() {
             "PlanType": "CLOUDFORMATION",
             "ProductId": path.product_id,
             "ProvisioningArtifactId": path.version,
-            "PathId": path.portfolio_id,
+            "PathId": path.id,
             "ProvisionedProductName": name,
             "IdempotencyToken": format!("{name}-plan-token"),
             "Tags": tag_list(&[("sim2real", "planned")]),

@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .source_portfolio_id
                 .as_deref()
                 .filter(|id| !id.is_empty())
-                .is_none_or(|portfolio_id| product.portfolio_ids.contains(portfolio_id))
+                .is_none_or(|portfolio_id| product.launch_path_ids.contains_key(portfolio_id))
         });
 
         let Some(product) = product else {

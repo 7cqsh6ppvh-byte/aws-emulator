@@ -480,8 +480,9 @@ async fn a_created_resource_reads_back_through_its_describe() {
     );
     assert_eq!(
         field("associated product", &described, "/LaunchPaths/0/Id"),
-        seeded.portfolio_id,
-        "case \"associated product\": the launch path is the associated portfolio, got {described}"
+        crate::harness::launch_path_id(&router, &seeded.product_id, &seeded.portfolio_id).await,
+        "case \"associated product\": the launch path carries the id minted for the association, \
+         got {described}"
     );
     assert_eq!(
         field("associated product", &described, "/LaunchPaths/0/Name"),
