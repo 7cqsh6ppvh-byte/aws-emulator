@@ -369,6 +369,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // revision report names an action rather than an artifact, so the execution
             // reports the artifact's revision once the action has produced it.
             source_artifact_revisions: ::std::collections::BTreeMap::new(),
+            // The revision a report NAMES is not one resolved from the source, and this
+            // call asks no source either, so this execution's source actions resolve their
+            // own revisions when they run (`state::PipelineExecutionRecord`).
+            started_source_revisions: ::std::collections::BTreeMap::new(),
             // A reported revision is not a source-revision OVERRIDE: it says which
             // revision the caller observed, not which object or version an action is to
             // read, so this execution's actions read the sources their configuration

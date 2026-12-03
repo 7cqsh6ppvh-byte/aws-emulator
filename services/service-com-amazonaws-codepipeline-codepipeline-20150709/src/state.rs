@@ -3076,12 +3076,26 @@ pub struct PipelineExecutionRecord {
     ///
     /// An execution is started for a particular revision of each of its sources: the start
     /// resolves what the sources hold at that instant
-    /// ([`driver::resolved_ecr_source_revisions`]), which is what makes an execution that
+    /// ([`driver::resolved_source_revisions`]), which is what makes an execution that
     /// has not reached its source action yet — or that was superseded before it did — still
     /// report the revision it was running. [`Self::artifacts`] carries the artifacts an
     /// action really PRODUCED, so a produced artifact's own revision is what the execution
     /// then reports for it ([`Self::to_execution`]).
     pub source_artifact_revisions: BTreeMap<String, String>,
+    /// What each SOURCE action's own source held when this execution STARTED, by
+    /// `ActionDeclaration$name`: `Some(revision)` for a source that held one, `None` for a
+    /// source the start asked and found with none.
+    ///
+    /// `SourceRevision` is "information about the version (or revision) of a source
+    /// artifact that initiated a pipeline execution", so this is the revision each of this
+    /// execution's source actions sources — a revision pushed after the execution started
+    /// initiated no execution of it and is a LATER execution's to run
+    /// ([`execution::PinnedRevision`]).
+    ///
+    /// An action this map does not name was not asked, because the event that started the
+    /// execution could not reach the service that owns the source (a start made with this
+    /// store's guard held), and resolves its revision when it runs.
+    pub started_source_revisions: BTreeMap<String, Option<String>>,
     /// The source-revision OVERRIDES this execution runs with, as the start that
     /// created it stated them.
     ///
@@ -3542,6 +3556,13 @@ pub const TRIGGER_TYPE_CREATE_PIPELINE: &str = "CreatePipeline";
 /// execution's first step becomes due a span from `now` ([`execution::ACTION_STEP`]),
 /// so the caller publishes the start and the driver materialises the steps the clock
 /// makes due ([`advance`]).
+///
+/// `started_revisions` is what the caller RESOLVED the sources to hold at this instant
+/// ([`driver::resolved_source_revisions`]), which it must read before taking this store's
+/// guard: an execution runs the revision its source held when it started, so a caller that
+/// could resolve them hands them in and one that could not (a webhook or a poll, which
+/// cannot reach the services that own the sources from inside the guard) hands in none, and
+/// its source actions resolve their own revisions when they run.
 pub fn start_execution(
     store: &mut ComAmazonawsCodepipelineCodepipeline20150709State,
     pipeline_name: &str,
@@ -3549,6 +3570,7 @@ pub fn start_execution(
     trigger_detail: Option<String>,
     region: &str,
     now: SystemTime,
+    started_revisions: &[driver::StartedSourceRevision],
 ) -> Option<String> {
     let pipeline = store.pipelines.get(pipeline_name)?;
     let declaration = pipeline.declaration.clone();
@@ -3592,12 +3614,16 @@ pub fn start_execution(
             .collect(),
         variables,
         // Nothing pinned a revision and no source action has resolved one yet, so the
-        // execution carries none until one does. This start is made with the store's lock
-        // held — it is a WEBHOOK's or a poll's, which cannot call the services that own
-        // the sources — so the revisions a start resolves when it can
-        // (`ops::start_pipeline_execution`) are not resolved here.
+        // execution carries none until one does.
         source_revisions: Vec::new(),
         source_artifact_revisions: BTreeMap::new(),
+        // What each source held when this execution started, as the caller resolved it
+        // before taking this guard: empty for a start that could not ask the sources at
+        // all, whose actions then resolve their own revisions when they run.
+        started_source_revisions: started_revisions
+            .iter()
+            .map(|resolved| (resolved.action_name.clone(), resolved.revision_id.clone()))
+            .collect(),
         source_overrides: Vec::new(),
         stages: plan_stages(&declaration, now),
         artifact_bucket,

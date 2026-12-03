@@ -349,6 +349,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The rollback runs the SAME revisions the target execution ran, so the
                 // artifact revisions it reports are the target's too.
                 source_artifact_revisions: target.source_artifact_revisions,
+                // ... and so is what its sources held when the target was started: the
+                // rollback re-runs that execution's revision rather than resolving one of
+                // its own (`state::PipelineExecutionRecord`).
+                started_source_revisions: target.started_source_revisions,
                 // Re-running the stage reads the same sources the target execution read,
                 // so it carries the target's overrides too.
                 source_overrides: target.source_overrides,

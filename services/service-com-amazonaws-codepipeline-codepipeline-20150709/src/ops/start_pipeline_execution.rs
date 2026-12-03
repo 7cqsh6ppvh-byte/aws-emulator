@@ -178,12 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .pipelines
             .get(&input.name)
             .map(|pipeline| pipeline.declaration.clone());
+        // The overrides this start states: each carries the `revisionType` that says what
+        // its value pins, so they are kept as given and consulted both by the resolution
+        // below and by the action whose source they override.
+        let source_overrides = input.source_revisions.clone().unwrap_or_default();
         let started_revisions = match &declaration {
             Some(declaration) => {
-                crate::state::driver::resolved_ecr_source_revisions(
+                crate::state::driver::resolved_source_revisions(
                     ctx.callback(),
                     &region,
                     declaration,
+                    &source_overrides,
                 )
                 .await
             }
@@ -254,10 +259,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
             let now = ::std::time::SystemTime::now();
-            // The overrides this start states: each carries the `revisionType` that says
-            // what its value pins, so they are kept as given and consulted by the action
-            // whose source they override.
-            let source_overrides = input.source_revisions.unwrap_or_default();
             let execution_mode = crate::state::resolved_execution_mode(&pipeline.declaration);
             let stages = crate::state::plan_stages(&pipeline.declaration, now);
             let pipeline_version = pipeline.version;
@@ -344,11 +345,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                     source_override.action_name == resolved.action_name
                                 })
                             })
-                            .map(|resolved| SourceRevision {
-                                action_name: resolved.action_name.clone(),
-                                revision_id: Some(resolved.revision_id.clone()),
-                                revision_summary: None,
-                                revision_url: None,
+                            // A source the start asked and found with no revision at all
+                            // has none to report for the action.
+                            .filter_map(|resolved| {
+                                Some(SourceRevision {
+                                    action_name: resolved.action_name.clone(),
+                                    revision_id: Some(resolved.revision_id.clone()?),
+                                    revision_summary: None,
+                                    revision_url: None,
+                                })
                             }),
                     )
                     .collect(),
@@ -358,11 +363,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 source_artifact_revisions: started_revisions
                     .iter()
                     .flat_map(|resolved| {
-                        resolved
-                            .artifact_names
-                            .iter()
-                            .map(|name| (name.clone(), resolved.revision_id.clone()))
+                        let revision_id = resolved.revision_id.clone();
+                        resolved.artifact_names.iter().filter_map(move |name| {
+                            Some((name.clone(), revision_id.clone()?))
+                        })
                     })
+                    .collect(),
+                // What each source held when this execution started, which is the revision
+                // its action sources (`state::PipelineExecutionRecord`).
+                started_source_revisions: started_revisions
+                    .iter()
+                    .map(|resolved| (resolved.action_name.clone(), resolved.revision_id.clone()))
                     .collect(),
                 source_overrides,
                 stages,

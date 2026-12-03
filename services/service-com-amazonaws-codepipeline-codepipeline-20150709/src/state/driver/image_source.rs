@@ -35,8 +35,10 @@ pub struct StartedSourceRevision {
     pub action_name: String,
     /// The `OutputArtifact$name`s that action produces from it.
     pub artifact_names: Vec<String>,
-    /// The revision — an Amazon ECR source action's is the image's digest.
-    pub revision_id: String,
+    /// The revision the source held at that instant — an Amazon ECR source action's is the
+    /// image's digest, a CodeCommit one's the branch's tip commit — or `None` when the
+    /// start asked that source and it held none.
+    pub revision_id: Option<String>,
 }
 
 /// The revision each Amazon ECR source action of `declaration` is sourcing AT THIS INSTANT:
@@ -109,7 +111,7 @@ pub async fn resolved_ecr_source_revisions(
                 .into_iter()
                 .map(|artifact| artifact.name)
                 .collect(),
-            revision_id: digest,
+            revision_id: Some(digest),
         });
     }
     resolved

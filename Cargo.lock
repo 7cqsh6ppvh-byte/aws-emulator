@@ -13681,6 +13681,7 @@ dependencies = [
  "service-com-amazonaws-codecommit-codecommit-20150413",
  "service-com-amazonaws-ecr-amazonec2containerregistry-v20150921",
  "service-com-amazonaws-eventbridge-awsevents",
+ "service-com-amazonaws-glue-awsglue",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",

@@ -218,6 +218,45 @@ pub const FAILURE_REVISION_UNAVAILABLE: &str = "RevisionUnavailable";
 /// The `SourceRevisionType` whose value is the S3 object VERSION a source action reads.
 pub const SOURCE_REVISION_TYPE_S3_OBJECT_VERSION_ID: &str = "S3_OBJECT_VERSION_ID";
 
+/// The `SourceRevisionType` whose value is the COMMIT a source action reads.
+pub const SOURCE_REVISION_TYPE_COMMIT_ID: &str = "COMMIT_ID";
+
+/// What the START of an execution settled about ONE of its source actions' revisions.
+///
+/// `SourceRevision` is "information about the version (or revision) of a source artifact
+/// that initiated a pipeline execution", so an execution runs the revision its source held
+/// when it started: a revision pushed afterwards initiates a LATER execution and is not
+/// this one's to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinnedRevision {
+    /// The start did not ask the source at all, because the event that started the
+    /// execution could not reach the service that owns it. The action resolves its
+    /// revision when it runs, which is all such an execution can do.
+    NotAsked,
+    /// The revision the source held when the execution started: the one the action sources,
+    /// whatever the source holds by the time it runs.
+    Held(String),
+    /// The start asked, and the source held NO revision then — so this execution has no
+    /// revision to source for that action.
+    Empty,
+}
+
+impl PinnedRevision {
+    /// What an execution's record pins for the action named `action_name`.
+    ///
+    /// An action the record does not name was not asked ([`Self::NotAsked`]).
+    pub fn of(
+        pinned: &::std::collections::BTreeMap<String, Option<String>>,
+        action_name: &str,
+    ) -> Self {
+        match pinned.get(action_name) {
+            None => Self::NotAsked,
+            Some(None) => Self::Empty,
+            Some(Some(revision)) => Self::Held(revision.clone()),
+        }
+    }
+}
+
 /// The `SourceRevisionType` whose value is the S3 object KEY a source action reads.
 pub const SOURCE_REVISION_TYPE_S3_OBJECT_KEY: &str = "S3_OBJECT_KEY";
 
@@ -1017,6 +1056,9 @@ pub enum Job {
         repository: String,
         /// The branch whose tip the action reads.
         branch: String,
+        /// The commit the execution was STARTED for, as its start settled it: the action
+        /// sources THAT commit rather than whatever the branch points at when it runs.
+        commit_id: PinnedRevision,
         /// Where the produced artifacts are written.
         outputs: Vec<ArtifactRef>,
     },

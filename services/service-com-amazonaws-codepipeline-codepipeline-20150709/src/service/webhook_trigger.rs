@@ -470,6 +470,11 @@ impl<Eng: Send + Sync + 'static> WebhookTriggerPlane<Eng> {
                 Some(webhook_arn),
                 &region,
                 now,
+                // A webhook's start is made with this store's guard held, which is where a
+                // call to the service that owns the source cannot be made: the execution's
+                // source actions resolve their own revisions when they run
+                // (`state::start_execution`).
+                &[],
             );
             if started.is_some() {
                 // "The date and time a webhook was last successfully triggered": recorded

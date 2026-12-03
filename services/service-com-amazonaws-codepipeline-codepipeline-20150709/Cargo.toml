@@ -130,6 +130,10 @@ service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 # key an artifact store declares is a key of that service: without it mounted there is no
 # key for an artifact's encryption to be taken from.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# AWS Glue is mounted beside codepipeline in the custom-job launcher suite, because the
+# function an Invoke/Lambda action runs starts a Glue job run before it reports the job's
+# result: without it mounted the launcher's own call has nothing to reach.
+service-com-amazonaws-glue-awsglue = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Reads the CBOR map an answer on this service's `rpcv2Cbor` route is, so the suite that
 # calls it in that protocol decodes the answer with a maintained decoder (the one the

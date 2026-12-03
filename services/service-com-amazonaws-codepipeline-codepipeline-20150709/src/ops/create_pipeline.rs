@@ -275,6 +275,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved BEFORE this service's store is locked, so the STS and IAM stores the
         // resolution reads are never reached while this service's own guard is held.
         let caller = crate::state::caller_identity_arn(&*self.engine, ctx);
+        // What each of the pipeline's sources holds AT THIS INSTANT, read the same way and
+        // for the same reason: the run this create owes is started for the revisions its
+        // sources hold now, so a revision pushed after the pipeline was created initiates a
+        // later execution rather than being delivered by this one
+        // (`state::driver::resolved_source_revisions`). Resolved before the guard is taken,
+        // because reading a source reads the service that owns it.
+        let started_revisions = crate::state::driver::resolved_source_revisions(
+            ctx.callback(),
+            &region,
+            &pipeline.declaration,
+            &[],
+        )
+        .await;
 
         {
             let mut state = state.lock();
@@ -317,6 +330,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(caller),
                 &region,
                 ::std::time::SystemTime::now(),
+                // The revisions its sources held when the pipeline was created, which is
+                // what this run sources.
+                &started_revisions,
             );
         }
 

@@ -25,6 +25,7 @@ use std::time::SystemTime;
 
 use super::execution::{
     is_terminal_status, transition_held, ArtifactRef, EnvironmentOverrides, Job, JobOutcome,
+    PinnedRevision, SOURCE_REVISION_TYPE_COMMIT_ID,
     ACTION_STEP, CLAIM_TIMEOUT, FAILURE_CONFIGURATION_ERROR, FAILURE_JOB_FAILED,
     FAILURE_REVISION_UNAVAILABLE, MAX_ADVANCE_STEPS, MAX_ARCHIVE_ENTRIES, MAX_EXTRACTED_BYTES,
     MAX_EXTRACTED_ENTRY_BYTES,
@@ -899,6 +900,13 @@ fn start_action(
         .iter()
         .find(|revision| revision.action_name == record.stages[stage].actions[index].name)
         .and_then(|revision| revision.revision_id.clone());
+    // The same fact for a source whose revision the start ASKED the owning service for,
+    // which also records a source that held NO revision then — an execution with no
+    // revision to source for that action ([`PinnedRevision`]).
+    let pinned_source = PinnedRevision::of(
+        &record.started_source_revisions,
+        &record.stages[stage].actions[index].name,
+    );
     let produced = record.artifacts.clone();
     // What the action IS comes from the pinned declaration, not from a copy in the
     // execution record, and from the declared stage the PLAN names rather than from the
@@ -1083,6 +1091,7 @@ fn start_action(
             action: index,
             repository: repository.clone(),
             branch: branch.clone(),
+            commit_id: pinned_source,
             outputs,
         });
     }
@@ -2059,6 +2068,7 @@ async fn run_job(
         Job::CodeCommitSource {
             repository,
             branch,
+            commit_id,
             outputs,
             ..
         } => {
@@ -2067,6 +2077,7 @@ async fn run_job(
                 &s3_client(callback, region),
                 repository,
                 branch,
+                commit_id,
                 outputs,
             )
             .await
@@ -2184,6 +2195,88 @@ fn code_commit_branch_not_found_summary(
 /// own: the JSON spelling of an absent value.
 const ABSENT_PUBLISHED_MESSAGE: &str = "null";
 
+/// The revision each SOURCE action of `declaration` is sourcing AT THIS INSTANT, for every
+/// provider whose revision this service resolves itself.
+///
+/// `SourceRevision` is "information about the version (or revision) of a source artifact
+/// that initiated a pipeline execution", so an execution is started FOR a particular
+/// revision of each of its sources and its actions source THAT revision: one pushed after
+/// the execution started initiated a LATER execution of the pipeline and is not this one's
+/// to deliver. Asking the sources at the START is what settles that, and it is also what
+/// lets an execution report the revision it is running before it has reached the action
+/// that produces the artifact from it.
+///
+/// A start that STATES the revision for an action itself
+/// (`StartPipelineExecution$sourceRevisions`, a `COMMIT_ID` override) has already settled
+/// it, so that value is recorded without asking the source.
+///
+/// Read from the services that OWN the sources, over the framework's in-process callback,
+/// so only a revision one of them really holds is ever recorded. A CodeCommit source whose
+/// branch holds no commit is recorded as holding NONE, which is what tells the action's own
+/// run that this execution has no revision to source; an Amazon ECR action whose image
+/// cannot be resolved contributes nothing, and its run resolves the tag itself.
+pub async fn resolved_source_revisions(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    declaration: &crate::ops::types::PipelineDeclaration,
+    overrides: &[crate::ops::types::SourceRevisionOverride],
+) -> Vec<StartedSourceRevision> {
+    let mut resolved =
+        image_source::resolved_ecr_source_revisions(callback, region, declaration).await;
+    let code_commit = code_commit_client(callback, region);
+    for action in declaration
+        .stages
+        .iter()
+        .flat_map(|stage| stage.actions.iter())
+    {
+        if action.action_type_id.category != CATEGORY_SOURCE
+            || action.action_type_id.provider != PROVIDER_CODE_COMMIT
+        {
+            continue;
+        }
+        let configuration = action.configuration.clone().unwrap_or_default();
+        let (Some(repository), Some(branch)) = (
+            configuration.get(CONFIG_REPOSITORY_NAME),
+            configuration.get(CONFIG_BRANCH_NAME),
+        ) else {
+            // A declaration naming neither names no revision at all, which the action's
+            // own run reports as the configuration error it is.
+            continue;
+        };
+        let stated = overrides.iter().find(|source_override| {
+            source_override.action_name == action.name
+                && source_override.revision_type == SOURCE_REVISION_TYPE_COMMIT_ID
+        });
+        let revision_id = match stated {
+            Some(source_override) => Some(source_override.revision_value.clone()),
+            None => {
+                let tip = code_commit
+                    .get_branch()
+                    .repository_name(repository)
+                    .branch_name(branch)
+                    .send()
+                    .await;
+                tip.ok()
+                    .and_then(|answer| answer.branch)
+                    .and_then(|info| info.commit_id)
+                    .filter(|commit_id| !commit_id.is_empty())
+            }
+        };
+        resolved.push(StartedSourceRevision {
+            action_name: action.name.clone(),
+            artifact_names: action
+                .output_artifacts
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|artifact| artifact.name)
+                .collect(),
+            revision_id,
+        });
+    }
+    resolved
+}
+
 /// Resolve the branch's tip commit and write the repository's files at it into the
 /// artifact store.
 ///
@@ -2198,52 +2291,82 @@ async fn run_code_commit_source(
     s3: &::aws_sdk_s3::Client,
     repository: &str,
     branch: &str,
+    pinned: &PinnedRevision,
     outputs: &[ArtifactRef],
 ) -> JobOutcome {
-    let tip = code_commit
-        .get_branch()
-        .repository_name(repository)
-        .branch_name(branch)
-        .send()
-        .await;
-    let commit_id = match tip {
-        Ok(answer) => answer
-            .branch
-            .and_then(|info| info.commit_id)
-            .unwrap_or_default(),
-        Err(err) => {
-            let service = err.as_service_error();
-            // A repository or a branch the declaration names and the service does not
-            // hold is a declaration this pipeline cannot source from at all, not a
-            // revision that is missing from a source it can.
-            if service.is_some_and(
-                ::aws_sdk_codecommit::operation::get_branch::GetBranchError::is_branch_does_not_exist_exception,
-            ) {
-                return JobOutcome::Misconfigured {
-                    code: FAILURE_CONFIGURATION_ERROR.to_string(),
-                    summary: code_commit_branch_not_found_summary(
-                        branch,
-                        repository,
-                        ::aws_smithy_types::error::metadata::ProvideErrorMetadata::message(&err),
+    // The commit the EXECUTION runs, when its start settled one: the action sources that
+    // commit rather than whatever the branch points at by the time it runs, so a commit
+    // pushed since — which initiated a later execution of the pipeline — is not delivered
+    // by this one.
+    let commit_id = match pinned {
+        PinnedRevision::Held(commit_id) => commit_id.clone(),
+        // Either the start asked the repository and the branch held no commit then, or it
+        // could not ask at all. The branch is read either way: a repository or a branch
+        // this service does not hold is a declaration the pipeline cannot source from,
+        // which is the provider's own answer whichever start brought the execution here.
+        PinnedRevision::Empty | PinnedRevision::NotAsked => {
+            let tip = code_commit
+                .get_branch()
+                .repository_name(repository)
+                .branch_name(branch)
+                .send()
+                .await;
+            let resolved = match tip {
+                Ok(answer) => answer
+                    .branch
+                    .and_then(|info| info.commit_id)
+                    .unwrap_or_default(),
+                Err(err) => {
+                    let service = err.as_service_error();
+                    // A repository or a branch the declaration names and the service does
+                    // not hold is a declaration this pipeline cannot source from at all,
+                    // not a revision that is missing from a source it can.
+                    if service.is_some_and(
+                        ::aws_sdk_codecommit::operation::get_branch::GetBranchError::is_branch_does_not_exist_exception,
+                    ) {
+                        return JobOutcome::Misconfigured {
+                            code: FAILURE_CONFIGURATION_ERROR.to_string(),
+                            summary: code_commit_branch_not_found_summary(
+                                branch,
+                                repository,
+                                ::aws_smithy_types::error::metadata::ProvideErrorMetadata::message(&err),
+                            ),
+                        };
+                    }
+                    let code = if service.is_some_and(|err| {
+                        err.is_repository_does_not_exist_exception()
+                    }) {
+                        FAILURE_CONFIGURATION_ERROR
+                    } else {
+                        FAILURE_JOB_FAILED
+                    };
+                    return JobOutcome::Failed {
+                        code: code.to_string(),
+                        message: format!(
+                            "the branch {branch} of the repository {repository} could not be \
+                             resolved: {}",
+                            service_error_detail(&err)
+                        ),
+                        external_id: None,
+                    };
+                }
+            };
+            // The branch held no commit when this execution STARTED, so this execution has
+            // no revision to source: a commit pushed since then is a revision that
+            // initiated a LATER execution of the pipeline, and delivering it here would run
+            // one change as two executions.
+            if *pinned == PinnedRevision::Empty && !resolved.is_empty() {
+                return JobOutcome::Failed {
+                    code: FAILURE_REVISION_UNAVAILABLE.to_string(),
+                    message: format!(
+                        "the branch {branch} of the repository {repository} held no commit \
+                         when this execution started, so there is no revision for it to \
+                         source"
                     ),
+                    external_id: None,
                 };
             }
-            let code = if service.is_some_and(|err| {
-                err.is_repository_does_not_exist_exception()
-            }) {
-                FAILURE_CONFIGURATION_ERROR
-            } else {
-                FAILURE_JOB_FAILED
-            };
-            return JobOutcome::Failed {
-                code: code.to_string(),
-                message: format!(
-                    "the branch {branch} of the repository {repository} could not be \
-                     resolved: {}",
-                    service_error_detail(&err)
-                ),
-                external_id: None,
-            };
+            resolved
         }
     };
     if commit_id.is_empty() {
