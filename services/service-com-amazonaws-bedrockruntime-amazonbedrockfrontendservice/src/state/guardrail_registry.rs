@@ -461,6 +461,27 @@ pub fn withdraw<Eng: Send + Sync + 'static>(engine: &Eng, guardrail_id: &str) ->
     true
 }
 
+/// Whether this account holds the guardrail `identifier` names, under either
+/// spelling the member's pattern admits.
+///
+/// The question a surface that NAMES a guardrail answers before it reads the
+/// version that would select one of the guardrail's revisions: a reference that
+/// addresses a guardrail this account does not hold names no guardrail at all, and
+/// is refused on the identifier
+/// ([`super::INVALID_GUARDRAIL_IDENTIFIER_MESSAGE`]) rather than on the revision.
+#[must_use]
+pub fn holds<Eng: Send + Sync + 'static>(engine: &Eng, identifier: &str) -> bool {
+    let Some(state) = super::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    store.guardrails.contains_key(identifier)
+        || store
+            .guardrails
+            .values()
+            .any(|guardrail| guardrail.arn == identifier)
+}
+
 /// The revision `identifier` and `version` name, or `None` where this account holds
 /// no such guardrail or that guardrail holds no such revision.
 ///

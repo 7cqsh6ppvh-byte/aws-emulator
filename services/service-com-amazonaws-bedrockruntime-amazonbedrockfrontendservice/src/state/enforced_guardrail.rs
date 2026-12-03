@@ -653,15 +653,20 @@ impl InvokeTurn {
             response: invoke_model_response_body(
                 family,
                 model_id,
-                &self.completion_id,
-                messaging,
-                self.input_tokens,
-                output_tokens,
-                TurnStop::Finished,
+                super::ServedInvokeTurn {
+                    completion_id: &self.completion_id,
+                    text: messaging,
+                    input_tokens: self.input_tokens,
+                    output_tokens,
+                    stop: TurnStop::Finished,
+                    tool_use: None,
+                },
             ),
             text: messaging.to_string(),
             stopped_at_token_cap: false,
             halted_on: None,
+            tool_use: None,
+            unfinishable_tool_turn: false,
             output_tokens,
             ..self
         }
@@ -701,6 +706,7 @@ impl ConverseTurn {
             cache,
             truncated: false,
             halted_on: None,
+            unfinishable_tool_turn: false,
             family: self.family,
             guardrail_intervened: true,
         }

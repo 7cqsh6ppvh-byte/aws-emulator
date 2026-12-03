@@ -157,13 +157,21 @@ pub async fn compose_converse_turn(
 /// The invoke-API inference both invoke surfaces serve, composed off the worker.
 ///
 /// The stages, in the order the surfaces ran them: the body's prompt tokens are
-/// counted, a body past the model's context window is refused, and the turn is
-/// served from the body.
+/// counted, a body past the model's context window is refused, the tool request
+/// the body's own `toolConfig` obliges is minted, and the turn is served from the
+/// body.
+///
+/// The tool-request id is minted through the one place this service issues one
+/// (`ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState::mint_tool_use_id`),
+/// so a native invocation's tool request is issued exactly as a Converse turn's
+/// is.
 pub async fn compose_invoke_turn(
+    state: &::engine::ServiceState<ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState>,
     model: &ModelEntry,
     family: ModelFamily,
     body: &[u8],
 ) -> Result<Composed<InvokeTurn>, CompositionFailed> {
+    let state = state.clone();
     let model = model.clone();
     let body = body.to_vec();
     off_worker(move || {
@@ -171,7 +179,21 @@ pub async fn compose_invoke_turn(
         if context_window::exceeds_context_window(&model, input_tokens) {
             return Composed::Refused(context_window::INPUT_TOKENS_EXCEEDED_MESSAGE.to_string());
         }
-        Composed::Served(invoke_turn(&model, family, &body, input_tokens))
+        let parsed = serde_json::from_slice::<serde_json::Value>(&body).ok();
+        let tool_use = parsed
+            .as_ref()
+            .filter(|_| native_tool_turn::carries_tool_config(family))
+            .and_then(|value| {
+                let name = native_tool_turn::requested_tool(value)?;
+                let input = native_tool_turn::requested_arguments(value, &name);
+                let tool_use_id = state.lock().mint_tool_use_id(&name, now_millis());
+                Some(native_tool_turn::NativeToolUse {
+                    tool_use_id,
+                    name,
+                    input,
+                })
+            });
+        Composed::Served(invoke_turn(&model, family, &body, input_tokens, tool_use))
     })
     .await
 }

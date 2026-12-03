@@ -92,6 +92,22 @@ pub mod generation;
 /// what starts the tool-use round trip.
 pub mod tool_use_turn;
 
+/// The same decision over a NATIVE invoke body's own `toolConfig`, and when a tool turn
+/// cannot be completed within the generation budget the request allowed.
+pub mod native_tool_turn;
+
+/// The INTEGER inference parameters a provider bounds — the sampling width and the
+/// generation budget — and the refusal a value outside one of those ranges earns.
+pub mod inference_bounds;
+
+/// The JSON type each member of a provider's own invoke request is declared as, and the
+/// refusal a body that binds one to another type earns.
+pub mod body_schema;
+
+/// What the bytes of a submitted media block are, against what the request declared them
+/// to be.
+pub mod media_type;
+
 /// How a streamed turn's content is cut into the increments its event stream delivers.
 pub mod stream_framing;
 
@@ -874,6 +890,18 @@ pub struct ModelEntry {
     /// The model's own ceiling on generated tokens, which caps
     /// `inferenceConfig.maxTokens`. Zero for a model that generates no text.
     pub max_output_tokens: u32,
+    /// The largest generation budget the model's own REQUEST accepts: the ceiling
+    /// of the range its provider publishes for the token-budget parameter
+    /// ([`inference_bounds`]), outside which the request is refused rather than
+    /// served under a clamped budget.
+    ///
+    /// It is not the same number as [`Self::max_output_tokens`]: that one is how
+    /// much the model GENERATES, which a request asking for more is simply served
+    /// less of, while this is what its request schema ACCEPTS — and a provider
+    /// whose schema admits a wider budget than its model produces is refused only
+    /// outside the wider one. Zero for a model that generates no text, which
+    /// accepts no budget at all.
+    pub max_token_budget: u32,
     /// The model's own CONTEXT WINDOW: the most input tokens one request may send
     /// it (see [`model_catalog`]). It is a per-model property rather than a
     /// modelled constraint, and it is what an inference request's counted input is
@@ -1447,6 +1475,18 @@ pub const CONTENT_FILTER_CATEGORY_ORDER: [&str; 5] =
 /// model's.
 pub const MESSAGE_ROLE_ORDER: [&str; 3] = ["user", "system", "assistant"];
 
+/// The order this service lists the TRACE modes in — the value set a refusal of
+/// the `trace` member quotes.
+///
+/// As with the categories and the roles above, the order is the service's own: the
+/// model declares the same three values in another order
+/// (`smithy_query(query="shape",shape="Trace")` lists `ENABLED`, `DISABLED`,
+/// `ENABLED_FULL`), and the recorded refusal of a `X-Amzn-Bedrock-Trace` value
+/// outside the enum lists them in this one. The MEMBERSHIP stays the model's: these
+/// are exactly the values that enum declares, which is what selects this row
+/// ([`service_value_order`]).
+pub const TRACE_MODE_ORDER: [&str; 3] = ["ENABLED", "ENABLED_FULL", "DISABLED"];
+
 /// The order this service lists the SENSITIVE-INFORMATION ENTITY TYPES in — the
 /// value set a refusal of an entity-type member quotes.
 ///
@@ -1524,7 +1564,7 @@ pub const EMPTY_CHECK_CONFIG_MESSAGE: &str = "At least one check type must be co
 /// order for keeps the order it arrived in — the model's — because inventing one
 /// would change a message this service does not own. The paths are the
 /// framework's own member paths, whose collection step is `<n>.member`.
-const SERVICE_VALUE_ORDERS: [(&str, &str, &[&str]); 3] = [
+const SERVICE_VALUE_ORDERS: [(&str, &str, &[&str]); 4] = [
     (
         "checks.contentFilter.categories",
         "member.category",
@@ -1536,6 +1576,7 @@ const SERVICE_VALUE_ORDERS: [(&str, &str, &[&str]); 3] = [
         &SENSITIVE_INFORMATION_ENTITY_ORDER,
     ),
     ("messages", "member.role", &MESSAGE_ROLE_ORDER),
+    ("trace", "trace", &TRACE_MODE_ORDER),
 ];
 
 /// The order this service quotes the value set of the member at `path` in, when
@@ -2765,6 +2806,12 @@ pub struct ConverseTurn {
     /// `guardrail_intervened` and carry the guardrail's blocked messaging as its
     /// whole content ([`enforced_guardrail::EnforcedGuardrail`]).
     pub guardrail_intervened: bool,
+    /// Whether the tool request this turn had to make could not be completed
+    /// within the generation budget the request allowed: a turn the model never
+    /// finished rather than one that ended for a reason, which a streaming surface
+    /// reports in place of a finished turn
+    /// ([`native_tool_turn::UNFINISHABLE_TOOL_TURN_MESSAGE`]).
+    pub unfinishable_tool_turn: bool,
 }
 
 impl ConverseTurn {
@@ -2779,7 +2826,7 @@ impl ConverseTurn {
         if self.guardrail_intervened {
             enforced_guardrail::STOP_REASON_GUARDRAIL_INTERVENED
         } else if self.tool_use.is_some() {
-            "tool_use"
+            stop_reason::STOP_REASON_TOOL_USE
         } else {
             converse_stop_reason(self.family, self.stop())
         }
@@ -2918,6 +2965,15 @@ pub fn converse_turn(
     };
     if let Some(tool_use) = tool_use {
         let output_tokens = content_block_tokens(&ContentBlock::toolUse(tool_use.clone()));
+        // The budget the request allowed for this turn's output, bounded by the
+        // model's own ceiling exactly as a text turn's is. A tool request is
+        // produced whole or not at all, so a budget smaller than the request
+        // leaves the turn unfinishable ([`native_tool_turn::fits_budget`]).
+        let max_output_tokens = inference
+            .max_tokens
+            .and_then(|max| u32::try_from(max).ok())
+            .unwrap_or(model.max_output_tokens)
+            .min(model.max_output_tokens);
         return ConverseTurn {
             text: String::new(),
             tool_use: Some(tool_use),
@@ -2928,6 +2984,10 @@ pub fn converse_turn(
             halted_on: None,
             family: model.family,
             guardrail_intervened: false,
+            unfinishable_tool_turn: !native_tool_turn::fits_budget(
+                output_tokens,
+                max_output_tokens,
+            ),
         };
     }
     let max_output_tokens = inference
@@ -2958,6 +3018,7 @@ pub fn converse_turn(
         halted_on: completion.halted_on,
         family: model.family,
         guardrail_intervened: false,
+        unfinishable_tool_turn: false,
     }
 }
 
@@ -3433,20 +3494,65 @@ pub fn mime_essence(value: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// The service's message for a `guardrailIdentifier` that READS as a guardrail
+/// reference but names no guardrail this account holds.
+///
+/// The invoke surfaces carry the reference in the
+/// `X-Amzn-Bedrock-GuardrailIdentifier` header, whose own `@pattern`
+/// (`smithy_query(query="shape",shape="GuardrailIdentifier")`) admits the bare
+/// guardrail id and the guardrail ARN: a value INSIDE that pattern which addresses
+/// no guardrail of this account is a failed lookup, not a malformed value, so the
+/// refusal is about the identifier rather than about the request's format. Fixed
+/// text: it names no identifier, so nothing of the request leaks into it, and it
+/// stands whether or not the request also named a version — the guardrail is
+/// resolved before the version that would select one of its revisions.
+pub const INVALID_GUARDRAIL_IDENTIFIER_MESSAGE: &str =
+    "The provided guardrail identifier is invalid.";
+
+/// The request both invoke surfaces take, as the validation stage reads it.
+///
+/// Carried as one value because the two surfaces take the SAME request — their
+/// shapes differ only in which header `accept` binds — so there is one thing to
+/// pass and one order to read it in.
+#[derive(Debug, Clone, Copy)]
+pub struct InvokeRequest<'r> {
+    /// The MIME type of the body, as the request declared it.
+    pub content_type: Option<&'r str>,
+    /// The MIME type the caller asked the answer in.
+    pub accept: Option<&'r str>,
+    /// The invoked provider's own request object.
+    pub body: &'r [u8],
+    /// The guardrail this invocation is to apply, where the request named one.
+    pub guardrail_identifier: Option<&'r str>,
+    /// The revision of that guardrail the request selected.
+    pub guardrail_version: Option<&'r str>,
+}
+
 /// Every refusal both invoke surfaces make, in the order they make them.
 ///
-/// `InvokeModel` and `InvokeModelWithResponseStream` take the SAME request — the
-/// two shapes differ only in which header `accept` binds — so they refuse the same
-/// requests for the same reasons, and both call this. `Err` carries the sentence
-/// the caller answers with its own modelled `ValidationException` (400).
+/// `InvokeModel` and `InvokeModelWithResponseStream` take the SAME request
+/// ([`InvokeRequest`]), so they refuse the same requests for the same reasons, and
+/// both call this. `Err` carries the sentence the caller answers with its own
+/// modelled `ValidationException` (400).
+///
+/// `model` is the model the identifier resolved to, whose family and published
+/// bounds the body is read against, and `holds_guardrail` answers whether this
+/// account holds the guardrail a reference names — the state lookup that tells a
+/// guardrail this account does not hold from a value that addresses no guardrail
+/// at all.
 pub fn validate_invoke_request(
+    model: &ModelEntry,
     family: ModelFamily,
-    content_type: Option<&str>,
-    accept: Option<&str>,
-    body: &[u8],
-    guardrail_identifier: Option<&str>,
-    guardrail_version: Option<&str>,
+    request: InvokeRequest<'_>,
+    holds_guardrail: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
+    let InvokeRequest {
+        content_type,
+        accept,
+        body,
+        guardrail_identifier,
+        guardrail_version,
+    } = request;
     // "You must provide the body in JSON format", and the response is in the
     // format the `accept` header asks for, whose only documented value is
     // `application/json` (its default).
@@ -3474,13 +3580,13 @@ pub fn validate_invoke_request(
     // requests alike.
     let guardrail_identifier = guardrail_identifier.filter(|value| !value.is_empty());
     let guardrail_version = guardrail_version.filter(|value| !value.is_empty());
-    // The guardrail REFERENCE is read before the version that selects one of its
-    // revisions, and before either of the combinations below: a value this service
-    // cannot read as addressing a guardrail is refused in its own words for that
-    // reference ([`reads_as_guardrail_identifier`]), the same way the apply surface
-    // refuses it.
-    if guardrail_identifier.is_some_and(|value| !reads_as_guardrail_identifier(value)) {
-        return Err(GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string());
+    // The guardrail the reference names is RESOLVED before the version that would
+    // select one of its revisions and before either of the combinations below: the
+    // header's own pattern has already refused a value that addresses no guardrail,
+    // so what is left to answer is whether this account holds the one it addresses
+    // ([`INVALID_GUARDRAIL_IDENTIFIER_MESSAGE`]).
+    if guardrail_identifier.is_some_and(|value| !holds_guardrail(value)) {
+        return Err(INVALID_GUARDRAIL_IDENTIFIER_MESSAGE.to_string());
     }
     if guardrail_identifier.is_some() && guardrail_version.is_none() {
         return Err(
@@ -3505,10 +3611,28 @@ pub fn validate_invoke_request(
     if let Some(message) = invoke_body_violation(family, body) {
         return Err(message);
     }
+    // The members that body DOES carry, against the JSON type the family's request
+    // schema declares each of them as: a member of another type is refused naming
+    // its own pointer ([`body_schema`]), which is the diagnostic that locates it.
+    if let Some(message) = parsed
+        .as_ref()
+        .and_then(|value| body_schema::violation(family, value))
+    {
+        return Err(message);
+    }
     // The body's inference parameters, against the ranges the provider documents
     // for them: a value outside one is refused rather than ignored, which is the
     // same contract the Converse API's own `inferenceConfig` is validated under.
     if let Some(message) = body_inference_range_violation(family, parsed.as_ref()) {
+        return Err(message);
+    }
+    // The same contract over the parameters whose published range is over the
+    // integers — the sampling width and the generation budget the request allows
+    // ([`inference_bounds`]) — read against the ranges THIS model publishes.
+    if let Some(message) = parsed
+        .as_ref()
+        .and_then(|value| inference_bounds::violation(model, family, value))
+    {
         return Err(message);
     }
     Ok(())
@@ -3536,6 +3660,16 @@ pub struct InvokeTurn {
     /// sequence a family whose response fields name the generated one reports
     /// there.
     pub halted_on: Option<String>,
+    /// The tool this turn requests, when the body's own `toolConfig` obliged it to
+    /// request one ([`native_tool_turn`]). A turn that requests a tool carries no
+    /// text: the whole of what it answers is that one content block, and it ends on
+    /// the tool-use stop reason.
+    pub tool_use: Option<native_tool_turn::NativeToolUse>,
+    /// Whether that tool request could not be completed within the generation
+    /// budget the request allowed, which is a turn the model never finished
+    /// ([`native_tool_turn::UNFINISHABLE_TOOL_TURN_MESSAGE`]) rather than one that
+    /// ended for a reason.
+    pub unfinishable_tool_turn: bool,
     pub input_tokens: u32,
     pub output_tokens: u32,
 }
@@ -3567,6 +3701,7 @@ pub fn invoke_turn(
     family: ModelFamily,
     body: &[u8],
     input_tokens: u32,
+    tool_use: Option<native_tool_turn::NativeToolUse>,
 ) -> InvokeTurn {
     let parsed_body = serde_json::from_slice::<serde_json::Value>(body).ok();
     // The generation cap the body carries for this family, bounded by the model's
@@ -3586,17 +3721,40 @@ pub fn invoke_turn(
         .as_ref()
         .map(|value| body_stop_sequences(family, value))
         .unwrap_or_default();
-    let completion = emulated_completion(
-        &model.model_id,
-        1,
-        input_tokens,
-        max_output_tokens,
-        &stop_sequences,
-    );
-    let text = completion.text;
-    let truncated = completion.truncated;
-    let halted_on = completion.halted_on;
-    let output_tokens = count_text_tokens(&text);
+    // A turn the body's own `toolConfig` obliged to request a tool generates no
+    // text: the whole of what it answers is that one block, and the tokens it
+    // reports for its output are that block's. A budget too small to carry the
+    // request leaves the turn unfinishable, which is what the streaming surface
+    // reports in place of a finished turn.
+    let (text, truncated, halted_on, output_tokens, unfinishable_tool_turn) = match &tool_use {
+        Some(requested) => {
+            let output_tokens = requested.output_tokens();
+            (
+                String::new(),
+                false,
+                None,
+                output_tokens,
+                !native_tool_turn::fits_budget(output_tokens, max_output_tokens),
+            )
+        }
+        None => {
+            let completion = emulated_completion(
+                &model.model_id,
+                1,
+                input_tokens,
+                max_output_tokens,
+                &stop_sequences,
+            );
+            let output_tokens = count_text_tokens(&completion.text);
+            (
+                completion.text,
+                completion.truncated,
+                completion.halted_on,
+                output_tokens,
+                false,
+            )
+        }
+    };
 
     // A completion id is a per-run, server-generated value; deriving it from the
     // request keeps it stable for an identical call without inventing an id that
@@ -3613,16 +3771,21 @@ pub fn invoke_turn(
         response: invoke_model_response_body(
             family,
             &model.model_id,
-            &completion_id,
-            &text,
-            input_tokens,
-            output_tokens,
-            TurnStop::of(truncated, halted_on.as_deref()),
+            ServedInvokeTurn {
+                completion_id: &completion_id,
+                text: &text,
+                input_tokens,
+                output_tokens,
+                stop: TurnStop::of(truncated, halted_on.as_deref()),
+                tool_use: tool_use.as_ref(),
+            },
         ),
         text,
         completion_id,
         stopped_at_token_cap: truncated,
         halted_on,
+        tool_use,
+        unfinishable_tool_turn,
         input_tokens,
         output_tokens,
     }
@@ -4441,17 +4604,55 @@ pub fn invoke_body_violation(family: ModelFamily, body: &[u8]) -> Option<String>
 /// terminal reason is `stop`'s, worded as `family` words it
 /// ([`family_stop_reason`]), and the family whose response fields name the
 /// generated stop sequence carries it beside that reason.
+///
+/// `tool_use` is the tool this turn requests, where the body's own `toolConfig`
+/// obliged it to request one: such a turn's content IS that one block and its
+/// terminal reason is the tool-use one ([`stop_reason::STOP_REASON_TOOL_USE`]),
+/// which is how a client learns it must run the tool and hand a result back.
+/// What one served invoke-API turn answers with, as the family's own response
+/// envelope reports it: carried as one value so every renderer of that envelope
+/// reads the same turn.
+#[derive(Debug, Clone, Copy)]
+pub struct ServedInvokeTurn<'t> {
+    /// The server-generated completion id the envelope reports where it reports one.
+    pub completion_id: &'t str,
+    /// The generated text, empty for a turn that requests a tool instead.
+    pub text: &'t str,
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    /// What ended the turn's own generation.
+    pub stop: TurnStop<'t>,
+    /// The tool this turn requests, where the body's own `toolConfig` obliged it to
+    /// request one: such a turn's content IS that one block and its terminal reason
+    /// is the tool-use one ([`stop_reason::STOP_REASON_TOOL_USE`]), which is how a
+    /// client learns it must run the tool and hand a result back.
+    pub tool_use: Option<&'t native_tool_turn::NativeToolUse>,
+}
+
 pub fn invoke_model_response_body(
     family: ModelFamily,
     model_id: &str,
-    completion_id: &str,
-    text: &str,
-    input_tokens: u32,
-    output_tokens: u32,
-    stop: TurnStop<'_>,
+    turn: ServedInvokeTurn<'_>,
 ) -> serde_json::Value {
-    let stop_reason = family_stop_reason(family, stop);
+    let ServedInvokeTurn {
+        completion_id,
+        text,
+        input_tokens,
+        output_tokens,
+        stop,
+        tool_use,
+    } = turn;
+    let stop_reason = match tool_use {
+        Some(_) => stop_reason::STOP_REASON_TOOL_USE,
+        None => family_stop_reason(family, stop),
+    };
     let halted_on = stop_reason::halted_sequence_field(stop);
+    // The assistant content of a Converse-shaped envelope: the tool request alone
+    // for a turn that requests a tool, and otherwise the generated text.
+    let converse_content = match tool_use {
+        Some(requested) => serde_json::json!([requested.as_content_block()]),
+        None => serde_json::json!([{ "text": text }]),
+    };
     match family {
         ModelFamily::AnthropicMessages => serde_json::json!({
             "id": format!("msg_{completion_id}"),
@@ -4472,7 +4673,7 @@ pub fn invoke_model_response_body(
             }],
         }),
         ModelFamily::Nova => serde_json::json!({
-            "output": { "message": { "role": "assistant", "content": [{ "text": text }] } },
+            "output": { "message": { "role": "assistant", "content": converse_content } },
             "stopReason": stop_reason,
             "usage": nova_usage(input_tokens, output_tokens),
         }),
@@ -4582,7 +4783,10 @@ pub fn invoke_model_stream_chunks(
 ) -> Vec<serde_json::Value> {
     let text = turn.text.as_str();
     let completion_id = turn.completion_id.as_str();
-    let stop_reason = family_stop_reason(family, turn.stop());
+    let stop_reason = match &turn.tool_use {
+        Some(_) => stop_reason::STOP_REASON_TOOL_USE,
+        None => family_stop_reason(family, turn.stop()),
+    };
     let halted_on = stop_reason::halted_sequence_field(turn.stop());
     let input_tokens = turn.input_tokens;
     let output_tokens = turn.output_tokens;
@@ -4644,20 +4848,49 @@ pub fn invoke_model_stream_chunks(
         // Converse stream's: the message opens, each content block is delivered
         // as deltas and closed, the message stops, and the turn's usage and
         // measured latency follow as metadata.
-        ModelFamily::Nova => vec![
-            serde_json::json!({ "messageStart": { "role": "assistant" } }),
-            serde_json::json!({
-                "contentBlockDelta": { "contentBlockIndex": 0, "delta": { "text": text } },
-            }),
-            serde_json::json!({ "contentBlockStop": { "contentBlockIndex": 0 } }),
-            serde_json::json!({ "messageStop": { "stopReason": stop_reason } }),
-            serde_json::json!({
+        ModelFamily::Nova => {
+            let mut events = vec![serde_json::json!({ "messageStart": { "role": "assistant" } })];
+            // A tool request opens its block with the id and the name, and its
+            // argument document arrives in that block's deltas — the only place a
+            // streaming client reads it, cut into the same increments the Converse
+            // stream cuts a block into ([`stream_framing`]).
+            match &turn.tool_use {
+                Some(requested) => {
+                    events.push(serde_json::json!({
+                        "contentBlockStart": {
+                            "contentBlockIndex": 0,
+                            "start": {
+                                "toolUse": {
+                                    "toolUseId": requested.tool_use_id,
+                                    "name": requested.name,
+                                },
+                            },
+                        },
+                    }));
+                    let input = requested.input_text();
+                    for piece in stream_framing::delta_pieces(&input) {
+                        events.push(serde_json::json!({
+                            "contentBlockDelta": {
+                                "contentBlockIndex": 0,
+                                "delta": { "toolUse": { "input": piece } },
+                            },
+                        }));
+                    }
+                }
+                None => events.push(serde_json::json!({
+                    "contentBlockDelta": { "contentBlockIndex": 0, "delta": { "text": text } },
+                })),
+            }
+            events.push(serde_json::json!({ "contentBlockStop": { "contentBlockIndex": 0 } }));
+            events.push(serde_json::json!({ "messageStop": { "stopReason": stop_reason } }));
+            events.push(serde_json::json!({
                 "metadata": {
                     "usage": nova_usage(input_tokens, output_tokens),
                     "metrics": { "latencyMs": metrics.invocation_latency_ms },
                 },
-            }),
-        ],
+            }));
+            events
+        }
         // Meta Llama streams generation chunks whose terminal one carries the
         // stop reason and the prompt and generation token counts.
         ModelFamily::Llama => vec![

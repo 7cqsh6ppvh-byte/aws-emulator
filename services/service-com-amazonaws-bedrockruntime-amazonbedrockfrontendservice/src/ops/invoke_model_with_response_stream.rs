@@ -63,8 +63,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 use aws_smithy_runtime_api::http::{Request, Response};
-use service_common::event_stream::{deserialize_request, error_response, event_stream_response};
-use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
+use service_common::event_stream::{
+    error_response, event_stream_response, frame_event, read_request,
+};
+use smithy_server_runtime::{
+    BoxFuture, OperationContext, OperationError, ServerHttpProtocol, Service,
+};
 use std::sync::Arc;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockruntime-amazonbedrockfrontendservice.json");
@@ -133,9 +137,14 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
         region: &str,
     ) -> Result<Response, InvokeModelWithResponseStreamErrorModeled> {
         let started = std::time::Instant::now();
+        // Read through the shared reader that hands the refusal back STRUCTURALLY, so
+        // this hand-authored operation words a boundary refusal exactly as the
+        // generated ones do (`crate::service::stated_refusal`): an enum's value set is
+        // listed in the order this service lists it in, and a guardrail reference is
+        // refused on the reference.
         let input: InvokeModelWithResponseStreamInput =
-            deserialize_request(protocol, req, &InvokeModelWithResponseStreamInput::SCHEMA)
-                .map_err(validation)?;
+            read_request(protocol, req, &InvokeModelWithResponseStreamInput::SCHEMA)
+                .map_err(|refusal| validation(crate::service::stated_refusal(&refusal)))?;
 
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| internal("the Bedrock Runtime emulator has no state store"))?;
@@ -189,14 +198,41 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
         // `crate::state`.
         let body = input.body.as_deref().unwrap_or_default();
         crate::state::validate_invoke_request(
+            &model,
             family,
-            input.content_type.as_deref(),
-            input.accept.as_deref(),
-            body,
-            input.guardrail_identifier.as_deref(),
-            input.guardrail_version.as_deref(),
+            crate::state::InvokeRequest {
+                content_type: input.content_type.as_deref(),
+                accept: input.accept.as_deref(),
+                body,
+                guardrail_identifier: input.guardrail_identifier.as_deref(),
+                guardrail_version: input.guardrail_version.as_deref(),
+            },
+            |identifier| crate::state::guardrail_registry::holds(&*self.engine, identifier),
         )
         .map_err(validation)?;
+        // The media the body declares, against what its bytes announce
+        // (`crate::state::media_type`). The response of THIS surface is an event
+        // stream, so the violation is delivered in it, as the `validationException`
+        // member of the operation's own output union
+        // (`smithy_query(query="shape",shape="ResponseStream")`): the stream opens, no
+        // chunk is served for a payload that was never decoded, and the transport
+        // status stays 200 because the frame is in band.
+        let parsed_body = serde_json::from_slice::<serde_json::Value>(body).ok();
+        if let Some(message) = parsed_body
+            .as_ref()
+            .and_then(crate::state::media_type::violation)
+        {
+            return self.exception_stream(
+                protocol,
+                &input,
+                "validationException",
+                &InvokeModelWithResponseStreamErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                ),
+            );
+        }
 
         // The CPU-bound stage `InvokeModel` runs, through the same function, so
         // the two surfaces cannot drift: the body's prompt tokens are counted, a
@@ -205,8 +241,8 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
         // on the blocking pool, under the one budget every CPU-bound stage of this
         // service makes a caller wait for. Here the turn is delivered as the model
         // family's own streaming events rather than as the unary response body.
-        let composed = crate::state::turn_composition::compose_invoke_turn(&model, family, body)
-            .await;
+        let composed =
+            crate::state::turn_composition::compose_invoke_turn(&state, &model, family, body).await;
         let turn = match composed {
             Ok(crate::state::turn_composition::Composed::Served(turn)) => turn,
             Ok(crate::state::turn_composition::Composed::Refused(message)) => {
@@ -214,6 +250,29 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
             }
             Err(failed) => return Err(internal(failed.message)),
         };
+        // A tool turn the request's own generation budget cannot carry was never
+        // finished, so the stream does not finish either: it ends with the
+        // `modelStreamErrorException` member of this operation's output union and
+        // nothing follows it — no `messageStop`, no metadata and no accounting for an
+        // invocation that served nothing
+        // (`crate::state::native_tool_turn::UNFINISHABLE_TOOL_TURN_MESSAGE`).
+        if turn.unfinishable_tool_turn {
+            return self.exception_stream(
+                protocol,
+                &input,
+                "modelStreamErrorException",
+                &InvokeModelWithResponseStreamErrorModeled::ModelStreamErrorException(
+                    ModelStreamErrorException {
+                        message: Some(
+                            crate::state::native_tool_turn::UNFINISHABLE_TOOL_TURN_MESSAGE
+                                .to_string(),
+                        ),
+                        original_status_code: None,
+                        original_message: None,
+                    },
+                ),
+            );
+        }
         // The guardrail stage `InvokeModel` runs, for the same reason: the
         // account-enforced guardrail applies to this invocation whether or not
         // the request asked for one — and like every synchronous, CPU-bound stage
@@ -320,6 +379,51 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
             frames.extend_from_slice(&frame);
         }
 
+        event_stream_response(
+            protocol,
+            "InvokeModelWithResponseStream",
+            &InvokeModelWithResponseStreamHeaders {
+                content_type: crate::state::JSON_MIME.to_string(),
+                performance_config_latency: Some(input.performance_config_latency.clone()),
+                service_tier: input.service_tier.clone(),
+            },
+            &InvokeModelWithResponseStreamHeaders::SCHEMA,
+            frames,
+        )
+        .map_err(|error| internal(format!("the response could not be serialized: {error}")))
+    }
+
+    /// The response of a request whose failure reaches the client INSIDE the event
+    /// stream: a 200 whose body is one exception frame of this operation's own
+    /// output union and nothing else.
+    ///
+    /// `ResponseStream` declares the in-band errors
+    /// (`smithy_query(query="shape",shape="ResponseStream")`), so an error the
+    /// service finds once the response has begun travels as the union member that
+    /// names it — `:message-type: exception`, `:exception-type: <member>` — rather
+    /// than as an HTTP error, which a client already reading frames would never see.
+    /// The frame carries no padding member: the padding is on the EVENT frames of a
+    /// served turn ([`crate::ops::types::frame_padded_event`]), and an exception
+    /// payload is the error document a client decodes.
+    fn exception_stream(
+        &self,
+        protocol: &dyn ServerHttpProtocol,
+        input: &InvokeModelWithResponseStreamInput,
+        event_type: &str,
+        error: &InvokeModelWithResponseStreamErrorModeled,
+    ) -> Result<Response, InvokeModelWithResponseStreamErrorModeled> {
+        let frames = frame_event(
+            protocol,
+            event_type,
+            true,
+            error.as_serializable(),
+            error.variant_schema(),
+        )
+        .map_err(|error| {
+            internal(format!(
+                "the {event_type} frame could not be framed: {error}"
+            ))
+        })?;
         event_stream_response(
             protocol,
             "InvokeModelWithResponseStream",

@@ -605,11 +605,25 @@ fn invoke_model_output(model: &runtime::ModelEntry, model_input: &Value) -> Resu
     // a JSON object, or that omits a member the family's documented request schema
     // requires, cannot be invoked — so that record is one that failed to process rather
     // than one answered with an envelope nothing was inferred for.
-    runtime::validate_invoke_request(family, None, None, &body, None, None)?;
+    runtime::validate_invoke_request(
+        model,
+        family,
+        runtime::InvokeRequest {
+            content_type: None,
+            accept: None,
+            body: &body,
+            guardrail_identifier: None,
+            guardrail_version: None,
+        },
+        // A batch record names no guardrail, so no guardrail is looked up for it.
+        |_| false,
+    )?;
     // The prompt tokens the operation counts for this body, counted here and handed to the
     // turn, so a record's accounting is the operation's own.
     let input_tokens = runtime::body_input_tokens(&body);
-    Ok(runtime::invoke_turn(model, family, &body, input_tokens).response)
+    // A batch record is invoked with no tool configuration of its own minted here: the
+    // tool request a turn makes is issued by the data plane that serves the invocation.
+    Ok(runtime::invoke_turn(model, family, &body, input_tokens, None).response)
 }
 
 /// The `modelOutput` of one record invoked through the `Converse` endpoint: the turn that

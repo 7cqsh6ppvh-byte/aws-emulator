@@ -338,6 +338,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every tool result in that conversation has to address a tool request
         // the conversation carries, by the id that request was issued under.
         crate::state::validate_tool_results(messages).map_err(validation)?;
+        // The provider-level parameters this request passes the model BESIDE the
+        // ones the Converse API models, against the ranges that provider publishes
+        // for them (`crate::state::inference_bounds`): a value outside one is
+        // refused rather than served, since the model would never have answered
+        // the request. `ConverseStream` applies the same rule to the same document.
+        if let Some(message) = crate::state::inference_bounds::additional_fields_violation(
+            &model,
+            input.additional_model_request_fields.as_ref(),
+        ) {
+            return Err(validation(message));
+        }
 
         // The CPU-bound stage of this turn, run OFF the async worker: the input
         // tokens are a byte-pair encode over the prompt the CALLER chose the size

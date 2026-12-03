@@ -1895,11 +1895,36 @@ async fn a_model_this_emulator_runs_no_inference_for_is_refused_not_invented() {
 /// express is refused with the modelled `ValidationException` (400) — for
 /// `Converse`, a conversation with no turn to answer or a model the Converse API
 /// does not serve; for `InvokeModel`, a body that is not `application/json`, an
-/// empty body, and the guardrail combinations the operation documents as errors.
+/// empty body, the guardrail combinations the operation documents as errors, and a
+/// guardrail identifier this account holds no guardrail under.
 #[tokio::test]
 async fn a_request_that_breaks_a_stated_rule_is_refused_with_validation_exception() {
-    let router = emulator();
+    let (engine, router) = emulator_with_engine();
     let claude = "anthropic.claude-3-haiku-20240307-v1:0";
+    // The guardrail the served row below names, published the way the Bedrock control
+    // plane publishes one: a guardrail reference the account HOLDS, so that row is
+    // served and the rows above it are refused for the reference they name rather than
+    // for naming a guardrail this account does not hold.
+    assert!(
+        state::guardrail_registry::publish(
+            &*engine,
+            state::guardrail_registry::PublishedGuardrail {
+                id: HELD_GUARDRAIL_ID.to_string(),
+                arn: ::engine::emulator_arn(
+                    "bedrock",
+                    "us-east-1",
+                    &format!("guardrail/{HELD_GUARDRAIL_ID}"),
+                ),
+                revisions: [(
+                    "1".to_string(),
+                    state::guardrail_registry::GuardrailPolicies::default(),
+                )]
+                .into_iter()
+                .collect(),
+            },
+        ),
+        "the guardrail registry of this service must take the published guardrail"
+    );
 
     let converse_rows: Vec<(&str, &str, serde_json::Value)> = vec![
         (
@@ -1955,9 +1980,18 @@ async fn a_request_that_breaks_a_stated_rule_is_refused_with_validation_exceptio
             case: "a guardrail identifier without a version",
             headers: vec![
                 ("content-type", "application/json"),
-                // A readable reference — the id width the control plane mints — so the
-                // row is refused for the missing version and not for the reference.
-                ("x-amzn-bedrock-guardrailidentifier", "abcd1234efgh"),
+                // A guardrail this account HOLDS, so the row is refused for the
+                // missing version and not for the identifier.
+                ("x-amzn-bedrock-guardrailidentifier", HELD_GUARDRAIL_ID),
+            ],
+            body: br#"{"prompt":"hi"}"#.to_vec(),
+        },
+        InvokeRefusalRow {
+            case: "a guardrail identifier this account holds no guardrail under",
+            headers: vec![
+                ("content-type", "application/json"),
+                ("x-amzn-bedrock-guardrailidentifier", "absentguardrail0"),
+                ("x-amzn-bedrock-guardrailversion", "1"),
             ],
             body: br#"{"prompt":"hi"}"#.to_vec(),
         },
@@ -2000,7 +2034,7 @@ async fn a_request_that_breaks_a_stated_rule_is_refused_with_validation_exceptio
         &format!("/model/{claude}/invoke"),
         &[
             ("content-type", "application/json"),
-            ("x-amzn-bedrock-guardrailidentifier", "abcd1234efgh"),
+            ("x-amzn-bedrock-guardrailidentifier", HELD_GUARDRAIL_ID),
             ("x-amzn-bedrock-guardrailversion", "1"),
         ],
         CLAUDE_BODY.as_bytes().to_vec(),
@@ -2013,7 +2047,12 @@ async fn a_request_that_breaks_a_stated_rule_is_refused_with_validation_exceptio
         served.status,
         String::from_utf8_lossy(&served.body)
     );
+    drop(engine);
 }
+
+/// The guardrail id the guardrail rows above name: twelve lowercase alphanumerics,
+/// the width the control plane mints a `guardrailId` at.
+const HELD_GUARDRAIL_ID: &str = "abcd1234efgh";
 
 /// One family's `InvokeModel` body rules: a body the family accepts, and a body
 /// that omits a member its documented request schema requires together with the

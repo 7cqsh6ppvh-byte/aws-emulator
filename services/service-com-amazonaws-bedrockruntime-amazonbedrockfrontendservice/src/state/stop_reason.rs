@@ -77,6 +77,17 @@ pub const STOP_REASON_END_TURN: &str = "end_turn";
 pub const STOP_REASON_MAX_TOKENS: &str = "max_tokens";
 pub const STOP_REASON_STOP_SEQUENCE: &str = "stop_sequence";
 
+/// The reason a turn that REQUESTED A TOOL ended on.
+///
+/// The modelled `StopReason` member for a tool invocation
+/// (`smithy_query(query="shape",shape="StopReason")`), and the word the
+/// Converse-shaped response envelopes and streaming events of the invoke surfaces
+/// carry for one as well: a tool request is the SERVICE's own cause of a stop —
+/// the turn asked for a tool instead of generating text — so it is reported the
+/// same way wherever a tool was requested, and it is what tells a client it must
+/// run the tool and send a `toolResult` back.
+pub const STOP_REASON_TOOL_USE: &str = "tool_use";
+
 /// The modelled `StopReason` member a Converse-API turn served by `family`
 /// reports for `stop`.
 ///

@@ -320,6 +320,46 @@ fn as_this_service_answers_a_guardrail(
     )
 }
 
+/// The sentence THIS service words a boundary refusal with, for the two
+/// hand-authored event-stream operations.
+///
+/// The generated operations reach this wording through [`Service::override_refusal`],
+/// which the framework calls for them; an operation that reads its own request
+/// ([`service_common::event_stream::read_request`]) is handed the violations instead
+/// and words them here, so the two paths cannot word one refusal two ways — a value
+/// outside an enum lists that member's value set in the order this service lists it
+/// in, a guardrail reference is refused on the reference, and a floating-point value
+/// is quoted back the way this service writes one.
+pub(crate) fn stated_refusal(
+    refusal: &service_common::event_stream::RequestRefusal,
+) -> String {
+    let violations = match refusal {
+        service_common::event_stream::RequestRefusal::Invalid(violations) => violations.clone(),
+        // A request that could not be READ at all has no violation form, so the
+        // reader's own sentence stands.
+        service_common::event_stream::RequestRefusal::Unreadable(message) => {
+            return message.clone()
+        }
+    };
+    let refusal = Refusal::Invalid(violations);
+    if let Some(stated) = resource_reference_refusal(&refusal) {
+        return stated.message;
+    }
+    service_common::validation_message::aws_validation_refusal(&in_float_value_rendering(
+        &in_service_value_order(&refusal),
+    ))
+    .map_or_else(
+        || {
+            service_common::event_stream::RequestRefusal::Invalid(match refusal {
+                Refusal::Invalid(violations) => violations,
+                _ => Vec::new(),
+            })
+            .stated()
+        },
+        |refused| refused.message,
+    )
+}
+
 /// The `com-amazonaws-bedrockruntime-amazonbedrockfrontendservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

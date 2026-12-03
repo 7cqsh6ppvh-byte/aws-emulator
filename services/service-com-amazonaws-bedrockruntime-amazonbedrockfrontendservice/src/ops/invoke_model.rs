@@ -293,14 +293,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // both read the rule from `crate::state` and cannot refuse differently.
         let body = input.body.as_deref().unwrap_or_default();
         crate::state::validate_invoke_request(
+            &model,
             family,
-            input.content_type.as_deref(),
-            input.accept.as_deref(),
-            body,
-            input.guardrail_identifier.as_deref(),
-            input.guardrail_version.as_deref(),
+            crate::state::InvokeRequest {
+                content_type: input.content_type.as_deref(),
+                accept: input.accept.as_deref(),
+                body,
+                guardrail_identifier: input.guardrail_identifier.as_deref(),
+                guardrail_version: input.guardrail_version.as_deref(),
+            },
+            |identifier| crate::state::guardrail_registry::holds(&*self.engine, identifier),
         )
         .map_err(validation)?;
+        // The media the body declares, against what its bytes announce
+        // (`crate::state::media_type`): a block whose payload is of another type
+        // than the block declared is refused rather than answered about. The
+        // streaming surface reports the same violation inside its event stream,
+        // whose response has already begun.
+        if let Some(message) = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .as_ref()
+            .and_then(crate::state::media_type::violation)
+        {
+            return Err(validation(message));
+        }
 
         // The CPU-bound stage of this invocation, run OFF the async worker: the
         // body's prompt tokens are a byte-pair encode over the body the CALLER
@@ -312,8 +328,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // prompt is indistinguishable from one served on all of it. The streaming
         // surface composes its turn through the same function, so the payload the
         // two answer for identical input agrees by construction.
-        let composed = crate::state::turn_composition::compose_invoke_turn(&model, family, body)
-            .await;
+        let composed =
+            crate::state::turn_composition::compose_invoke_turn(&state, &model, family, body).await;
         let turn = match composed {
             Ok(crate::state::turn_composition::Composed::Served(turn)) => turn,
             Ok(crate::state::turn_composition::Composed::Refused(message)) => {

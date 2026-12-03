@@ -2179,3 +2179,843 @@ async fn the_project_an_invocation_names_is_taken_on_every_surface_that_invokes_
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The request rules a streamed inference is decided by BEFORE the stream opens,
+// and the errors it carries INSIDE the stream.
+// ---------------------------------------------------------------------------
+
+/// The model every case below invokes: a model offered for on-demand invocation
+/// whose own `InvokeModel` request is the Converse API's `messages` envelope, so
+/// one body serves both streaming surfaces.
+const NOVA: &str = "amazon.nova-lite-v1:0";
+
+/// A conversation with one turn to answer, as both surfaces take it.
+fn one_turn() -> Value {
+    json!([{"role": "user", "content": [{"text": "Answer with one word: what colour is the sky?"}]}])
+}
+
+/// The emulator plus the engine behind it, so a case can publish the control-plane
+/// state its request names.
+fn emulator_with_engine() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (engine, router)
+}
+
+/// The catalogue entry of [`NOVA`], read the way the next request reads it — so the
+/// bounds a refusal must state are taken from the MODEL and not written out here.
+fn nova_entry(engine: &engine::InMemoryEngine) -> state::ModelEntry {
+    let held = state::service_state(engine).expect("this service has a state store");
+    let entry = held
+        .lock()
+        .resolve_model_for_invocation(NOVA)
+        .expect("the catalogue serves the model under test")
+        .clone();
+    entry
+}
+
+/// One frame of an event-stream body: its `:message-type`, the header naming what it
+/// carries (`:event-type` for an event, `:exception-type` for an in-band error), and
+/// its payload.
+fn decode_stream(case: &str, body: &[u8]) -> Vec<(String, String, Value)> {
+    let mut buffer = bytes::Bytes::copy_from_slice(body);
+    let mut frames = Vec::new();
+    while !buffer.is_empty() {
+        let message = read_message_from(&mut buffer).unwrap_or_else(|error| {
+            panic!("case {case:?}: the body must decode as event-stream frames: {error}")
+        });
+        let header = |name: &str| {
+            message
+                .headers()
+                .iter()
+                .find(|header| header.name().as_str() == name)
+                .map(|header| match header.value() {
+                    HeaderValue::String(value) => value.as_str().to_string(),
+                    other => format!("{other:?}"),
+                })
+        };
+        let message_type = header(":message-type").unwrap_or_default();
+        let named = header(":event-type")
+            .or_else(|| header(":exception-type"))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: a frame named neither an event nor an exception")
+            });
+        let payload: Value = serde_json::from_slice(message.payload()).unwrap_or_else(|error| {
+            panic!("case {case:?}: the {named} payload must be JSON: {error}")
+        });
+        frames.push((message_type, named, payload));
+    }
+    frames
+}
+
+/// The in-band exception a stream ended with, as (`:exception-type`, its message), or
+/// `None` for a stream that carried no error.
+fn stream_exception(frames: &[(String, String, Value)]) -> Option<(String, String)> {
+    frames
+        .iter()
+        .find(|(message_type, _, _)| message_type == "exception")
+        .map(|(_, named, payload)| {
+            (
+                named.clone(),
+                payload["message"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+}
+
+/// The MODEL's own streaming events a response carries, whichever surface framed it:
+/// the decoded payload of each `chunk` frame of a response stream, and the payload of
+/// each event frame of a Converse stream under the member that names it — the form a
+/// response stream's chunks already carry, so one reader states a rule about both.
+fn streamed_events(frames: &[(String, String, Value)]) -> Vec<Value> {
+    frames
+        .iter()
+        .filter(|(message_type, _, _)| message_type == "event")
+        .map(|(_, named, payload)| {
+            if named != "chunk" {
+                let mut event = serde_json::Map::new();
+                event.insert(named.clone(), payload.clone());
+                return Value::Object(event);
+            }
+            let carried = &payload["bytes"];
+            let bytes = carried.as_array().map_or_else(
+                || base64_decoded(carried.as_str().unwrap_or_default()),
+                |items| {
+                    items
+                        .iter()
+                        .filter_map(|item| u8::try_from(item.as_u64().unwrap_or_default()).ok())
+                        .collect()
+                },
+            );
+            serde_json::from_slice::<Value>(&bytes).expect("a chunk payload is JSON")
+        })
+        .collect()
+}
+
+/// RULE: an inference parameter whose provider publishes a RANGE is refused before
+/// any frame is served when the submitted value lies outside it — every value from
+/// its floor to its ceiling is served, and one past either end draws
+/// `400 ValidationException` naming the parameter and its two bounds. It holds
+/// wherever the parameter reaches the provider: in the native body of
+/// `InvokeModelWithResponseStream` and in the `additionalModelRequestFields` of
+/// `ConverseStream`, which Amazon Bedrock passes to the provider as part of its own
+/// request — and the Converse surface, reporting a refusal the MODEL made of a turn
+/// it was about to serve, carries it behind its model-errors prefix.
+#[tokio::test]
+async fn a_provider_bounded_parameter_outside_its_range_is_refused_before_the_stream_opens() {
+    let (engine, router) = emulator_with_engine();
+    let model = nova_entry(&engine);
+    let family = model.family.expect("a text model has a response family");
+    // The bounds the REFUSAL states come from the model, through the one table that
+    // states them (`state::inference_bounds::integer_bounds`).
+    let bounds = state::inference_bounds::integer_bounds(&model, family);
+    let top_k = bounds
+        .iter()
+        .find(|bound| bound.name == "topK")
+        .expect("the Nova request publishes a range for topK");
+    let budget = bounds
+        .iter()
+        .find(|bound| bound.name == "maxTokens")
+        .expect("every family publishes a range for its token budget");
+
+    // (case, the inferenceConfig fragment the parameter travels in, the refusal owed)
+    let rows: Vec<(String, Value, Option<String>)> = vec![
+        (
+            "topK at its floor".to_string(),
+            json!({"topK": top_k.min}),
+            None,
+        ),
+        (
+            format!("topK at its published ceiling {}", top_k.max),
+            json!({"topK": top_k.max}),
+            None,
+        ),
+        (
+            "topK one past its ceiling".to_string(),
+            json!({"topK": top_k.max + 1}),
+            Some(state::inference_bounds::out_of_range_message(top_k)),
+        ),
+        (
+            "topK below its floor".to_string(),
+            json!({"topK": top_k.min - 1}),
+            Some(state::inference_bounds::out_of_range_message(top_k)),
+        ),
+        (
+            "the token budget at its floor".to_string(),
+            json!({"max_new_tokens": budget.min}),
+            None,
+        ),
+        (
+            format!("the token budget at its published ceiling {}", budget.max),
+            json!({"maxTokens": budget.max}),
+            None,
+        ),
+        (
+            "the token budget one past its ceiling".to_string(),
+            json!({"maxTokens": budget.max + 1}),
+            Some(state::inference_bounds::out_of_range_message(budget)),
+        ),
+        (
+            "the token budget at zero, under the other published spelling".to_string(),
+            json!({"max_new_tokens": 0}),
+            Some(state::inference_bounds::out_of_range_message(budget)),
+        ),
+    ];
+
+    for (case, inference_config, refusal) in rows {
+        // The native body of the invoke stream carries the parameter itself.
+        let invoked = post_json(
+            &router,
+            &format!("/model/{NOVA}/invoke-with-response-stream"),
+            &json!({ "messages": one_turn(), "inferenceConfig": inference_config.clone() }),
+        )
+        .await;
+        // The Converse stream carries it in the provider-request fragment it passes
+        // the model beside the members it does model.
+        let converse_case = format!("{case} on ConverseStream");
+        let converse = post_json(
+            &router,
+            &format!("/model/{NOVA}/converse-stream"),
+            &json!({
+                "messages": one_turn(),
+                "additionalModelRequestFields": { "inferenceConfig": inference_config },
+            }),
+        )
+        .await;
+
+        let Some(refusal) = refusal else {
+            for (case, call) in [
+                (format!("{case} on InvokeModelWithResponseStream"), &invoked),
+                (converse_case, &converse),
+            ] {
+                assert_eq!(
+                    call.status,
+                    200,
+                    "case {case:?}: a value inside the published range is served, got {} / {}",
+                    call.status,
+                    String::from_utf8_lossy(&call.body)
+                );
+                assert_eq!(
+                    call.media_type(),
+                    EVENT_STREAM,
+                    "case {case:?}: expected an event stream, got {:?}",
+                    call.media_type()
+                );
+            }
+            continue;
+        };
+
+        // (case, the call, the sentence it must state)
+        for (case, call, expected) in [
+            (
+                format!("{case} on InvokeModelWithResponseStream"),
+                &invoked,
+                refusal.clone(),
+            ),
+            (
+                converse_case,
+                &converse,
+                // The Converse APIs report a model-side refusal behind their own
+                // prefix, as they do for every other model-side refusal.
+                state::context_window::model_errors_message(&refusal),
+            ),
+        ] {
+            assert_eq!(
+                call.status,
+                400,
+                "case {case:?}: expected the refusal before any frame, got {} / {}",
+                call.status,
+                String::from_utf8_lossy(&call.body)
+            );
+            assert_eq!(
+                call.error_code(),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {:?}",
+                call.error_code()
+            );
+            assert_eq!(
+                call.json()["message"].as_str(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {}",
+                call.json()
+            );
+        }
+    }
+    drop(engine);
+}
+
+/// RULE: a native invoke body is checked against the invoked provider's own request
+/// schema before the stream opens, and a member bound to a type that schema does not
+/// declare for it is refused `400 ValidationException` naming the JSON pointer of
+/// the member, the type expected there and the type found — the one diagnostic that
+/// locates the mistake. A body whose members are of the declared types is served.
+#[tokio::test]
+async fn a_native_body_member_of_the_wrong_type_is_refused_naming_its_pointer() {
+    let router = emulator();
+
+    // (case, the body, the refusal owed)
+    let rows: Vec<(&str, Value, Option<String>)> = vec![
+        (
+            "a transcript bound to a string",
+            json!({
+                "inferenceConfig": {"maxTokens": 8, "temperature": 0},
+                "messages": "Name a colour.",
+            }),
+            Some(state::body_schema::type_violation_message(
+                "/messages",
+                state::body_schema::JsonType::Array,
+                state::body_schema::JsonType::String,
+            )),
+        ),
+        (
+            "a configuration object bound to a number",
+            json!({ "messages": one_turn(), "inferenceConfig": 8 }),
+            Some(state::body_schema::type_violation_message(
+                "/inferenceConfig",
+                state::body_schema::JsonType::Object,
+                state::body_schema::JsonType::Number,
+            )),
+        ),
+        (
+            "a token budget bound to a string",
+            json!({ "messages": one_turn(), "inferenceConfig": {"maxTokens": "8"} }),
+            Some(state::body_schema::type_violation_message(
+                "/inferenceConfig/maxTokens",
+                state::body_schema::JsonType::Number,
+                state::body_schema::JsonType::String,
+            )),
+        ),
+        (
+            "a tool configuration bound to a list",
+            json!({ "messages": one_turn(), "toolConfig": [] }),
+            Some(state::body_schema::type_violation_message(
+                "/toolConfig",
+                state::body_schema::JsonType::Object,
+                state::body_schema::JsonType::Array,
+            )),
+        ),
+        (
+            "every member of its declared type",
+            json!({ "messages": one_turn(), "inferenceConfig": {"maxTokens": 8} }),
+            None,
+        ),
+    ];
+
+    for (case, body, refusal) in rows {
+        let call = post_json(
+            &router,
+            &format!("/model/{NOVA}/invoke-with-response-stream"),
+            &body,
+        )
+        .await;
+        let Some(expected) = refusal else {
+            assert_eq!(
+                call.status,
+                200,
+                "case {case:?}: a body that fits the schema is served, got {} / {}",
+                call.status,
+                String::from_utf8_lossy(&call.body)
+            );
+            continue;
+        };
+        assert_eq!(
+            call.status,
+            400,
+            "case {case:?}: expected the schema refusal, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+        assert_eq!(
+            call.json()["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {}",
+            call.json()
+        );
+    }
+}
+
+/// RULE: a content block that declares an image format and carries bytes of another
+/// type is not answered about: the response of a streaming invocation has already
+/// begun, so the failure reaches the client as the `validationException` member of
+/// the operation's own output union — inside an HTTP 200 event stream — naming the
+/// MIME type sniffed from the supplied bytes and the one the declared format
+/// implies. A block whose bytes are of the declared format is served.
+#[tokio::test]
+async fn mislabelled_image_bytes_end_the_stream_with_a_validation_exception() {
+    let router = emulator();
+    // The published leading signature of a PNG, and bytes that announce no format at
+    // all and read as text.
+    let png = base64_of(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    let text = base64_of(b"plain words, not pixels");
+
+    // (case, the declared format, the bytes, the detected type a refusal must name)
+    let rows: Vec<(&str, &str, &str, Option<&str>)> = vec![
+        ("text bytes under an image format", "png", &text, Some("text/plain")),
+        ("text bytes under another image format", "jpeg", &text, Some("text/plain")),
+        ("image bytes declared as another image format", "jpeg", &png, Some("image/png")),
+        ("bytes of the format they declare", "png", &png, None),
+    ];
+
+    for (case, format, bytes, detected) in rows {
+        let call = post_json(
+            &router,
+            &format!("/model/{NOVA}/invoke-with-response-stream"),
+            &json!({
+                "messages": [{"role": "user", "content": [
+                    {"text": "What is in this picture?"},
+                    {"image": {"format": format, "source": {"bytes": bytes}}},
+                ]}],
+            }),
+        )
+        .await;
+        // The transport status is 200 either way: the error is in band.
+        assert_eq!(
+            call.status,
+            200,
+            "case {case:?}: an in-band error keeps the transport status, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+        assert_eq!(
+            call.media_type(),
+            EVENT_STREAM,
+            "case {case:?}: expected an event stream, got {:?}",
+            call.media_type()
+        );
+        let frames = decode_stream(case, &call.body);
+        let carried = stream_exception(&frames);
+        let Some(detected) = detected else {
+            assert_eq!(
+                carried, None,
+                "case {case:?}: expected no error in the stream, got {carried:?}"
+            );
+            continue;
+        };
+        let expected = (
+            "validationException".to_string(),
+            state::media_type::mismatch_message(detected, &format!("image/{format}")),
+        );
+        assert_eq!(
+            carried.as_ref(),
+            Some(&expected),
+            "case {case:?}: expected {expected:?}, got {carried:?}"
+        );
+        assert!(
+            frames.iter().all(|(_, named, _)| named != "chunk"),
+            "case {case:?}: no chunk is served for a payload that was never decoded, got {:?}",
+            frames.iter().map(|(_, named, _)| named).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// The base64 a native body carries its media bytes as.
+fn base64_of(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    ::base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// One tool, declared as both surfaces declare one.
+fn find_station_tool() -> Value {
+    json!({"toolSpec": {
+        "name": "find_station",
+        "description": "Find the nearest station.",
+        "inputSchema": {"json": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        }},
+    }})
+}
+
+/// RULE: a turn a mandatory `toolChoice` obliges to request a tool ends on the
+/// tool-use stop reason, and a generation budget too small to carry that request
+/// leaves the turn unfinished — so the stream does not finish either: it ends with
+/// the `modelStreamErrorException` member of the operation's own output union,
+/// inside an HTTP 200 response, with no `messageStop` and no metadata frame before
+/// it and nothing after it. Both streaming surfaces state it, over the tool
+/// configuration each one takes.
+#[tokio::test]
+async fn an_unfinishable_tool_turn_ends_the_stream_with_a_model_stream_error() {
+    let router = emulator();
+    let tool_config = json!({
+        "tools": [find_station_tool()],
+        "toolChoice": {"any": {}},
+    });
+
+    // (case, the path, the request body, whether the budget can carry the request)
+    let rows: Vec<(&str, String, Value, bool)> = vec![
+        (
+            "ConverseStream, a budget of one token",
+            format!("/model/{NOVA}/converse-stream"),
+            json!({
+                "messages": one_turn(),
+                "toolConfig": tool_config,
+                "inferenceConfig": {"maxTokens": 1},
+            }),
+            false,
+        ),
+        (
+            "ConverseStream, a workable budget",
+            format!("/model/{NOVA}/converse-stream"),
+            json!({
+                "messages": one_turn(),
+                "toolConfig": tool_config,
+                "inferenceConfig": {"maxTokens": 256},
+            }),
+            true,
+        ),
+        (
+            "InvokeModelWithResponseStream, a budget of one token",
+            format!("/model/{NOVA}/invoke-with-response-stream"),
+            json!({
+                "messages": one_turn(),
+                "toolConfig": tool_config,
+                "inferenceConfig": {"max_new_tokens": 1},
+            }),
+            false,
+        ),
+        (
+            "InvokeModelWithResponseStream, a workable budget",
+            format!("/model/{NOVA}/invoke-with-response-stream"),
+            json!({
+                "messages": one_turn(),
+                "toolConfig": tool_config,
+                "inferenceConfig": {"max_new_tokens": 256},
+            }),
+            true,
+        ),
+    ];
+
+    for (case, path, body, finishable) in rows {
+        let call = post_json(&router, &path, &body).await;
+        assert_eq!(
+            call.status,
+            200,
+            "case {case:?}: a model-side failure of a streamed turn keeps the transport \
+             status, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+        let frames = decode_stream(case, &call.body);
+        let named: Vec<&str> = frames.iter().map(|(_, named, _)| named.as_str()).collect();
+        let carried = stream_exception(&frames);
+        if finishable {
+            assert_eq!(
+                carried, None,
+                "case {case:?}: a turn the budget carries ends with no error, got {carried:?}"
+            );
+            // The turn a forced choice obliged ends on the tool-use stop reason,
+            // whichever surface framed it.
+            let stops: Vec<String> = streamed_events(&frames)
+                .iter()
+                .filter_map(|event| {
+                    event
+                        .pointer("/messageStop/stopReason")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect();
+            assert_eq!(
+                stops,
+                vec![state::stop_reason::STOP_REASON_TOOL_USE.to_string()],
+                "case {case:?}: expected the tool-use stop reason, got {stops:?} in {named:?}"
+            );
+            continue;
+        }
+        let expected = (
+            "modelStreamErrorException".to_string(),
+            state::native_tool_turn::UNFINISHABLE_TOOL_TURN_MESSAGE.to_string(),
+        );
+        assert_eq!(
+            carried.as_ref(),
+            Some(&expected),
+            "case {case:?}: expected {expected:?}, got {carried:?} in {named:?}"
+        );
+        assert_eq!(
+            frames.last().map(|(message_type, _, _)| message_type.as_str()),
+            Some("exception"),
+            "case {case:?}: nothing follows the exception frame, got {named:?}"
+        );
+        assert!(
+            !named.iter().any(|name| *name == "messageStop" || *name == "metadata"),
+            "case {case:?}: an unfinished turn frames no messageStop and no metadata, got \
+             {named:?}"
+        );
+    }
+}
+
+/// RULE: a turn whose `toolConfig` obliges the model to call a tool answers with the
+/// tool REQUEST rather than with text — the block opens naming the minted
+/// `toolUseId` and the tool, its argument document arrives in that block's deltas,
+/// and the turn stops on `tool_use`, which is how a client learns it must run the
+/// tool. The streaming invoke surface frames exactly what its unary sibling returns
+/// for the same body.
+#[tokio::test]
+async fn a_forced_tool_turn_on_the_invoke_surfaces_requests_the_tool_and_stops_on_tool_use() {
+    let router = emulator();
+    let body = json!({
+        "messages": one_turn(),
+        "toolConfig": { "tools": [find_station_tool()], "toolChoice": {"any": {}} },
+        "inferenceConfig": {"max_new_tokens": 512},
+    });
+
+    let streamed = post_json(
+        &router,
+        &format!("/model/{NOVA}/invoke-with-response-stream"),
+        &body,
+    )
+    .await;
+    assert_eq!(
+        streamed.status,
+        200,
+        "case \"the streamed turn\": expected the turn to be served, got {} / {}",
+        streamed.status,
+        String::from_utf8_lossy(&streamed.body)
+    );
+    // Every chunk of the stream carries one event of the model's own protocol.
+    let events = streamed_events(&decode_stream("the streamed turn", &streamed.body));
+
+    let start = events
+        .iter()
+        .find_map(|event| event.get("contentBlockStart"))
+        .expect("a tool turn opens its block naming the tool");
+    assert_eq!(
+        start.pointer("/start/toolUse/name").and_then(Value::as_str),
+        Some("find_station"),
+        "case \"the opened block\": expected the requested tool, got {start}"
+    );
+    let minted = start
+        .pointer("/start/toolUse/toolUseId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        minted.starts_with("tooluse_"),
+        "case \"the minted id\": expected a tool-use id this service issued, got {minted:?}"
+    );
+    // The deltas of the block reassemble to the argument document, which is the
+    // instantiation of the schema the tool was declared with.
+    let reassembled: String = events
+        .iter()
+        .filter_map(|event| {
+            event
+                .pointer("/contentBlockDelta/delta/toolUse/input")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    let arguments: Value = serde_json::from_str(&reassembled).unwrap_or_else(|error| {
+        panic!("case \"the reassembled input\": expected a JSON document, got {reassembled:?}: {error}")
+    });
+    assert!(
+        arguments.get("city").and_then(Value::as_str).is_some(),
+        "case \"the reassembled input\": expected the declared property, got {arguments}"
+    );
+    let stops: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event.pointer("/messageStop/stopReason").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        stops,
+        vec![state::stop_reason::STOP_REASON_TOOL_USE],
+        "case \"the streamed stop reason\": expected the tool-use reason, got {stops:?}"
+    );
+
+    // The same body on the unary sibling: the turn a client reads back carries the
+    // same request and the same stop reason, so the two surfaces cannot drift.
+    let unary = post_json(&router, &format!("/model/{NOVA}/invoke"), &body).await;
+    assert_eq!(
+        unary.status,
+        200,
+        "case \"the unary turn\": expected the turn to be served, got {} / {}",
+        unary.status,
+        String::from_utf8_lossy(&unary.body)
+    );
+    let answered = unary.json();
+    assert_eq!(
+        answered["stopReason"].as_str(),
+        Some(state::stop_reason::STOP_REASON_TOOL_USE),
+        "case \"the unary stop reason\": expected the tool-use reason, got {answered}"
+    );
+    assert_eq!(
+        answered
+            .pointer("/output/message/content/0/toolUse/name")
+            .and_then(Value::as_str),
+        Some("find_station"),
+        "case \"the unary content\": expected the tool request as the turn's content, got \
+         {answered}"
+    );
+}
+
+/// The bytes of a base64 payload, for a `chunk` whose blob the protocol rendered as
+/// a base64 string.
+fn base64_decoded(encoded: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    ::base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap_or_else(|error| panic!("a chunk payload is base64: {error}"))
+}
+
+/// RULE: a header value outside the enum its member declares is refused
+/// `400 ValidationException` with the constraint envelope naming that member, the
+/// value the request echoed and the value set the member admits — listed in the
+/// order this service lists it in (`state::TRACE_MODE_ORDER`), which is not the
+/// order the model happens to declare those values in. Every value the enum does
+/// declare is served.
+#[tokio::test]
+async fn a_trace_value_outside_the_enum_quotes_the_services_own_value_set() {
+    let router = emulator();
+    let value_set = state::TRACE_MODE_ORDER.join(", ");
+
+    for value in ["VERBOSE", "enabled", "ENABLED_PARTIAL", "0"] {
+        let call = send(
+            &router,
+            "POST",
+            &format!("/model/{NOVA}/invoke-with-response-stream"),
+            &[
+                ("content-type", "application/json"),
+                ("x-amzn-bedrock-trace", value),
+            ],
+            serde_json::to_vec(&json!({ "messages": one_turn() })).expect("a serializable body"),
+        )
+        .await;
+        assert_eq!(
+            call.status,
+            400,
+            "case {value:?}: expected the member's own refusal, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+        let expected = format!(
+            "1 validation error detected: Value '{value}' at 'trace' failed to satisfy \
+             constraint: Member must satisfy enum value set: [{value_set}]"
+        );
+        assert_eq!(
+            call.json()["message"].as_str(),
+            Some(expected.as_str()),
+            "case {value:?}: expected {expected:?}, got {}",
+            call.json()
+        );
+    }
+
+    for value in state::TRACE_MODE_ORDER {
+        let call = send(
+            &router,
+            "POST",
+            &format!("/model/{NOVA}/invoke-with-response-stream"),
+            &[
+                ("content-type", "application/json"),
+                ("x-amzn-bedrock-trace", value),
+            ],
+            serde_json::to_vec(&json!({ "messages": one_turn() })).expect("a serializable body"),
+        )
+        .await;
+        assert_eq!(
+            call.status,
+            200,
+            "case {value:?}: a value the enum declares is served, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+    }
+}
+
+/// RULE: a `guardrailIdentifier` the member's own pattern admits but which names no
+/// guardrail this account holds is a failed LOOKUP, so the stream never opens: it is
+/// refused `400 ValidationException` on the identifier, with the same sentence
+/// whether or not the request also named a version — the guardrail is resolved
+/// before the version that would select one of its revisions. A request naming a
+/// guardrail the account does hold is served.
+#[tokio::test]
+async fn an_unheld_guardrail_identifier_is_refused_on_the_identifier() {
+    let (engine, router) = emulator_with_engine();
+    let held = "abcdef123456";
+    let held_arn = ::engine::emulator_arn("bedrock", "us-east-1", &format!("guardrail/{held}"));
+    assert!(
+        state::guardrail_registry::publish(
+            &*engine,
+            state::guardrail_registry::PublishedGuardrail {
+                id: held.to_string(),
+                arn: held_arn.clone(),
+                revisions: [(
+                    "1".to_string(),
+                    state::guardrail_registry::GuardrailPolicies::default(),
+                )]
+                .into_iter()
+                .collect(),
+            },
+        ),
+        "the guardrail registry of this service must take the published guardrail"
+    );
+
+    // (case, the identifier, the version the request names, whether the account holds it)
+    let rows: Vec<(&str, String, Option<&str>, bool)> = vec![
+        ("an absent id, named without a version", "absentguardrail0".to_string(), None, false),
+        ("an absent id, named with a version", "absentguardrail0".to_string(), Some("1"), false),
+        (
+            "an absent id of the width the control plane mints",
+            "ffff0000ffff".to_string(),
+            Some("1"),
+            false,
+        ),
+        (
+            "an absent guardrail's ARN",
+            ::engine::emulator_arn("bedrock", "us-east-1", "guardrail/ffff0000ffff"),
+            Some("1"),
+            false,
+        ),
+        ("the held guardrail's id", held.to_string(), Some("1"), true),
+        ("the held guardrail's ARN", held_arn.clone(), Some("1"), true),
+    ];
+
+    for (case, identifier, version, is_held) in rows {
+        let mut headers = vec![
+            ("content-type", "application/json"),
+            ("x-amzn-bedrock-guardrailidentifier", identifier.as_str()),
+        ];
+        if let Some(version) = version {
+            headers.push(("x-amzn-bedrock-guardrailversion", version));
+        }
+        let call = send(
+            &router,
+            "POST",
+            &format!("/model/{NOVA}/invoke-with-response-stream"),
+            &headers,
+            serde_json::to_vec(&json!({ "messages": one_turn() })).expect("a serializable body"),
+        )
+        .await;
+        if is_held {
+            assert_eq!(
+                call.status,
+                200,
+                "case {case:?}: a guardrail this account holds is served, got {} / {}",
+                call.status,
+                String::from_utf8_lossy(&call.body)
+            );
+            continue;
+        }
+        assert_eq!(
+            call.status,
+            400,
+            "case {case:?}: expected the refusal before any frame, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+        assert_eq!(
+            call.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
+            call.error_code()
+        );
+        assert_eq!(
+            call.json()["message"].as_str(),
+            Some(state::INVALID_GUARDRAIL_IDENTIFIER_MESSAGE),
+            "case {case:?}: expected {:?}, got {}",
+            state::INVALID_GUARDRAIL_IDENTIFIER_MESSAGE,
+            call.json()
+        );
+    }
+    drop(engine);
+}

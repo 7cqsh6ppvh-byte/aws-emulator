@@ -427,15 +427,22 @@ async fn a_guardrail_reference_the_service_cannot_read_is_refused_on_the_referen
     drop(engine);
 }
 
-/// RULE 2, on the inference surface: `InvokeModel` carries the same guardrail
-/// reference in its headers, so a value this service cannot read as addressing a
-/// guardrail is refused there in the same words — and a readable one is not refused
-/// on the reference at all.
+/// RULE 2, on the inference surface: `InvokeModel` carries the guardrail reference
+/// in its headers, where the member's own `@pattern` has already refused a value
+/// that addresses no guardrail — so what the handler answers is the LOOKUP: a
+/// reference inside that pattern which names no guardrail this account holds is
+/// refused on the identifier (`state::INVALID_GUARDRAIL_IDENTIFIER_MESSAGE`),
+/// while a reference naming a guardrail it does hold is not refused at all.
+///
+/// The apply surface answers the same request differently, and the rows above are
+/// the rule for it: there the reference is a path label the service reads as
+/// addressing a guardrail or not, which is a different question from whether this
+/// account holds the guardrail it addresses.
 #[tokio::test]
 async fn the_guardrail_reference_rule_holds_on_the_inference_surface() {
     let (engine, router) = emulator_with_published_guardrail();
 
-    // (case, the identifier header, whether the reference is readable)
+    // (case, the identifier header, whether this account holds the guardrail it names)
     let rows: Vec<(&str, String, bool)> = vec![
         (
             "a guardrail's name rather than its id",
@@ -443,12 +450,17 @@ async fn the_guardrail_reference_rule_holds_on_the_inference_surface() {
             false,
         ),
         (
-            "an id one character short of the minted width",
+            "an id one character short of the published one",
             GUARDRAIL_ID[..state::GUARDRAIL_ID_LENGTH - 1].to_string(),
             false,
         ),
         (
-            "an ARN of this service carrying a name rather than an id",
+            "an id of another length entirely",
+            "absentguardrail0".to_string(),
+            false,
+        ),
+        (
+            "an ARN of this service carrying a name rather than the published id",
             guardrail_arn("mysupportticketguardrail2026"),
             false,
         ),
@@ -464,7 +476,7 @@ async fn the_guardrail_reference_rule_holds_on_the_inference_surface() {
         ),
     ];
 
-    for (case, identifier, readable) in rows {
+    for (case, identifier, held) in rows {
         let call = send(
             &router,
             "POST",
@@ -480,11 +492,11 @@ async fn the_guardrail_reference_rule_holds_on_the_inference_surface() {
             .expect("a serializable body"),
         )
         .await;
-        if readable {
+        if held {
             assert_eq!(
                 call.status,
                 200,
-                "case {case:?}: a readable reference is not refused on the reference, got {} / {}",
+                "case {case:?}: a guardrail this account holds is not refused, got {} / {}",
                 call.status,
                 String::from_utf8_lossy(&call.body)
             );
@@ -499,9 +511,9 @@ async fn the_guardrail_reference_rule_holds_on_the_inference_surface() {
         );
         assert_eq!(
             message_of(&call),
-            state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            state::INVALID_GUARDRAIL_IDENTIFIER_MESSAGE,
             "case {case:?}: expected {:?}, got {:?}",
-            state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            state::INVALID_GUARDRAIL_IDENTIFIER_MESSAGE,
             message_of(&call)
         );
     }

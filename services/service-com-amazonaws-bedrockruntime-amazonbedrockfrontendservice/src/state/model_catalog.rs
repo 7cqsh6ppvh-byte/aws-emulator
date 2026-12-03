@@ -102,6 +102,30 @@ const MIXTRAL_MAX_TOKENS: u32 = 4096;
 const COHERE_MAX_TOKENS: u32 = 4096;
 const OPENAI_CHAT_MAX_TOKENS: u32 = 4096;
 
+/// The largest generation BUDGET the Amazon Nova models' own request accepts.
+///
+/// A provider bounds the budget its request takes by what its schema admits, which
+/// is not always what the model generates: the Nova request format accepts a token
+/// budget up to this ceiling, above [`NOVA_MAX_TOKENS`], and refuses a request
+/// past it (recorded behaviour of the provider's own request validator — the range
+/// is the provider's and the Smithy model states none for the native body).
+const NOVA_MAX_TOKEN_BUDGET: u32 = 10_240;
+
+/// The largest generation budget a family's own request accepts: the ceiling a
+/// request's token budget is bounded by ([`ModelEntry::max_token_budget`]).
+///
+/// A family whose request schema publishes no wider bound than the model's own
+/// generation ceiling accepts exactly that ceiling, so `max_output_tokens` is the
+/// bound for it; a family that publishes a wider one states it above.
+const fn token_budget_ceiling(family: ModelFamily, max_output_tokens: u32) -> u32 {
+    match family {
+        Nova => NOVA_MAX_TOKEN_BUDGET,
+        AnthropicMessages | TitanText | Llama | Mistral | CohereCommand | OpenAiChat => {
+            max_output_tokens
+        }
+    }
+}
+
 /// The CONTEXT WINDOW each family's provider publishes for the line this catalogue
 /// carries: the most input tokens one request may send the model ("Supported foundation
 /// models in Amazon Bedrock", the per-model context-window column). It bounds the INPUT a
@@ -409,6 +433,7 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             // artifact written to Amazon S3, which is what the video models produce.
             supports_async_invoke: false,
             max_output_tokens,
+            max_token_budget: token_budget_ceiling(family, max_output_tokens),
             offers_on_demand,
         },
         Served::Unserved(modality) => ModelEntry {
@@ -420,6 +445,7 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             supports_count_tokens: false,
             supports_async_invoke: false,
             max_output_tokens: 0,
+            max_token_budget: 0,
             context_window: 0,
             offers_on_demand,
         },
@@ -432,6 +458,7 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             supports_count_tokens: false,
             supports_async_invoke: true,
             max_output_tokens: 0,
+            max_token_budget: 0,
             context_window: 0,
             offers_on_demand,
         },
@@ -444,6 +471,7 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             supports_count_tokens: false,
             supports_async_invoke: false,
             max_output_tokens: 0,
+            max_token_budget: 0,
             context_window: 0,
             offers_on_demand,
         },

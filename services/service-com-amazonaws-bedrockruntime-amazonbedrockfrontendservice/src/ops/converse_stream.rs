@@ -73,7 +73,7 @@
 use super::types::*;
 use aws_smithy_runtime_api::http::{Request, Response};
 use service_common::event_stream::{
-    deserialize_request, error_response, event_stream_only_response,
+    error_response, event_stream_only_response, frame_event, read_request,
 };
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
 use std::sync::Arc;
@@ -148,9 +148,12 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
         region: &str,
     ) -> Result<Response, ConverseStreamErrorModeled> {
         let started = std::time::Instant::now();
+        // Read through the shared reader that hands the refusal back STRUCTURALLY, so
+        // this hand-authored operation words a boundary refusal exactly as the
+        // generated ones do (`crate::service::stated_refusal`).
         let input: ConverseStreamInput =
-            deserialize_request(protocol, req, &ConverseStreamInput::SCHEMA)
-                .map_err(validation)?;
+            read_request(protocol, req, &ConverseStreamInput::SCHEMA)
+                .map_err(|refusal| validation(crate::service::stated_refusal(&refusal)))?;
 
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| internal("the Bedrock Runtime emulator has no state store"))?;
@@ -189,6 +192,17 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
         // conversation carries, by the id that request was issued under — the
         // rule `Converse` applies too.
         crate::state::validate_tool_results(messages).map_err(validation)?;
+        // The provider-level parameters this request passes the model BESIDE the ones
+        // the Converse API models, against the ranges that provider publishes for them
+        // (`crate::state::inference_bounds`): a value outside one is refused before
+        // the stream opens, since the model would never have answered the request.
+        // `Converse` applies the same rule to the same document.
+        if let Some(message) = crate::state::inference_bounds::additional_fields_violation(
+            &model,
+            input.additional_model_request_fields.as_ref(),
+        ) {
+            return Err(validation(message));
+        }
 
         // The CPU-bound stage of this turn, run OFF the async worker, through the
         // one function `Converse` composes its turn with: the input tokens are a
@@ -347,6 +361,36 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             },
             &MessageStartEvent::SCHEMA,
         )?;
+        // A tool turn the request's own generation budget cannot carry was never
+        // finished, so the stream does not finish either: it ends here, with the
+        // `modelStreamErrorException` member of this operation's output union
+        // (`smithy_query(query="shape",shape="ConverseStreamOutput")`) and nothing
+        // after it — no content block for a tool request that was never completed, no
+        // `messageStop` and no metadata. The transport status stays 200 because the
+        // frame is in band
+        // (`crate::state::native_tool_turn::UNFINISHABLE_TOOL_TURN_MESSAGE`).
+        if turn.unfinishable_tool_turn {
+            let frame = frame_event(
+                protocol,
+                "modelStreamErrorException",
+                true,
+                &ModelStreamErrorException {
+                    message: Some(
+                        crate::state::native_tool_turn::UNFINISHABLE_TOOL_TURN_MESSAGE.to_string(),
+                    ),
+                    original_status_code: None,
+                    original_message: None,
+                },
+                &SCHEMA_MODEL_STREAM_ERROR_EXCEPTION,
+            )
+            .map_err(|error| {
+                internal(format!(
+                    "the modelStreamErrorException frame could not be framed: {error}"
+                ))
+            })?;
+            frames.extend_from_slice(&frame);
+            return Ok(event_stream_only_response(frames));
+        }
         for (index, block) in blocks.iter().enumerate() {
             let content_block_index = i32::try_from(index).unwrap_or(i32::MAX);
             // A tool request opens its block with the id and the name, and its
