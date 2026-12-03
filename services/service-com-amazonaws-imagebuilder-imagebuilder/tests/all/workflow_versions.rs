@@ -11,7 +11,9 @@
 //!
 //! * a workflow is a VERSIONED, immutable resource of this service, so a create mints one
 //!   build version of a stage+name+version triple and every later read reports exactly what
-//!   that create stored; a repeat of one triple mints the NEXT build version, and a
+//!   that create stored; a repeat of one triple whose request CHANGES its configuration mints
+//!   the NEXT build version (a repeat of the latest configuration is refused instead, which
+//!   `tests/all/workflow_configuration_collision.rs` is about), and a
 //!   reference whose trailing version nodes are `x` wildcards reaches the newest build it
 //!   matches;
 //! * `dryRun` is the caller asking for the validation WITHOUT the create: a request that
@@ -504,17 +506,37 @@ async fn a_created_workflow_is_what_every_later_read_reports() {
     );
 }
 
+/// The request body one build version of `row`'s name+version pair carries, describing the
+/// change THAT build makes.
+///
+/// "If a workflow with the same name and semantic version already exists, and your request
+/// changes its configuration, Image Builder creates a new build version" — so each build of
+/// one pair carries a configuration of its own, which is how a pair comes to hold several
+/// builds at all. (A repeat of the LATEST configuration is refused instead, which
+/// `tests/all/workflow_configuration_collision.rs` is about.) The token is the build's own,
+/// so each create is its own request too.
+fn build_body(row: &Row, build: u32) -> Value {
+    let mut body = create_body(row, &format!("build {build}"), false);
+    if let Value::Object(map) = &mut body {
+        map.insert(
+            "changeDescription".to_string(),
+            json!(format!("the {build} build of {}", row.name)),
+        );
+    }
+    body
+}
+
 #[tokio::test]
 async fn a_repeat_of_one_name_and_version_mints_the_next_build_version() {
     let router = emulator();
     let row = &rows()[0];
 
-    // Three creates of the same stage+name+version, each with its own token, count the
-    // build number up — and a wildcard reference reaches the NEWEST of them.
+    // Three creates of the same stage+name+version, each with its own token and its own
+    // configuration, count the build number up — and a wildcard reference reaches the NEWEST
+    // of them.
     for build in 1..=3u32 {
         let case = format!("build {build}");
-        let (status, answer) =
-            create_workflow_with(&router, REGION, &create_body(row, &case, false)).await;
+        let (status, answer) = create_workflow_with(&router, REGION, &build_body(row, build)).await;
         let answer = assert_ok(&case, status, answer);
         let expected = workflow_build_arn(REGION, row.stage, row.normalized, row.version, build);
         let actual = text(&case, &answer, "workflowBuildVersionArn");
@@ -536,8 +558,7 @@ async fn a_repeat_of_one_name_and_version_mints_the_next_build_version() {
 
     // Repeating ONE request — the same token and the same parameters — answers the original
     // response rather than minting a fourth build.
-    let (status, answer) =
-        create_workflow_with(&router, REGION, &create_body(row, "build 3", false)).await;
+    let (status, answer) = create_workflow_with(&router, REGION, &build_body(row, 3)).await;
     let answer = assert_ok("the retried create", status, answer);
     let actual = text("the retried create", &answer, "workflowBuildVersionArn");
     assert_eq!(

@@ -69,19 +69,23 @@
 //!
 //! ## Naming the request a response answers
 //!
-//! Every response Image Builder sends names the request it answered: a success through the
-//! `requestId` member its output shape models, and a FAILURE through the same member in its
-//! error body, which no error shape of this model declares — so no handler can set it, and
-//! the framework's `restJson1` error renderers write the `__type` and the `message` alone.
+//! Every response Image Builder sends names the request it answered in a top-level
+//! `requestId` member of its BODY — a success and a failure alike. Most of this model's
+//! output structures declare that member and their handlers set it; the newer ones (the
+//! workflow mutations and reads among them) declare it nowhere, and no error shape of this
+//! model declares it at all, so for those no handler can set it and the framework's
+//! `restJson1` renderers write the modelled members, or the `__type` and the `message`,
+//! alone.
 //!
-//! The rule is not restated here: `service_common::query_error_envelope` owns it for every
-//! emulated service, and this file only chooses the report this service's envelope takes (the
-//! body member) and wires it at the two layers every response of this service passes through:
+//! Neither half of the rule is restated here: [`request_id_member`] owns which member this
+//! service reports the id in and over which bodies, `service_common::query_error_envelope`
+//! owns the plumbing for every emulated service, and this file only wires the report at the
+//! two layers every response of this service passes through:
 //!
-//! * [`RequestIdReportingOperation::error_member`], wrapped around each operation's own front
-//!   door, covers everything an operation answers — a success (untouched), a modelled error, a
-//!   refusal its door worded, and a constraint refusal raised while it was being served;
-//! * [`RequestIdEnvelopeDefinition::error_member`], the definition wrapper `definition` hands
+//! * [`RequestIdReportingOperation::reported`], wrapped around each operation's own front
+//!   door, covers everything an operation answers — a success, a modelled error, a refusal
+//!   its door worded, and a constraint refusal raised while it was being served;
+//! * [`RequestIdEnvelopeDefinition::reporting`], the definition wrapper `definition` hands
 //!   back, covers a response NO operation produced: a routing failure, a transport failure
 //!   detected up front, and a pre-dispatch authentication refusal.
 //!
@@ -100,6 +104,7 @@
 
 pub mod no_content_framing;
 pub mod parameter_refusal;
+pub mod request_id_member;
 pub mod required_query_route;
 
 use no_content_framing::NoContentRestJson;
@@ -107,6 +112,7 @@ use parameter_refusal::{
     body_parameter_refusal, pipeline_listing_body_refusal, unstated_pattern_refusal,
     uri_parameter_refusal,
 };
+use request_id_member::with_named_request;
 use required_query_route::ModelledRoutes;
 use service_common::front_door::{BodyWording, FrontDoor, UriWording};
 use service_common::query_error_envelope::{
@@ -140,8 +146,9 @@ fn serve_worded<O: Operation + ErasedOperation + 'static>(
     routes.serving::<O>();
     table.add_operation(
         O::NAME,
-        Box::new(RequestIdReportingOperation::error_member(
+        Box::new(RequestIdReportingOperation::reported(
             FrontDoor::worded(operation, body_wording).wording_uri(uri_wording),
+            with_named_request,
         )) as Box<dyn ErasedOperation>,
     );
 }
@@ -312,7 +319,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             uri_parameter_refusal,
         );
         Self {
-            entry: RequestIdEnvelopeDefinition::error_member(crate::ServiceDefinition::new(engine)),
+            entry: RequestIdEnvelopeDefinition::reporting(
+                crate::ServiceDefinition::new(engine),
+                with_named_request,
+            ),
             front_door,
             routes,
             protocol: NoContentRestJson::new(),

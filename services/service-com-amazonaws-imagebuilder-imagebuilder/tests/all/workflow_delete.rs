@@ -414,6 +414,32 @@ struct Row {
     version: &'static str,
 }
 
+/// `CreateWorkflow` for one build version of `row`'s stage+name+version triple, describing
+/// the change THAT build makes.
+///
+/// "If a workflow with the same name and semantic version already exists, and your request
+/// changes its configuration, Image Builder creates a new build version" — so each build of
+/// one triple carries a configuration of its own, which is how a name+version pair comes to
+/// hold several builds at all. (A repeat of the LATEST configuration is refused instead,
+/// which `tests/all/workflow_configuration_collision.rs` is about.)
+async fn create_build(router: &MultiServiceRouter, row: &Row, build: u32) -> (u16, Value) {
+    call_in(
+        router,
+        REGION,
+        "PUT",
+        "/CreateWorkflow",
+        Some(&json!({
+            "name": row.name,
+            "semanticVersion": row.version,
+            "type": row.workflow_type,
+            "clientToken": format!("{}-{build}", row.normalized),
+            "changeDescription": format!("the {build} build of {}", row.name),
+            "data": PLAIN_DOCUMENT,
+        })),
+    )
+    .await
+}
+
 /// A delete takes out exactly the build version its ARN names: the record it removed is what
 /// it echoes, every later read of that build reports it missing, every OTHER build of the
 /// same name and version is still read, and a repeat of the delete is reported missing too.
@@ -455,15 +481,7 @@ async fn a_delete_removes_exactly_the_build_version_it_names() {
         // it must leave alone.
         for build in 1..=2u32 {
             let case = format!("{}: build {build}", row.case);
-            let (status, created) = create_workflow(
-                &router,
-                REGION,
-                row.name,
-                row.workflow_type,
-                row.version,
-                &format!("{}-{build}", row.normalized),
-            )
-            .await;
+            let (status, created) = create_build(&router, &row, build).await;
             let created = assert_ok(&case, status, created);
             let expected = workflow_build_arn(row.stage, row.normalized, row.version, build);
             let actual = text(&case, &created, "workflowBuildVersionArn");

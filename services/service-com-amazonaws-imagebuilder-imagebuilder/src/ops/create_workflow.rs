@@ -10,7 +10,11 @@
 //! refused as that combination rather than stored. A repeat of one name+version pair in one
 //! Region creates the NEXT build version of it, the rule every versioned resource of this
 //! service follows, and a workflow's stage (`type`) is part of its identity: one name may
-//! carry a build and a test workflow at once.
+//! carry a build and a test workflow at once. "If the configuration is identical to the
+//! latest build version, the request fails because that workflow configuration already
+//! exists" — reported as `ResourceAlreadyExistsException`, the create-collision error every
+//! create of this service states such a repeat in, naming the build version that already
+//! holds that configuration.
 //!
 //! `dryRun` is the caller asking for the validation WITHOUT the create: a request that
 //! would have succeeded is answered `DryRunOperationException` (HTTP 412) and nothing is
@@ -147,6 +151,8 @@
 //!   Verify the request and try again.
 //! * `InvalidVersionNumberException` (HTTP 400) — Your version number is out of bounds or
 //!   does not follow the required syntax.
+//! * `ResourceAlreadyExistsException` (HTTP 400) — widened in through `extra_errors` (see
+//!   below): "The resource that you are trying to create already exists."
 //! * `ResourceInUseException` (HTTP 400) — The resource that you are trying to operate on is
 //!   currently in use. Review the message details and retry later.
 //! * `ServiceException` (HTTP 500) — An internal server error occurred while Image Builder
@@ -171,15 +177,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-imagebuilder-imagebuild
 // here — hence the `CreateWorkflowError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `InvalidParameterValueException` is widened in through `extra_errors`: every create of
-// this service refuses a parameter whose value it cannot accept as that class, and this
-// model declares the shape for exactly that case
-// (`com.amazonaws.imagebuilder#InvalidParameterValueException`, HTTP 400, "The value that
-// you provided for the specified parameter is invalid.") — it is simply not listed on this
-// operation.
+// `InvalidParameterValueException` and `ResourceAlreadyExistsException` are widened in
+// through `extra_errors`: the SERVICE models both shapes (each a client error, HTTP 400 —
+// "The value that you provided for the specified parameter is invalid." and "The resource
+// that you are trying to create already exists.") and other operations declare them, while
+// this operation's own error list does not. The first is the class every create of this
+// service refuses a parameter whose value it cannot accept with; the second is the class a
+// create whose resource already exists is refused with, which is a different claim from the
+// resource-state error `ResourceInUseException` names ("the resource that you are trying to
+// operate on is currently in use"), the one clients treat as retryable.
 #[smithy_macros::operation_error(
     "com.amazonaws.imagebuilder#CreateWorkflow",
-    extra_errors = ["InvalidParameterValueException"]
+    extra_errors = ["InvalidParameterValueException", "ResourceAlreadyExistsException"]
 )]
 #[derive(Debug)]
 pub enum CreateWorkflowErrorModeled {
@@ -192,6 +201,7 @@ pub enum CreateWorkflowErrorModeled {
     InvalidParameterValueException(InvalidParameterValueException),
     InvalidRequestException(InvalidRequestException),
     InvalidVersionNumberException(InvalidVersionNumberException),
+    ResourceAlreadyExistsException(ResourceAlreadyExistsException),
     ResourceInUseException(ResourceInUseException),
     ServiceException(ServiceException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
@@ -368,11 +378,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })?;
 
+        // What this workflow WOULD HOLD, which is what "identical configuration" compares:
+        // the resolved document rather than the member that named it, so a repeat naming a
+        // `uri` whose object was overwritten is a new configuration, and an inline create of
+        // the very bytes a `uri` create fetched is the same one.
+        let configuration = configuration_fingerprint(&input, &document_text);
         let normalized = crate::state::normalized_name(&input.name);
 
-        // The idempotency check, the build numbering and the insert happen under ONE lock,
-        // so two creates of the same name+version are serialized and each gets its own
-        // build number.
+        // The idempotency check, the configuration check, the build numbering and the insert
+        // happen under ONE lock, so two creates of the same name+version are serialized and
+        // each gets its own build number.
         let mut store = state.lock();
 
         if let Some(answered) = answered_before(
@@ -383,6 +398,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &fingerprint,
         ) {
             return answered;
+        }
+
+        // A repeat of one name+version pair creates the NEXT build version — unless its
+        // configuration is identical to the latest build version, in which case "the request
+        // fails because that workflow configuration already exists". The comparison runs over
+        // the CONFIGURATION — the creation members plus the resolved document — so what
+        // "identical" means does not depend on which member named the document. Such a create
+        // is refused as the create-collision it is, naming the build version that holds that
+        // configuration — the identity a caller needs in order to take the already-exists
+        // path.
+        if let Some(latest) = store.latest_workflow_build(
+            &region,
+            &input.r#type,
+            &normalized,
+            &input.semantic_version,
+        ) {
+            if stored_configuration_fingerprint(latest) == configuration {
+                return Err(
+                    CreateWorkflowErrorModeled::ResourceAlreadyExistsException(
+                        ResourceAlreadyExistsException {
+                            message: Some(crate::state::resource_already_exists_message(
+                                &latest.arn,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
         }
 
         // The store is finite: a create that would take it past this emulator's own cap is
@@ -471,6 +514,51 @@ enum DocumentSource<'request> {
     Inline(&'request str),
     /// `uri`: "the uri of a YAML workflow document file stored in Amazon S3".
     Uri(&'request str),
+}
+
+/// What a create would STORE, rendered the way the stored record renders: the creation
+/// members the request carried, with `document` — the resolved document, whichever member
+/// named it — standing in for both `data` and `uri`.
+///
+/// This is what "the configuration is identical to the latest build version" compares, which
+/// is a different question from whether two REQUESTS are the same (the idempotency token's
+/// own comparison, over [`crate::state::workflow_request_fingerprint`] of the request).
+///
+/// The rendering states NEITHER `clientToken` NOR `dryRun` — neither is a member
+/// [`crate::state::workflow_request_fingerprint`] renders — so two creates that differ only
+/// in which request they are render alike, which is what makes the comparison about the
+/// workflow rather than about the call.
+///
+/// The `name` compared is the one the REQUEST carried, which is the name the stored record
+/// holds: a repeat spelling it differently in the characters the ARN normalizes away is
+/// therefore a configuration CHANGE and mints the next build version of that same lineage —
+/// the reading `CreateComponent` takes of this same rule.
+fn configuration_fingerprint(input: &CreateWorkflowInput, document: &str) -> String {
+    let mut configuration = input.clone();
+    configuration.data = Some(document.to_string());
+    configuration.uri = None;
+    crate::state::workflow_request_fingerprint(&configuration)
+}
+
+/// The stored workflow rendered as [`configuration_fingerprint`] renders a request, so the
+/// two are one comparison rather than a second rule.
+fn stored_configuration_fingerprint(record: &crate::state::WorkflowRecord) -> String {
+    crate::state::workflow_request_fingerprint(&CreateWorkflowInput {
+        name: record.name.clone(),
+        semantic_version: record.version.clone(),
+        description: record.description.clone(),
+        change_description: record.change_description.clone(),
+        // The document this workflow holds, whichever member named it.
+        data: record.data.clone(),
+        uri: None,
+        kms_key_id: record.kms_key_id.clone(),
+        tags: record.tags.clone().map(|tags| tags.into_iter().collect()),
+        r#type: record.workflow_type.clone(),
+        // Neither is part of the rendering: the token is the key a receipt is compared
+        // under, and `dryRun` describes the call rather than the workflow.
+        client_token: String::new(),
+        dry_run: false,
+    })
 }
 
 /// The refusal a parameter whose value this service cannot accept earns: the one class
