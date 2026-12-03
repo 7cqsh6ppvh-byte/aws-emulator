@@ -7,18 +7,17 @@
 //! configured with this emulator's own endpoint and then exported, and an export asking for
 //! a specification nothing serves):
 //!
-//! > The one Server Object of an exported definition names the api's own `execute-api`
-//! > endpoint — the api id as the HOST'S FIRST DNS LABEL, then the `execute-api` label, then
-//! > the api's Region, the form `Api$ApiEndpoint` documents — followed by the `{basePath}`
-//! > template it declares as a server variable. A Server Object is an address a reader DIALS,
-//! > and the document is handed to code generators, importers and mock servers, so the two
-//! > parts of that address no client reads — the ZONE the name is published in and the PORT it
-//! > answers on — are the ones of the endpoint this emulator was reached at: the loopback zone
-//! > RFC 6761 reserves for an address, that endpoint's own zone for a name, and the zone AWS
-//! > publishes the endpoint in only for a client that resolves AWS's own hosts on an emulator
-//! > served on no port. The api is NAMED IN THE HOST and never demoted into a path,
-//! > substituting the variable yields an address that SERVES the exported configuration, and
-//! > the document declares the import/export algorithm version it was written under.
+//! > The one Server Object of an exported definition advertises an address the api's invoke
+//! > traffic is served on, followed by the `{basePath}` template it declares as a server
+//! > variable and nothing else. On an emulator served on NO PORT at all — one driven in process,
+//! > which nobody dials and which therefore opens no socket for an api — that address is the
+//! > api's own `execute-api` endpoint in the form `Api$ApiEndpoint` documents: the api id as the
+//! > HOST'S FIRST DNS LABEL, then the `execute-api` label, then the api's Region, which is the
+//! > host this emulator's data plane answers for host-style. The api is NAMED IN THE HOST and
+//! > never demoted into a path, the address is the API's rather than the caller's (one value,
+//! > whichever endpoint minted the api and whichever asked for the document), substituting the
+//! > variable yields an address that SERVES the exported configuration, and the document
+//! > declares the import/export algorithm version it was written under.
 //!
 //! > A request naming a `Specification` outside the one value this operation serves is
 //! > refused `400 BadRequestException` with API Gateway's own sentence for that refusal,
@@ -28,12 +27,15 @@
 //! The first table's rows span what that rule generalises over: the endpoint the EXPORT was
 //! addressed at and the endpoint the CREATE was addressed at (an IPv4 loopback literal with a
 //! port, a loopback NAME on another port, a bracketed IPv6 literal, and this service's own AWS
-//! host, in either position — the document follows the client that asked for it, whichever
-//! endpoint minted the api), and the Region the api was created in (including the emulator's
-//! own default, so no row passes on a hardcoded Region). The second table's rows span the SHAPE
-//! of the rejected value: a later specification version, the served value in another case,
-//! another specification family, the served value with a suffix, and a long value — in both
-//! output types.
+//! host, in either position — the address advertised is the api's, whichever endpoint minted it
+//! and whichever asked for the document), and the Region the api was created in (including the
+//! emulator's own default, so no row passes on a hardcoded Region). The second table's rows span
+//! the SHAPE of the rejected value: a later specification version, the served value in another
+//! case, another specification family, the served value with a suffix, and a long value — in
+//! both output types.
+//!
+//! What an emulator that IS served on a port advertises — the socket opened for that api's own
+//! endpoint, dialled over a real connection — is `api_export_advertised_endpoint`'s.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -45,7 +47,10 @@ use crate::websocket_handshake_data_plane::{send, Answer};
 
 /// The specification an export asks for: "OAS30, for OpenAPI 3.0, is the only supported
 /// value" (`ExportApi$Specification`).
-const OAS30: &str = "OAS30";
+///
+/// `pub(crate)` with [`export_text`]: every suite that asks this operation for a document asks
+/// for the one specification it serves, through the one call below.
+pub(crate) const OAS30: &str = "OAS30";
 
 /// The extension an exported definition declares the import/export algorithm version under,
 /// and the version this service exports under: "Currently, the only supported version is
@@ -82,30 +87,16 @@ const LOCAL_MARKER: &str = "/_aws/execute-api";
 /// implementation.
 const EXECUTE_API_LABEL: &str = "execute-api";
 
-/// The zone RFC 6761 reserves for the loopback interface, which is the zone this emulator may
-/// publish a name of its own in when the address it is reached at names no zone of its own
-/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
-const LOOPBACK_ZONE: &str = "localhost";
+/// The zone AWS publishes an `execute-api` endpoint in, from the same sentence — the last
+/// labels of the host an api that has no socket of its own is advertised at.
+const AWS_ZONE: &str = "amazonaws.com";
 
 /// The DEFAULT execute-api address of `api_id` in `region`, in the form `Api$ApiEndpoint`
 /// documents: "The URI of the API, of the form `{api-id}.execute-api.{region}.amazonaws.com`".
 /// Written out here rather than taken from the service, so the table asserts the rule rather
 /// than the implementation.
 fn execute_api_url(api_id: &str, region: &str) -> String {
-    format!("https://{api_id}.execute-api.{region}.amazonaws.com")
-}
-
-/// WHERE the client that asked for a row's document reached this emulator, which is what the
-/// zone and port that document's `execute-api` name is written over follow.
-#[derive(Debug, PartialEq, Eq)]
-enum ReachedAt {
-    /// A client configured with one local endpoint URL, which resolves the emulator's own
-    /// address and nothing else: the api's `execute-api` name is written in the zone this
-    /// emulator may publish a name in, on the port that endpoint answers on.
-    TheEmulatorsOwnEndpoint,
-    /// A client that resolves AWS's own hosts: the api is named on its own documented
-    /// `execute-api` host, which this emulator claims host-style.
-    AwsOwnHost,
+    format!("https://{api_id}.{EXECUTE_API_LABEL}.{region}.{AWS_ZONE}")
 }
 
 /// One row: which endpoint the create and the export were addressed at, and the Region the
@@ -114,13 +105,9 @@ struct Row {
     case: &'static str,
     /// The `Host` of the control-plane calls that MINT the api.
     create_host: &'static str,
-    /// The `Host` of the export request itself, and where that client reached this emulator.
+    /// The `Host` of the export request itself, which is where that client reached this
+    /// emulator — and which moves no part of the address the document advertises.
     export_host: &'static str,
-    export_reached: ReachedAt,
-    /// The zone the name in the host the row's document advertises is published in, followed
-    /// by the port the endpoint that client reached answers on where that is not the one
-    /// `https` implies. It follows the api id, the `execute-api` label and the Region.
-    zone_and_port: &'static str,
     /// The Region every call of the row is signed for, and therefore the api's own.
     region: &'static str,
 }
@@ -131,10 +118,7 @@ impl Row {
     /// `execute-api` endpoint names the api in its HOST.
     fn advertised(&self, api_id: &str) -> (String, String) {
         (
-            format!(
-                "{api_id}.{EXECUTE_API_LABEL}.{}.{}",
-                self.region, self.zone_and_port
-            ),
+            format!("{api_id}.{EXECUTE_API_LABEL}.{}.{AWS_ZONE}", self.region),
             String::new(),
         )
     }
@@ -147,8 +131,6 @@ fn rows() -> Vec<Row> {
                    endpoint",
             create_host: "127.0.0.1:35807",
             export_host: "127.0.0.1:35807",
-            export_reached: ReachedAt::TheEmulatorsOwnEndpoint,
-            zone_and_port: "localhost:35807",
             region: "us-west-2",
         },
         Row {
@@ -156,8 +138,6 @@ fn rows() -> Vec<Row> {
                    host",
             create_host: "localhost:9297",
             export_host: "apigateway.eu-west-1.amazonaws.com",
-            export_reached: ReachedAt::AwsOwnHost,
-            zone_and_port: "amazonaws.com",
             region: "eu-west-1",
         },
         Row {
@@ -165,8 +145,6 @@ fn rows() -> Vec<Row> {
                    literal",
             create_host: "apigateway.ap-southeast-2.amazonaws.com",
             export_host: "[::1]:9297",
-            export_reached: ReachedAt::TheEmulatorsOwnEndpoint,
-            zone_and_port: "localhost:9297",
             region: "ap-southeast-2",
         },
         Row {
@@ -174,16 +152,12 @@ fn rows() -> Vec<Row> {
                    another local endpoint than the one that minted the api",
             create_host: "127.0.0.1:9297",
             export_host: "localhost:4566",
-            export_reached: ReachedAt::TheEmulatorsOwnEndpoint,
-            zone_and_port: "localhost:4566",
             region: "us-east-1",
         },
         Row {
             case: "created and exported through AWS's own host",
             create_host: "apigateway.eu-north-1.amazonaws.com",
             export_host: "apigateway.eu-north-1.amazonaws.com",
-            export_reached: ReachedAt::AwsOwnHost,
-            zone_and_port: "amazonaws.com",
             region: "eu-north-1",
         },
     ]
@@ -193,7 +167,10 @@ fn rows() -> Vec<Row> {
 ///
 /// An exported definition is a `@httpPayload` blob, so the answer is read as bytes rather
 /// than through the JSON helper the rest of the suite's calls use.
-async fn get_text(
+///
+/// `pub(crate)`: every suite that asks this operation for a document reads the answer the same
+/// way (`api_export_advertised_endpoint`).
+pub(crate) async fn export_text(
     emulator: &MultiServiceRouter,
     host: &str,
     region: &str,
@@ -314,7 +291,7 @@ async fn an_exported_document_states_the_address_this_emulator_serves_the_api_at
         let case = row.case;
         let (api_id, published) = created_api(&emulator, &row).await;
 
-        let (status, text) = get_text(
+        let (status, text) = export_text(
             &emulator,
             row.export_host,
             row.region,
@@ -395,29 +372,16 @@ async fn an_exported_document_states_the_address_this_emulator_serves_the_api_at
             "case {case:?}: the advertised address carries no path of its own ahead of the \
              base path, expected {expected_api_path:?}, got {url:?}"
         );
-        if row.export_reached == ReachedAt::TheEmulatorsOwnEndpoint {
-            // A client that resolves nothing but this emulator's own endpoint is never sent
-            // to a host AWS publishes its own endpoints at: it reaches none of them. The name
-            // it is given is published in the zone that resolves to the interface this
-            // emulator's listeners are bound on instead.
-            assert!(
-                !url.contains("amazonaws.com"),
-                "case {case:?}: a document for a client of this emulator's own endpoint must \
-                 not advertise one of AWS's own hosts, got {url:?}"
-            );
-            assert_eq!(
-                labels.last().copied(),
-                Some(LOOPBACK_ZONE),
-                "case {case:?}: the name must be published in the {LOOPBACK_ZONE:?} zone, got \
-                 {url:?}"
-            );
-            assert_ne!(
-                url,
-                format!("{}/{{basePath}}", execute_api_url(&api_id, row.region)),
-                "case {case:?}: this row exists to separate the address this emulator serves \
-                 the api at from the documented one, got the documented one in {url:?}"
-            );
-        }
+        // The address advertised is the API's rather than the CALLER's: this row's export was
+        // addressed at a different endpoint from the one that minted the api in several rows,
+        // and the documented host is what every one of them states, because an emulator served
+        // on no port has no address of its own for a client to dial.
+        assert_eq!(
+            url,
+            format!("{}/{{basePath}}", execute_api_url(&api_id, row.region)),
+            "case {case:?}: an emulator served on no port advertises the api's own documented \
+             execute-api endpoint, got {url:?}"
+        );
 
         // The template the url carries is DECLARED, so a reader that resolves server
         // variables substitutes it; the api's latest configuration is served under no base
@@ -499,8 +463,6 @@ async fn an_exported_stage_resolves_to_the_address_that_stage_answers_on() {
         case: "a named stage exported through the emulator's own endpoint",
         create_host: "127.0.0.1:41099",
         export_host: "127.0.0.1:41099",
-        export_reached: ReachedAt::TheEmulatorsOwnEndpoint,
-        zone_and_port: "localhost:41099",
         region: "us-west-2",
     };
     let case = row.case;
@@ -521,7 +483,7 @@ async fn an_exported_stage_resolves_to_the_address_that_stage_answers_on() {
         "case {case:?}: expected 201 from CreateStage, got {status} {stage}"
     );
 
-    let (status, text) = get_text(
+    let (status, text) = export_text(
         &emulator,
         row.export_host,
         row.region,
@@ -583,8 +545,6 @@ async fn a_specification_this_operation_does_not_serve_is_refused_with_one_sente
         case: "an api to export",
         create_host: "apigateway.eu-west-1.amazonaws.com",
         export_host: "apigateway.eu-west-1.amazonaws.com",
-        export_reached: ReachedAt::AwsOwnHost,
-        zone_and_port: "amazonaws.com",
         region: "eu-west-1",
     };
     let (api_id, _) = created_api(&emulator, &row).await;
@@ -612,7 +572,7 @@ async fn a_specification_this_operation_does_not_serve_is_refused_with_one_sente
         ),
         ("a long value", "X".repeat(128), "YAML"),
     ] {
-        let (status, text) = get_text(
+        let (status, text) = export_text(
             &emulator,
             row.export_host,
             row.region,
@@ -644,7 +604,7 @@ async fn a_specification_this_operation_does_not_serve_is_refused_with_one_sente
 
     // The one value it DOES serve is still served, so the gate refuses what is outside the
     // catalog and nothing else.
-    let (status, text) = get_text(
+    let (status, text) = export_text(
         &emulator,
         row.export_host,
         row.region,

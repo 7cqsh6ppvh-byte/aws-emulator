@@ -458,6 +458,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .await
         };
 
+        // And an HTTP api's OWN endpoint: the one address of this emulator whose whole path
+        // space is this api's invoke path, opened for the id just minted exactly as a WEBSOCKET
+        // api's socket is ([`crate::service::api_endpoint_socket`], which says why an api needs
+        // one beside the account's shared plane). It is the address an ARTIFACT of the api
+        // advertises — an exported definition's Server Object states ONE authority and no path
+        // of this emulator's own — so it is opened with the api and nothing that merely REPORTS
+        // the api has to open anything. A create refused below forgets it, so nothing stays
+        // listening for an api that was not created; an emulator that opens no socket at all
+        // (one driven in process) leaves the api without one, and its artifacts then state the
+        // endpoint form `Api$ApiEndpoint` documents.
+        if !is_websocket {
+            let _ = crate::service::api_endpoint_socket::ensure_published(
+                &*self.engine,
+                ctx.callback(),
+                ctx.endpoint().as_str(),
+                &api_id,
+            )
+            .await;
+        }
+
         let mut store = state.lock();
         // The transport this call was handed is kept as the one this api's routes are
         // performed over when the request being served carries none of its own
@@ -472,6 +492,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created.
         if store.apis.len() >= crate::state::MAX_APIS {
             store.websocket_transport.forget_api(&api_id);
+            store.invoke_plane_transport.forget_own_endpoint(&api_id);
             return Err(CreateApiErrorModeled::TooManyRequestsException(
                 TooManyRequestsException {
                     limit_type: Some("API".to_string()),

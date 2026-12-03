@@ -15,9 +15,9 @@
 //!
 //! The document is the INVERSE of the definition this service already reads
 //! ([`super::import_api::parse_definition`]): `info` carries the api's name, description
-//! and version, `servers` the one address the configuration is called at — the api's own
-//! `execute-api` endpoint, over an address this emulator serves it at for the client that asked
-//! for the document ([`served_execute_api_endpoint`]) —
+//! and version, `servers` the one address the configuration is called at — an address THIS
+//! EMULATOR serves this api's invoke traffic on, with no path of the emulator's own
+//! ([`advertised_endpoint`]) —
 //! `paths` one
 //! operation per route, and — unless `IncludeExtensions` turns them off — the API Gateway
 //! extensions that describe what no standard OpenAPI member can (the integration behind
@@ -170,6 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        let _ = ctx;
         // What the request asks for is resolved against the three catalogs this
         // operation's own members document, BEFORE the store is read: a request naming a
         // specification, an output type or an export version this service does not serve
@@ -251,11 +252,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => (&api.routes, &api.integrations, None),
         };
 
-        // The address the exported document advertises: the api's own `execute-api` endpoint,
-        // written over a zone and port THIS EMULATOR serves that endpoint on for the client
-        // that asked for the document, which is what a reader of a Server Object dials
-        // ([`server_object`], [`served_execute_api_endpoint`]).
-        let served_endpoint = served_execute_api_endpoint(api, ctx.parts(), ctx.endpoint().as_str());
+        // The address the exported document advertises: the api's own endpoint, the one
+        // address of this emulator whose whole path space is this api's invoke path — opened
+        // for the api when it was minted ([`crate::service::api_endpoint_socket`]) and READ
+        // here, which is what a reader of a Server Object dials ([`server_object`],
+        // [`advertised_endpoint`]).
+        let served_endpoint = advertised_endpoint(
+            api,
+            store
+                .invoke_plane_transport
+                .own_endpoint(&api.api_id)
+                .as_deref(),
+        );
         let document = exported_document(
             api,
             routes,
@@ -525,73 +533,44 @@ fn created_instant(at: ::std::time::SystemTime) -> Option<String> {
 /// this service holds is UTC.
 const EXPORTED_VERSION_ZONE: &str = "UTC";
 
-/// The address an exported document advertises its api at: the api's own `execute-api`
-/// endpoint, written over an address THIS EMULATOR serves that endpoint on for the client that
-/// asked for the document.
+/// The address an exported document ADVERTISES its api at: an address THIS EMULATOR serves this
+/// api's invoke traffic on, with no path of the emulator's own.
 ///
-/// A Server Object is an address a reader DIALS, and what it names has to be the api's endpoint
-/// AS A CLIENT EXPECTS TO READ IT: `Api$ApiEndpoint` fixes that form — "The URI of the API, of
-/// the form `{api-id}.execute-api.{region}.amazonaws.com`" — so the api is named by the FIRST
-/// DNS LABEL of the host, the [`crate::state::EXECUTE_API_LABEL`] label follows it and the api's
-/// own Region follows that ([`crate::state::execute_api_host_in_zone`]). Everything a reader of
-/// the document does with the url depends on that structure: a generated client signs an
-/// `execute-api` request over the host it dials, a re-import and a mock server take the api and
-/// the Region out of it, and virtual-host routing — custom domains, api mappings — can only be
-/// exercised against an address whose host names the api. An authority with the api demoted into
-/// a `/_aws/execute-api/{api-id}` path carries none of it.
+/// A Server Object is an address a reader DIALS, and what a reader does with it is dial the
+/// authority and append the document's own base path — nothing else. So the whole of what the
+/// url states has to belong to the API: the authority has to be one this emulator answers that
+/// api on, and no segment of this emulator's own addressing may stand between it and the
+/// `{basePath}` template. Everything built from the document depends on that: a generated client,
+/// a re-import and a mock server all compose their invoke URL as `url` + the base path, and a
+/// plain HTTP client dials exactly what is written.
 ///
-/// What this emulator settles are the two parts of that address no client reads: the ZONE the
-/// name is published in and the PORT it answers on. A name in a zone AWS serves resolves nowhere
-/// near this process — or, worse, at genuine AWS infrastructure — so the name is written in the
-/// zone this emulator may announce a name of its own in
-/// (`service_common::data_plane_addressing::announced_zone_of_authority`, the workspace's one
-/// reading of that question: the zone of the endpoint the request reached, and the loopback zone
-/// RFC 6761 reserves for the interface this emulator's listeners are bound on where that endpoint
-/// is an address rather than a name). It is the reading
-/// `EndpointConfigurationResponse$PortalDefaultDomainName` is published under as well
-/// (`crate::state::announced_portal_default_domain_name`), so every name this service publishes
-/// leads back to this process. The port is the one the endpoint this request reached answers on,
-/// kept because a url is DIALLED as it stands and this emulator is reached on the port the core
-/// bound rather than on the one a scheme implies; both of its `execute-api` front doors claim a
-/// host of this form (`crate::service::invoke`, `crate::service::invoke_plane_socket`), so the
-/// url a reader of the document dials reaches this api's own data plane.
+/// Which address satisfies both is the api's OWN endpoint: the socket whose whole path space is
+/// this one api's invoke path ([`crate::service::api_endpoint_socket`], opened for the api this
+/// export is of), written as the scheme the api is invoked over over the `host:port` that socket
+/// landed on ([`crate::state::invoke_plane_transport::announced_own_endpoint`]). A name AWS
+/// publishes an endpoint under cannot be advertised instead, however well formed: nothing on the
+/// machine this emulator runs on resolves `{api-id}.execute-api.{region}.amazonaws.com` to this
+/// process — it resolves to genuine AWS infrastructure or to nothing at all — and nothing resolves
+/// a name of this emulator's own minting either, so a document advertising one sends every client
+/// built from it away from the api it describes.
 ///
-/// A request that addressed one of AWS's own hosts on an emulator served on no port at all is
-/// answered the form `Api$ApiEndpoint` documents ([`crate::state::execute_api_endpoint`]): that
-/// caller resolves those hosts, and there is no endpoint of this process to take a zone or a
-/// port from.
+/// `published` is `None` only where this emulator publishes no dialable address at all: an
+/// emulator driven in process, which is served on no port and which nobody dials, so no socket
+/// was opened for the api when it was minted
+/// (`crate::service::api_endpoint_socket::ensure_published`). There is no address of this
+/// process to advertise then, so the document states the form `Api$ApiEndpoint` documents
+/// ([`crate::state::execute_api_endpoint`]) — the api's own `execute-api` endpoint, which this
+/// emulator's data plane answers for host-style wherever that name is resolved.
 ///
-/// Resolved PER REQUEST rather than read off [`crate::state::Api::api_endpoint`], the address
-/// the api announces, which the operation that minted the api settled once for the client that
-/// minted it: an exported definition is handed to the client that ASKED for it, and the two
-/// clients need not be the same one. The address the api ANNOUNCES is the api's own value and is
-/// left exactly as every reader of the api reports it.
-fn served_execute_api_endpoint(
-    api: &crate::state::Api,
-    parts: &::http::request::Parts,
-    served_base: &str,
-) -> String {
-    use ::service_common::data_plane_addressing as addressing;
-
-    match addressing::reached_emulator_host_and_port(parts, served_base) {
-        Some((reached, port)) => {
-            let host = crate::state::execute_api_host_in_zone(
-                &api.api_id,
-                &api.region,
-                &addressing::announced_zone_of_authority(&reached),
-            );
-            // A url carrying no port is dialled on the port its scheme implies, so the port is
-            // stated only where this emulator answers on another one.
-            let authority = if port == addressing::IMPLICIT_HTTPS_PORT {
-                host
-            } else {
-                addressing::host_port_authority(&host, port)
-            };
-            format!(
-                "{}://{authority}",
-                crate::state::execute_api_scheme(&api.protocol_type)
-            )
-        }
+/// The api's own stored [`crate::state::Api::api_endpoint`] is NOT what is advertised, and is left
+/// exactly as every reader of the api reports it: that value is one a client APPENDS a stage to,
+/// so it may name the api in the path of a shared address, which a Server Object cannot.
+fn advertised_endpoint(api: &crate::state::Api, published: Option<&str>) -> String {
+    match published {
+        Some(authority) => crate::state::invoke_plane_transport::announced_own_endpoint(
+            authority,
+            &api.protocol_type,
+        ),
         None => crate::state::execute_api_endpoint(&api.api_id, &api.region, &api.protocol_type),
     }
 }
@@ -599,9 +578,9 @@ fn served_execute_api_endpoint(
 /// The document's one Server Object: the address the exported configuration is CALLED at,
 /// templated by the base path it is served under.
 ///
-/// The url is the api's own `execute-api` endpoint over an address this emulator serves it at
-/// for the client that asked for the document ([`served_execute_api_endpoint`], which states the
-/// whole reading), followed by the [`BASE_PATH_VARIABLE`] template.
+/// The url is an address this emulator serves the api's invoke traffic on
+/// ([`advertised_endpoint`], which states the whole reading), followed by the
+/// [`BASE_PATH_VARIABLE`] template.
 ///
 /// That variable's default is the base path THIS export is of: "The stage name is typically
 /// appended to this URI to form a complete path to a deployed API stage"

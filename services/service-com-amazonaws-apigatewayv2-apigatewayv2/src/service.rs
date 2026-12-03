@@ -193,6 +193,11 @@ pub mod portal_socket;
 // operations that mint an HTTP api, which is what opens the socket this emulator publishes an
 // api's data plane on and gives its `ApiEndpoint` the address to announce.
 pub mod invoke_plane_socket;
+// `pub` for the same reason: `api_endpoint_socket::ensure_published` is called by the operations
+// that MINT an HTTP api, which is what opens the socket that api's OWN endpoint is served on —
+// the address an artifact of the api that states one authority and no path of this emulator's own
+// advertises.
+pub mod api_endpoint_socket;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;

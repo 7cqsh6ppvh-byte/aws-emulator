@@ -47,10 +47,26 @@
 //! service's other core-owned addresses are published
 //! ([`super::websocket_transport::announced_endpoint`] for a WebSocket api,
 //! `crate::state::portal_preview_url` for a portal's site).
+//!
+//! ## The api's OWN endpoint, beside the shared plane
+//!
+//! Naming the api in the PATH composes for a value a client APPENDS to — `Api$ApiEndpoint`, "the
+//! stage name is typically appended to this URI" — and composes for nothing else. An artifact
+//! that states ONE AUTHORITY and no path of this emulator's own, which is what an exported
+//! OpenAPI document's Server Object is, has no segment to spend on saying which api the request
+//! is for: a reader of it dials the authority and appends only the document's own base path. So
+//! an api that must be advertised in such an artifact is given a socket of its own
+//! ([`InvokePlaneTransport::own_endpoint`], opened by
+//! [`crate::service::api_endpoint_socket::ensure_published`]) whose WHOLE path space is that one
+//! api's invoke path, and the artifact names that address ([`announced_own_endpoint`]) — the same
+//! reading a WEBSOCKET api's endpoint already follows, where the socket an api is served on IS
+//! that api's whole endpoint.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ::emulator_server::ResourceListener;
+use ::service_common::published_data_planes::PublishedPlanes;
 
 /// The `host:port` a core listener is addressed by — re-exported from the one registry every
 /// kind of core-owned socket of this service shares, so a caller of this module reads an
@@ -74,6 +90,50 @@ pub struct InvokePlaneTransport {
     /// service are kept in ([`super::listener_registry`]). Holding the handle is what keeps the
     /// port open.
     listeners: super::listener_registry::ListenerRegistry,
+    /// The socket each api's OWN endpoint is served on, keyed by `ApiId`: the address whose
+    /// WHOLE PATH SPACE is that one api's invoke path ([`crate::service::api_endpoint_socket`]),
+    /// which is the address an artifact that states ONE authority and no path of its own can
+    /// name. Each entry holds the api's socket and the engine-wide record of who answers at its
+    /// address, so forgetting the api closes the port AND withdraws the record
+    /// ([`OwnEndpoint`]) — an api's socket is the api's, unlike the account's shared plane,
+    /// whose record lives as long as the store does.
+    own_endpoints: BTreeMap<String, OwnEndpoint>,
+}
+
+/// One api's OWN endpoint: the address it is served at, the engine-wide record that says which
+/// service answers there, and the handle whose life the port's is.
+pub struct OwnEndpoint {
+    /// The `host:port` a client dials, which is what an artifact of the api advertises.
+    authority: String,
+    /// The engine-wide record of which service answers at [`Self::authority`]
+    /// (`service_common::published_data_planes`), withdrawn when this handle is dropped.
+    /// `None` on an engine that vends none.
+    published: Option<PublishedPlanes>,
+    /// The listener itself. Never read: it is held because dropping it closes the port.
+    _listener: Arc<ResourceListener>,
+}
+
+/// Withdraws the engine-wide record WITH the port: the listener closes when this handle is
+/// dropped, so nothing answers at that address any more and a client that dials it must not be
+/// routed as though something did — the idiom every service that publishes a per-resource
+/// address follows (`service_com_amazonaws_lambda_awsgirapiservice::state::function_url_endpoint`).
+impl Drop for OwnEndpoint {
+    fn drop(&mut self) {
+        if let Some(published) = &self.published {
+            published.withdraw(&self.authority);
+        }
+    }
+}
+
+/// By hand, because a `ResourceListener` is a live socket and carries no `Debug` of its own:
+/// what is diagnosable about an endpoint is the address it announced.
+impl std::fmt::Debug for OwnEndpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OwnEndpoint")
+            .field("authority", &self.authority)
+            .finish_non_exhaustive()
+    }
 }
 
 impl InvokePlaneTransport {
@@ -88,6 +148,84 @@ impl InvokePlaneTransport {
     pub fn remember_listener(&mut self, listener: Arc<ResourceListener>) -> String {
         self.listeners.remember(PLANE_KEY, listener)
     }
+
+    /// The `host:port` `api_id`'s OWN endpoint is served at, or `None` while no socket has been
+    /// opened for that api.
+    pub fn own_endpoint(&self, api_id: &str) -> Option<String> {
+        self.own_endpoints
+            .get(api_id)
+            .map(|endpoint| endpoint.authority.clone())
+    }
+
+    /// Remember the listener `api_id`'s own endpoint is served on, RECORD that this service
+    /// answers at the address it landed on, and answer that `host:port` — the authority an
+    /// artifact of that api advertises it at ([`announced_own_endpoint`]).
+    ///
+    /// The record and the port are acquired together here and released together in
+    /// [`OwnEndpoint`]'s `Drop`, so no address this service published can outlive the socket
+    /// answering at it: nobody can read a service off a `host:port`, so the one register such a
+    /// reader looks in (`service_common::published_data_planes`) must say nothing about an
+    /// address that has gone.
+    ///
+    /// Any socket this api already held is dropped FIRST, before the new address is recorded, so
+    /// the old handle's withdrawal cannot take the record the new one just published — which is
+    /// what a port the operating system has handed out a second time would otherwise do.
+    pub fn remember_own_endpoint(
+        &mut self,
+        api_id: &str,
+        listener: Arc<ResourceListener>,
+        published: Option<PublishedPlanes>,
+    ) -> String {
+        self.own_endpoints.remove(api_id);
+        let authority = authority_of(&listener);
+        if let Some(published) = &published {
+            published.publish(&authority, crate::ROUTE_KEY);
+        }
+        self.own_endpoints.insert(
+            api_id.to_string(),
+            OwnEndpoint {
+                authority: authority.clone(),
+                published,
+                _listener: listener,
+            },
+        );
+        authority
+    }
+
+    /// Close the socket `api_id`'s own endpoint was served on, and withdraw the engine-wide
+    /// record of it — what an api being DELETED does to its address, and what a create or import
+    /// REFUSED after the socket was opened does to the one it opened. Dropping the handle
+    /// ([`OwnEndpoint`]) closes the port, severs every connection that was open on it and
+    /// forgets the address, so the one an api's artifacts advertised stops answering and stops
+    /// being named as this service's.
+    ///
+    /// The account's shared plane socket is NOT this api's and stays open: every other api of
+    /// the account is still published on it.
+    pub fn forget_own_endpoint(&mut self, api_id: &str) {
+        self.own_endpoints.remove(api_id);
+    }
+}
+
+/// The address an api's OWN endpoint socket is dialled at: the scheme the api's `ProtocolType`
+/// is invoked over ([`crate::state::execute_api_scheme`]) over the `host:port` that socket
+/// landed on, and NO path at all.
+///
+/// The counterpart of [`announced_endpoint`] for an artifact that can carry no path of this
+/// emulator's own. `Api$ApiEndpoint` is a value "the stage name is typically appended to", so an
+/// api named in the PATH of a shared address still composes; an exported OpenAPI document's
+/// Server Object is not that — a reader of it dials the url's authority and appends only the
+/// document's own base path, so every segment of the url is the API's. An address serving
+/// exactly ONE api needs no segment to say whose request it is, which is why that artifact names
+/// this socket ([`crate::service::api_endpoint_socket`], which serves the whole path space of
+/// this address as that api's invoke path).
+///
+/// `authority` is the `host:port` the core's listener reports ([`authority_of`]), carried over
+/// unchanged, so the value is dialable as it stands.
+pub fn announced_own_endpoint(authority: &str, protocol_type: &str) -> String {
+    format!(
+        "{}://{authority}",
+        crate::state::execute_api_scheme(protocol_type)
+    )
 }
 
 /// The `ApiEndpoint` an HTTP api announces on the socket this plane is published at: the
@@ -183,6 +321,61 @@ mod tests {
                 ),
                 "case {authority:?}: expected the api behind the reserved data-plane path, got \
                  {path:?}"
+            );
+        }
+    }
+
+    /// RULE: the address an api's OWN endpoint socket is advertised at is the scheme that api
+    /// is dialled over, the `host:port` its socket landed on, and NO path at all — so a reader
+    /// that appends one base path to it addresses the api and nothing of this emulator's own.
+    #[test]
+    fn an_own_endpoint_is_the_sockets_address_with_no_path_of_the_emulators_own() {
+        // The rows span what the reading generalises over: the address a core listener reports
+        // (an IPv4 literal, a bracketed IPv6 one, a loopback name, and one carrying no port at
+        // all) and the two values `ProtocolType` holds, whose schemes differ.
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "127.0.0.1:34567",
+                crate::state::HTTP_PROTOCOL_TYPE,
+                "https://127.0.0.1:34567",
+            ),
+            (
+                "[::1]:8443",
+                crate::state::HTTP_PROTOCOL_TYPE,
+                "https://[::1]:8443",
+            ),
+            (
+                "localhost:9297",
+                crate::state::HTTP_PROTOCOL_TYPE,
+                "https://localhost:9297",
+            ),
+            (
+                "127.0.0.1",
+                crate::state::HTTP_PROTOCOL_TYPE,
+                "https://127.0.0.1",
+            ),
+            (
+                "127.0.0.1:34567",
+                crate::state::WEBSOCKET_PROTOCOL_TYPE,
+                "wss://127.0.0.1:34567",
+            ),
+        ];
+        for (authority, protocol_type, expected) in cases {
+            let announced = announced_own_endpoint(authority, protocol_type);
+            assert_eq!(
+                announced, *expected,
+                "case {authority:?} / {protocol_type}: expected {expected:?}, got {announced:?}"
+            );
+            // The whole value is the scheme and the address: appending a base path to it names
+            // a path of the API's, because no segment of this emulator's own stands in between.
+            let after_scheme = announced
+                .split_once("://")
+                .map(|(_scheme, rest)| rest)
+                .unwrap_or_default();
+            assert_eq!(
+                after_scheme, *authority,
+                "case {authority:?} / {protocol_type}: expected the socket's own address and no \
+                 path, got {after_scheme:?}"
             );
         }
     }

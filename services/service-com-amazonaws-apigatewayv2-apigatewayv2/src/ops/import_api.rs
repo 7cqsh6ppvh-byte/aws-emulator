@@ -239,6 +239,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.endpoint().as_str(),
         )
         .await;
+        // The per-api quotas a definition has to fit inside are a property of the DEFINITION
+        // alone and are the ONE check `ReimportApi` shares ([`definition_quota_exceeded`]), so
+        // the two operations cannot refuse different definitions — and so a definition that does
+        // not fit is refused before anything at all is minted or opened for it.
+        if let Some((limit_type, message)) = definition_quota_exceeded(&definition) {
+            return Err(too_many_requests(limit_type, message));
+        }
+        // The account's api quota, and then the id this import mints — both under a lock of
+        // their own, so nothing is minted for an import that does not fit and the api's OWN
+        // endpoint socket, which is keyed by that id, can be opened before the store is locked
+        // for the write below: opening a socket is the core's work and is awaited.
+        // `super::create_api` mints its id ahead of its own sockets for the same reason, and
+        // weighs the quota a second time under the write lock exactly as this does, because the
+        // lock taken here is released while the socket is opened.
+        let api_id = {
+            let mut store = state.lock();
+            if store.apis.len() >= crate::state::MAX_APIS {
+                return Err(too_many_requests("API", api_quota_message()));
+            }
+            store.mint_api_id()
+        };
+        // The one address of this emulator whose whole path space is this api's invoke path,
+        // opened with the api the way `super::create_api` opens it
+        // ([`crate::service::api_endpoint_socket`], which says why an api needs one beside the
+        // account's shared plane). It is the address an ARTIFACT of the api advertises — an
+        // exported definition's Server Object states ONE authority and no path of this
+        // emulator's own — so it is opened here and nothing that merely REPORTS the api has to
+        // open anything.
+        let _ = crate::service::api_endpoint_socket::ensure_published(
+            &*self.engine,
+            ctx.callback(),
+            ctx.endpoint().as_str(),
+            &api_id,
+        )
+        .await;
         let mut store = state.lock();
 
         // The transport this call was handed is kept as the one this api's routes are
@@ -246,27 +281,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::invoke_transport`]).
         store.invoke_transport.remember(ctx.callback().clone());
 
-        // The same quotas every other writer of these records enforces, checked against
-        // what the WHOLE definition asks for before any of it is written: an import is
-        // one call, so it either fits or it is refused. `TooManyRequestsException` is the
-        // modelled error for "a limit has been exceeded" and carries the limit's name.
+        // The account's quota is weighed AGAIN under this lock, because the one above was
+        // released while the socket was opened: two imports in flight at once must not both
+        // pass a check made before either inserted. `TooManyRequestsException` is the modelled
+        // error for "a limit has been exceeded" and carries the limit's name. The socket this
+        // request opened is forgotten with the refusal, so nothing stays listening for an api
+        // that was not imported.
         if store.apis.len() >= crate::state::MAX_APIS {
-            return Err(too_many_requests(
-                "API",
-                format!(
-                    "The maximum number of APIs ({}) for this account has been reached.",
-                    crate::state::MAX_APIS
-                ),
-            ));
-        }
-        // The per-api quotas a definition has to fit inside are the ONE check
-        // `ReimportApi` shares ([`definition_quota_exceeded`]), so the two operations
-        // cannot refuse different definitions.
-        if let Some((limit_type, message)) = definition_quota_exceeded(&definition) {
-            return Err(too_many_requests(limit_type, message));
+            store.invoke_plane_transport.forget_own_endpoint(&api_id);
+            return Err(too_many_requests("API", api_quota_message()));
         }
 
-        let api_id = store.mint_api_id();
         let region = crate::state::request_region(ctx.parts());
         let record = crate::state::Api {
             // An imported api speaks HTTP, so its endpoint carries that protocol's
@@ -367,6 +392,16 @@ fn too_many_requests(limit_type: &str, message: String) -> ImportApiError {
         message: Some(message),
     })
     .into()
+}
+
+/// The sentence an import refused for the ACCOUNT's api quota carries, naming the limit it
+/// reached — one spelling, because the quota is weighed twice: once before anything is minted
+/// for the import and again under the lock the record is written beneath.
+fn api_quota_message() -> String {
+    format!(
+        "The maximum number of APIs ({}) for this account has been reached.",
+        crate::state::MAX_APIS
+    )
 }
 
 // ---------------------------------------------------------------------------

@@ -264,6 +264,11 @@ fn stays_on_the_api_it_names(path: &str) -> bool {
 /// own `execute-api` endpoint in a zone this plane serves — this socket's own address among
 /// them.
 ///
+/// `pub(super)` because the api's OWN endpoint socket
+/// ([`super::api_endpoint_socket`]) reads a host by the same rule: both addresses of one api
+/// must admit exactly the names that can only lead back to this process, so neither writes a
+/// second reading of the question.
+///
 /// The host is read the way every front door of this emulator reads it: the `Host` field, and
 /// the authority of an absolute-form target for a request that carries its endpoint there. Any
 /// userinfo and `:port` and the trailing root dot are removed, and the whole name is folded to
@@ -284,7 +289,7 @@ fn stays_on_the_api_it_names(path: &str) -> bool {
 /// no Region, a deeper zone, or any other zone is one only such a resolver could point at this
 /// machine, which is the rebinding the allowlist exists to refuse. The address this plane
 /// ANNOUNCES carries the api in the PATH instead, which this address serves as sent.
-fn addressed_api_id(parts: &::http::request::Parts) -> Option<String> {
+pub(super) fn addressed_api_id(parts: &::http::request::Parts) -> Option<String> {
     let host = parts
         .headers
         .get(::http::header::HOST)

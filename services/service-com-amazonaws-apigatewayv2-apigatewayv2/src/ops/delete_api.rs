@@ -173,10 +173,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // them.
         store.authorizer_cache.clear_api(&input.api_id);
         store.route_throttles.clear_api(&input.api_id);
-        // The api's SOCKET goes too: dropping the core's listener handle closes the port and
+        // The api's SOCKETS go too: dropping the core's listener handle closes the port and
         // severs every connection that was open on it, which is what makes a deleted api stop
-        // answering on the address it announced.
+        // answering on the address it announced — a WEBSOCKET api's data plane, and the socket
+        // an HTTP api's OWN endpoint was served on, which its exported definitions advertised.
+        // The account's shared data-plane socket is nobody's one api and stays open.
         store.websocket_transport.forget_api(&input.api_id);
+        store.invoke_plane_transport.forget_own_endpoint(&input.api_id);
 
         Ok(DeleteApiOutput)
     }
