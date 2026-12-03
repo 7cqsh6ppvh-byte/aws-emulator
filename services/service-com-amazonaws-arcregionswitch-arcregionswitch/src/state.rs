@@ -543,6 +543,55 @@ pub fn page_size(requested: Option<i32>) -> usize {
     usize::try_from(clamped).unwrap_or(1)
 }
 
+/// The message every paginated operation of this service renders for a `nextToken` it
+/// cannot resolve to a page of its own issuing.
+///
+/// A pagination token of this service is one opaque value the service itself serialises
+/// and protects, so a value no page of this service handed out carries no position to
+/// recover: the refusal says the token could not be decrypted or deserialized and names
+/// the rejected value. Its fixed text is "Failed to decrypt or deserialize the token: "
+/// and its only variable part is the `nextToken` the REQUEST carried, echoed exactly as
+/// it carried it — nothing about the list, the page or the resource is interpolated,
+/// since the service never decoded the token far enough to know any of it.
+///
+/// One function so the wording is written once, for every operation that pages:
+/// `ListPlanExecutions`, `ListPlanExecutionEvents`, `GetPlanExecution`,
+/// `GetPlanEvaluationStatus`, `ListRoute53HealthChecks` and
+/// `ListRoute53HealthChecksInRegion`. Each keeps the error shape its own model binds —
+/// the message is the service's, the code is the operation's.
+pub fn undecodable_next_token_message(next_token: &str) -> String {
+    format!("Failed to decrypt or deserialize the token: {next_token}")
+}
+
+/// The position in the selected list a `nextToken` resumes at, or
+/// [`undecodable_next_token_message`] for a value this service could not have issued.
+///
+/// An absent token starts at the first item. A present one is a position this service
+/// serialised, so a value that is not one is refused rather than silently read as the
+/// first page — a caller replaying a stale or forged token is told so instead of being
+/// handed results it did not ask for. Whether a decoded position is one this service
+/// actually handed out depends on the length of the list, which is known only once the
+/// store is read: [`next_token_resumes_inside`] decides that half.
+pub fn next_token_offset(next_token: Option<&str>) -> Result<usize, String> {
+    match next_token {
+        None => Ok(0),
+        Some(token) => token
+            .parse::<usize>()
+            .map_err(|_| undecodable_next_token_message(token)),
+    }
+}
+
+/// Whether `offset` is a position this service could have issued a token for over a list
+/// of `total` items.
+///
+/// The only offsets it hands out are 0 (no token at all) and a position strictly inside
+/// the list, since `nextToken` is set only when a page ends before the last item. A
+/// position at or past the end is therefore no more one of its tokens than an
+/// undecodable one, and is refused rather than answered with an empty page.
+pub fn next_token_resumes_inside(offset: usize, total: usize) -> bool {
+    offset < total.max(1)
+}
+
 /// A Region switch plan as this emulator persists it: the modelled resource plus the
 /// bookkeeping that is not part of the `Plan` shape.
 #[derive(Debug, Clone)]

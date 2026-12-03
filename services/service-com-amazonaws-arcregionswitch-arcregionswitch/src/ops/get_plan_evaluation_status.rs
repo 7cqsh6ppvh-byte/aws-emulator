@@ -194,17 +194,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is a position in the plan's warning list; the only ones this service
         // hands out are positions strictly inside it. This operation models no
         // client-input error, so a token it never issued is the 400 the wrapper carries.
-        let offset = match input.next_token.as_deref() {
-            None => 0usize,
-            Some(token) => match token.parse::<usize>() {
-                Ok(offset) => offset,
-                Err(_) => {
-                    return Err(crate::scaffolded::Scaffolded::validation(format!(
-                        "nextToken is not a pagination token this service issued: {token}"
-                    )))
-                }
-            },
-        };
+        let offset = crate::state::next_token_offset(input.next_token.as_deref())
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
         // `maxResults` is constrained `@range(1..100)`; an absent one asks for as many as
         // that range allows.
         let page_size = crate::state::page_size(input.max_results);
@@ -242,12 +233,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let warnings = record.evaluation_warnings(execution_role_refusal);
         let evaluation_state = crate::state::evaluation_state(&warnings);
         let total = warnings.len();
-        if offset >= total.max(1) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "nextToken is not a pagination token this service issued: it resumes at \
-                 {offset}, at or past the last of the {total} evaluation warnings of plan {}",
-                input.plan_arn
-            )));
+        if !crate::state::next_token_resumes_inside(offset, total) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::undecodable_next_token_message(
+                    input.next_token.as_deref().unwrap_or_default(),
+                ),
+            ));
         }
         let end = offset.saturating_add(page_size).min(total);
         let page: Vec<ResourceWarning> =

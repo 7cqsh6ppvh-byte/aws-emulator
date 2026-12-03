@@ -163,18 +163,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The token is a position in the selected list; the only ones this service hands
-        // out are positions strictly inside it, so anything else is not one it issued.
-        let offset = match input.next_token.as_deref() {
-            None => 0usize,
-            Some(token) => match token.parse::<usize>() {
-                Ok(offset) => offset,
-                Err(_) => {
-                    return Err(crate::scaffolded::Scaffolded::validation(format!(
-                        "nextToken is not a pagination token this service issued: {token}"
-                    )))
-                }
-            },
-        };
+        // out are positions strictly inside it, so anything else is a value it cannot
+        // recover a page from — refused in this service's one wording for that.
+        let offset = crate::state::next_token_offset(input.next_token.as_deref())
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
         // `maxResults` is `@range(1..100)` with `@default: 100`, so a deserialized input
         // always carries a page size inside that range.
         let page_size = crate::state::page_size(Some(input.max_results));
@@ -215,17 +207,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         let total = selected.len();
-        // The only offsets this service hands out are 0 (no token at all) and a position
-        // strictly inside the selected list, since `nextToken` is set only when a page
-        // ends before the last item. Anything at or past the end is no more a token it
-        // issued than a non-numeric one, so it is refused rather than answered with an
-        // empty page.
-        if offset >= total.max(1) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "nextToken is not a pagination token this service issued: it resumes at \
-                 {offset}, at or past the last of the {total} executions selected for plan {}",
-                input.plan_arn
-            )));
+        // A position at or past the end of the selected list is no token this service
+        // issued either, so it is refused in the same wording rather than answered with
+        // an empty page.
+        if !crate::state::next_token_resumes_inside(offset, total) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::undecodable_next_token_message(
+                    input.next_token.as_deref().unwrap_or_default(),
+                ),
+            ));
         }
         let end = offset.saturating_add(page_size).min(total);
         let items: Vec<AbbreviatedExecution> = selected

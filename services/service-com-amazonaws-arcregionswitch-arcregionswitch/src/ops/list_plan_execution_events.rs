@@ -154,17 +154,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The token is a position in the filtered timeline; the only ones this service
         // hands out are positions strictly inside it.
-        let offset = match input.next_token.as_deref() {
-            None => 0usize,
-            Some(token) => match token.parse::<usize>() {
-                Ok(offset) => offset,
-                Err(_) => {
-                    return Err(crate::scaffolded::Scaffolded::validation(format!(
-                        "nextToken is not a pagination token this service issued: {token}"
-                    )))
-                }
-            },
-        };
+        let offset = crate::state::next_token_offset(input.next_token.as_deref())
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
         let page_size = crate::state::page_size(Some(input.max_results));
 
         let now = ::std::time::SystemTime::now();
@@ -195,12 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let total = timeline.len();
-        if offset >= total.max(1) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "nextToken is not a pagination token this service issued: it resumes at {offset}, \
-                 at or past the last of the {total} events of execution {}",
-                input.execution_id
-            )));
+        if !crate::state::next_token_resumes_inside(offset, total) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::undecodable_next_token_message(
+                    input.next_token.as_deref().unwrap_or_default(),
+                ),
+            ));
         }
         let end = offset.saturating_add(page_size).min(total);
         let items: Vec<ExecutionEvent> = timeline
