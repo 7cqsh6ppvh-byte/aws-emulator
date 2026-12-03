@@ -105,6 +105,15 @@ const BUSYBOX_TAGS: &[&str] = &[
 /// The tags the gallery's mirror of the nginx official image publishes: its `1.x` release
 /// families, the two branches that image names (`mainline`, `stable`), the Alpine-based
 /// variants of each and the `perl` build, plus `latest`.
+///
+/// SOURCE: that repository's own published tag list, which carries one family tag per RELEASE
+/// BRANCH of the server — and the server's branches advance. nginx's own release scheme names
+/// two of them at a time ("there are two versions of nginx: mainline and stable", the project's
+/// download page): a stable branch under an EVEN minor, cut from the mainline that preceded it,
+/// and the mainline branch that carries on under the next ODD minor. So the families below run
+/// from the oldest branch the mirror still carries up to the current pair, and a release of a
+/// branch cut after this list was written is published too — a family left out here is a release
+/// of the image that the gallery serves and this emulator would answer for with no image.
 const NGINX_TAGS: &[&str] = &[
     "latest",
     "mainline",
@@ -123,6 +132,10 @@ const NGINX_TAGS: &[&str] = &[
     "1.28-alpine",
     "1.29",
     "1.29-alpine",
+    "1.30",
+    "1.30-alpine",
+    "1.31",
+    "1.31-alpine",
 ];
 
 /// The tags the gallery's mirror of the Apache HTTP Server official image publishes: its
@@ -854,6 +867,83 @@ mod tests {
                 answered, *expected,
                 "case {case:?}: expected {expected:?}, got {answered:?}"
             );
+        }
+    }
+
+    /// RULE: a mirrored entry carries one tag per RELEASE BRANCH of the image it holds, and a
+    /// branch tag names the ONE release under either spelling of that repository — the gallery
+    /// alias that mirrors it and the registry it is mirrored from, with or without that
+    /// registry's namespace — so the catalogue publishes it for each and resolves all of them to
+    /// one manifest digest.
+    ///
+    /// Asserted over EVERY branch tag the entry lists rather than over a named release, so a
+    /// branch the server cut after this list was written is covered the moment it is carried:
+    /// each one also has the Alpine-based variant that image publishes beside it, which is what
+    /// a half-added branch would be missing.
+    #[test]
+    fn every_release_branch_of_a_mirrored_entry_is_published_under_either_spelling() {
+        let entry = published_repository(DOCKER_OFFICIAL_IMAGES_ALIAS, "library/nginx")
+            .expect("the gallery holds the mirrored nginx image");
+        // The branch tags of that entry: a release family of the server's `1.x` series, as its
+        // own tag list spells them, rather than a moving channel or a variant alone.
+        let branches: Vec<&str> = entry
+            .image_tags
+            .iter()
+            .copied()
+            .filter(|tag| {
+                tag.strip_prefix("1.")
+                    .is_some_and(|rest| !rest.is_empty() && rest.chars().all(char::is_numeric))
+            })
+            .collect();
+        assert!(
+            branches.len() > 1,
+            "case {:?}: expected the entry to carry the server's release branches, got {:?}",
+            entry.repository_name,
+            entry.image_tags
+        );
+        for branch in branches {
+            let variant = format!("{branch}-alpine");
+            assert!(
+                entry.image_tags.contains(&variant.as_str()),
+                "case {branch:?}: expected the Alpine-based variant {variant:?} of the branch \
+                 beside it, got {:?}",
+                entry.image_tags
+            );
+            for tag in [branch, variant.as_str()] {
+                let gallery = reference(
+                    DOCKER_OFFICIAL_IMAGES_ALIAS,
+                    entry.repository_name,
+                    Some(tag),
+                    None,
+                );
+                let through_gallery = published_image(&gallery);
+                assert_eq!(
+                    through_gallery,
+                    Some(PublishedImage::Published),
+                    "case {tag:?}: expected the gallery's mirror to publish it, got \
+                     {through_gallery:?}"
+                );
+                let digest = published_image_digest(&gallery);
+                assert!(
+                    digest.is_some(),
+                    "case {tag:?}: expected the release to resolve to a manifest digest"
+                );
+                for path in ["nginx", "library/nginx"] {
+                    let mirrored = official_image(path, tag);
+                    assert_eq!(
+                        mirrored,
+                        Some(PublishedImage::Published),
+                        "case {tag:?}: expected {path:?} on the mirrored registry to publish \
+                         it too, got {mirrored:?}"
+                    );
+                    let mirrored_digest = official_image_digest(path, tag);
+                    assert_eq!(
+                        mirrored_digest, digest,
+                        "case {tag:?}: expected {path:?} to resolve the one release's digest \
+                         {digest:?}, got {mirrored_digest:?}"
+                    );
+                }
+            }
         }
     }
 
