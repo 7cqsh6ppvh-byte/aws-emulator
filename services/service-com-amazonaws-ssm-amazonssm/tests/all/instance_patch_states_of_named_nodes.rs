@@ -608,10 +608,10 @@ async fn a_next_token_this_read_did_not_hand_out_is_refused() {
             );
             let message = parsed["Message"].as_str().or(parsed["message"].as_str());
             assert_eq!(
-                message,
-                Some(""),
+                message, None,
                 "case {case:?}: a token this read never handed out is refused with the code \
-                 alone, got {message:?}"
+                 alone — `InvalidNextToken` models its message as optional and this read \
+                 leaves it unset — got {message:?}"
             );
         }
     }

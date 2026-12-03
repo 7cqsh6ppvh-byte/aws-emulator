@@ -251,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             unsupported_result_type_message, EXISTS_ONLY_IN_AGGREGATOR_FILTERS,
             INVENTORY_TYPE_INSTANCE_INFORMATION, OPERATOR_EXISTS,
         };
-        use crate::state::{managed_node_id_is_well_formed, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{managed_node_id_is_well_formed, request_region, UNISSUED_NEXT_TOKEN};
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetInventoryErrorModeled::InternalServerError(InternalServerError {
@@ -317,7 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) if managed_node_id_is_well_formed(token) => Some(token),
             Some(_) => {
                 return Err(GetInventoryErrorModeled::InvalidNextToken(InvalidNextToken {
-                    message: Some(INVALID_NEXT_TOKEN.to_string()),
+                    message: UNISSUED_NEXT_TOKEN,
                 })
                 .into())
             }

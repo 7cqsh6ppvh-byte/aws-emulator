@@ -8,7 +8,8 @@ next refresh.
 
 What the live service enforces for some members is not what the snapshot
 declares: the `Filters` of the two Run Command history reads, the `Filters` of
-the automation execution report, the `Type` of the compliance reads' filter, and
+the automation execution report, the `Type` of the compliance reads' filter, the
+`key` of the association listing's filter, and
 the attribute
 and the data type name a node summary groups its counts by. Those shapes are
 declared in this crate's
@@ -152,6 +153,32 @@ a refusal of it states.
   extensions, so an extension aggregation counts nothing instead of counting
   nodes under another type's name.
 
+## `AssociationFilter$key` — the value set the service accepts
+
+- **What AWS does**: `ListAssociations` accepts a filter key naming the step of a
+  document a per-node execution reports under — `PluginName` — beside the nine
+  the snapshot declares, and a request naming a key outside the type is refused
+  with the constraint clause `Member must satisfy enum value set:
+  [LastExecutedBefore, Name, AssociationName, InstanceId, CloudConnectorId,
+  LastExecutedAfter, ResourceGroupName, AssociationId, PluginName,
+  AssociationStatusName]`, which is the service's own statement of the ten values
+  its filter-key type admits. RECORDED BEHAVIOUR: corpus `simparity-wire-aws-v1`,
+  fixture `ssm-list-associations-filter-key-enum` step `task#2`, where a `key`
+  outside the set is refused with that ten-value set.
+- **What the snapshot declares**: `com.amazonaws.ssm#AssociationFilterKey` with
+  the nine other keys only, so a request filtering by the plugin name would be
+  refused as a value outside the type and the refusal of any other value would
+  state a set short of what the service admits.
+- **Where it is declared**: `src/ops/types/list_associations_types.rs` (the
+  `AssociationFilter` the listing's input carries, whose `key` targets the type).
+  The value catalogue the listing reads a key from is
+  `ADMITTED_ASSOCIATION_FILTER_KEYS`, beside it. What each key NARROWS BY is the
+  store's own (`src/state/associations.rs`: `AssociationRecord::matches_filter`,
+  where a key naming an attribute no association carries admits none); the ORDER
+  a refusal states the set in is not a property of the model and lives where
+  every other value-set order of this service does, in
+  `src/service/refusal.rs`.
+
 ## `ComplianceQueryOperatorType` — the spellings the service accepts
 
 - **What AWS does**: the three compliance reads (`ListComplianceItems`,
@@ -196,19 +223,22 @@ element name, all restated exactly as the snapshot spells them.
 
 `tests/all/command_filter_local_additions.rs`,
 `tests/all/node_attribute_local_addition.rs`,
-`tests/all/automation_execution_filter_local_addition.rs` and
-`tests/all/compliance_filter_local_addition.rs` pin both halves of
+`tests/all/automation_execution_filter_local_addition.rs`,
+`tests/all/compliance_filter_local_addition.rs` and
+`tests/all/association_filter_local_addition.rs` pin both halves of
 each: the
 overlay against the snapshot, declaration for declaration, so a restatement that
 drops a member, a bound or a value fails and only the divergences above are
 allowed; and the wire, where every accepted value is used and a value outside
 the set is refused stating the whole set (the execution report's wire half is
-`tests/all/automation_boundary_refusal_wording.rs`). Every shape of the overlay
+`tests/all/automation_boundary_refusal_wording.rs` and the association listing's
+is `tests/all/association_targets_and_refusals.rs`). Every shape of the overlay
 is pinned by exactly one of those suites, which each name the shapes the others
 own, so a shape added to the overlay that no suite pins fails. If the snapshot is
 ever refreshed with
 those keys, that wider list, the three extension attributes, the extension
-type name, the two scheduled-time filter keys or the five comparison names, the
+type name, the two scheduled-time filter keys, the plugin-name filter key or the
+five comparison names, the
 suite that pins it fails —
 and the local declaration should then
 give way to the modelled shape.

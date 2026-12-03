@@ -201,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         use crate::state::{
             duplicate_filter_key_rejection, managed_node_id_is_well_formed, request_region,
-            INVALID_NEXT_TOKEN,
+            UNISSUED_NEXT_TOKEN,
         };
 
         // `CommandId`'s length, `InstanceId`'s pattern, `MaxResults`'s range, the filter
@@ -279,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     None => {
                         return Err(ListCommandInvocationsErrorModeled::InvalidNextToken(
                             InvalidNextToken {
-                                message: Some(INVALID_NEXT_TOKEN.to_string()),
+                                message: UNISSUED_NEXT_TOKEN,
                             },
                         )
                         .into())
@@ -352,7 +352,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // result holds, so it is not a page of this result to resume.
                     return Err(ListCommandInvocationsErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(INVALID_NEXT_TOKEN.to_string()),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into());

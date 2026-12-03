@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::scaffolded::Scaffolded::validation(
                     crate::state::invalid_filter_key_message(
                         &filter.key,
-                        ASSOCIATION_FILTER_KEY_VALUES,
+                        ADMITTED_ASSOCIATION_FILTER_KEYS,
                     ),
                 ));
             }
@@ -199,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(_) => {
                 return Err(ListAssociationsErrorModeled::InvalidNextToken(
                     InvalidNextToken {
-                        message: Some(crate::state::INVALID_NEXT_TOKEN.to_string()),
+                        message: crate::state::UNISSUED_NEXT_TOKEN,
                     },
                 )
                 .into())

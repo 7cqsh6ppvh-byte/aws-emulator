@@ -868,11 +868,12 @@ async fn a_token_this_report_never_issued_is_refused() {
             code, "InvalidNextToken",
             "case {case:?}: expected InvalidNextToken, got {code} with {parsed:?}"
         );
-        let message = error_message(&parsed);
-        assert_eq!(
-            message, "",
+        // The refusal is the error CODE alone: `InvalidNextToken` models its message as
+        // optional and this report leaves it unset, so the body carries no message member.
+        assert!(
+            parsed.get("Message").is_none() && parsed.get("message").is_none(),
             "case {case:?}: a token this service never issued is refused with the code alone, \
-             got {message:?}"
+             got {parsed:?}"
         );
     }
 

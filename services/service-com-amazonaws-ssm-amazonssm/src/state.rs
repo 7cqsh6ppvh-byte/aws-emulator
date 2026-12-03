@@ -2530,6 +2530,24 @@ pub fn node_page_size(max_results: Option<i32>) -> Result<usize, String> {
 /// states that refusal through the one constant, whichever error its own model gives it.
 pub const INVALID_NEXT_TOKEN: &str = "";
 
+/// The same refusal where the model gives the read the `InvalidNextToken` error: the message
+/// member is not set at all, so the body is the error CODE alone.
+///
+/// `InvalidNextToken` models its message as OPTIONAL
+/// (`smithy_query(query="shape",shape="InvalidNextToken")`), and a refusal that states no
+/// sentence states it by leaving that member out rather than by carrying an empty one — so a
+/// client enumerating the members of the body reads the same shape the service sends.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-association-executions-invalid-next-token` step `task#3`): a
+/// `DescribeAssociationExecutions` given a token the service never issued is refused 400
+/// `InvalidNextToken` with NO message member in the body.
+///
+/// The reads whose refusal travels through the shape-level `ValidationException` instead
+/// carry that envelope's own message member, which is where [`INVALID_NEXT_TOKEN`]'s empty
+/// sentence is stated.
+pub const UNISSUED_NEXT_TOKEN: Option<String> = None;
+
 /// How a Parameter Store read states a `NextToken` it did not issue: the same class, worded
 /// with the rejected token, so a paginating client can see WHICH of the tokens it holds was
 /// refused.

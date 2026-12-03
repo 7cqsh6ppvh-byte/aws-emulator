@@ -76,15 +76,6 @@ fn ids(response: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The refusal message of a failure body.
-fn error_message(body: &Value) -> String {
-    body["message"]
-        .as_str()
-        .or_else(|| body["Message"].as_str())
-        .unwrap_or("<no message>")
-        .to_string()
-}
-
 /// One association the fixture creates: the label a row names it by, and the create that
 /// persists it.
 struct Fixture {
@@ -641,11 +632,12 @@ async fn a_token_this_listing_never_issued_is_refused() {
             code, "InvalidNextToken",
             "case {case:?}: expected InvalidNextToken, got {code} with {parsed:?}"
         );
-        let message = error_message(&parsed);
-        assert_eq!(
-            message, "",
+        // The refusal is the error CODE alone: `InvalidNextToken` models its message as
+        // optional and this listing leaves it unset, so the body carries no message member.
+        assert!(
+            parsed.get("Message").is_none() && parsed.get("message").is_none(),
             "case {case:?}: a token this service never issued is refused with the code alone, \
-             got {message:?}"
+             got {parsed:?}"
         );
     }
 

@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page_cursor, page_token, unknown_document_filter_key_message, DocumentListingFilter,
             FILTER_KEY_OWNER, ONE_OWNER_PER_REQUEST, ONE_TAG_KEY_PER_REQUEST,
         };
-        use crate::state::{request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{request_region, UNISSUED_NEXT_TOKEN};
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListDocumentsErrorModeled::InternalServerError(
@@ -310,7 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(ListDocumentsErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(INVALID_NEXT_TOKEN.to_string()),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into())

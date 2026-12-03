@@ -381,8 +381,17 @@ fn creation_rows() -> Vec<Row> {
                 ("TargetMaps", json!([{"BucketName": ["logs-bucket"]}])),
                 ("ScheduleOffset", json!(3)),
                 ("AutomationTargetParameterName", json!("BucketName")),
+                // The resources this association runs on are named by the target map rather
+                // than by criteria, so State Manager registers it against the no-op
+                // automation target (`all/association_targets_and_refusals.rs` pins the rule
+                // over every form a create takes).
+                (
+                    "Targets",
+                    json!([{"Key": "aws:NoOpAutomationTag",
+                            "Values": ["AWS-NoOpAutomationTarget-Value"]}]),
+                ),
             ],
-            unset: vec!["Targets", "InstanceId"],
+            unset: vec!["InstanceId"],
         },
         Row {
             case: "the document named by its ARN, with an output location",

@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             step_execution_page_size, StepExecutionRecord,
         };
         use crate::state::{
-            invalid_filter_key_message, is_activation_id, request_region, INVALID_NEXT_TOKEN,
+            invalid_filter_key_message, is_activation_id, request_region, UNISSUED_NEXT_TOKEN,
         };
 
         // `AutomationExecutionId`'s length, `MaxResults`'s range, the filter list's length
@@ -219,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     DescribeAutomationStepExecutionsErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(INVALID_NEXT_TOKEN.to_string()),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into(),
@@ -291,7 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         DescribeAutomationStepExecutionsErrorModeled::InvalidNextToken(
                             InvalidNextToken {
-                                message: Some(INVALID_NEXT_TOKEN.to_string()),
+                                message: UNISSUED_NEXT_TOKEN,
                             },
                         )
                         .into(),

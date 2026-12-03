@@ -52,7 +52,7 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     AlarmConfiguration, Association, AssociationDescription, AssociationOverview,
     AssociationStatus, InstanceAssociation, InstanceAssociationOutputLocation,
-    InstanceAssociationStatusInfo, Target, TargetLocation, ASSOCIATION_FILTER_KEY_VALUES,
+    InstanceAssociationStatusInfo, Target, TargetLocation,
 };
 
 use super::ComAmazonawsSsmAmazonssmState;
@@ -203,6 +203,29 @@ pub const INVALID_SCHEDULE: &str =
 /// and TargetMaps can't be specified together" (`CreateAssociationRequest$TargetMaps`).
 pub const TARGETS_AND_TARGET_MAPS: &str = "Both Targets and TargetMaps can't be specified together";
 
+/// The `Target$Key` of the NO-OP automation target: the target Systems Manager publishes for
+/// an association that runs an Automation runbook without selecting resources of its own, so
+/// the association carries a target while the resources it runs on are named another way.
+pub const NO_OP_AUTOMATION_TARGET_KEY: &str = "aws:NoOpAutomationTag";
+
+/// Its one `Target$Values` entry, published beside the key above as the pair a caller writes
+/// for such an association.
+pub const NO_OP_AUTOMATION_TARGET_VALUE: &str = "AWS-NoOpAutomationTarget-Value";
+
+/// That target as a modelled `Target`, built once here so every version written with it
+/// carries the same key and value ([`AssociationVersionRecord::registered_targets`]).
+///
+/// It selects no managed node, exactly like the empty target list it stands in for: its key
+/// names nothing a node is selected by ([`super::commands::nodes_matching_target`]), so an
+/// association registered with it is dispatched to no node and reports the run of a target
+/// set that selected none.
+pub fn no_op_automation_target() -> Target {
+    Target {
+        key: Some(NO_OP_AUTOMATION_TARGET_KEY.to_string()),
+        values: Some(vec![NO_OP_AUTOMATION_TARGET_VALUE.to_string()]),
+    }
+}
+
 /// How this service states that an id names no association of the endpoint a call was asked
 /// through, for the operation whose recorded refusal NAMES the id that way:
 /// `AssociationDoesNotExist` carrying "Association id <AssociationId> does not exist" — the
@@ -294,6 +317,36 @@ pub const INVALID_ASSOCIATION_VERSION: &str =
     "The version you specified isn't valid. Use ListAssociationVersions to view all \
      versions of an association according to the association ID. Or, use the $LATEST \
      parameter to view the latest version of the association.";
+
+/// How the READ of one association states an `AssociationVersion` the association does not
+/// hold: "Association version <version> does not exist for association <AssociationId>.
+/// Association version must be greater than 0 and less than or equal to the latest version.
+/// The latest version is <latest>."
+///
+/// Fixed text around three facts of the request and the store — the version the call asked
+/// for, the id of the association it asked about and the version that association holds last
+/// — so a caller is told WHICH version it named and which versions it may read, rather than
+/// being sent to another operation to find out.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-association-version-pattern` step `task#7`): a `DescribeAssociation` naming
+/// a version past the one the association holds last is refused 400 with this sentence.
+///
+/// The WRITE of an association states [`INVALID_ASSOCIATION_VERSION`] for a version that is
+/// not the latest, which is a different claim about the request — "you must specify the
+/// latest association version in the service" is concurrency control rather than a version
+/// lookup — so neither sentence is derived from the other.
+pub fn association_version_does_not_exist(
+    version: &str,
+    association_id: &str,
+    latest: u64,
+) -> String {
+    format!(
+        "Association version {version} does not exist for association {association_id}. \
+         Association version must be greater than 0 and less than or equal to the latest \
+         version. The latest version is {latest}."
+    )
+}
 
 /// The smallest interval a `rate` schedule may name, in minutes: the Systems Manager User
 /// Guide's "Reference: Cron and rate expressions for Systems Manager" gives 30 minutes as
@@ -434,11 +487,13 @@ pub fn is_association_id(candidate: &str) -> bool {
     groups.next().is_none()
 }
 
-/// Whether `key` is a key an association listing filters on — the modelled
-/// `AssociationFilterKey` enum, which is what tells an accepted filter from a refused one.
-/// The comparison is exact: a filter key is a name, not a prose label.
+/// Whether `key` is a key an association listing filters on — the `AssociationFilterKey`
+/// value set this service's own model declares (the overlay beside the published snapshot,
+/// `crate::ops::types::ADMITTED_ASSOCIATION_FILTER_KEYS`), which is what tells an accepted
+/// filter from a refused one. The comparison is exact: a filter key is a name, not a prose
+/// label.
 pub fn is_association_filter_key(key: &str) -> bool {
-    ASSOCIATION_FILTER_KEY_VALUES.contains(&key)
+    crate::ops::types::ADMITTED_ASSOCIATION_FILTER_KEYS.contains(&key)
 }
 
 /// One version of an association: everything a create or an update sets, held as that call
@@ -490,6 +545,40 @@ pub struct AssociationVersionRecord {
 }
 
 impl AssociationVersionRecord {
+    /// The targets this version is REGISTERED with: the criteria the call supplied, or the
+    /// no-op automation target where the call named the resources the association runs on
+    /// through a target MAP or a target LOCATION rather than through criteria.
+    ///
+    /// State Manager dispatches an association to the resources its targets select, so an
+    /// association carries a target even when the resources are named another way: "a
+    /// key-value mapping of document parameters to target resources" (`TargetMaps`) and "a
+    /// combination of Amazon Web Services Regions and Amazon Web Services accounts where you
+    /// want to run the association" (`TargetLocations`) each name those resources without
+    /// naming criteria, and the target State Manager registers in their place is the one
+    /// Systems Manager publishes for an association that selects no resource of its own
+    /// ([`NO_OP_AUTOMATION_TARGET_KEY`]). `names_a_node` is a create that named its node
+    /// through the deprecated `InstanceId` member, which IS the resource the association
+    /// runs on and needs no target in its place.
+    ///
+    /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+    /// `ssm-association-batch-target-map-key-beyond-model-length-accepted` steps `task#3`
+    /// and `task#4`, and `ssm-create-association-target-location-concurrency-length` step
+    /// `task#5`): an association created with target maps, and one created with target
+    /// locations, each report that one target from the call that created them and from every
+    /// read of them afterwards.
+    ///
+    /// Applied where a version is WRITTEN, so one reading serves the create of an
+    /// association, the create of a batch of them and the update that applies a new version.
+    pub fn registered_targets(&mut self, names_a_node: bool) {
+        if !self.targets.is_empty() || names_a_node {
+            return;
+        }
+        if self.target_maps.is_empty() && self.target_locations.is_empty() {
+            return;
+        }
+        self.targets = vec![no_op_automation_target()];
+    }
+
     /// This version as the STARTING POINT of the next one: the whole configuration in force,
     /// numbered `version` and dated `created_at`, for the call appending it to overwrite the
     /// members it supplies.
@@ -1079,6 +1168,11 @@ impl AssociationRecord {
             // A cloud connector is not something a create or an update of an association
             // names, so no association carries a connector id to compare.
             "CloudConnectorId" => false,
+            // The step of a document a per-node execution reports its output under
+            // (`CommandInvocation$CommandPlugins`, `GetCommandInvocation$PluginName`), which
+            // belongs to a RUN rather than to the association's own configuration: no
+            // association carries a plugin name to compare, so the filter admits none.
+            "PluginName" => false,
             _ => false,
         }
     }

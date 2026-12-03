@@ -192,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             INVALID_TYPE_NAME, OPS_DATA_TYPE_EC2_INSTANCE_INFORMATION, OPS_DATA_TYPE_OPS_ITEM,
         };
         use crate::state::resource_data_syncs::{sync_not_found_message, SYNC_TYPE_FROM_SOURCE};
-        use crate::state::{non_empty, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{non_empty, request_region, UNISSUED_NEXT_TOKEN};
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetOpsSummaryErrorModeled::InternalServerError(InternalServerError {
@@ -329,7 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => {
                 let Some(at) = selected.iter().position(|item| item.id == token) else {
                     return Err(GetOpsSummaryErrorModeled::InvalidNextToken(InvalidNextToken {
-                        message: Some(INVALID_NEXT_TOKEN.to_string()),
+                        message: UNISSUED_NEXT_TOKEN,
                     })
                     .into());
                 };

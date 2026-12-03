@@ -892,14 +892,15 @@ async fn a_report_refuses_what_it_cannot_serve() {
     ] {
         let (status, refused) = describe(&router, &id, &json!({"NextToken": token})).await;
         assert_eq!(
-            (status, error_code(&refused), error_message(&refused)),
-            (
-                400,
-                "InvalidNextToken".to_string(),
-                // A token this service never issued is refused with the code alone.
-                String::new()
-            ),
+            (status, error_code(&refused)),
+            (400, "InvalidNextToken".to_string()),
             "case {case:?}: expected the modelled token refusal, got {status} with {refused:?}"
+        );
+        // A token this service never issued is refused with the code alone: the modelled
+        // message member is left unset, so the body carries none.
+        assert!(
+            refused.get("Message").is_none() && refused.get("message").is_none(),
+            "case {case:?}: expected no message member in the body, got {refused:?}"
         );
     }
 

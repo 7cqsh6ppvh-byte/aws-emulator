@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not shared with, resumes nothing this read handed out.
         let invalid_token = || {
             DescribeDocumentPermissionErrorModeled::InvalidNextToken(InvalidNextToken {
-                message: Some(crate::state::INVALID_NEXT_TOKEN.to_string()),
+                message: crate::state::UNISSUED_NEXT_TOKEN,
             })
         };
         let resume_from = match input.next_token.as_deref() {

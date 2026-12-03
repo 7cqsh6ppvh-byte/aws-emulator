@@ -610,6 +610,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let record = store
                 .association_mut(&region, &input.association_id)
                 .ok_or_else(does_not_exist)?;
+            // An association left with no target criteria while its resources are named
+            // through a target map or a target location is registered against the no-op
+            // automation target, the way a create registers one
+            // ([`crate::state::associations::AssociationVersionRecord::registered_targets`]).
+            applied.registered_targets(record.instance_id.is_some());
             // The appended version is the one in force from now on, so the document the
             // association applies is taken from it
             // ([`crate::state::associations::AssociationRecord::push_version`]).

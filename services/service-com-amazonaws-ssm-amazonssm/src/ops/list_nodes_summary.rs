@@ -214,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::parameter_pagination::already_served;
         use crate::state::node_listing::NodeReadRefusal;
         use crate::state::{node_listing, node_summary};
-        use crate::state::{non_empty, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{non_empty, request_region, UNISSUED_NEXT_TOKEN};
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListNodesSummaryErrorModeled::InternalServerError(
@@ -288,7 +288,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(ListNodesSummaryErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(INVALID_NEXT_TOKEN.to_string()),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into())

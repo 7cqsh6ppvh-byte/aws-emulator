@@ -72,10 +72,12 @@ const RESTATED_HERE: &[&str] = &[
 ];
 
 /// The rest of the overlay, pinned by the suites that own it
-/// (`all/command_filter_local_additions.rs`, `all/node_attribute_local_addition.rs` and
-/// `all/compliance_filter_local_addition.rs`): the
+/// (`all/command_filter_local_additions.rs`, `all/node_attribute_local_addition.rs`,
+/// `all/compliance_filter_local_addition.rs` and
+/// `all/association_filter_local_addition.rs`): the
 /// two Run Command history reads' inputs, the aggregator a node summary groups by, the
-/// compliance filter, and the shapes their members target. Named here so a shape added to
+/// compliance filter, the association listing's filter, and the shapes their members target.
+/// Named here so a shape added to
 /// the overlay that NO suite pins fails this check instead of drifting from the snapshot
 /// unnoticed.
 const RESTATED_ELSEWHERE: &[&str] = &[
@@ -100,6 +102,9 @@ const RESTATED_ELSEWHERE: &[&str] = &[
     "com.amazonaws.ssm#NodeAggregatorType",
     "com.amazonaws.ssm#NodeTypeName",
     "com.amazonaws.ssm#NodeAttributeName",
+    "com.amazonaws.ssm#AssociationFilter",
+    "com.amazonaws.ssm#AssociationFilterKey",
+    "com.amazonaws.ssm#AssociationFilterValue",
 ];
 
 /// The `shapes` object of one model document.

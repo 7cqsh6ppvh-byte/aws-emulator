@@ -348,6 +348,10 @@ impl ComAmazonawsSsmAmazonssmState {
         // it tracks rather than the absence of one, and every read of it reports which version
         // it was pinned to.
         version.document_version = Some(requested_version);
+        // An association whose resources are named through a target map or a target location
+        // rather than through criteria is registered against the no-op automation target
+        // ([`super::associations::AssociationVersionRecord::registered_targets`]).
+        version.registered_targets(instance_id.is_some());
         // The version the association is created with is also the version it is DESCRIBED
         // from, so it is read here rather than selected back out of the record: a create
         // reports the version it minted, never none.

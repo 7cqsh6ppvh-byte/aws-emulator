@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::node_listing;
         use crate::state::node_listing::NodeReadRefusal;
-        use crate::state::{non_empty, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{non_empty, request_region, UNISSUED_NEXT_TOKEN};
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListNodesErrorModeled::InternalServerError(InternalServerError {
@@ -263,7 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(position) => Some(position),
                 None => {
                     return Err(ListNodesErrorModeled::InvalidNextToken(InvalidNextToken {
-                        message: Some(INVALID_NEXT_TOKEN.to_string()),
+                        message: UNISSUED_NEXT_TOKEN,
                     })
                     .into())
                 }

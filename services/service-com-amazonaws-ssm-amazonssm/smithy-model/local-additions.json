@@ -266,6 +266,68 @@
         }
       }
     },
+    "com.amazonaws.ssm#AssociationFilter": {
+      "type": "structure",
+      "members": {
+        "key": {
+          "target": "com.amazonaws.ssm#AssociationFilterKey",
+          "traits": { "smithy.api#required": {} }
+        },
+        "value": {
+          "target": "com.amazonaws.ssm#AssociationFilterValue",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.ssm#AssociationFilterKey": {
+      "type": "enum",
+      "members": {
+        "InstanceId": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "InstanceId" }
+        },
+        "Name": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Name" }
+        },
+        "AssociationId": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AssociationId" }
+        },
+        "AssociationStatusName": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AssociationStatusName" }
+        },
+        "LastExecutedBefore": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "LastExecutedBefore" }
+        },
+        "LastExecutedAfter": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "LastExecutedAfter" }
+        },
+        "AssociationName": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AssociationName" }
+        },
+        "ResourceGroupName": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ResourceGroupName" }
+        },
+        "CloudConnectorId": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CloudConnectorId" }
+        },
+        "PluginName": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PluginName" }
+        }
+      }
+    },
+    "com.amazonaws.ssm#AssociationFilterValue": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1 } }
+    },
     "com.amazonaws.ssm#NodeAggregator": {
       "type": "structure",
       "members": {

@@ -240,11 +240,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // association does not hold is what `InvalidAssociationVersion` reports.
         let selector = non_empty(input.association_version.as_deref())
             .unwrap_or(crate::state::associations::ASSOCIATION_VERSION_LATEST);
+        // The refusal NAMES the version asked for, the association asked about and the
+        // version that association holds last, which is what a caller needs to ask again
+        // ([`crate::state::associations::association_version_does_not_exist`]).
         let Some(description) = held.description_of(selector, now) else {
             return Err(DescribeAssociationErrorModeled::InvalidAssociationVersion(
                 InvalidAssociationVersion {
                     message: Some(
-                        crate::state::associations::INVALID_ASSOCIATION_VERSION.to_string(),
+                        crate::state::associations::association_version_does_not_exist(
+                            selector,
+                            &held.association_id,
+                            held.latest_version(),
+                        ),
                     ),
                 },
             )

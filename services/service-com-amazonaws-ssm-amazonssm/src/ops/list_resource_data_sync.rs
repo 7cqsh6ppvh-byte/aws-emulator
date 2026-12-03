@@ -168,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::resource_data_syncs::{
             addressed_sync_type, is_sync_name, page_size, sync_type_rejection,
         };
-        use crate::state::INVALID_NEXT_TOKEN;
+        use crate::state::UNISSUED_NEXT_TOKEN;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(_) => {
                 return Err(ListResourceDataSyncErrorModeled::InvalidNextToken(
                     InvalidNextToken {
-                        message: Some(INVALID_NEXT_TOKEN.to_string()),
+                        message: UNISSUED_NEXT_TOKEN,
                     },
                 )
                 .into())

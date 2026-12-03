@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::compliance_items as compliance;
-        use crate::state::{managed_node_id_is_well_formed, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{managed_node_id_is_well_formed, request_region, UNISSUED_NEXT_TOKEN};
 
         // The `ResourceIds` and `ResourceTypes` list lengths and the `MaxResults` range are
         // MODELLED constraints the centralized walk has already refused anything outside of.
@@ -285,7 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(ListComplianceItemsErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(INVALID_NEXT_TOKEN.to_string()),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into())

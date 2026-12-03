@@ -188,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             LIST_COMMANDS_STATUS_FILTER_VALUES, NODE_ID_WITH_PENDING_STATUS,
         };
         use crate::state::{
-            duplicate_filter_key_rejection, request_region, INVALID_NEXT_TOKEN,
+            duplicate_filter_key_rejection, request_region, UNISSUED_NEXT_TOKEN,
         };
 
         // `CommandId`'s length, `InstanceId`'s pattern, `MaxResults`'s range, the filter
@@ -267,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) if is_command_id(token) => Some(token.to_string()),
             Some(_) => {
                 return Err(ListCommandsErrorModeled::InvalidNextToken(InvalidNextToken {
-                    message: Some(INVALID_NEXT_TOKEN.to_string()),
+                    message: UNISSUED_NEXT_TOKEN,
                 })
                 .into())
             }
@@ -336,7 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The token is shaped like a command id but names no command this
                     // result holds, so it is not a page of this result to resume.
                     return Err(ListCommandsErrorModeled::InvalidNextToken(InvalidNextToken {
-                        message: Some(INVALID_NEXT_TOKEN.to_string()),
+                        message: UNISSUED_NEXT_TOKEN,
                     })
                     .into());
                 };

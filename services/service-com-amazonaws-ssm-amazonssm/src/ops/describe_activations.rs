@@ -153,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             activation_page_size, is_activation_filter_key, is_activation_id, request_region,
-            INVALID_ACTIVATION_FILTER, INVALID_NEXT_TOKEN,
+            INVALID_ACTIVATION_FILTER, UNISSUED_NEXT_TOKEN,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(_) => {
                 return Err(DescribeActivationsErrorModeled::InvalidNextToken(
                     InvalidNextToken {
-                        message: Some(INVALID_NEXT_TOKEN.to_string()),
+                        message: UNISSUED_NEXT_TOKEN,
                     },
                 )
                 .into())

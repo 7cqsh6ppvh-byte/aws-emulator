@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::document_listing::document_page_size;
-        use crate::state::{document_not_found_message, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{document_not_found_message, request_region, UNISSUED_NEXT_TOKEN};
 
         // `Name`'s pattern and `MaxResults`'s range are MODELLED constraints, so the
         // centralized walk has already refused anything outside them.
@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 _ => {
                     return Err(ListDocumentVersionsErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(INVALID_NEXT_TOKEN.to_string()),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into())

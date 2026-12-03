@@ -328,6 +328,33 @@ const EXECUTION_PREVIEW_ID_PATTERN: &str =
 const PARAMETER_STRING_FILTER_KEY_PATTERN: &str =
     "^(tag:.+|Name|Type|KeyId|Path|Label|Tier|DataType)$";
 
+/// `com.amazonaws.ssm#MaxConcurrency`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="MaxConcurrency")`: `length 1..7` with this pattern),
+/// which this service publishes as declared — the whole-value pair included, so the grammar a
+/// clause hands a caller admits exactly the values the service accepts.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-association-target-location-targets-max-concurrency-pattern` step `task#1`): a
+/// `CreateAssociation` whose target location carries a concurrency outside the expression is
+/// refused with it quoted, the anchors included.
+///
+/// One text, which every concurrency member of this service targets — the rate control of a
+/// command, of an automation, of a maintenance-window task and of a target location alike —
+/// so publishing it belongs to the expression, as it does for every other entry of
+/// [`PUBLISHED_AS_DECLARED`].
+const MAX_CONCURRENCY_PATTERN: &str = "^([1-9][0-9]*|[1-9][0-9]%|[1-9]%|100%)$";
+
+/// `com.amazonaws.ssm#AssociationVersion`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="AssociationVersion")`), which this service publishes
+/// as the bare alternation the model's own GROUP encloses — without the whole-value pair AND
+/// without that group ([`PUBLISHED_WITHOUT_THE_WRAPPING_GROUP`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-association-version-pattern` step `task#4`): a `DescribeAssociation` whose
+/// `AssociationVersion` is outside the alternation is refused quoting
+/// `([$]LATEST)|([1-9][0-9]*)`, which is neither group the model wrote around it.
+const ASSOCIATION_VERSION_PATTERN: &str = "^(([$]LATEST)|([1-9][0-9]*))$";
+
 /// The expression a value of a MANAGED-NODE filter has to satisfy, which this service
 /// publishes with the whole-value pair the model wrote it in: any run of 1 to 100000
 /// characters.
@@ -364,6 +391,7 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     NODE_FILTER_VALUE_PATTERN,
     RESOURCE_DATA_SYNC_KMS_KEY_ARN_PATTERN,
     PARAMETER_KEY_ID_PATTERN,
+    MAX_CONCURRENCY_PATTERN,
 ];
 
 /// The expressions this service publishes as the bare expression the model's own GROUP
@@ -378,7 +406,8 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
 /// the alternation. A name a caller chooses is published the other way, the group included
 /// ([`CHOSEN_NAME_PATTERN`]), so which form a shape is published with is reference data about
 /// the SHAPE exactly as the two lists above are.
-const PUBLISHED_WITHOUT_THE_WRAPPING_GROUP: &[&str] = &[PARAMETER_STRING_FILTER_KEY_PATTERN];
+const PUBLISHED_WITHOUT_THE_WRAPPING_GROUP: &[&str] =
+    &[PARAMETER_STRING_FILTER_KEY_PATTERN, ASSOCIATION_VERSION_PATTERN];
 
 /// The expressions this service publishes with the anchor they OPEN with and without the one
 /// they close with — one more form of the same reference data [`PUBLISHED_AS_DECLARED`]
@@ -2174,6 +2203,16 @@ mod tests {
                 "a managed-node filter value, published as the model declares it",
                 NODE_FILTER_VALUE_PATTERN,
                 NODE_FILTER_VALUE_PATTERN,
+            ),
+            (
+                "a rate control, published as the model declares it",
+                MAX_CONCURRENCY_PATTERN,
+                MAX_CONCURRENCY_PATTERN,
+            ),
+            (
+                "an association version, published as the bare alternation its group holds",
+                ASSOCIATION_VERSION_PATTERN,
+                "([$]LATEST)|([1-9][0-9]*)",
             ),
             (
                 "an expression with no pair to drop",

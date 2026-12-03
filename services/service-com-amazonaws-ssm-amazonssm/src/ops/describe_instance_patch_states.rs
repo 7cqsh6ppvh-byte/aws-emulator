@@ -159,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::instance_patch_states::named_instance_patch_state_page_size;
-        use crate::state::{managed_node_id_is_well_formed, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{managed_node_id_is_well_formed, request_region, UNISSUED_NEXT_TOKEN};
 
         // The `InstanceIds` list's length, each id's own spelling and the `MaxResults` range
         // are MODELLED constraints the centralized walk has already refused anything outside
@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(_) => {
                 return Err(DescribeInstancePatchStatesErrorModeled::InvalidNextToken(
                     InvalidNextToken {
-                        message: Some(INVALID_NEXT_TOKEN.to_string()),
+                        message: UNISSUED_NEXT_TOKEN,
                     },
                 )
                 .into())

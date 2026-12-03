@@ -228,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         ListResourceComplianceSummariesErrorModeled::InvalidNextToken(
                             InvalidNextToken {
-                                message: Some(crate::state::INVALID_NEXT_TOKEN.to_string()),
+                                message: crate::state::UNISSUED_NEXT_TOKEN,
                             },
                         )
                         .into(),

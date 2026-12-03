@@ -171,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             instance_patch_state_filter_rejection, instance_patch_state_filter_value,
             instance_patch_state_page_size,
         };
-        use crate::state::{managed_node_id_is_well_formed, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{managed_node_id_is_well_formed, request_region, UNISSUED_NEXT_TOKEN};
 
         // The `Filters` list's length, each filter's `Values` count and the `MaxResults`
         // range are MODELLED constraints the centralized walk has already refused anything
@@ -226,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     DescribeInstancePatchStatesForPatchGroupErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(INVALID_NEXT_TOKEN.to_string()),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into(),
