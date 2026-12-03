@@ -1155,3 +1155,262 @@ async fn a_reused_identity_source_token_conflicts_however_its_payload_would_be_r
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The ONE decision every @idempotencyToken create reaches
+// ---------------------------------------------------------------------------
+
+/// One `@idempotencyToken` create, and two requests to it that are genuinely
+/// different.
+struct CreateRow {
+    case: &'static str,
+    /// The kind of resource the create mints, spelled as this service's operation
+    /// names spell it: `Create<kind>`, `Get<kind>`, `Delete<kind>`.
+    kind: &'static str,
+    /// The response member naming the created resource, which is also the member
+    /// a read or a delete of that resource addresses it by.
+    id_member: &'static str,
+    /// The operation that lists the resources of this kind, and the member of its
+    /// response that carries them.
+    list_operation: &'static str,
+    list_member: &'static str,
+    /// The `ResourceType` a conflict over this kind of resource reports, from
+    /// `smithy_query(query="shape", shape="ResourceType")`: one of
+    /// `IDENTITY_SOURCE`, `POLICY_STORE`, `POLICY`, `POLICY_TEMPLATE`, `SCHEMA`,
+    /// `POLICY_STORE_ALIAS`.
+    resource_type: &'static str,
+    /// The request the token is used with, carrying no `clientToken` of its own.
+    first: Value,
+    /// A request differing from `first` in exactly one parameter, so the two can
+    /// never render alike.
+    second: Value,
+}
+
+/// The request a read or a delete of one created resource carries: the store it
+/// lives in, and the id member the create reported it under. For a policy store
+/// those are the same member, so the reference is the store itself.
+fn reference(store_id: &str, id_member: &str, resource_id: &str) -> Value {
+    let mut body = json!({ "policyStoreId": store_id });
+    body[id_member] = json!(resource_id);
+    body
+}
+
+/// The ids of the resources of `row`'s kind that state currently holds, read
+/// through that kind's own list operation — so "nothing was created" is a claim
+/// about state and not about the answer a create returned.
+async fn listed(router: &MultiServiceRouter, row: &CreateRow, store_id: &str) -> Vec<String> {
+    // Only a policy store is listed account-wide; everything else is listed
+    // inside the store that holds it.
+    let request = if row.kind == "PolicyStore" {
+        json!({})
+    } else {
+        json!({ "policyStoreId": store_id })
+    };
+    let body = ok(router, row.list_operation, &request).await;
+    body[row.list_member]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item[row.id_member].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Every create in this service that carries an `@idempotencyToken` reaches the
+/// SAME decision about the token it was given, so the rows below are one per
+/// create and each is driven through all of it: a request with no token is never
+/// a replay, a token replayed with the same parameters answers with the resource
+/// the first call created and creates nothing, a token replayed with different
+/// parameters is the modelled 409 naming that resource, and a token whose
+/// resource has since been deleted creates afresh rather than answering with
+/// something that is no longer there.
+#[tokio::test]
+async fn one_replay_decision_serves_every_idempotency_token_create() {
+    let router = router();
+    let store_id = store(&router).await;
+    let pool = pool_arn(&router).await;
+
+    let rows = [
+        CreateRow {
+            case: "CreatePolicyStore, differing in its description",
+            kind: "PolicyStore",
+            id_member: "policyStoreId",
+            list_operation: "ListPolicyStores",
+            list_member: "policyStores",
+            resource_type: "POLICY_STORE",
+            first: json!({
+                "validationSettings": { "mode": "OFF" },
+                "description": "the first call",
+            }),
+            second: json!({
+                "validationSettings": { "mode": "OFF" },
+                "description": "another call entirely",
+            }),
+        },
+        CreateRow {
+            case: "CreatePolicy, differing in its definition's description",
+            kind: "Policy",
+            id_member: "policyId",
+            list_operation: "ListPolicies",
+            list_member: "policies",
+            resource_type: "POLICY",
+            first: json!({
+                "policyStoreId": store_id,
+                "definition": {
+                    "static": { "statement": STATEMENT, "description": "the first call" }
+                },
+            }),
+            second: json!({
+                "policyStoreId": store_id,
+                "definition": {
+                    "static": { "statement": STATEMENT, "description": "another call entirely" }
+                },
+            }),
+        },
+        CreateRow {
+            case: "CreatePolicyTemplate, differing in its description",
+            kind: "PolicyTemplate",
+            id_member: "policyTemplateId",
+            list_operation: "ListPolicyTemplates",
+            list_member: "policyTemplates",
+            resource_type: "POLICY_TEMPLATE",
+            first: json!({
+                "policyStoreId": store_id,
+                "statement": TEMPLATE_STATEMENT,
+                "description": "the first call",
+            }),
+            second: json!({
+                "policyStoreId": store_id,
+                "statement": TEMPLATE_STATEMENT,
+                "description": "another call entirely",
+            }),
+        },
+        CreateRow {
+            case: "CreateIdentitySource, differing in its principalEntityType",
+            kind: "IdentitySource",
+            id_member: "identitySourceId",
+            list_operation: "ListIdentitySources",
+            list_member: "identitySources",
+            resource_type: "IDENTITY_SOURCE",
+            first: json!({
+                "policyStoreId": store_id,
+                "configuration": cognito_provider(&pool),
+                "principalEntityType": "MyCorp::User",
+            }),
+            second: json!({
+                "policyStoreId": store_id,
+                "configuration": cognito_provider(&pool),
+                "principalEntityType": "MyCorp::Visitor",
+            }),
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let create = format!("Create{}", row.kind);
+        let read = format!("Get{}", row.kind);
+        let remove = format!("Delete{}", row.kind);
+        let token = format!("one-decision-{index}");
+
+        // A request that carries NO token is never a replay: two identical calls
+        // create two resources.
+        let held = listed(&router, row, &store_id).await.len();
+        let one = ok(&router, &create, &row.first).await;
+        let two = ok(&router, &create, &row.first).await;
+        assert_ne!(
+            one[row.id_member], two[row.id_member],
+            "case {case:?}: a tokenless request must create its own resource, got {one} and {two}"
+        );
+        assert_eq!(
+            listed(&router, row, &store_id).await.len(),
+            held + 2,
+            "case {case:?}: expected two more than the {held} resources already held, got {:?}",
+            listed(&router, row, &store_id).await
+        );
+
+        // The token's first call, and then its replay: the SAME answer, and
+        // nothing new in state.
+        let mut first = row.first.clone();
+        first["clientToken"] = json!(token);
+        let created = ok(&router, &create, &first).await;
+        let created_id = created[row.id_member]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !created_id.is_empty(),
+            "case {case:?}: expected {create} to report a {}, got {created}",
+            row.id_member
+        );
+        let replay = ok(&router, &create, &first).await;
+        assert_eq!(
+            replay, created,
+            "case {case:?}: the same token and parameters must replay {created}, got {replay}"
+        );
+        let after_replay = listed(&router, row, &store_id).await;
+        assert_eq!(
+            after_replay.len(),
+            held + 3,
+            "case {case:?}: the replay must create nothing, got {after_replay:?}"
+        );
+        assert!(
+            after_replay.contains(&created_id),
+            "case {case:?}: expected state to still hold {created_id}, got {after_replay:?}"
+        );
+
+        // The same token with different parameters: the modelled 409, naming the
+        // resource the token already created, and state untouched.
+        let mut second = row.second.clone();
+        second["clientToken"] = json!(token);
+        let (status, body) = call(&router, &create, &second).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: expected HTTP 409 for a reused token with different parameters, \
+             got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ConflictException",
+            "case {case:?}: expected a ConflictException, got {body}"
+        );
+        assert_eq!(
+            body["resources"],
+            json!([{ "resourceId": created_id, "resourceType": row.resource_type }]),
+            "case {case:?}: expected the conflict to name {created_id} as a {}, got {body}",
+            row.resource_type
+        );
+        assert_eq!(
+            listed(&router, row, &store_id).await,
+            after_replay,
+            "case {case:?}: the refused call must have changed nothing, got {:?}",
+            listed(&router, row, &store_id).await
+        );
+
+        // Once the resource the token is recorded against is deleted the record
+        // names nothing: the same token with the same parameters creates afresh
+        // rather than answering with a resource that is gone.
+        let addressed = reference(&store_id, row.id_member, &created_id);
+        ok(&router, &remove, &addressed).await;
+        let (status, gone) = call(&router, &read, &addressed).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected {read} of the deleted {created_id} to answer 404, \
+             got {status} {gone}"
+        );
+        let fresh = ok(&router, &create, &first).await;
+        let fresh_id = fresh[row.id_member]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_ne!(
+            fresh_id, created_id,
+            "case {case:?}: expected a stale record to create afresh, got {fresh}"
+        );
+        assert!(
+            listed(&router, row, &store_id).await.contains(&fresh_id),
+            "case {case:?}: expected state to hold the fresh {fresh_id}, got {:?}",
+            listed(&router, row, &store_id).await
+        );
+    }
+}
+

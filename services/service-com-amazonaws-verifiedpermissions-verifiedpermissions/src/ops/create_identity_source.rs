@@ -256,36 +256,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolve to: a token recorded against different parameters is the
         // conflict, and a token recorded against these parameters answers with
         // the first call's identity source, however the payload below would
-        // otherwise be refused.
+        // otherwise be refused. The decision itself is the crate's one shared one
+        // ([`crate::ops::token_replay`]); this operation names the error enum it
+        // lifts the conflict into and says how a recorded identity source is read
+        // back.
         let parameters = canonical_parameters(&store_id, &input);
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(record) = state.idempotency_replay("CreateIdentitySource", token) {
-                if record.parameters != parameters {
-                    // Fixed message; the identity source the token already
-                    // created is reported in `resources`.
-                    return Err(CreateIdentitySourceErrorModeled::ConflictException(
-                        crate::ops::conflict([crate::ops::resource_conflict(
-                            &record.resource_id,
-                            crate::state::RESOURCE_TYPE_IDENTITY_SOURCE,
-                        )]),
-                    )
-                    .into());
-                }
-                if let Some(source) = state
+        let replay = crate::ops::token_replay(
+            &mut state,
+            "CreateIdentitySource",
+            input.client_token.as_deref(),
+            &parameters,
+            crate::state::RESOURCE_TYPE_IDENTITY_SOURCE,
+            |state, identity_source_id| {
+                state
                     .policy_stores
                     .get(&store_id)
-                    .and_then(|store| store.identity_sources.get(&record.resource_id))
-                {
-                    return Ok(output_for(source));
-                }
-                // The token's identity source is no longer in the store (only a
-                // delete can do that), so the ledger record is STALE: there is
-                // nothing to answer the replay with. The call continues as a
-                // fresh create and `record_idempotency` below replaces the
-                // stale record, which is deliberate — answering a modelled
-                // error here would make a token unusable forever because the
-                // resource it once named was deleted.
-            }
+                    .and_then(|store| store.identity_sources.get(identity_source_id))
+                    .map(output_for)
+            },
+        )
+        .map_err(|conflict| {
+            CreateIdentitySourceError::from(CreateIdentitySourceErrorModeled::ConflictException(
+                conflict,
+            ))
+        })?;
+        if let crate::ops::TokenReplay::FirstCall(output) = replay {
+            return Ok(output);
         }
 
         // The provider reference is resolved before any state is CHANGED: a

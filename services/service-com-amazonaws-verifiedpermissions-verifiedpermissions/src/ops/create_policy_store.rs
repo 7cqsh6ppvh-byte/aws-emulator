@@ -178,32 +178,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `@idempotencyToken` replay: the same token answers with the store the
         // first call created, and the same token with different parameters is the
-        // `ConflictException` the model documents.
+        // `ConflictException` the model documents. The decision is the crate's
+        // one shared one ([`crate::ops::token_replay`]); this operation names the
+        // error enum it lifts the conflict into and says how a recorded store is
+        // read back.
         let parameters = canonical_parameters(&input);
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(record) = state.idempotency_replay("CreatePolicyStore", token) {
-                if record.parameters != parameters {
-                    // `ConflictException`'s message is the service's fixed
-                    // summary; the resource the token already created is
-                    // reported in the required `resources` list, which also
-                    // keeps the token value itself out of the response.
-                    return Err(CreatePolicyStoreErrorModeled::ConflictException(
-                        crate::ops::conflict([crate::ops::resource_conflict(
-                            &record.resource_id,
-                            crate::state::RESOURCE_TYPE_POLICY_STORE,
-                        )]),
-                    )
-                    .into());
-                }
-                if let Some(store) = state.policy_stores.get(&record.resource_id) {
-                    return Ok(CreatePolicyStoreOutput {
+        let replay = crate::ops::token_replay(
+            &mut state,
+            "CreatePolicyStore",
+            input.client_token.as_deref(),
+            &parameters,
+            crate::state::RESOURCE_TYPE_POLICY_STORE,
+            |state, policy_store_id| {
+                state
+                    .policy_stores
+                    .get(policy_store_id)
+                    .map(|store| CreatePolicyStoreOutput {
                         policy_store_id: store.policy_store_id.clone(),
                         arn: store.arn.clone(),
                         created_date: store.created_date,
                         last_updated_date: store.last_updated_date,
-                    });
-                }
-            }
+                    })
+            },
+        )
+        .map_err(|conflict| {
+            CreatePolicyStoreError::from(CreatePolicyStoreErrorModeled::ConflictException(conflict))
+        })?;
+        if let crate::ops::TokenReplay::FirstCall(output) = replay {
+            return Ok(output);
         }
 
         // The request's `tags` map is the tag set the new store would start out

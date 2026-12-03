@@ -217,33 +217,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `@idempotencyToken` replay: the same token answers with the template the
         // first call created; the same token with different parameters conflicts.
+        // The decision itself is the crate's one shared one
+        // ([`crate::ops::token_replay`]); this operation names the error enum it
+        // lifts the conflict into and says how a recorded template is read back.
         let parameters = crate::state::idempotency_parameters(&[
             ("store", Some(store_id.as_str())),
             ("name", crate::state::assigned_name(input.name.as_deref())),
             ("statement", Some(input.statement.as_str())),
             ("description", input.description.as_deref()),
         ]);
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(record) = state.idempotency_replay("CreatePolicyTemplate", token) {
-                if record.parameters != parameters {
-                    // Fixed message; the template the token already created is
-                    // reported in `resources`.
-                    return Err(CreatePolicyTemplateErrorModeled::ConflictException(
-                        crate::ops::conflict([crate::ops::resource_conflict(
-                            &record.resource_id,
-                            crate::state::RESOURCE_TYPE_POLICY_TEMPLATE,
-                        )]),
-                    )
-                    .into());
-                }
-                if let Some(template) = state
+        let replay = crate::ops::token_replay(
+            &mut state,
+            "CreatePolicyTemplate",
+            input.client_token.as_deref(),
+            &parameters,
+            crate::state::RESOURCE_TYPE_POLICY_TEMPLATE,
+            |state, policy_template_id| {
+                state
                     .policy_stores
                     .get(&store_id)
-                    .and_then(|store| store.policy_templates.get(&record.resource_id))
-                {
-                    return Ok(output_for(template));
-                }
-            }
+                    .and_then(|store| store.policy_templates.get(policy_template_id))
+                    .map(output_for)
+            },
+        )
+        .map_err(|conflict| {
+            CreatePolicyTemplateError::from(CreatePolicyTemplateErrorModeled::ConflictException(
+                conflict,
+            ))
+        })?;
+        if let crate::ops::TokenReplay::FirstCall(output) = replay {
+            return Ok(output);
         }
 
         // `resolve_store_id` answers only for a store that is present, so this is

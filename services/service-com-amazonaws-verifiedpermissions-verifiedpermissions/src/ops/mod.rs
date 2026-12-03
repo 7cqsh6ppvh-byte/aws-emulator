@@ -1014,6 +1014,87 @@ pub fn conflict(
     }
 }
 
+/// What a create's `@idempotencyToken` branch decided, DESCRIBED for the
+/// operation that carried the token: the shape of the answer, with the modelled
+/// error enum left to the caller to name.
+///
+/// The two halves of idempotency that are not a decision already live once each:
+/// the canonical parameter rendering ([`crate::state::idempotency_parameters`])
+/// and the ledger
+/// ([`crate::state::ComAmazonawsVerifiedpermissionsVerifiedpermissionsState::idempotency_replay`]
+/// and `record_idempotency`, which also materialises the documented expiry).
+/// What is decided on top of them is [`token_replay`], and this is what it
+/// answers.
+#[derive(Debug, Clone)]
+pub enum TokenReplay<Resource> {
+    /// This call is not an answerable replay: it carried no `clientToken`, the
+    /// ledger holds no unexpired record for that token under this operation, or
+    /// it holds one whose resource is no longer in state (only a delete can do
+    /// that, so there is nothing to answer the replay with, and a modelled error
+    /// would make the token unusable for ever because the resource it once named
+    /// was deleted). The call carries on as a fresh create, whose
+    /// `record_idempotency` then replaces a stale record.
+    FreshCreate,
+    /// The token was already used, for these very parameters: this call is a
+    /// replay of that first one, and answers with the resource it created.
+    FirstCall(Resource),
+}
+
+/// The `@idempotencyToken` replay DECISION every create in this crate reaches:
+/// read the ledger under this operation's name, compare the rendered parameters,
+/// refuse a token reused with different ones, and otherwise answer with the
+/// resource the first call created.
+///
+/// It is decided HERE once, and each create lifts the outcome into its own
+/// modelled error enum — the same describe-once/lift-per-operation split
+/// [`InvalidInput`], [`RefusedToken`] and [`crate::state::cedar::Refusal`] make
+/// for the checks that raise them — so the rule cannot drift from one create to
+/// the next.
+///
+/// `operation` is the ledger key (the calling operation's own name),
+/// `parameters` the canonical rendering of the request's parameters
+/// ([`crate::state::idempotency_parameters`]), `resource_type` the kind of
+/// resource this create mints ([`crate::ops::types::RESOURCE_TYPE_VALUES`]) and
+/// `recorded` the lookup of a recorded resource id in this service's state,
+/// which answers `None` once the record is stale.
+///
+/// A token replayed with different parameters is the `ConflictException` the
+/// model documents: its message is the exception's fixed summary ([`conflict`])
+/// and the resource the token already created is reported in the required
+/// `resources` list ([`resource_conflict`]), which also keeps the token value
+/// itself out of the response.
+///
+/// Reading the ledger materialises the expiry the clock already made due; the
+/// decision itself changes nothing a later caller sees.
+pub fn token_replay<Resource>(
+    state: &mut crate::state::ComAmazonawsVerifiedpermissionsVerifiedpermissionsState,
+    operation: &str,
+    client_token: Option<&str>,
+    parameters: &str,
+    resource_type: &str,
+    recorded: impl FnOnce(
+        &crate::state::ComAmazonawsVerifiedpermissionsVerifiedpermissionsState,
+        &str,
+    ) -> Option<Resource>,
+) -> Result<TokenReplay<Resource>, self::types::ConflictException> {
+    let Some(token) = client_token else {
+        return Ok(TokenReplay::FreshCreate);
+    };
+    let Some(record) = state.idempotency_replay(operation, token) else {
+        return Ok(TokenReplay::FreshCreate);
+    };
+    if record.parameters != parameters {
+        return Err(conflict([resource_conflict(
+            &record.resource_id,
+            resource_type,
+        )]));
+    }
+    Ok(match recorded(state, &record.resource_id) {
+        Some(resource) => TokenReplay::FirstCall(resource),
+        None => TokenReplay::FreshCreate,
+    })
+}
+
 /// The modelled `ServiceQuotaExceededException` for a write refused because a
 /// quota on the CONTENTS OF ONE POLICY STORE is exhausted: `message` states which
 /// bound was reached, `resourceId` is `policy_store_id` and `resourceType` is the

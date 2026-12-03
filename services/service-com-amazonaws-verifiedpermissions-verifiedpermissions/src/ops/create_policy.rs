@@ -252,7 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // first call created; the same token with different parameters conflicts.
         // The fingerprint names every member of the definition arm the request
         // carried, so a retry that switches arms — or changes one placeholder
-        // binding — is a different request.
+        // binding — is a different request. The decision itself is the crate's
+        // one shared one ([`crate::ops::token_replay`]); this operation names the
+        // error enum it lifts the conflict into and says how a recorded policy is
+        // read back.
         let parameters = match &input.definition {
             PolicyDefinition::Static(def) => crate::state::idempotency_parameters(&[
                 ("store", Some(store_id.as_str())),
@@ -282,27 +285,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ]),
         };
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(record) = state.idempotency_replay("CreatePolicy", token) {
-                if record.parameters != parameters {
-                    // Fixed message; the policy the token already created is
-                    // reported in `resources`.
-                    return Err(CreatePolicyErrorModeled::ConflictException(
-                        crate::ops::conflict([crate::ops::resource_conflict(
-                            &record.resource_id,
-                            crate::state::RESOURCE_TYPE_POLICY,
-                        )]),
-                    )
-                    .into());
-                }
-                if let Some(policy) = state
+        let replay = crate::ops::token_replay(
+            &mut state,
+            "CreatePolicy",
+            input.client_token.as_deref(),
+            &parameters,
+            crate::state::RESOURCE_TYPE_POLICY,
+            |state, policy_id| {
+                state
                     .policy_stores
                     .get(&store_id)
-                    .and_then(|store| store.policies.get(&record.resource_id))
-                {
-                    return Ok(output_for(policy));
-                }
-            }
+                    .and_then(|store| store.policies.get(policy_id))
+                    .map(output_for)
+            },
+        )
+        .map_err(|conflict| {
+            CreatePolicyError::from(CreatePolicyErrorModeled::ConflictException(conflict))
+        })?;
+        if let crate::ops::TokenReplay::FirstCall(output) = replay {
+            return Ok(output);
         }
 
         // `resolve_store_id` answers only for a store that is present, so this is

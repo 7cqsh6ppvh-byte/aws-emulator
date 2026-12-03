@@ -1170,6 +1170,10 @@ impl ComAmazonawsVerifiedpermissionsVerifiedpermissionsState {
 
     /// The resource an unexpired `clientToken` already created for `operation`,
     /// plus the parameters it was created with.
+    ///
+    /// This is the LEDGER. What a create DECIDES from it — conflict, replay or a
+    /// fresh create — is [`crate::ops::token_replay`], the one decision every
+    /// `@idempotencyToken` create in this crate reaches.
     pub fn idempotency_replay(
         &mut self,
         operation: &str,
