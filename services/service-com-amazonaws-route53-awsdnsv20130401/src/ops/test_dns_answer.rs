@@ -659,7 +659,45 @@ fn failover_member<'a>(
     primary.or(secondary).or_else(|| group.first().copied())
 }
 
-/// The values one record set answers with.
+/// ONE value an answer carries, beside the TTL the record set it was read off
+/// holds it for.
+///
+/// A name server puts a TTL on every answer record it serves — "the resource
+/// record cache time to live (TTL), in seconds" (`ResourceRecordSet$TTL`) — and
+/// which record set that TTL is read off is not always the record set standing at
+/// the queried name: an ALIAS holds no TTL of its own, because "if you're
+/// creating or updating an alias resource record set, omit TTL. Amazon Route 53
+/// uses the value of TTL for the alias target", and a WILDCARD answers for a name
+/// it covers with its own. So each value travels beside the TTL of the record set
+/// whose data it IS ([`record_answers`]), and `None` names a value no record set
+/// of a zone this service holds was read for — an alias to an Amazon Web Services
+/// resource outside it.
+#[derive(Debug, Clone)]
+pub(crate) struct AnsweredValue {
+    /// The value itself, in the presentation form a record set holds it in.
+    pub(crate) value: String,
+    /// The TTL of the record set the value was read off, in seconds.
+    pub(crate) ttl: Option<i64>,
+}
+
+impl AnsweredValue {
+    /// One value read off `record`, which is the record set the answer's TTL is
+    /// read off as well.
+    fn of(value: String, record: &ResourceRecordSet) -> Self {
+        Self {
+            value,
+            ttl: record.ttl,
+        }
+    }
+
+    /// One value no record set of a zone this service holds stands behind.
+    fn aliased(value: String) -> Self {
+        Self { value, ttl: None }
+    }
+}
+
+/// The values one record set answers with, each beside the TTL of the record set
+/// it was read off ([`AnsweredValue`]).
 ///
 /// `RecordDataEntry`'s own documentation states the three cases: a record set of
 /// its own carries "one value in the resource record set [and] if the resource
@@ -683,11 +721,11 @@ fn failover_member<'a>(
 /// address ([`address_record_data`]): there is no further name to resolve, and
 /// "an IP address … for the … resource" is the very answer `RecordDataEntry`
 /// documents for an alias to an Amazon Web Services resource.
-fn record_data<'a>(
+fn record_answers<'a>(
     store: &'a ComAmazonawsRoute53Awsdnsv20130401State,
     record: &'a ResourceRecordSet,
     origin: QueryOrigin,
-) -> Vec<String> {
+) -> Vec<AnsweredValue> {
     let mut current = record;
     // At most one entry per hop, so the walk's own bookkeeping is bounded by
     // `MAX_ALIAS_HOPS` as well.
@@ -699,19 +737,22 @@ fn record_data<'a>(
                 .iter()
                 .flatten()
                 .take(MAX_RECORD_DATA_ENTRIES)
-                .map(|resource_record| resource_record.value.clone())
+                .map(|resource_record| AnsweredValue::of(resource_record.value.clone(), current))
                 .collect();
         };
         // An address is where the walk ENDS, whichever hosted zone the target
         // names: an address resolves to itself, so there is no record set behind
         // it to read a value from.
         if let Some(address) = dns_name_address(&alias.dns_name) {
-            return address_record_data(address, current.r#type.as_str());
+            return address_record_data(address, current.r#type.as_str())
+                .into_iter()
+                .map(AnsweredValue::aliased)
+                .collect();
         }
         let target_name = canonical_dns_name(&alias.dns_name);
         let target_zone_id = normalize_zone_id(&alias.hosted_zone_id);
         let Some(target_zone) = store.zones.get(target_zone_id) else {
-            return vec![target_name];
+            return vec![AnsweredValue::aliased(target_name)];
         };
         let hop = (target_zone_id, target_name, current.r#type.as_str());
         if resolved.contains(&hop) {
@@ -756,7 +797,8 @@ fn address_record_data(address: IpAddr, rr_type: &str) -> Vec<String> {
 }
 
 /// The answer a zone gives for one name and type: the response code, and the
-/// record data that goes with it.
+/// record data that goes with it, each value beside the TTL of the record set it
+/// was read off ([`AnsweredValue`]).
 ///
 /// The outcomes are the DNS answers the zone's name servers hold for a query,
 /// and the operation returns "information similar to what you would expect from
@@ -778,13 +820,13 @@ fn address_record_data(address: IpAddr, rr_type: &str) -> Vec<String> {
 ///   `NOERROR` with no record data, since the name exists and the type does not;
 /// * a name the zone holds no record at and no wildcard covers, including a name
 ///   outside the zone the name servers are authoritative for — `NXDOMAIN`.
-pub(crate) fn answer(
+pub(crate) fn answered_records(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     zone: &StoredZone,
     name: &str,
     rr_type: &str,
     origin: QueryOrigin,
-) -> (&'static str, Vec<String>) {
+) -> (&'static str, Vec<AnsweredValue>) {
     if !name_is_in_zone(name, &zone.name) {
         return (RESPONSE_CODE_NXDOMAIN, Vec::new());
     }
@@ -821,22 +863,40 @@ pub(crate) fn answer(
 
 /// The values one group of record sets answers with: the members the routing
 /// policy there selects ([`answering_members`]), each read through
-/// [`record_data`].
+/// [`record_answers`].
 ///
 /// One reading for the group that stands AT the queried name and for the
 /// wildcard group that answers for a name covered by one, so a synthesised
 /// answer is resolved by the same routing, aliases included, as an answer read
-/// off the name itself.
+/// off the name itself — and carries the TTL of the record set it was read off,
+/// which for a covered name is the wildcard record set's own.
 fn record_values(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     group: &[&ResourceRecordSet],
     origin: QueryOrigin,
-) -> Vec<String> {
+) -> Vec<AnsweredValue> {
     answering_members(store, group, origin)
         .into_iter()
-        .flat_map(|record| record_data(store, record, origin))
+        .flat_map(|record| record_answers(store, record, origin))
         .take(MAX_RECORD_DATA_ENTRIES)
         .collect()
+}
+
+/// The values of [`answered_records`] alone, for a reading that carries no TTL of
+/// its own: `TestDNSAnswer`'s `RecordData` is "a list that contains values that
+/// Amazon Route 53 returned for this resource record set" and names no TTL.
+pub(crate) fn answer(
+    store: &ComAmazonawsRoute53Awsdnsv20130401State,
+    zone: &StoredZone,
+    name: &str,
+    rr_type: &str,
+    origin: QueryOrigin,
+) -> (&'static str, Vec<String>) {
+    let (code, answered) = answered_records(store, zone, name, rr_type, origin);
+    (
+        code,
+        answered.into_iter().map(|value| value.value).collect(),
+    )
 }
 
 /// The name server that served this query, as `Nameserver` names it.

@@ -48,7 +48,7 @@ use ::service_common::dns_record_wire::{
 use ::service_com_amazonaws_kms_trentservice as kms;
 use ::simple_dns::{Packet, PacketFlag, Question, ResourceRecord, QTYPE, TYPE};
 
-use crate::ops::test_dns_answer::{answer, origin_of, QueryOrigin};
+use crate::ops::test_dns_answer::{answered_records, origin_of, AnsweredValue, QueryOrigin};
 
 use super::{
     canonical_dns_name, dns_sort_key, dnssec_answers, name_is_in_zone, signing_key,
@@ -148,12 +148,13 @@ const MAX_QUESTIONS_PER_MESSAGE: usize = 16;
 /// hops a name stands behind.
 const MAX_ALIAS_RECORDS: usize = 8;
 
-/// The TTL an answer carries for a record set that holds none of its own.
+/// The TTL an answer carries for a value NO record set of a zone here stands behind.
 ///
 /// "If you're creating an alias resource record set, omit TTL. Amazon Route 53 uses the value of
-/// the TTL for the alias target" (`ResourceRecordSet$TTL`), and an alias to an Amazon Web
-/// Services resource — a target that is no record set of a zone here — is answered with the
-/// 60-second TTL Route 53 uses for one.
+/// the TTL for the alias target" (`ResourceRecordSet$TTL`) — so an alias to a record set is
+/// served that record set's own TTL ([`AnsweredValue`]), and only an alias to an Amazon Web
+/// Services resource, a target that is no record set of a zone here and carries no TTL to read,
+/// is answered with the 60-second TTL Route 53 uses for one.
 const ALIAS_ANSWER_TTL: i64 = 60;
 
 /// The record type an alias at a name is held under, which is what a question about another type
@@ -411,15 +412,15 @@ fn answered_question(
                 Answered::of(records, RESPONSE_NO_ERROR, true)
             };
         };
-        let (code, values) = answer(store, zone, &owner, record_type, origin);
+        let (code, values) = answered_records(store, zone, &owner, record_type, origin);
         if !values.is_empty() {
-            records.extend(wire_records(zone, &owner, record_type, &values));
+            records.extend(wire_records(&owner, record_type, &values));
             return Answered::of(records, RESPONSE_NO_ERROR, true);
         }
         // Nothing of the type asked about stands at the name. An ALIAS does, for every type but
         // the alias's own: it is answered, and the name it stands for is asked about next.
         let aliased = (record_type != RECORD_TYPE_CNAME)
-            .then(|| answer(store, zone, &owner, RECORD_TYPE_CNAME, origin))
+            .then(|| answered_records(store, zone, &owner, RECORD_TYPE_CNAME, origin))
             .filter(|(_code, values)| !values.is_empty());
         let Some((_code, stands_for)) = aliased else {
             let code = if code == NXDOMAIN_KEYWORD {
@@ -433,8 +434,11 @@ fn answered_question(
             // ([`Answered::negative`]).
             return Answered::negative(records, code, zone);
         };
-        records.extend(wire_records(zone, &owner, RECORD_TYPE_CNAME, &stands_for));
-        let Some(next) = stands_for.first().map(|name| canonical_dns_name(name)) else {
+        records.extend(wire_records(&owner, RECORD_TYPE_CNAME, &stands_for));
+        let Some(next) = stands_for
+            .first()
+            .map(|answered| canonical_dns_name(&answered.value))
+        else {
             return Answered::of(records, RESPONSE_NO_ERROR, true);
         };
         if next == owner {
@@ -498,13 +502,21 @@ fn answered_dnskey(
 /// taken away, which is a zone with no authority to state.
 fn zone_authority(zone: &StoredZone) -> Vec<ResourceRecord<'static>> {
     let apex = zone.name.clone();
-    let values: Vec<String> = zone
+    let values: Vec<AnsweredValue> = zone
         .records_at(&apex, RECORD_TYPE_SOA)
         .iter()
-        .flat_map(|record| record.resource_records.iter().flatten())
-        .map(|value| value.value.clone())
+        .flat_map(|record| {
+            record
+                .resource_records
+                .iter()
+                .flatten()
+                .map(|value| AnsweredValue {
+                    value: value.value.clone(),
+                    ttl: record.ttl,
+                })
+        })
         .collect();
-    wire_records(zone, &apex, RECORD_TYPE_SOA, &values)
+    wire_records(&apex, RECORD_TYPE_SOA, &values)
 }
 
 /// What a question about EVERY type at a name is answered with: the record sets the zone holds at
@@ -524,8 +536,8 @@ fn answered_every_type(
     };
     let mut records: Vec<ResourceRecord<'static>> = Vec::new();
     for record_type in types_at(zone, owner) {
-        let (_code, values) = answer(store, zone, owner, &record_type, origin);
-        records.extend(wire_records(zone, owner, &record_type, &values));
+        let (_code, values) = answered_records(store, zone, owner, &record_type, origin);
+        records.extend(wire_records(owner, &record_type, &values));
     }
     if records.is_empty() {
         let code = if zone.holds_record_name(owner) {
@@ -574,31 +586,35 @@ fn authoritative_zone<'a>(
 }
 
 /// The ANSWER RECORDS one record set's values are carried in, under the name they were asked
-/// about and with the TTL the record set holds them for ([`answered_ttl`]).
+/// about and with the TTL the record set they were read off holds them for
+/// ([`AnsweredValue`]).
+///
+/// Each value carries its OWN TTL rather than one read off the name asked about: the record set
+/// an answer's data came from is not always the one standing at that name — an ALIAS holds no
+/// TTL and "Amazon Route 53 uses the value of TTL for the alias target"
+/// (`ResourceRecordSet$TTL`), and a WILDCARD answers for a name it covers with its own TTL. A
+/// value no record set of a zone this service holds stands behind — an alias to an Amazon Web
+/// Services resource — carries [`ALIAS_ANSWER_TTL`].
 ///
 /// A value this emulator carries no wire form of is left out, which is a record set the zone's
 /// own write path could not have written
 /// ([`::service_common::dns_record_wire::resource_record`]).
 fn wire_records(
-    zone: &StoredZone,
     name: &str,
     record_type: &str,
-    values: &[String],
+    values: &[AnsweredValue],
 ) -> Vec<ResourceRecord<'static>> {
-    let ttl = answered_ttl(zone, name, record_type);
     values
         .iter()
-        .filter_map(|value| resource_record(name, record_type, ttl, value))
+        .filter_map(|answered| {
+            resource_record(
+                name,
+                record_type,
+                answered.ttl.unwrap_or(ALIAS_ANSWER_TTL),
+                &answered.value,
+            )
+        })
         .collect()
-}
-
-/// The TTL the answer at `name` of `record_type` carries: the record set's own, and
-/// [`ALIAS_ANSWER_TTL`] for an alias record set, which carries none.
-fn answered_ttl(zone: &StoredZone, name: &str, record_type: &str) -> i64 {
-    zone.records_at(name, record_type)
-        .iter()
-        .find_map(|record| record.ttl)
-        .unwrap_or(ALIAS_ANSWER_TTL)
 }
 
 /// Record this service as the authoritative DNS of `engine`'s public hosted zones, which it does
