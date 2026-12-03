@@ -4063,13 +4063,73 @@ pub fn undetermined_attribute_type_message(attribute_name: &str) -> String {
     )
 }
 
-/// The region the request was signed for, or [`DEFAULT_REGION`] when it carries
-/// no SigV4 credential scope. A pool's id and ARN name the region it was created
-/// in, so they are derived from the request's scope rather than fixed.
+/// The region the request was signed for, or — for an unsigned request — the one
+/// the endpoint host it reached names, falling back to [`DEFAULT_REGION`]. A
+/// pool's id and ARN name the region it was created in, so they are derived from
+/// the request rather than fixed.
+///
+/// [`named_request_region`] is the same reading WITHOUT the fallback, for the
+/// question a default cannot answer: whether this request named a Region at all.
 pub fn request_region(parts: &::http::request::Parts) -> String {
-    ::emulator_server::sigv4_credential_scope(&parts.headers)
-        .map(|scope| sanitize_region(&scope.region))
-        .unwrap_or_else(|| DEFAULT_REGION.to_string())
+    named_request_region(parts).unwrap_or_else(|| DEFAULT_REGION.to_string())
+}
+
+/// The Region this request NAMES, or `None` when it names none.
+///
+/// The two readings in that order because an operation this API serves
+/// ANONYMOUSLY — the self-service ones a signed-in user's access token
+/// authorizes, which the model marks `@optionalAuth` with no auth scheme —
+/// carries no SigV4 credential scope at all, and what selects a Region for such
+/// a call is the regional endpoint it was addressed to, exactly as it is for AWS
+/// itself. A signed request keeps naming its Region in the scope, which stays
+/// authoritative where both are present.
+///
+/// `None` is a request that states its Region nowhere: unsigned, and addressed to
+/// an endpoint whose host carries no Region (this emulator's own port). Nothing
+/// about such a request says which Region it reached, so no answer may be
+/// computed from a guessed one — [`request_region`]'s default stands in only where
+/// a value is needed to MINT one (an id, an ARN), never to refuse a call.
+pub fn named_request_region(parts: &::http::request::Parts) -> Option<String> {
+    if let Some(scope) = ::emulator_server::sigv4_credential_scope(&parts.headers) {
+        return Some(sanitize_region(&scope.region));
+    }
+    endpoint_host_region(parts)
+}
+
+/// The Region the endpoint `parts` was addressed to names — the label of that
+/// host that is an AWS Region ([`is_aws_region`]) — or `None` for an address
+/// naming none, which is every address that is not a regional endpoint (a
+/// loopback address, this emulator's own port).
+///
+/// Every place a request carries the address it was dialled at is read, in the
+/// order the workspace's shared reading of that question takes them
+/// ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`]):
+/// what a forwarding front end STATES the client dialled, which is the only one
+/// of the three that survives a hop, then the `Host` header, then the authority
+/// of an absolute-form request target (an HTTP/2 request carries its authority
+/// there and no header).
+fn endpoint_host_region(parts: &::http::request::Parts) -> Option<String> {
+    let forwarded = ::service_common::data_plane_addressing::forwarded_authority(&parts.headers);
+    let addressed = ::service_common::data_plane_addressing::addressed_host(
+        &parts.uri.to_string(),
+        parts
+            .headers
+            .get(::http::header::HOST)
+            .and_then(|value| value.to_str().ok()),
+    );
+    [forwarded, addressed]
+        .into_iter()
+        .flatten()
+        .find_map(|authority| authority_region(&authority))
+}
+
+/// The AWS Region `authority`'s host names, as the label of it that is one: the
+/// Region a regional endpoint host carries (`<service>.<region>.<zone>`).
+fn authority_region(authority: &str) -> Option<String> {
+    ::service_common::data_plane_addressing::host_only(authority)
+        .split('.')
+        .find(|label| is_aws_region(label))
+        .map(str::to_string)
 }
 
 /// `region`, reduced to the characters a `UserPoolId` may carry

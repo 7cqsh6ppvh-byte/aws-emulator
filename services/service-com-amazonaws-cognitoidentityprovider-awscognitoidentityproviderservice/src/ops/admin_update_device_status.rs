@@ -168,22 +168,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
 
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::named_request_region(ctx.parts());
         let mut guard = state.lock();
         let pool = guard
             .pool_mut(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        // WHICH Region the request NAMES decides whether this write is served
+        // for the pool at all: a user's device belongs to the pool's own data
+        // rather than to one replica's configuration, so a Region holding a
+        // secondary replica of the pool does not serve this operation.
+        if pool.refuses_user_credential_and_device_writes(region.as_deref(), now) {
+            return Err(operation_not_enabled_in_region());
+        }
         if !pool.remembers_devices() {
             return Err(device_remembering_not_configured());
         }
-        let user = pool.user_mut(&input.username).ok_or_else(user_not_found)?;
-        let device = user
-            .confirmed_device_mut(&input.device_key)
+        // The `DeviceKey` is resolved WITHIN the devices of the user the request
+        // names, and the pair is what this operation addresses: a name that holds
+        // no device of that key — one the pool does not hold at all, and one
+        // holding another user's device — addresses no device of this pool, which
+        // is what the refusal reports. The username is never resolved on its own
+        // here, so this write tells no caller whether a name exists in the pool.
+        let device = pool
+            .user_mut(&input.username)
+            .and_then(|user| user.confirmed_device_mut(&input.device_key))
             .ok_or_else(device_not_found)?;
         // `DeviceRememberedStatus` is an enumerated member the boundary validator
         // has already held to `DeviceRememberedStatusType`, whose two values are
@@ -206,13 +219,17 @@ fn user_pool_not_found(user_pool_id: &str) -> AdminUpdateDeviceStatusError {
     .into()
 }
 
-/// This operation's `UserNotFoundException` for an absent user. Carries the
-/// fixed message of [`crate::state::USER_NOT_FOUND_MESSAGE`], which names no
-/// username.
-fn user_not_found() -> AdminUpdateDeviceStatusError {
-    AdminUpdateDeviceStatusErrorModeled::UserNotFoundException(UserNotFoundException {
-        message: Some(crate::state::USER_NOT_FOUND_MESSAGE.to_string()),
-    })
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminUpdateDeviceStatusError {
+    AdminUpdateDeviceStatusErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 
@@ -227,8 +244,10 @@ fn device_remembering_not_configured() -> AdminUpdateDeviceStatusError {
     .into()
 }
 
-/// This operation's `ResourceNotFoundException` for a `DeviceKey` the user holds
-/// no confirmed device for.
+/// This operation's `ResourceNotFoundException` for a (`Username`, `DeviceKey`)
+/// pair this pool holds no confirmed device for: the key is resolved in the
+/// scope of the named user, so a username the pool does not hold and a username
+/// holding another user's device are refused as the absent device they address.
 fn device_not_found() -> AdminUpdateDeviceStatusError {
     AdminUpdateDeviceStatusErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(crate::state::DEVICE_NOT_FOUND_MESSAGE.to_string()),

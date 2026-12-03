@@ -73,4 +73,37 @@ impl UserPool {
             PoolRegionRole::NoReplica
         }
     }
+
+    /// Whether a request that named `region` — `None` for one that named none —
+    /// must be REFUSED a write of this pool's stored passwords and device
+    /// records, as of `now`.
+    ///
+    /// Only the Region holding the pool's primary replica serves one: that one
+    /// "supports all end user and administrator operations", while a Region
+    /// holding a secondary replica supports "only end-user operations that do
+    /// not create or change attributes of a user" and only administrator
+    /// operations "that set configurations specific to the replica"
+    /// (`UserPoolReplicaType.Role`), which a password or a device of one of the
+    /// pool's users is neither of. A Region the pool holds no replica in holds no
+    /// pool of this id at all, which each operation answers as the absent pool it
+    /// already does, so it is not this question.
+    ///
+    /// A request that names NO Region ([`named_request_region`]) is served: what
+    /// places a caller in a Region is the endpoint it was addressed to, and a
+    /// request that states none — unsigned, and addressed to a host carrying no
+    /// Region — says nothing about having reached a replica. Refusing it would
+    /// refuse on a guess, and take the write away from the Region that does own
+    /// it.
+    ///
+    /// A pure read, like [`UserPool::region_role`] it is computed from: asking it
+    /// changes nothing a later caller sees.
+    #[must_use]
+    pub fn refuses_user_credential_and_device_writes(
+        &self,
+        region: Option<&str>,
+        now: SystemTime,
+    ) -> bool {
+        region
+            .is_some_and(|region| self.region_role(region, now) == PoolRegionRole::SecondaryReplica)
+    }
 }

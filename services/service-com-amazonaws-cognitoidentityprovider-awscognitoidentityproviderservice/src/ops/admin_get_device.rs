@@ -178,9 +178,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !pool.remembers_devices() {
             return Err(device_remembering_not_configured());
         }
-        let user = pool.user(&input.username).ok_or_else(user_not_found)?;
-        let device = user
-            .confirmed_device(&input.device_key)
+        // The `DeviceKey` is resolved WITHIN the devices of the user the request
+        // names: the pair is what this operation addresses, so a name holding no
+        // device of that key — one the pool does not hold at all, and one holding
+        // another user's device — addresses no device of this pool, which is what
+        // the refusal reports. This operation models no `UserNotFoundException`
+        // (`smithy_query(query="operation",operation="AdminGetDevice")`), so it
+        // reports no username at all.
+        let (user, device) = pool
+            .user(&input.username)
+            .and_then(|user| {
+                user.confirmed_device(&input.device_key)
+                    .map(|device| (user, device))
+            })
             .ok_or_else(device_not_found)?;
 
         Ok(AdminGetDeviceOutput {
@@ -202,16 +212,6 @@ fn user_pool_not_found(user_pool_id: &str) -> AdminGetDeviceError {
     .into()
 }
 
-/// This operation's refusal for an absent user. It models no
-/// `UserNotFoundException`, so the answer is its `ResourceNotFoundException`,
-/// carrying the fixed message of [`crate::state::USER_NOT_FOUND_MESSAGE`].
-fn user_not_found() -> AdminGetDeviceError {
-    AdminGetDeviceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::USER_NOT_FOUND_MESSAGE.to_string()),
-    })
-    .into()
-}
-
 /// The refusal a device operation owes on a pool that activated no device
 /// remembering at all.
 fn device_remembering_not_configured() -> AdminGetDeviceError {
@@ -223,8 +223,10 @@ fn device_remembering_not_configured() -> AdminGetDeviceError {
     .into()
 }
 
-/// This operation's `ResourceNotFoundException` for a `DeviceKey` the user holds
-/// no confirmed device for.
+/// This operation's `ResourceNotFoundException` for a (`Username`, `DeviceKey`)
+/// pair this pool holds no confirmed device for: the key is resolved in the
+/// scope of the named user, so a username the pool does not hold and a username
+/// holding another user's device are refused as the absent device they address.
 fn device_not_found() -> AdminGetDeviceError {
     AdminGetDeviceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(crate::state::DEVICE_NOT_FOUND_MESSAGE.to_string()),

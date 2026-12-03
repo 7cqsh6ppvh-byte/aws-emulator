@@ -184,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one: a refused change is an attempt on THAT user's credential, while a token
         // that resolves to no user is an attempt on nobody's.
         let mut attempted_for = None;
-        let answered = self.change(input, &mut attempted_for);
+        let answered = self.change(input, ctx, &mut attempted_for);
         if let Some((user_pool_id, username)) = attempted_for {
             crate::state::auth_events::log_export::record_and_export(
                 ctx,
@@ -231,6 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ChangePassword<En
     fn change(
         &self,
         input: ChangePasswordInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
         attempted_for: &mut Option<(String, String)>,
     ) -> Result<ChangePasswordOutput, ChangePasswordError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -239,6 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ChangePassword<En
         // An access token's lifetime is read against the clock, so an expired token is
         // refused whether or not anything has swept it.
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::named_request_region(ctx.parts());
 
         let mut guard = state.lock();
         // Decide the whole write FIRST — which stored user it applies to, and whether
@@ -248,6 +250,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ChangePassword<En
             let (pool, user) = guard
                 .signed_in_user(&input.access_token, now)
                 .map_err(token_rejected)?;
+            // WHICH Region the request NAMES decides whether this write is served
+            // for the pool at all: a user's password belongs to the pool's own data
+            // rather than to one replica's configuration, so a Region holding a
+            // secondary replica of the pool does not serve this operation, while its
+            // reads are still served there. Asked before the attempt is reported, so
+            // a Region that serves no password change records none either.
+            if pool.refuses_user_credential_and_device_writes(region.as_deref(), now) {
+                return Err(operation_not_enabled_in_region());
+            }
             // The user the token names, reported before the request is judged: the
             // event logged for this call belongs to that user whether or not the
             // password was replaced.
@@ -400,6 +411,18 @@ fn missing_parameter(parameter: &str) -> ChangePasswordError {
 fn user_not_confirmed() -> ChangePasswordError {
     ChangePasswordErrorModeled::UserNotConfirmedException(UserNotConfirmedException {
         message: Some("User is not confirmed.".to_string()),
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> ChangePasswordError {
+    ChangePasswordErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
     })
     .into()
 }

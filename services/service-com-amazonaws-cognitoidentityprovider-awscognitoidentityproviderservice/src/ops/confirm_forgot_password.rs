@@ -250,6 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A code's validity is read against the clock, so an expired one is refused
         // whether or not anything has swept it.
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::named_request_region(ctx.parts());
         // The app client in the body names the pool, and is the client id the event a
         // trigger receives reports as its caller; `ClientMetadata` is the "input for any
         // custom workflows that this action triggers" that reaches the function too.
@@ -266,6 +267,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let pool = guard
                 .pool_of_client(&input.client_id)
                 .ok_or_else(client_not_found)?;
+            // WHICH Region the request NAMES decides whether this write is served
+            // for the pool at all: a user's password belongs to the pool's own data
+            // rather than to one replica's configuration, so a Region holding a
+            // secondary replica of the pool does not serve this operation, while its
+            // reads are still served there.
+            if pool.refuses_user_credential_and_device_writes(region.as_deref(), now) {
+                return Err(operation_not_enabled_in_region());
+            }
             let user_pool_id = pool.id.clone();
             let client = pool
                 .clients
@@ -464,6 +473,20 @@ fn user_not_found() -> ConfirmForgotPasswordError {
     ConfirmForgotPasswordErrorModeled::UserNotFoundException(UserNotFoundException {
         message: Some(crate::state::USERNAME_CLIENT_NOT_FOUND_MESSAGE.to_string()),
     })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> ConfirmForgotPasswordError {
+    ConfirmForgotPasswordErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 
