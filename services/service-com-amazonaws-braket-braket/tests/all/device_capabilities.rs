@@ -19,9 +19,9 @@
 //! cost unit, so a document that is a fixed stand-in rather than the device's own row
 //! fails here. Every assertion goes over HTTP through the production router.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::quantum_task_loop::{member, Braket, Reply};
+use crate::quantum_task_loop::{create_body, member, Braket, Reply};
 
 /// The action types this inventory's devices accept, from
 /// `service_com_amazonaws_braket_braket::state`.
@@ -32,6 +32,13 @@ use service_com_amazonaws_braket_braket::state::{ACTION_AHS, ACTION_JAQCD, ACTIO
 /// checked against the model rather than against a list written out here.
 use service_com_amazonaws_braket_braket::ops::types::{
     DEVICE_STATUS_REASON_CODE_VALUES, DEVICE_STATUS_VALUES,
+};
+
+/// The statuses the published catalog reports, from the very type the device inventory is
+/// seeded from, beside the status and device-type values the service stores.
+use service_com_amazonaws_braket_braket::state::{
+    PublishedDeviceStatus, DEVICE_OFFLINE, DEVICE_ONLINE, DEVICE_RETIRED, DEVICE_TYPE_QPU,
+    DEVICE_TYPE_SIMULATOR,
 };
 
 /// The GATE-MODEL program actions: only a program of gates names operations, result
@@ -713,7 +720,8 @@ fn instant(value: &Value, name: &str, case: &str) -> f64 {
 /// instants it is published with.
 ///
 /// The table is the inventory itself, whose rows differ along the status under test (every
-/// value the model declares is published by some device), the device type and the provider.
+/// status the published catalog reports is carried by some device), the device type and the
+/// provider.
 #[tokio::test]
 async fn a_device_publishes_the_reason_for_the_status_it_is_published_in() {
     let braket = Braket::new();
@@ -794,17 +802,18 @@ async fn a_device_publishes_the_reason_for_the_status_it_is_published_in() {
         with_reason.push(status);
     }
 
-    // Both halves of the rule are exercised by the catalog, and every status the model
-    // declares is published by some device, so no row of the vocabulary goes untested.
+    // Both halves of the rule are exercised by the catalog, and every status the catalog
+    // reports is carried by some device, so no row of the vocabulary goes untested.
     assert!(
         !with_reason.is_empty() && !without_reason.is_empty(),
         "case the published catalog: the table must span both halves of the rule, got \
          {with_reason:?} with a reason and {without_reason:?} without one"
     );
-    for status in DEVICE_STATUS_VALUES {
+    for published in PublishedDeviceStatus::ALL {
+        let status = published.as_str();
         assert!(
-            statuses.iter().any(|published| published == status),
-            "case the published catalog: every modelled device status is published by \
+            statuses.iter().any(|reported| reported == status),
+            "case the published catalog: every status the catalog reports is carried by \
              some device, got {statuses:?} with no {status}"
         );
     }
@@ -1194,4 +1203,267 @@ async fn the_published_document_leads_with_the_service_section() {
             "case device {arn}: the document leads with its service section, got {document}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The statuses the published catalog reports
+// ---------------------------------------------------------------------------
+
+/// RULE: every device the catalog lists is reported in a status a published device can be
+/// in — taking work, not taking work for the moment, or withdrawn and still listed — so no
+/// listing and no per-device read reports a status outside that set, however the catalog is
+/// asked for it.
+///
+/// The table spans how the catalog is READ: the unfiltered listing, a listing filtered by
+/// each status the catalog reports, by each device type and by each provider it publishes,
+/// and the per-device read of every listed device. The statuses the model declares and the
+/// catalog does not report are a filter row each, and they select nothing.
+#[tokio::test]
+async fn the_catalog_reports_only_the_statuses_a_published_device_can_be_in() {
+    let braket = Braket::new();
+
+    // The set under test, taken from the type the inventory is seeded from rather than
+    // written out here.
+    let reported: Vec<&str> = PublishedDeviceStatus::ALL
+        .iter()
+        .map(|status| status.as_str())
+        .collect();
+    // The other half of the rule: the statuses the MODEL declares that the catalog does
+    // not report, from the generated model vocabulary.
+    let unreported: Vec<&str> = DEVICE_STATUS_VALUES
+        .iter()
+        .copied()
+        .filter(|value| !reported.contains(value))
+        .collect();
+    assert!(
+        !unreported.is_empty(),
+        "case the modelled vocabulary: the model declares statuses the catalog does not \
+         report, so the rule has two halves, got {DEVICE_STATUS_VALUES:?} against \
+         {reported:?}"
+    );
+
+    let inventory = braket.inventory().await;
+    let mut listed: Vec<String> = Vec::new();
+    let mut providers: Vec<String> = Vec::new();
+    for summary in &inventory {
+        let arn = member(summary, "deviceArn");
+        let status = member(summary, "deviceStatus").to_string();
+        let case = format!("the listed device {arn}");
+        assert!(
+            reported.contains(&status.as_str()),
+            "case {case}: expected a status the catalog reports ({reported:?}), got \
+             {status:?}"
+        );
+        // The per-device read reports the same status the listing does, so a client that
+        // branches on either sees the same set.
+        let reply = braket.get_device(arn).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case}: GetDevice must answer 200, got {} ({:?}) {}",
+            reply.status, reply.error, reply.body
+        );
+        assert_eq!(
+            member(&reply.body, "deviceStatus"),
+            status,
+            "case {case}: expected the status the listing reports ({status}), got {}",
+            reply.body
+        );
+        listed.push(status);
+        providers.push(member(summary, "providerName").to_string());
+    }
+    providers.sort();
+    providers.dedup();
+
+    // Every status the catalog reports is carried by some listed device, so each row of
+    // the set is exercised by the catalog itself.
+    for status in &reported {
+        assert!(
+            listed.iter().any(|carried| carried == status),
+            "case the published catalog: expected some device to be listed {status}, got \
+             {listed:?}"
+        );
+    }
+
+    // (case, filter name, filter value, how many devices the filter must select) — the
+    // ways a client reads the catalog, each of which may only report statuses it reports.
+    // Every row's count is derived from the unfiltered listing, so a filter is pinned to
+    // what the catalog itself holds rather than to a figure written out here.
+    let selected_on = |name: &str, value: &str| {
+        inventory
+            .iter()
+            .filter(|summary| member(summary, name) == value)
+            .count()
+    };
+    let mut rows: Vec<(String, String, String, usize)> = Vec::new();
+    for status in reported.iter().chain(unreported.iter()) {
+        // A status the catalog does not report selects nothing: no device is listed in it,
+        // so a client filtering on it is handed an empty catalog rather than a row.
+        rows.push((
+            format!("the listing filtered to the {status} devices"),
+            "deviceStatus".to_string(),
+            (*status).to_string(),
+            selected_on("deviceStatus", status),
+        ));
+    }
+    for device_type in [DEVICE_TYPE_QPU, DEVICE_TYPE_SIMULATOR] {
+        rows.push((
+            format!("the listing filtered to the {device_type} devices"),
+            "deviceType".to_string(),
+            device_type.to_string(),
+            selected_on("deviceType", device_type),
+        ));
+    }
+    for provider in &providers {
+        rows.push((
+            format!("the listing filtered to the devices of {provider}"),
+            "providerName".to_string(),
+            provider.clone(),
+            selected_on("providerName", provider),
+        ));
+    }
+
+    // The counts above come from the listing itself, so they are cross-checked here
+    // against what the listing cannot be: the statuses the catalog reports PARTITION it,
+    // so their selections add up to the whole listing and each of them selects a device.
+    let partitioned: usize = reported
+        .iter()
+        .map(|status| selected_on("deviceStatus", status))
+        .sum();
+    assert_eq!(
+        partitioned,
+        inventory.len(),
+        "case the published catalog: the statuses the catalog reports ({reported:?}) \
+         partition the listing, so they must account for all {} listed devices, got \
+         {partitioned}",
+        inventory.len()
+    );
+    for status in &reported {
+        let selected = selected_on("deviceStatus", status);
+        assert!(
+            selected >= 1,
+            "case the listing filtered to the {status} devices: expected at least one \
+             listed device, got {selected}"
+        );
+    }
+
+    for (case, name, value, selected) in &rows {
+        let reply = braket
+            .call(
+                "POST",
+                "/devices",
+                Some(json!({
+                    "filters": [{ "name": name, "values": [value] }],
+                    "maxResults": 100,
+                })),
+            )
+            .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case}: expected HTTP 200, got {} ({:?}) {}",
+            reply.status, reply.error, reply.body
+        );
+        let devices = reply
+            .body
+            .get("devices")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case}: devices is a required output member, got {}",
+                    reply.body
+                )
+            });
+        assert_eq!(
+            devices.len(),
+            *selected,
+            "case {case}: expected {selected} device(s), got {}",
+            reply.body
+        );
+        for device in &devices {
+            let status = member(device, "deviceStatus").to_string();
+            assert!(
+                reported.contains(&status.as_str()),
+                "case {case}: device {} is reported {status:?}, which is not a status the \
+                 catalog reports ({reported:?})",
+                member(device, "deviceArn")
+            );
+            // The filtered member of every selected device is the value asked for,
+            // whichever member was filtered on.
+            assert_eq!(
+                member(device, name),
+                value.as_str(),
+                "case {case}: expected only devices whose {name} is {value}, got {}",
+                member(device, "deviceArn")
+            );
+        }
+    }
+}
+
+/// RULE: a listed device is submitted to, or refused, by the status it is listed in — a
+/// device taking work accepts a quantum task, a device not taking work for the moment is
+/// refused as offline and a withdrawn one as retired — so every status the catalog reports
+/// has the submission behaviour the API models for it.
+///
+/// The table is the whole inventory: every listed device that cannot take work is a row,
+/// spanning both statuses that cannot, both device types and several providers, plus a
+/// device that is taking work.
+#[tokio::test]
+async fn a_listed_device_is_refused_work_by_the_status_it_is_listed_in() {
+    let braket = Braket::new();
+    let inventory = braket.inventory().await;
+
+    let mut covered: Vec<String> = Vec::new();
+    for (index, summary) in inventory.iter().enumerate() {
+        let arn = member(summary, "deviceArn").to_string();
+        let status = member(summary, "deviceStatus").to_string();
+        let case = format!("the {status} device {arn}");
+        // (expected HTTP status, expected modelled error) for the status the device is
+        // listed in. A device taking work is driven once below, on the harness's own
+        // online device, so the accepted path does not depend on which program family a
+        // row happens to be.
+        let (expected_status, expected_error) = match status.as_str() {
+            DEVICE_ONLINE => continue,
+            DEVICE_OFFLINE => (424, "DeviceOfflineException"),
+            DEVICE_RETIRED => (410, "DeviceRetiredException"),
+            other => panic!(
+                "case {case}: the catalog reports {other:?}, a status this API models no \
+                 CreateQuantumTask behaviour for"
+            ),
+        };
+        let reply = braket
+            .create_task(create_body(&format!("tok-status-{index}"), &arn, 1))
+            .await;
+        assert_eq!(
+            reply.status, expected_status,
+            "case {case}: expected HTTP {expected_status}, got {} {}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error.as_deref(),
+            Some(expected_error),
+            "case {case}: expected {expected_error}, got {:?} ({})",
+            reply.error,
+            reply.body
+        );
+        covered.push(status);
+    }
+
+    for status in [DEVICE_OFFLINE, DEVICE_RETIRED] {
+        assert!(
+            covered.iter().any(|carried| carried == status),
+            "case the published catalog: a device that cannot take work is listed {status}, \
+             so the refusal is exercised, got {covered:?}"
+        );
+    }
+
+    // The other half: the status that CAN take work accepts the task.
+    let online = braket.an_online_device().await;
+    let accepted = braket
+        .create_task(create_body("tok-status-online", &online, 1))
+        .await;
+    assert_eq!(
+        accepted.status, 200,
+        "case the ONLINE device {online}: expected HTTP 200, got {} {}",
+        accepted.status, accepted.body
+    );
 }

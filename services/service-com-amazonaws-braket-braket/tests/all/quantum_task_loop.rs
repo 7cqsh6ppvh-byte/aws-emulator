@@ -389,7 +389,7 @@ fn every_value_the_service_stores_is_one_the_model_declares() {
     };
     use service_com_amazonaws_braket_braket::state as braket_state;
 
-    let cases: [(&str, &str, &[&str]); 16] = [
+    let cases: [(&str, &str, &[&str]); 14] = [
         ("task status", braket_state::STATUS_CREATED, QUANTUM_TASK_STATUS_VALUES),
         ("task status", braket_state::STATUS_QUEUED, QUANTUM_TASK_STATUS_VALUES),
         ("task status", braket_state::STATUS_FAILED, QUANTUM_TASK_STATUS_VALUES),
@@ -400,16 +400,10 @@ fn every_value_the_service_stores_is_one_the_model_declares() {
         ("cancellation status", braket_state::STATUS_CANCELLED, CANCELLATION_STATUS_VALUES),
         ("device status", braket_state::DEVICE_ONLINE, DEVICE_STATUS_VALUES),
         ("device status", braket_state::DEVICE_OFFLINE, DEVICE_STATUS_VALUES),
-        ("device status", braket_state::DEVICE_PAUSED, DEVICE_STATUS_VALUES),
         ("device status", braket_state::DEVICE_RETIRED, DEVICE_STATUS_VALUES),
         (
             "device status reason",
             braket_state::REASON_OUTSIDE_AVAILABILITY_WINDOW,
-            DEVICE_STATUS_REASON_CODE_VALUES,
-        ),
-        (
-            "device status reason",
-            braket_state::REASON_MAINTENANCE,
             DEVICE_STATUS_REASON_CODE_VALUES,
         ),
         ("queue name", braket_state::QUEUE_QUANTUM_TASKS, QUEUE_NAME_VALUES),

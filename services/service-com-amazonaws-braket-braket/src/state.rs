@@ -70,19 +70,62 @@ pub const STATUS_CANCELLING: &str = "CANCELLING";
 /// cancelled.
 pub const STATUS_CANCELLED: &str = "CANCELLED";
 
-/// `DeviceStatus` values.
+/// `DeviceStatus` — the device is taking work.
 pub const DEVICE_ONLINE: &str = "ONLINE";
+/// `DeviceStatus` — the device is listed but not taking work for the moment.
 pub const DEVICE_OFFLINE: &str = "OFFLINE";
-/// The device is held out of service for the time being, rather than being unavailable
-/// for the moment ([`DEVICE_OFFLINE`]) or gone for good ([`DEVICE_RETIRED`]).
-pub const DEVICE_PAUSED: &str = "PAUSED";
+/// `DeviceStatus` — the device has been withdrawn and is still listed.
 pub const DEVICE_RETIRED: &str = "RETIRED";
 
 /// `DeviceStatusReasonCode` — the device is unavailable because the clock is outside the
 /// execution windows its capability document publishes.
 pub const REASON_OUTSIDE_AVAILABILITY_WINDOW: &str = "OUTSIDE_AVAILABILITY_WINDOW";
-/// `DeviceStatusReasonCode` — the device is held out of service while it is worked on.
-pub const REASON_MAINTENANCE: &str = "MAINTENANCE";
+
+/// The status a row of the published device catalog can be in.
+///
+/// A device the catalog lists is taking work ([`DEVICE_ONLINE`]), not taking it for the
+/// moment ([`DEVICE_OFFLINE`]) or withdrawn and still listed ([`DEVICE_RETIRED`]). The
+/// modelled `DeviceStatus` enum admits a fourth value the published catalog does not
+/// report, and the inventory is seeded from THIS type rather than from that enum, so a
+/// listing can only report a status the catalog reports: covering every modelled value is
+/// not a seeding requirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishedDeviceStatus {
+    Online,
+    Offline,
+    Retired,
+}
+
+impl PublishedDeviceStatus {
+    /// Every status the published catalog reports.
+    pub const ALL: &'static [Self] = &[Self::Online, Self::Offline, Self::Retired];
+
+    /// The modelled `DeviceStatus` value this status is reported as.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Online => DEVICE_ONLINE,
+            Self::Offline => DEVICE_OFFLINE,
+            Self::Retired => DEVICE_RETIRED,
+        }
+    }
+
+    /// Which reason the catalog publishes beside a row in this status, or `None` for a
+    /// status that has no reason to publish.
+    ///
+    /// `DeviceStatusReasonCode` names the reasons a device is not taking work
+    /// (`smithy_query(query="shape",shape="DeviceStatusReasonCode")`): a device is
+    /// unavailable while the clock lies outside the execution windows its capability
+    /// document publishes. A device that is online is taking work, and one the service
+    /// has withdrawn is gone for good rather than for a reason that ends, so neither of
+    /// those statuses carries a reason at all.
+    fn reason_code(self) -> Option<&'static str> {
+        match self {
+            Self::Offline => Some(REASON_OUTSIDE_AVAILABILITY_WINDOW),
+            Self::Online | Self::Retired => None,
+        }
+    }
+}
 
 /// `DeviceType` values.
 pub const DEVICE_TYPE_QPU: &str = "QPU";
@@ -249,8 +292,8 @@ pub struct Device {
     pub provider_name: String,
     /// One of [`DEVICE_TYPE_QPU`] / [`DEVICE_TYPE_SIMULATOR`].
     pub device_type: String,
-    /// One of [`DEVICE_ONLINE`] / [`DEVICE_OFFLINE`] / [`DEVICE_PAUSED`] /
-    /// [`DEVICE_RETIRED`].
+    /// One of [`DEVICE_ONLINE`] / [`DEVICE_OFFLINE`] / [`DEVICE_RETIRED`] — the statuses
+    /// the published catalog reports ([`PublishedDeviceStatus`]).
     pub device_status: String,
     /// Why the device is in that status, for a status the catalog publishes a reason for;
     /// `None` for a status that has none. Built by [`status_reason`] from the row itself,
@@ -1101,7 +1144,9 @@ struct DeviceSeed {
     name: &'static str,
     provider: &'static str,
     device_type: &'static str,
-    device_status: &'static str,
+    /// The status the published catalog reports this device in. Typed, so a row cannot
+    /// carry a status the catalog does not report.
+    device_status: PublishedDeviceStatus,
     qubit_count: u32,
     shots_range: (i64, i64),
     action_types: &'static [&'static str],
@@ -1154,13 +1199,14 @@ struct DeviceSeed {
 ///
 /// The ARNs, names and providers follow Amazon Braket's published supported-devices
 /// list (simulator ARNs carry no region or account; a QPU's ARN carries the region
-/// that hosts it). A real device's status tracks hardware availability windows,
-/// which the emulator does not model, so each row's status is a FIXED seed chosen so
-/// every modelled `DeviceStatus` is reachable — `ONLINE` devices accept tasks, and
-/// the rows that are not online are what `CreateQuantumTask` refuses with
-/// `DeviceOfflineException` / `DeviceRetiredException`. The status of a row that is not
-/// taking work also decides the reason the catalog publishes beside it (see
-/// [`status_reason`]).
+/// that hosts it). A real device's status tracks hardware availability windows, which the
+/// emulator does not model, so each row's status is a FIXED seed: the status the published
+/// catalog reports for that device, which is why it is a [`PublishedDeviceStatus`] rather
+/// than any value the modelled `DeviceStatus` enum admits. `ONLINE` devices accept tasks,
+/// and the rows that are not online are what `CreateQuantumTask` refuses with
+/// `DeviceOfflineException` / `DeviceRetiredException` — the refusals the API models for a
+/// device that cannot take work. The status of a row that is not taking work also decides
+/// the reason the catalog publishes beside it (see [`status_reason`]).
 ///
 /// A device Amazon Braket has RETIRED stays in the list it publishes, carrying that
 /// status, which is what lets a caller naming one be told the device is retired rather
@@ -1173,7 +1219,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "SV1",
         provider: "Amazon Braket",
         device_type: DEVICE_TYPE_SIMULATOR,
-        device_status: DEVICE_ONLINE,
+        device_status: PublishedDeviceStatus::Online,
         qubit_count: 34,
         shots_range: (0, 100_000),
         action_types: &[ACTION_OPENQASM, ACTION_JAQCD],
@@ -1200,7 +1246,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "DM1",
         provider: "Amazon Braket",
         device_type: DEVICE_TYPE_SIMULATOR,
-        device_status: DEVICE_ONLINE,
+        device_status: PublishedDeviceStatus::Online,
         qubit_count: 17,
         shots_range: (0, 100_000),
         action_types: &[ACTION_OPENQASM, ACTION_JAQCD],
@@ -1220,7 +1266,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "TN1",
         provider: "Amazon Braket",
         device_type: DEVICE_TYPE_SIMULATOR,
-        device_status: DEVICE_ONLINE,
+        device_status: PublishedDeviceStatus::Online,
         qubit_count: 50,
         shots_range: (1, 1_000),
         action_types: &[ACTION_OPENQASM],
@@ -1240,7 +1286,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Aria 1",
         provider: "IonQ",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_ONLINE,
+        device_status: PublishedDeviceStatus::Online,
         qubit_count: 25,
         shots_range: (1, 1_000),
         action_types: &[ACTION_OPENQASM],
@@ -1260,7 +1306,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Forte 1",
         provider: "IonQ",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_OFFLINE,
+        device_status: PublishedDeviceStatus::Offline,
         qubit_count: 36,
         shots_range: (1, 1_000),
         action_types: &[ACTION_OPENQASM],
@@ -1280,7 +1326,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Garnet",
         provider: "IQM",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_ONLINE,
+        device_status: PublishedDeviceStatus::Online,
         qubit_count: 20,
         shots_range: (1, 10_000),
         action_types: &[ACTION_OPENQASM],
@@ -1300,7 +1346,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Emerald",
         provider: "IQM",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_PAUSED,
+        device_status: PublishedDeviceStatus::Online,
         qubit_count: 54,
         shots_range: (1, 10_000),
         action_types: &[ACTION_OPENQASM],
@@ -1320,7 +1366,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Ankaa-3",
         provider: "Rigetti",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_ONLINE,
+        device_status: PublishedDeviceStatus::Online,
         qubit_count: 84,
         shots_range: (1, 10_000),
         action_types: &[ACTION_OPENQASM],
@@ -1340,7 +1386,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Aquila",
         provider: "QuEra",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_ONLINE,
+        device_status: PublishedDeviceStatus::Online,
         qubit_count: 256,
         shots_range: (1, 1_000),
         // An analog Hamiltonian-simulation device: a program for it is a register
@@ -1363,7 +1409,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Lucy",
         provider: "Oxford Quantum Circuits",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_RETIRED,
+        device_status: PublishedDeviceStatus::Retired,
         qubit_count: 8,
         shots_range: (1, 10_000),
         action_types: &[ACTION_OPENQASM],
@@ -1383,7 +1429,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Aspen-M-3",
         provider: "Rigetti",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_RETIRED,
+        device_status: PublishedDeviceStatus::Retired,
         qubit_count: 79,
         shots_range: (1, 10_000),
         action_types: &[ACTION_OPENQASM],
@@ -1403,7 +1449,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Harmony",
         provider: "IonQ",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_RETIRED,
+        device_status: PublishedDeviceStatus::Retired,
         qubit_count: 11,
         shots_range: (1, 10_000),
         action_types: &[ACTION_OPENQASM],
@@ -1423,7 +1469,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Advantage_system6",
         provider: "D-Wave",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_RETIRED,
+        device_status: PublishedDeviceStatus::Retired,
         qubit_count: 5_760,
         shots_range: (1, 10_000),
         // An annealer is given a problem to MINIMISE rather than a program to run, so
@@ -1445,7 +1491,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "DW_2000Q_6",
         provider: "D-Wave",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_RETIRED,
+        device_status: PublishedDeviceStatus::Retired,
         qubit_count: 2_048,
         shots_range: (1, 10_000),
         action_types: &[ACTION_ANNEALING],
@@ -1465,7 +1511,7 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         name: "Borealis",
         provider: "Xanadu",
         device_type: DEVICE_TYPE_QPU,
-        device_status: DEVICE_RETIRED,
+        device_status: PublishedDeviceStatus::Retired,
         // A photonic device's register is its optical modes.
         qubit_count: 216,
         shots_range: (1, 100_000),
@@ -1493,7 +1539,7 @@ fn seeded_devices() -> BTreeMap<String, Device> {
                 device_name: seed.name.to_string(),
                 provider_name: seed.provider.to_string(),
                 device_type: seed.device_type.to_string(),
-                device_status: seed.device_status.to_string(),
+                device_status: seed.device_status.as_str().to_string(),
                 device_status_reason: status_reason(seed),
                 device_capabilities: capabilities_document(seed),
                 shots_range: seed.shots_range,
@@ -1503,23 +1549,6 @@ fn seeded_devices() -> BTreeMap<String, Device> {
             (device.device_arn.clone(), device)
         })
         .collect()
-}
-
-/// Which reason the catalog publishes for a device in `device_status`, or `None` for a
-/// status that has no reason to publish.
-///
-/// `DeviceStatusReasonCode` names the reasons a device is not taking work
-/// (`smithy_query(query="shape",shape="DeviceStatusReasonCode")`): a device is
-/// unavailable while the clock lies outside the execution windows its capability
-/// document publishes, and held out of service while it is worked on. A device that is
-/// `ONLINE` is taking work, and one the service has retired is gone for good rather than
-/// for a reason that ends, so neither of those statuses carries a reason at all.
-fn status_reason_code(device_status: &str) -> Option<&'static str> {
-    match device_status {
-        DEVICE_OFFLINE => Some(REASON_OUTSIDE_AVAILABILITY_WINDOW),
-        DEVICE_PAUSED => Some(REASON_MAINTENANCE),
-        _ => None,
-    }
 }
 
 /// The status reason one catalog row publishes, for a row whose status has one.
@@ -1532,7 +1561,7 @@ fn status_reason_code(device_status: &str) -> Option<&'static str> {
 /// which the model allows: this emulator runs no hardware whose schedule could estimate
 /// when the device comes back, so it publishes no estimate.
 fn status_reason(seed: &DeviceSeed) -> Option<DeviceStatusReason> {
-    let reason = status_reason_code(seed.device_status)?;
+    let reason = seed.device_status.reason_code()?;
     let published = published_instant(seed.published_at);
     Some(DeviceStatusReason {
         reason: reason.to_string(),
