@@ -12,6 +12,14 @@
 //! envelope, whose members are the owner account, the log group, the log stream, the
 //! filter name that selected the events and the events themselves ([`envelope`]).
 //!
+//! A delivered event also carries the PATTERN'S OWN PARSE of its message where the pattern
+//! made one: a space-delimited field list declares the positions of a message that is not
+//! otherwise structured, so each event it selected reports the substring at each declared
+//! position under the name the list gave it ([`EXTRACTED_FIELDS_MEMBER`],
+//! [`super::filter_pattern::FilterPattern::delimited_fields`]) — the reading a consumer would
+//! otherwise have to repeat. A pattern that carves nothing out of the message leaves the
+//! member off the event entirely rather than reporting an empty one.
+//!
 //! The envelope carries each event's message as the filter is configured to see it: as it
 //! was INGESTED by default, and — for a filter put with `applyOnTransformedLogs` on a log
 //! group that has an active transformer — the version that transformer produced
@@ -125,6 +133,12 @@ pub const MESSAGE_TYPE_DATA: &str = "DATA_MESSAGE";
 /// than one of data.
 pub const MESSAGE_TYPE_CONTROL: &str = "CONTROL_MESSAGE";
 
+/// The member one delivered log event reports the fields its filter's pattern carved out of
+/// the message under ([`FilterPattern::delimited_fields`]). Written only for an event the
+/// pattern carved fields out of, so an envelope whose filter states no field list carries the
+/// three members a log event always has and nothing else.
+const EXTRACTED_FIELDS_MEMBER: &str = "extractedFields";
+
 /// The `owner` a health-check envelope carries. The envelope was written by the SERVICE
 /// validating the destination rather than by the ingestion of any account's log events, so
 /// it names CloudWatch Logs itself instead of the account that holds the filter — and, for
@@ -174,6 +188,11 @@ const MAX_RECORD_BYTES: usize = 1_048_576;
 /// the three member names, the quoting and the separators. An over-estimate, so the
 /// greedy split in [`deliveries`] never produces a frame past [`MAX_RECORD_BYTES`].
 const EVENT_ENVELOPE_OVERHEAD_BYTES: usize = 128;
+
+/// What one EXTRACTED FIELD costs an envelope beyond its key and its value
+/// ([`EXTRACTED_FIELDS_MEMBER`]), in bytes: the quoting of both and the two separators. An
+/// over-estimate for the same reason.
+const EXTRACTED_FIELD_OVERHEAD_BYTES: usize = 8;
 
 /// The ARN vendor of each destination kind, as `PutSubscriptionFilter$destinationArn`
 /// names them, paired with the ARN resource TYPE that kind's resource carries.
@@ -309,11 +328,19 @@ pub fn event_id(event: &StoredEvent) -> String {
 }
 
 /// The subscription envelope for `events`, as the receiving service reads it.
+///
+/// Each event is carried as the `pattern` that selected it read it: an event the pattern
+/// carved named fields out of also reports those fields under [`EXTRACTED_FIELDS_MEMBER`]
+/// ([`FilterPattern::delimited_fields`]), so a consumer reads the pattern's own parse of the
+/// message instead of re-parsing it. An event the pattern carved nothing out of carries no
+/// such member at all, the member being a reading that exists only where the pattern made
+/// one.
 fn envelope(
     owner: &str,
     log_group_name: &str,
     log_stream_name: &str,
     filter_name: &str,
+    pattern: &FilterPattern,
     events: &[&StoredEvent],
 ) -> String {
     ::serde_json::json!({
@@ -324,11 +351,23 @@ fn envelope(
         "subscriptionFilters": [filter_name],
         "logEvents": events
             .iter()
-            .map(|event| ::serde_json::json!({
-                "id": event_id(event),
-                "timestamp": event.timestamp,
-                "message": event.message,
-            }))
+            .map(|event| {
+                let mut entry = ::serde_json::json!({
+                    "id": event_id(event),
+                    "timestamp": event.timestamp,
+                    "message": event.message,
+                });
+                if let (Some(members), Some(extracted)) = (
+                    entry.as_object_mut(),
+                    pattern.delimited_fields(&event.message),
+                ) {
+                    members.insert(
+                        EXTRACTED_FIELDS_MEMBER.to_string(),
+                        ::serde_json::json!(extracted),
+                    );
+                }
+                entry
+            })
             .collect::<Vec<::serde_json::Value>>(),
     })
     .to_string()
@@ -903,12 +942,13 @@ pub fn deliveries(
         let Some(destination_type) = destination_type(&destination_arn) else {
             continue;
         };
-        for chunk in record_sized_chunks(&matched) {
+        for chunk in record_sized_chunks(&matched, &pattern) {
             let body = envelope(
                 owner,
                 log_group_name,
                 log_stream_name,
                 &filter.filter_name,
+                &pattern,
                 chunk,
             );
             // The model's `Distribution` has two values, so a filter that is not grouped
@@ -981,12 +1021,30 @@ fn account_level_filter(
 /// `matched` split into runs small enough that each one's envelope fits a single delivered
 /// record ([`MAX_RECORD_BYTES`]). A single event larger than that is still delivered on its
 /// own — the destination refuses it rather than this emulator dropping it silently.
-fn record_sized_chunks<'a, 'e>(matched: &'a [&'e StoredEvent]) -> Vec<&'a [&'e StoredEvent]> {
+///
+/// The cost of an event counts what the envelope WRITES for it, so the fields `pattern`
+/// carves out of the message ([`FilterPattern::delimited_fields`]) are counted too: they are
+/// substrings of the message under keys of their own, so a filter that extracts them makes an
+/// event cost about twice its message and the split has to see that.
+fn record_sized_chunks<'a, 'e>(
+    matched: &'a [&'e StoredEvent],
+    pattern: &FilterPattern,
+) -> Vec<&'a [&'e StoredEvent]> {
     let mut chunks = Vec::new();
     let mut start = 0;
     let mut bytes = 0;
     for (index, event) in matched.iter().enumerate() {
-        let cost = event.message.len() + EVENT_ENVELOPE_OVERHEAD_BYTES;
+        let extracted = pattern
+            .delimited_fields(&event.message)
+            .map_or(0, |fields| {
+                fields
+                    .iter()
+                    .map(|(key, value)| {
+                        key.len() + value.len() + EXTRACTED_FIELD_OVERHEAD_BYTES
+                    })
+                    .sum()
+            });
+        let cost = event.message.len() + extracted + EVENT_ENVELOPE_OVERHEAD_BYTES;
         if index > start && bytes + cost > MAX_RECORD_BYTES {
             chunks.push(&matched[start..index]);
             start = index;
@@ -1498,7 +1556,9 @@ async fn deliver_to_lambda(
 
 #[cfg(test)]
 mod tests {
-    use super::{event_id, record_sized_chunks, EVENT_ID_DIGITS, MAX_RECORD_BYTES};
+    use super::{
+        event_id, record_sized_chunks, FilterPattern, EVENT_ID_DIGITS, MAX_RECORD_BYTES,
+    };
     use crate::state::StoredEvent;
 
     fn stored(message: &str, ingestion_seq: u64) -> StoredEvent {
@@ -1542,7 +1602,7 @@ mod tests {
     fn events_are_split_into_record_sized_runs() {
         let small: Vec<StoredEvent> = (0..4).map(|seq| stored("x", seq)).collect();
         let borrowed: Vec<&StoredEvent> = small.iter().collect();
-        let chunks = record_sized_chunks(&borrowed);
+        let chunks = record_sized_chunks(&borrowed, &FilterPattern::Everything);
         assert_eq!(
             chunks.len(),
             1,
@@ -1553,7 +1613,7 @@ mod tests {
         let big_message = "y".repeat(MAX_RECORD_BYTES / 3);
         let big: Vec<StoredEvent> = (0..3).map(|seq| stored(&big_message, seq)).collect();
         let borrowed: Vec<&StoredEvent> = big.iter().collect();
-        let chunks = record_sized_chunks(&borrowed);
+        let chunks = record_sized_chunks(&borrowed, &FilterPattern::Everything);
         assert_eq!(
             chunks.len(),
             2,

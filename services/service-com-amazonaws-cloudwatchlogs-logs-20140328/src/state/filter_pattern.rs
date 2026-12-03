@@ -276,6 +276,40 @@ impl FilterPattern {
             Self::Json(_) => true,
         }
     }
+
+    /// The fields this pattern CARVES OUT OF the event's own text, keyed by the bare name
+    /// the pattern gives each position — the extraction of [`Self::match_message`] with the
+    /// field-reference sigil ([`super::FIELD_REFERENCE_PREFIX`]) dropped, because these keys
+    /// name positions of the list rather than selecting a value in a condition.
+    ///
+    /// Only the space-delimited form carves anything out: its list declares the positions of
+    /// a message that is not otherwise structured, so the substring at each position is a
+    /// reading of the event only the pattern has. Every other form yields `None` — the empty
+    /// and unstructured forms name no field of the event at all, and a JSON pattern selects
+    /// members of a document the event itself already carries.
+    ///
+    /// `None` as well when the pattern does not match `message`, and when its list declares
+    /// no position to report (a list of nothing but the `...` wildcard), so what is reported
+    /// is always a non-empty reading of a matched event.
+    #[must_use]
+    pub fn delimited_fields(&self, message: &str) -> Option<BTreeMap<String, String>> {
+        let Self::SpaceDelimited(fields) = self else {
+            return None;
+        };
+        let named: BTreeMap<String, String> = fields
+            .match_message(message)?
+            .into_iter()
+            .map(|(key, value)| {
+                (
+                    key.strip_prefix(super::FIELD_REFERENCE_PREFIX)
+                        .unwrap_or(&key)
+                        .to_string(),
+                    value,
+                )
+            })
+            .collect();
+        (!named.is_empty()).then_some(named)
+    }
 }
 
 /// An unstructured pattern: terms that must appear, terms that must not, and the
