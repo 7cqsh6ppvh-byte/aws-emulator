@@ -21,6 +21,14 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `service-common` carries the workspace's ONE authenticated continuation token
+# (`page_tokens`), which `ListAgentContexts` mints and reads its `nextToken` through, and
+# the ONE parse of a caller-supplied resource ARN (`arn`), which resolves the ARN form
+# this service's `*Identifier` members accept.
+service-common = { path = "../common" }
+# RFC 3986 percent-encoding for the `signInUrl` that `mcpServerUrl` carries as its
+# `login_hint` query parameter.
+percent-encoding = "2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -28,7 +36,8 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 automod = { workspace = true }
 sha2 = { workspace = true }
-hex = { workspace = true }
+# Decodes the rpcv2Cbor error envelope a suite reads a refusal's code and message out of.
+aws-smithy-cbor = "0.62.2"
 
 [lints]
 workspace = true

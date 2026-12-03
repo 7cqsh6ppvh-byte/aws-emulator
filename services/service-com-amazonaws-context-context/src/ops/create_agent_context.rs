@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAgentContext
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAgentContext`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`CreateAgentContext::handle`] with real behaviour and
@@ -163,12 +160,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `CreateAgentContextError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#CreateAgentContext")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#CreateAgentContext",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum CreateAgentContextErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -222,18 +223,222 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAgentContext` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAgentContextErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAgentContext"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let endpoint = ctx.endpoint();
+        let now = ::std::time::SystemTime::now();
+
+        // `connectionMappings`' doc: "CreateAgentContext requires at least one: an
+        // empty list returns ValidationException." The member's own `@length(0..20)`
+        // admits the empty list, so this operation is where it is refused.
+        if input.connection_mappings.is_empty() {
+            return Err(CreateAgentContextErrorModeled::ValidationException(
+                crate::state::field_validation(
+                    "connectionMappings",
+                    "CreateAgentContext requires at least one connection mapping.",
+                ),
+            )
+            .into());
+        }
+
+        if let Some(reason) = input
+            .workforce_sign_in_config
+            .as_ref()
+            .and_then(|config| crate::state::workforce_sign_in_rejection(config, None))
+        {
+            return Err(CreateAgentContextErrorModeled::ValidationException(
+                crate::state::field_validation("workforceSignInConfig", reason),
+            )
+            .into());
+        }
+
+        if let Some(reason) = input
+            .trace_analysis_config
+            .as_ref()
+            .and_then(|config| crate::state::trace_analysis_rejection(config, None))
+        {
+            return Err(CreateAgentContextErrorModeled::ValidationException(
+                crate::state::field_validation("traceAnalysisConfig", reason),
+            )
+            .into());
+        }
+
+        let tags = crate::state::sorted_tags(input.tags.clone());
+        let user_tags = crate::state::user_tag_count(&tags);
+        if user_tags > crate::state::MAX_USER_TAGS {
+            return Err(CreateAgentContextErrorModeled::ServiceQuotaExceededException(
+                crate::state::user_tag_quota_exceeded(user_tags),
+            )
+            .into());
+        }
+
+        let fingerprint = request_fingerprint(&input, &tags);
+        let curation_policy_ids = input.curation_policy_ids.clone().unwrap_or_default();
+        let mut store = state.lock();
+
+        // Each referenced connection "must exist, be owned by your account, and be
+        // ACTIVE", and the mapping's `type` is read-only — both answered from the
+        // stored connection by the one rule the update shares.
+        let connection_mappings = match store.resolved_connection_mappings(&input.connection_mappings)
+        {
+            Ok(resolved) => resolved,
+            Err(crate::state::MappingRejection::NotFound(error)) => {
+                return Err(CreateAgentContextErrorModeled::ResourceNotFoundException(error).into())
+            }
+            Err(crate::state::MappingRejection::NotActive(error)) => {
+                return Err(CreateAgentContextErrorModeled::ConflictException(error).into())
+            }
+        };
+
+        // `curationPolicyIds`' doc: "If a policy doesn't exist, the request fails with
+        // ResourceNotFoundException", and "AWS Context checks … again on a clientToken
+        // retry" — which is why this runs before the retry is replayed.
+        if let Some(unknown) = curation_policy_ids
+            .iter()
+            .find(|id| !store.holds_curation_policy(id))
+        {
+            return Err(CreateAgentContextErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_CURATION_POLICY, unknown),
+            )
+            .into());
+        }
+
+        // `clientToken`'s doc: "An identical request with the same token returns the
+        // existing agent context", while "The same token with a different request
+        // returns ValidationException."
+        let remembered = store.replayed(Self::NAME, input.client_token.as_deref(), |s, id| {
+            s.agent_contexts.contains_key(id)
+        });
+        if let Some(remembered) = remembered {
+            if remembered.fingerprint != fingerprint {
+                return Err(CreateAgentContextErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "clientToken",
+                        format!(
+                            "The clientToken {} was already used for a different \
+                             CreateAgentContext request.",
+                            input.client_token.unwrap_or_default()
+                        ),
+                    ),
+                )
+                .into());
+            }
+            if let Some(stored) = store.settled_agent_context(&remembered.resource_id, now) {
+                return Ok(crate::agent_context_output!(
+                    CreateAgentContextOutput,
+                    stored,
+                    endpoint.as_str()
+                ));
+            }
+        }
+
+        if store.agent_contexts.len() >= crate::state::MAX_AGENT_CONTEXTS {
+            return Err(CreateAgentContextErrorModeled::ServiceQuotaExceededException(
+                crate::state::store_full(
+                    crate::state::RESOURCE_TYPE_AGENT_CONTEXT,
+                    crate::state::MAX_AGENT_CONTEXTS,
+                ),
+            )
+            .into());
+        }
+
+        let id = store.mint_agent_context_id();
+        let seq = store.next_seq();
+        let workforce_sign_in_config = crate::state::merged_workforce_sign_in_config(
+            &WorkforceSignInConfig::default(),
+            input.workforce_sign_in_config.unwrap_or_default(),
+        );
+        let record = crate::state::StoredAgentContext {
+            arn: crate::state::agent_context_arn(&region, &id),
+            id: id.clone(),
+            // `name`'s doc: "Optional. The name of the agent context. If you omit it,
+            // the name is default."
+            name: input
+                .name
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| crate::state::DEFAULT_AGENT_CONTEXT_NAME.to_string()),
+            description: crate::state::stored_description(input.description),
+            // "Creation is asynchronous. GetAgentContext returns its status", so the
+            // agent context is CREATING until the instant recorded below falls due.
+            status: crate::state::STATUS_CREATING.to_string(),
+            settles_at: Some(now + crate::state::STATUS_SETTLE_AFTER),
+            connection_mappings,
+            encryption_config: crate::state::aws_owned_encryption(),
+            trace_analysis_config: crate::state::stored_trace_analysis_config(
+                input.trace_analysis_config,
+            ),
+            sign_in_tenant_id: workforce_sign_in_config
+                .sign_in_url
+                .as_ref()
+                .map(|_| crate::state::mint_tenant_id()),
+            workforce_sign_in_config,
+            entity_resolution_config: crate::state::stored_entity_resolution_config(
+                input.entity_resolution_config,
+            ),
+            // "An empty list and an absent member are the same value: only your
+            // account is trusted."
+            trusted_identity_sources: input.trusted_identity_sources.unwrap_or_default(),
+            curation_policy_ids,
+            tags,
+            created_at: now,
+            // `updatedAt`'s doc: "Equal to createdAt until the first update."
+            updated_at: now,
+            seq,
+        };
+        let output =
+            crate::agent_context_output!(CreateAgentContextOutput, &record, endpoint.as_str());
+        store.agent_contexts.insert(id.clone(), record);
+        store.remember(Self::NAME, input.client_token.as_deref(), &id, fingerprint);
+
+        Ok(output)
     }
+}
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The agent context store is unavailable.";
+
+/// The fingerprint a `clientToken` retry is compared against: everything the request
+/// configures, with `trustedIdentitySources` compared as a SET because
+/// `clientToken`'s doc says "trustedIdentitySources with the same entries in another
+/// order is the same request."
+fn request_fingerprint(
+    input: &CreateAgentContextInput,
+    tags: &::std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut fingerprint = String::new();
+    fingerprint.push_str(&crate::state::fingerprint_part("name", &input.name));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "description",
+        &input.description,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "connectionMappings",
+        &input.connection_mappings,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "traceAnalysisConfig",
+        &input.trace_analysis_config,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "workforceSignInConfig",
+        &input.workforce_sign_in_config,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "entityResolutionConfig",
+        &input.entity_resolution_config,
+    ));
+    fingerprint.push_str(&crate::state::unordered_fingerprint_part(
+        "trustedIdentitySources",
+        input.trusted_identity_sources.as_deref().unwrap_or_default(),
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "curationPolicyIds",
+        &input.curation_policy_ids,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part("tags", tags));
+    fingerprint
 }

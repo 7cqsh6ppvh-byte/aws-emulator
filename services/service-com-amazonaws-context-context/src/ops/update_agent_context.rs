@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateAgentContext
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateAgentContext`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`UpdateAgentContext::handle`] with real behaviour and
@@ -148,11 +145,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `UpdateAgentContextError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#UpdateAgentContext")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#UpdateAgentContext",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum UpdateAgentContextErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -206,18 +207,148 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateAgentContext` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateAgentContextErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateAgentContext"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let endpoint = ctx.endpoint();
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The resource the request ADDRESSES is resolved first: an update naming an
+        // agent context this account does not hold is that miss, whatever else the
+        // body carries.
+        if store
+            .settled_agent_context(&input.agent_context_id, now)
+            .is_none()
+        {
+            return Err(UpdateAgentContextErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_AGENT_CONTEXT,
+                    &input.agent_context_id,
+                ),
+            )
+            .into());
+        }
+
+        // A connection this update newly maps "must exist, be owned by your account,
+        // and be ACTIVE", and the mapping's `type` is set from the referenced
+        // connection's data source type — the one rule the create shares, applied to
+        // the replacement set BEFORE anything is written.
+        let replacement_mappings = match input.connection_mappings.as_deref() {
+            None => None,
+            Some(mappings) => match store.resolved_connection_mappings(mappings) {
+                Ok(resolved) => Some(resolved),
+                Err(crate::state::MappingRejection::NotFound(error)) => {
+                    return Err(
+                        UpdateAgentContextErrorModeled::ResourceNotFoundException(error).into()
+                    )
+                }
+                Err(crate::state::MappingRejection::NotActive(error)) => {
+                    return Err(UpdateAgentContextErrorModeled::ConflictException(error).into())
+                }
+            },
+        };
+
+        let Some(record) = store.settled_agent_context(&input.agent_context_id, now) else {
+            return Err(UpdateAgentContextErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_AGENT_CONTEXT,
+                    &input.agent_context_id,
+                ),
+            )
+            .into());
+        };
+
+        // Both configs are merged into the STORED settings, so whether a request
+        // satisfies "ENABLED requires a …" depends on what the agent context already
+        // holds.
+        if let Some(reason) = input.workforce_sign_in_config.as_ref().and_then(|config| {
+            crate::state::workforce_sign_in_rejection(
+                config,
+                record.workforce_sign_in_config.sign_in_url.as_deref(),
+            )
+        }) {
+            return Err(UpdateAgentContextErrorModeled::ValidationException(
+                crate::state::field_validation("workforceSignInConfig", reason),
+            )
+            .into());
+        }
+        if let Some(reason) = input.trace_analysis_config.as_ref().and_then(|config| {
+            crate::state::trace_analysis_rejection(
+                config,
+                record.trace_analysis_config.trace_analysis_role.as_deref(),
+            )
+        }) {
+            return Err(UpdateAgentContextErrorModeled::ValidationException(
+                crate::state::field_validation("traceAnalysisConfig", reason),
+            )
+            .into());
+        }
+
+        // Every member of this request is optional and "an absent member leaves its
+        // stored value unchanged", so each branch writes only what the caller sent.
+        if let Some(name) = input.name.filter(|name| !name.is_empty()) {
+            record.name = name;
+        }
+        if let Some(description) = input.description {
+            // `description`'s doc: "An empty string removes it."
+            record.description = crate::state::stored_description(Some(description));
+        }
+        if let Some(mappings) = replacement_mappings {
+            // "If you provide a list, it replaces the stored set … An empty list
+            // removes all connection links."
+            record.connection_mappings = mappings;
+        }
+        if let Some(config) = input.trace_analysis_config {
+            record.trace_analysis_config =
+                crate::state::merged_trace_analysis_config(&record.trace_analysis_config, config);
+        }
+        if let Some(config) = input.workforce_sign_in_config {
+            let previous = record.workforce_sign_in_config.sign_in_url.clone();
+            record.workforce_sign_in_config =
+                crate::state::merged_workforce_sign_in_config(
+                    &record.workforce_sign_in_config,
+                    config,
+                );
+            // The `tenantId` in `mcpServerUrl` is "an opaque ID that AWS Context
+            // assigns to that sign-in URL", so it follows the stored URL: a new URL
+            // gets a new id, and clearing the URL drops it.
+            if record.workforce_sign_in_config.sign_in_url != previous {
+                record.sign_in_tenant_id = record
+                    .workforce_sign_in_config
+                    .sign_in_url
+                    .as_ref()
+                    .map(|_| crate::state::mint_tenant_id());
+            }
+        }
+        if let Some(config) = input.entity_resolution_config {
+            record.entity_resolution_config = crate::state::merged_entity_resolution_config(
+                &record.entity_resolution_config,
+                config,
+            );
+        }
+        if let Some(sources) = input.trusted_identity_sources {
+            // "A present list replaces the stored list, [] clears it … and an absent
+            // field leaves it unchanged."
+            record.trusted_identity_sources = sources;
+        }
+        record.updated_at = now;
+        // `AgentContextStatus.UPDATING`: "The agent context is being updated." A
+        // record that has not finished being created keeps CREATING — its own
+        // transition is still owed.
+        if record.status == crate::state::STATUS_ACTIVE {
+            record.begin(crate::state::STATUS_UPDATING, now);
+        }
+
+        Ok(crate::agent_context_output!(
+            UpdateAgentContextOutput,
+            record,
+            endpoint.as_str()
+        ))
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The agent context store is unavailable.";

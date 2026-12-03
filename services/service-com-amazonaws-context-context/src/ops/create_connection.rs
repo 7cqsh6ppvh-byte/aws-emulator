@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateConnection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateConnection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`CreateConnection::handle`] with real behaviour and
@@ -196,12 +193,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `CreateConnectionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#CreateConnection")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#CreateConnection",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum CreateConnectionErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -255,18 +256,199 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateConnection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateConnectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateConnection"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let connection_type = input.data_source.r#type.clone();
+        let acknowledgements = input.acknowledgements.clone().unwrap_or_default();
+        // `acknowledgements`' doc: "An unknown or repeated value also fails with
+        // ValidationException." Repeats are the member's own `uniqueItems`, refused
+        // before this handler runs; an unknown value is this check.
+        if let Some(unknown) = acknowledgements
+            .iter()
+            .find(|value| !crate::state::ACKNOWLEDGEMENT_VALUES.contains(&value.as_str()))
+        {
+            return Err(CreateConnectionErrorModeled::ValidationException(
+                crate::state::field_validation(
+                    "acknowledgements",
+                    format!(
+                        "{unknown} is not a condition this operation accepts. Specify one of {}.",
+                        crate::state::ACKNOWLEDGEMENT_VALUES.join(", ")
+                    ),
+                ),
+            )
+            .into());
+        }
+
+        // `syncSchedule`'s doc: "Not accepted for GLUE_DATA_CATALOG and
+        // BEDROCK_KNOWLEDGE_BASE connections", which are event-driven.
+        if input.sync_schedule.is_some() && !crate::state::syncs_on_a_schedule(&connection_type) {
+            return Err(CreateConnectionErrorModeled::ValidationException(
+                crate::state::field_validation(
+                    "syncSchedule",
+                    format!(
+                        "A {connection_type} connection is event-driven and does not take a sync \
+                         schedule."
+                    ),
+                ),
+            )
+            .into());
+        }
+
+        // `publish`'s doc: "If you omit it, the default is true."
+        let publishing = input.publish.unwrap_or(true);
+        let sync_schedule =
+            crate::state::effective_sync_schedule(&connection_type, input.sync_schedule.clone());
+        // Publishing provisions catalog synchronization, which rejects the schedules
+        // `SyncSchedule` documents as unsupported; a connection created with
+        // `publish: false` may still SAVE them.
+        if publishing {
+            if let Some(reason) = sync_schedule
+                .as_ref()
+                .and_then(crate::state::unpublishable_sync_schedule)
+            {
+                return Err(CreateConnectionErrorModeled::ValidationException(
+                    crate::state::field_validation("syncSchedule", reason),
+                )
+                .into());
+            }
+        }
+
+        let tags = crate::state::sorted_tags(input.tags.clone());
+        let user_tags = crate::state::user_tag_count(&tags);
+        if user_tags > crate::state::MAX_USER_TAGS {
+            return Err(CreateConnectionErrorModeled::ServiceQuotaExceededException(
+                crate::state::user_tag_quota_exceeded(user_tags),
+            )
+            .into());
+        }
+
+        let fingerprint = request_fingerprint(&input);
+        let mut store = state.lock();
+
+        // `clientToken`'s doc: "A retry with an identical request returns the
+        // original connection. A different request returns ValidationException."
+        let remembered = store.replayed(Self::NAME, input.client_token.as_deref(), |s, id| {
+            s.connections.contains_key(id)
+        });
+        if let Some(remembered) = remembered {
+            if let Some(stored) = store.connections.get(&remembered.resource_id) {
+                // "acknowledgements, tags and, once the connection is ACTIVE, publish
+                // are not compared with the original request": a connection that is
+                // not yet ACTIVE was created unpublished, so a retry has to agree
+                // about that.
+                let publish_agrees = stored.status == crate::state::STATUS_ACTIVE || !publishing;
+                if remembered.fingerprint == fingerprint && publish_agrees {
+                    return Ok(crate::connection_output!(CreateConnectionOutput, stored));
+                }
+                return Err(CreateConnectionErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "clientToken",
+                        format!(
+                            "The clientToken {} was already used for a different \
+                             CreateConnection request.",
+                            input.client_token.unwrap_or_default()
+                        ),
+                    ),
+                )
+                .into());
+            }
+        }
+
+        if store.connections.len() >= crate::state::MAX_CONNECTIONS {
+            return Err(CreateConnectionErrorModeled::ServiceQuotaExceededException(
+                crate::state::store_full(
+                    crate::state::RESOURCE_TYPE_CONNECTION,
+                    crate::state::MAX_CONNECTIONS,
+                ),
+            )
+            .into());
+        }
+
+        let id = store.mint_connection_id();
+        let seq = store.next_seq();
+        // `publish`'s doc: with `publish` true the call configures catalog
+        // synchronization "and wait[s] for it to be provisioned during this call", so
+        // the connection is returned ready; `false` on a third-party connection
+        // returns it "as CREATING with subStatus GLUE_CONNECTION_VALIDATED", waiting
+        // for an UpdateConnection that publishes it — a caller action, not a clock
+        // transition.
+        let unpublished = !publishing && crate::state::syncs_on_a_schedule(&connection_type);
+        let record = crate::state::StoredConnection {
+            arn: crate::state::connection_arn(&region, &id),
+            id: id.clone(),
+            name: input.name,
+            data_source: input.data_source,
+            scope: input.scope,
+            access_config: input.access_config,
+            sync_schedule,
+            ingestion_config: input.ingestion_config,
+            glue_connection_mappings: input.glue_connection_mappings.unwrap_or_default(),
+            status: if unpublished {
+                crate::state::STATUS_CREATING.to_string()
+            } else {
+                crate::state::STATUS_ACTIVE.to_string()
+            },
+            sub_status: unpublished
+                .then(|| crate::state::SUB_STATUS_GLUE_CONNECTION_VALIDATED.to_string()),
+            // `failure`'s doc: "Absent in every other status" than FAILED.
+            failure: None,
+            acknowledgements,
+            tags,
+            created_at: now,
+            updated_at: now,
+            seq,
+        };
+        let output = crate::connection_output!(CreateConnectionOutput, &record);
+        store.connections.insert(id.clone(), record);
+        store.remember(
+            Self::NAME,
+            input.client_token.as_deref(),
+            &id,
+            fingerprint,
+        );
+
+        Ok(output)
     }
+}
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The connection store is unavailable.";
+
+/// The fingerprint a `clientToken` retry is compared against.
+///
+/// `clientToken`'s doc names what is NOT compared — "acknowledgements, tags and,
+/// once the connection is ACTIVE, publish" — so everything else the request
+/// configures is in here, and `publish` is handled by the caller against the stored
+/// connection's status.
+fn request_fingerprint(input: &CreateConnectionInput) -> String {
+    let mut fingerprint = String::new();
+    fingerprint.push_str(&crate::state::fingerprint_part("name", &input.name));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "dataSource",
+        &input.data_source,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part("scope", &input.scope));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "accessConfig",
+        &input.access_config,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "syncSchedule",
+        &input.sync_schedule,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "ingestionConfig",
+        &input.ingestion_config,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "glueConnectionMappings",
+        &input.glue_connection_mappings,
+    ));
+    fingerprint
 }
