@@ -200,6 +200,11 @@ pub use image_build_run::*;
 mod workflow_execution;
 pub use workflow_execution::*;
 
+/// The STEPS of those runs: what the run recorded about each step of the workflow document it
+/// ran, and what a read of one step reports.
+mod workflow_step_execution;
+pub use workflow_step_execution::*;
+
 /// Which stopped build a retry may RESUME, which is decided by the phase that build stopped
 /// in, and how a build no retry can resume is refused.
 mod image_retry;

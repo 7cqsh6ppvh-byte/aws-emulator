@@ -62,6 +62,15 @@ const STEP_ACTION_KEY: &str = "action";
 const STEP_ON_FAILURE_KEY: &str = "onFailure";
 const STEP_TIMEOUT_SECONDS_KEY: &str = "timeoutSeconds";
 
+/// The keys one declared workflow STEP carries that a RUN of the workflow reports back about
+/// the step it ran ([`DeclaredWorkflowStep`]): the step's own name, what it describes itself
+/// as, the input parameters its action is given, and the retry configuration that decides how
+/// many attempts it is allowed.
+const STEP_NAME_KEY: &str = "name";
+const STEP_DESCRIPTION_KEY: &str = "description";
+const STEP_INPUTS_KEY: &str = "inputs";
+const STEP_MAX_ATTEMPTS_KEY: &str = "maxAttempts";
+
 /// The modes a step's `onFailure` may name, in the order the workflow-document reference
 /// lists them (AWS EC2 Image Builder user guide, workflow document step fields: `onFailure`
 /// — "Abort" ends the workflow, "Continue" runs the remaining steps).
@@ -457,7 +466,7 @@ fn step_finding(member: &str, index: usize, step: &::yaml_rust2::yaml::Hash) -> 
         }
     }
 
-    let timeout = super::mapping_get(step, STEP_TIMEOUT_SECONDS_KEY).and_then(timeout_seconds);
+    let timeout = super::mapping_get(step, STEP_TIMEOUT_SECONDS_KEY).and_then(whole_number);
     if let (Some(seconds), Some(maximum)) = (timeout, step_timeout_maximum(step)) {
         if seconds > maximum {
             return Some(document_finding(
@@ -482,10 +491,10 @@ fn step_timeout_maximum(step: &::yaml_rust2::yaml::Hash) -> Option<i64> {
         .map(|(_, maximum)| *maximum)
 }
 
-/// The seconds a `timeoutSeconds` node carries: a YAML integer, or a scalar whose text is
-/// one. `None` for a node that states no whole number of seconds, which is not a bound this
-/// reader can compare.
-fn timeout_seconds(value: &::yaml_rust2::Yaml) -> Option<i64> {
+/// The whole number a numeric step field carries — a `timeoutSeconds`, a `maxAttempts` — as a
+/// YAML integer, or a scalar whose text is one. `None` for a node that states no whole number,
+/// which is neither a bound this reader can compare nor a count it can report.
+fn whole_number(value: &::yaml_rust2::Yaml) -> Option<i64> {
     match value {
         ::yaml_rust2::Yaml::Integer(seconds) => Some(*seconds),
         other => super::scalar_string(other)?.trim().parse::<i64>().ok(),
@@ -528,33 +537,153 @@ fn declared_workflow_parameters(
     (!parameters.is_empty()).then_some(parameters)
 }
 
+/// What ONE step a workflow document defines declares about itself, as the document carries
+/// it.
+///
+/// These are the fields a RUN of the workflow reports back about the step it ran
+/// (`GetWorkflowStepExecution`): the step's `name` and `action` are "the name of the specified
+/// runtime instance of the workflow step" and "the name of the action that the specified step
+/// performs", its `description` "describes the specified workflow step", its `inputs` are "input
+/// parameters that Image Builder provided for the specified runtime instance of the workflow
+/// step, as a JSON-encoded string", its `onFailure` is "the action that the workflow takes if
+/// this step fails, as configured in the workflow document", `timeoutSeconds` is "the maximum
+/// duration in seconds for this step to complete its action" and `maxAttempts` is "the maximum
+/// number of attempts allowed … based on the retry configuration in the workflow document". So
+/// every one of them is a property of the DOCUMENT, read off it where the run starts, and a
+/// field the document does not carry declares nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredWorkflowStep {
+    /// The step's own name, when it names itself with one.
+    pub name: Option<String>,
+    /// The action the step performs, when it names one.
+    pub action: Option<String>,
+    /// What the step describes itself as, when it carries a description.
+    pub description: Option<String>,
+    /// The mode the step takes when its action fails, when it configures one.
+    pub on_failure: Option<String>,
+    /// The input parameters the step's action is given, as the JSON-encoded string the API
+    /// reports them as ([`step_inputs_json`]), when the step carries any.
+    pub inputs: Option<String>,
+    /// The longest the step may take, when the document sets a timeout for it.
+    pub timeout_seconds: Option<i32>,
+    /// How many attempts the step's retry configuration allows, when it configures retries.
+    pub max_attempts: Option<i32>,
+}
+
+/// The steps the workflow document `data` defines, in document order.
+///
+/// A workflow document lists the steps it defines as a sequence under its own `steps` key,
+/// exactly as it lists its parameters under `parameters` ([`declared_workflow_parameters`]),
+/// and one element of that sequence is one step — so this reading is both what the steps of a
+/// run are recorded from ([`super::WorkflowStepRunRecord`]) and what the step COUNT a read of
+/// a run reports is taken from ([`workflow_document_step_count`]), and the two cannot
+/// disagree.
+///
+/// Empty for a document that defines no step, and for one this reader cannot read at all —
+/// the two guards every document of this service passes
+/// ([`super::guard_document_nesting`]) and a body that is not a YAML mapping — since such a
+/// document defines no step this store can read. BOUNDED at
+/// [`super::MAX_WORKFLOW_DOCUMENT_STEPS`], so no document can decide how many records one run
+/// files.
+#[must_use]
+pub fn workflow_document_steps(data: &str) -> Vec<DeclaredWorkflowStep> {
+    if super::guard_document_nesting(data).is_none() || super::document_uses_aliases(data) {
+        return Vec::new();
+    }
+    let Ok(documents) = ::yaml_rust2::YamlLoader::load_from_str(data) else {
+        return Vec::new();
+    };
+    let Some(document) = documents.first().and_then(::yaml_rust2::Yaml::as_hash) else {
+        return Vec::new();
+    };
+    super::mapping_get(document, WORKFLOW_STEPS_KEY)
+        .and_then(::yaml_rust2::Yaml::as_vec)
+        .map_or_else(Vec::new, |steps| {
+            steps
+                .iter()
+                .take(super::MAX_WORKFLOW_DOCUMENT_STEPS)
+                .map(declared_step)
+                .collect()
+        })
+}
+
+/// What the step at one element of that sequence declares. An element that is not a mapping
+/// declares no field at all, and is read as the step it stands for carrying none.
+fn declared_step(step: &::yaml_rust2::Yaml) -> DeclaredWorkflowStep {
+    let Some(step) = step.as_hash() else {
+        return DeclaredWorkflowStep::default();
+    };
+    DeclaredWorkflowStep {
+        name: super::mapping_get(step, STEP_NAME_KEY).and_then(super::scalar_string),
+        action: super::mapping_get(step, STEP_ACTION_KEY).and_then(super::scalar_string),
+        description: super::mapping_get(step, STEP_DESCRIPTION_KEY).and_then(super::scalar_string),
+        on_failure: super::mapping_get(step, STEP_ON_FAILURE_KEY).and_then(super::scalar_string),
+        inputs: super::mapping_get(step, STEP_INPUTS_KEY).map(step_inputs_json),
+        timeout_seconds: super::mapping_get(step, STEP_TIMEOUT_SECONDS_KEY)
+            .and_then(whole_number)
+            .and_then(|seconds| i32::try_from(seconds).ok()),
+        max_attempts: super::mapping_get(step, STEP_MAX_ATTEMPTS_KEY)
+            .and_then(whole_number)
+            .and_then(|attempts| i32::try_from(attempts).ok()),
+    }
+}
+
+/// One step's `inputs` node as the JSON-encoded string the API reports it as.
+///
+/// A workflow document is YAML and the API reports a step's inputs "as a JSON-encoded string",
+/// so what is reported is that node rendered as JSON: the document's own structure, with
+/// nothing added to it and nothing read out of its values.
+fn step_inputs_json(inputs: &::yaml_rust2::Yaml) -> String {
+    ::serde_json::to_string(&json_node(inputs)).unwrap_or_else(|_| String::from("null"))
+}
+
+/// One node of the PARSED YAML document as the JSON value that carries the same data.
+///
+/// Nothing is parsed here: the document was read by this crate's YAML implementation
+/// (`yaml-rust2`) before any of this runs, so this is a walk over the tree that reading
+/// produced. Its depth is the document's own, which both guards every document of this service
+/// passes already bound ([`super::MAX_DOCUMENT_FLOW_DEPTH`],
+/// [`super::MAX_DOCUMENT_INDENT`]) — a document past either is not read at all.
+///
+/// A mapping key that is not a scalar names no JSON member, so such an entry is passed over,
+/// and a node the parser could not read carries no value at all.
+fn json_node(value: &::yaml_rust2::Yaml) -> ::serde_json::Value {
+    match value {
+        ::yaml_rust2::Yaml::Integer(number) => ::serde_json::Value::from(*number),
+        ::yaml_rust2::Yaml::Boolean(flag) => ::serde_json::Value::from(*flag),
+        ::yaml_rust2::Yaml::Real(_) => value
+            .as_f64()
+            .and_then(::serde_json::Number::from_f64)
+            .map_or_else(
+                || ::serde_json::Value::String(value.as_str().unwrap_or_default().to_string()),
+                ::serde_json::Value::Number,
+            ),
+        ::yaml_rust2::Yaml::String(text) => ::serde_json::Value::String(text.clone()),
+        ::yaml_rust2::Yaml::Array(items) => {
+            ::serde_json::Value::Array(items.iter().map(json_node).collect())
+        }
+        ::yaml_rust2::Yaml::Hash(entries) => ::serde_json::Value::Object(
+            entries
+                .iter()
+                .filter_map(|(key, held)| Some((super::scalar_string(key)?, json_node(held))))
+                .collect(),
+        ),
+        _ => ::serde_json::Value::Null,
+    }
+}
+
 /// How many steps the workflow document `data` defines.
 ///
 /// `GetWorkflowExecution`'s `totalStepCount` is "the total number of steps that the workflow
 /// document defines for this runtime instance of the workflow. Image Builder sets this count
 /// before any steps run" — a property of the DOCUMENT, so it is read off the document this
-/// store holds rather than counted from anything a run did. A workflow document lists the
-/// steps it defines as a sequence under its own `steps` key, exactly as it lists its
-/// parameters under `parameters` ([`declared_workflow_parameters`]).
+/// store holds rather than counted from anything a run did, through the one reading of a
+/// document's steps this crate has ([`workflow_document_steps`]).
 ///
-/// Zero for a document that defines no step, and for one this reader cannot read at all —
-/// the two guards every document of this service passes
-/// ([`super::guard_document_nesting`]) and a body that is not a YAML mapping — since such a
-/// document defines no step this store can count.
+/// Zero for a document that defines no step, and for one that reading cannot read at all.
 #[must_use]
 pub fn workflow_document_step_count(data: &str) -> i32 {
-    if super::guard_document_nesting(data).is_none() || super::document_uses_aliases(data) {
-        return 0;
-    }
-    let Ok(documents) = ::yaml_rust2::YamlLoader::load_from_str(data) else {
-        return 0;
-    };
-    let Some(document) = documents.first().and_then(::yaml_rust2::Yaml::as_hash) else {
-        return 0;
-    };
-    super::mapping_get(document, WORKFLOW_STEPS_KEY)
-        .and_then(::yaml_rust2::Yaml::as_vec)
-        .map_or(0, |steps| i32::try_from(steps.len()).unwrap_or(i32::MAX))
+    i32::try_from(workflow_document_steps(data).len()).unwrap_or(i32::MAX)
 }
 
 /// A deterministic rendering of the creation parameters one `CreateWorkflow` request

@@ -29,11 +29,13 @@
 //!   resource rather than of the run;
 //! * the PARALLEL GROUP the instance ran in, "if configured", which is what the configuration
 //!   that ran it named;
-//! * how many STEPS the workflow document defines, which is "the total number of steps that
-//!   the workflow document defines for this runtime instance of the workflow. Image Builder
-//!   sets this count before any steps run" — read from the document this store holds for that
-//!   workflow ([`super::workflow_document_step_count`]). A workflow AWS itself owns is not a
-//!   resource of this store and this emulator holds no document for one, so nothing is
+//! * the STEPS the workflow document defines, each as the runtime instance the run started for
+//!   it ([`super::WorkflowStepRunRecord`]), and so how many of them there are: "the total
+//!   number of steps that the workflow document defines for this runtime instance of the
+//!   workflow. Image Builder sets this count before any steps run" — both read from the
+//!   document this store holds for that workflow ([`super::workflow_document_steps`]), so a
+//!   read of the run and a read of one of its steps cannot disagree. A workflow AWS itself owns
+//!   is not a resource of this store and this emulator holds no document for one, so nothing is
 //!   claimed about the steps of its document.
 //!
 //! Everything a read reports that the CLOCK decides is derived from the build the instance
@@ -50,9 +52,9 @@ use crate::ops::types::{
 };
 
 use super::{
-    iso8601, new_uuid, text, workflow_document_step_count,
-    ComAmazonawsImagebuilderImagebuilderState, ImageBuildVersionRecord, WorkflowReference,
-    IMAGE_STATUS_AVAILABLE, IMAGE_STATUS_CANCELLED, IMAGE_STATUS_FAILED,
+    iso8601, new_uuid, text, workflow_document_steps, ComAmazonawsImagebuilderImagebuilderState,
+    ImageBuildVersionRecord, WorkflowReference, WorkflowStepRunRecord, IMAGE_STATUS_AVAILABLE,
+    IMAGE_STATUS_CANCELLED, IMAGE_STATUS_FAILED,
 };
 
 /// The operation a page token of the runtime-instance listing is issued under. See
@@ -129,6 +131,11 @@ pub struct WorkflowExecutionRecord {
     /// steps run": the count read off the document this store holds for that workflow, and
     /// zero for a workflow it holds no document for.
     pub total_step_count: i32,
+    /// The runtime instance of each step that document declares, in document order: one per
+    /// step the run ran, as the run recorded it ([`WorkflowStepRunRecord`]). They are held on
+    /// the run that ran them, so a read of one reports the run and the build it belongs to, and
+    /// a run of a workflow this store holds no document for records none.
+    pub steps: Vec<WorkflowStepRunRecord>,
 }
 
 /// What a runtime instance's run has come to at one instant: the status it reports, and the
@@ -274,15 +281,24 @@ impl ComAmazonawsImagebuilderImagebuilderState {
         let resolved = self.resolve_workflow(&configuration.workflow_arn, region);
         let workflow_build_version_arn = resolved
             .map_or_else(|| configuration.workflow_arn.clone(), |record| record.arn.clone());
+        // Running a workflow is what creates the runtime details of its steps, so one instance
+        // is recorded per step the document declares, through the one reading of a document's
+        // steps this crate has ([`super::workflow_document_steps`]) — which is also what the
+        // step COUNT below is taken from, so the two cannot disagree.
+        let steps: Vec<WorkflowStepRunRecord> = resolved
+            .and_then(|record| record.data.as_deref())
+            .map_or_else(Vec::new, workflow_document_steps)
+            .into_iter()
+            .map(WorkflowStepRunRecord::started)
+            .collect();
         WorkflowExecutionRecord {
             workflow_execution_id: new_workflow_execution_id(),
             workflow_type: resolved.map(|record| record.workflow_type.clone()).or_else(|| {
                 WorkflowReference::parse(&workflow_build_version_arn)
                     .map(|reference| reference.stage.to_ascii_uppercase())
             }),
-            total_step_count: resolved
-                .and_then(|record| record.data.as_deref())
-                .map_or(0, workflow_document_step_count),
+            total_step_count: i32::try_from(steps.len()).unwrap_or(i32::MAX),
+            steps,
             workflow_build_version_arn,
             // "The name of the parallel group that this runtime instance of the workflow ran
             // in, if configured", which is what the configuration that ran it named.
