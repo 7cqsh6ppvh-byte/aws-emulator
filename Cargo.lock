@@ -1606,6 +1606,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-comprehend"
+version = "1.124.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63f6dd7d599e616ee98cbe038b11a69a02cf0bda4bdedd6576f53c1339158313"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-cbor 0.64.2",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.1",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.2.0",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-directconnect"
 version = "1.132.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18396,6 +18421,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-comprehend",
  "aws-sdk-lambda",
  "aws-smithy-eventstream 0.60.21",
  "aws-smithy-runtime-api",

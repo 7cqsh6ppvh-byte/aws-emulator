@@ -49,7 +49,18 @@
 //!    map for an intent that declares none; and `Intent.confirmationState`,
 //!    which is [`CONFIRMATION_STATE_NONE`] until the dialog records a
 //!    confirmation ([`active_intent`]).
-//! 5. The alternatives a turn reports are the intents that "might satisfy the
+//! 5. An intent is only ELIGIBLE for a turn while every context it declares as
+//!    an `inputContext` is active in the session: "a context that must be active
+//!    for an intent to be selected by Amazon Lex" (`InputContext`), so a gated
+//!    intent is not scored against the utterance and not reported among the
+//!    intents that might have satisfied it either, and a turn whose every
+//!    candidate is gated out falls to the intent the conversation is on or to the
+//!    locale's fallback intent. A context becomes active because something
+//!    activated it — the `outputContexts` of an intent the turn fulfilled
+//!    ([`activated_contexts`]), a code hook's reply, or a caller's own
+//!    `sessionState` — and lives until its time or turn budget is spent
+//!    ([`crate::state::Session::live_contexts`]).
+//! 6. The alternatives a turn reports are the intents that "might satisfy the
 //!    user's utterance" ordered by their confidence, and the locale's fallback
 //!    intent is INSERTED among the alternatives of the RESPONSE —
 //!    `Interpretation$nluConfidence` "determines the threshold where Amazon Lex
@@ -62,8 +73,8 @@
 use super::bot_model::{resolve_slot_value, BotLocaleModel, ModelIntent, ModelSlot};
 use super::{DIALOG_ACTION_CLOSE, INTERPRETATION_SOURCE, MAX_UTTERANCE_CHARS};
 use crate::ops::types::{
-    is_unfilled, ConfidenceScore, DialogAction, Intent, Interpretation, Message, SessionState, Slot,
-    Value,
+    is_unfilled, ActiveContext, ConfidenceScore, DialogAction, Intent, Interpretation, Message,
+    SentimentResponse, SessionState, Slot, Value,
 };
 use std::collections::HashMap;
 
@@ -236,6 +247,17 @@ pub struct TurnPlan {
     /// for a turn that elicits none: what bounds the asks a prompt may make
     /// ([`SlotElicitation`]).
     pub elicitation: Option<SlotElicitation>,
+    /// The contexts this turn ACTIVATES: the output contexts of the intent it
+    /// fulfilled, which are "activated when an intent is fulfilled"
+    /// (`OutputContext`) and gate the intents a following turn may match
+    /// ([`ModelIntent::eligible_in`]). Empty for a turn that fulfilled no intent
+    /// or whose intent declares none.
+    pub activated_contexts: Vec<ActiveContext>,
+    /// Did this turn ACTIVATE its intent — is the conversation on an intent it
+    /// was not already on? That is the step an intent's own
+    /// `initialResponseSetting` configures, the one taken "when the intent is
+    /// activated" ([`ModelIntent::initial_response_code_hook`]).
+    pub opened_intent: bool,
 }
 
 /// The interpretations a RECOGNITION answers with: the ones it produced, plus
@@ -268,13 +290,73 @@ pub fn with_inserted(
 /// `elicited` is how far the bot has got asking for the slot the conversation is
 /// waiting on ([`SlotElicitation`]), which is what bounds the asks its prompt
 /// may make.
+///
+/// `sentiment` is "the sentiment expressed in an utterance"
+/// (`Interpretation$sentimentResponse`), detected for this one where the alias
+/// the turn was addressed to has Amazon Lex V2 detect it
+/// ([`crate::state::sentiment`]) and `None` where it has not: it is a reading of
+/// the WORDS, not of an intent, so every interpretation of the utterance carries
+/// the one reading and a turn whose alias detects none carries it nowhere.
 pub fn interpret(
+    model: &BotLocaleModel,
+    text: &str,
+    state: &SessionState,
+    elicited: Option<&SlotElicitation>,
+    sentiment: Option<&SentimentResponse>,
+) -> TurnPlan {
+    let mut plan = plan_turn(model, text, state, elicited);
+    // The intent this turn ACTIVATED, if it activated one: the conversation was
+    // on another intent, or on none at all, before this utterance.
+    plan.opened_intent = state.intent.as_ref().map(|intent| intent.name.as_str())
+        != Some(plan.intent.name.as_str());
+    if let Some(sentiment) = sentiment {
+        for interpretation in &mut plan.interpretations {
+            interpretation.sentiment_response = Some(sentiment.clone());
+        }
+        if let Some(inserted) = plan.inserted_fallback.as_mut() {
+            inserted.sentiment_response = Some(sentiment.clone());
+        }
+    }
+    plan
+}
+
+/// The contexts a turn ACTIVATES, read off the intent it ended on.
+///
+/// An `OutputContext` "describes a session context that is activated when an
+/// intent is FULFILLED", so an intent the dialog left in any other state
+/// activates nothing: a dialog still in progress, one waiting for its caller to
+/// fulfil the intent, and one that failed have not fulfilled it.
+fn activated_contexts(model: &BotLocaleModel, intent: &Intent) -> Vec<ActiveContext> {
+    if intent.state.as_deref() != Some(INTENT_STATE_FULFILLED) {
+        return Vec::new();
+    }
+    model
+        .intent(&intent.name)
+        .map(|authored| authored.output_contexts.clone())
+        .unwrap_or_default()
+}
+
+/// The turn itself, before the sentiment of the utterance is stamped onto what
+/// it made of it.
+fn plan_turn(
     model: &BotLocaleModel,
     text: &str,
     state: &SessionState,
     elicited: Option<&SlotElicitation>,
 ) -> TurnPlan {
     let said = tokens(text);
+
+    // The contexts the conversation holds, which is what decides which intents
+    // are ELIGIBLE at all: "use a context to indicate to Amazon Lex V2 intents
+    // that should be used as follow-up intents … only intents that have
+    // [it] configured as a trigger are considered for follow up"
+    // (`ActiveContext`).
+    let active: Vec<&str> = state
+        .active_contexts
+        .iter()
+        .flatten()
+        .map(|context| context.name.as_str())
+        .collect();
 
     // Every intent of the locale an utterance CAN be matched against, scored
     // against this one, best first — within the work one turn may spend on the
@@ -286,11 +368,18 @@ pub fn interpret(
     // (`ConfidenceScore$score`), so nought is a score the bot's intent earned
     // and reporting it is what tells a fallback the threshold caused from a bot
     // that matches nothing at all.
+    //
+    // An intent GATED by a context the session does not hold is not scored at
+    // all: "a context that must be active for an intent to be selected by
+    // Amazon Lex" (`InputContext`), so the utterance is not matched against it
+    // and it is not among the intents that might have satisfied the utterance
+    // either.
     let mut budget = MAX_MATCH_WORK;
     let mut scored: Vec<(&ModelIntent, Matched)> = model
         .intents
         .iter()
         .filter(|intent| !intent.sample_utterances.is_empty())
+        .filter(|intent| intent.eligible_in(&active))
         .map(|intent| (intent, best_match(intent, &said, &mut budget)))
         .collect();
     scored.sort_by(|(left, left_match), (right, right_match)| {
@@ -502,6 +591,10 @@ pub fn interpret(
     }
 
     TurnPlan {
+        activated_contexts: activated_contexts(model, &intent),
+        // Set by [`interpret`], which is where the dialog state the turn was
+        // interpreted against and the intent it reached are both in hand.
+        opened_intent: false,
         intent,
         dialog_action,
         messages,
@@ -606,6 +699,9 @@ fn failed_dialog(
     };
 
     TurnPlan {
+        activated_contexts: activated_contexts(model, &intent),
+        // See [`interpret`].
+        opened_intent: false,
         intent,
         // Nothing is being elicited any more: the dialog this turn ends is
         // closed, whatever the bot had been asking for.

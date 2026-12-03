@@ -14,7 +14,10 @@
 //! function synchronously, hands it an event whose `bot` object carries the addressed alias
 //! and the `botVersion` that alias points at, and reports the `sessionState` and the
 //! `messages` the function returned — and two aliases of one bot invoke two different
-//! functions for the same utterance, which is how a client separates its deployments.
+//! functions for the same utterance, which is how a client separates its deployments. A turn
+//! of an intent whose DIALOG is the hook's, addressed through an alias whose settings name no
+//! function, is the dialog engine's alone; one whose FULFILMENT is a function's and whose
+//! alias names none is refused outright.
 //!
 //! Only these three services together can show it: the event is the runtime's, the function's
 //! run is Lambda's, and which function it is belongs to a record the control plane holds. The
@@ -58,6 +61,10 @@ const DIALOG_UTTERANCE: &str = "grind the beans";
 /// The version of the request-response the alias asks the function to be invoked with
 /// (`LambdaCodeHook$codeHookInterfaceVersion`, len 1..5).
 const CODE_HOOK_INTERFACE_VERSION: &str = "1.0";
+
+/// The NAME of the alias whose locale settings name NO function, which the refusal a turn
+/// of an intent that hands its fulfilment to one earns through it reports.
+const PLAIN_ALIAS_NAME: &str = "plain";
 
 /// The event format version Amazon Lex V2 hands a code hook, which the handler echoes back.
 const MESSAGE_VERSION: &str = "1.0";
@@ -283,7 +290,7 @@ impl Fixture {
             create_alias(router, &bot_id, "north", &north_version, Some(north_arn)).await;
         let south_alias =
             create_alias(router, &bot_id, "south", &south_version, Some(south_arn)).await;
-        let plain_alias = create_alias(router, &bot_id, "plain", &north_version, None).await;
+        let plain_alias = create_alias(router, &bot_id, PLAIN_ALIAS_NAME, &north_version, None).await;
 
         Self {
             bot_id,
@@ -440,8 +447,11 @@ async fn a_turn_invokes_the_function_the_addressed_alias_names() {
             case: "an alias whose locale settings name no function",
             alias_id: fixture.plain_alias.clone(),
             bot_version: fixture.north_version.clone(),
-            utterance: FULFILLED_UTTERANCE,
-            intent: FULFILLED_INTENT,
+            // The intent whose DIALOG is the hook's: an intent whose FULFILMENT is a
+            // function's cannot be served through an alias that names none at all, which is
+            // the refusal asserted after the rows.
+            utterance: DIALOG_UTTERANCE,
+            intent: DIALOG_INTENT,
             marker: "",
             invocation_source: "",
         },
@@ -545,6 +555,47 @@ async fn a_turn_invokes_the_function_the_addressed_alias_names() {
             read.body
         );
     }
+
+    // And the intent whose FULFILMENT is the hook's, through the alias that names no
+    // function: the bot asks for a function at the point of fulfilment and the alias names
+    // none, so the turn cannot be served at all. The refusal names the intent, the alias and
+    // the locale, and nothing is stored — the session it addressed was never started.
+    let case = "the fulfilment intent through the alias that names no function";
+    let path = fixture.session_path(&fixture.plain_alias, "code-hook-unattached");
+    let refused = dispatch(
+        &router,
+        "POST",
+        &format!("{path}/text"),
+        &json!({"text": FULFILLED_UTTERANCE}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error_code.as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected the modelled refusal, got {} {:?}: {}",
+        refused.status,
+        refused.error_code,
+        refused.raw_body
+    );
+    assert_eq!(
+        refused.body["message"].as_str(),
+        Some(
+            format!(
+                "Cannot call FulfillmentCodeHook for Intent {FULFILLED_INTENT}. \
+                 BotAlias/LocaleId {PLAIN_ALIAS_NAME}/{LOCALE} doesn't have an associated \
+                 Lambda Function."
+            )
+            .as_str()
+        ),
+        "case {case:?}: the sentence the refusal carries, got {}",
+        refused.raw_body
+    );
+    let read = dispatch(&router, "GET", &path, "").await;
+    assert_eq!(
+        read.status, 404,
+        "case {case:?}: a refused turn must start no session, got {} {:?}: {}",
+        read.status, read.error_code, read.raw_body
+    );
 }
 
 /// RULE, after the alias is REPOINTED: because the function is the alias's setting and not

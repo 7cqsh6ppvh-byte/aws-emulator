@@ -20,6 +20,12 @@ engine = { workspace = true }
 # than deciding a turn without it. Only the generated client is needed — the
 # emulator supplies the transport.
 aws-sdk-lambda = { version = "1", default-features = false }
+# The AWS SDK for Amazon Comprehend, driven over the same in-process callback:
+# `sentimentAnalysisSettings` has Amazon Lex "use Amazon Comprehend to detect the
+# sentiment of user utterances", so `state::sentiment` asks that service for the
+# reading a turn reports rather than inventing one. Only the generated client is
+# needed — the emulator supplies the transport.
+aws-sdk-comprehend = { version = "1", default-features = false }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

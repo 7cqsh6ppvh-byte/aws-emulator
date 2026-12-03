@@ -731,16 +731,21 @@ impl Conversation<'_> {
         // the session as it stands, which is what holding a conversation over one
         // stream means. Its request attributes were checked when that event arrived
         // and belong to the stream, so a turn carries no map of its own either.
-        let turn = match crate::state::take_turn(
+        let now = SystemTime::now();
+        let planned = match crate::state::take_turn(
             self.state,
             self.key.clone(),
-            SystemTime::now(),
+            now,
             input,
             &self.model,
             None,
             None,
+            // A conversation held over this stream reports no sentiment of its
+            // own: the reading belongs to the interpretations a recognition
+            // answers with ([`crate::state::sentiment`]).
+            None,
         ) {
-            Ok(turn) => turn,
+            Ok(planned) => planned,
             // A refusal of the request rate rather than a fault of the request, on a
             // conversation that has already started: reported in band.
             Err(TurnRefused::StoreFull(full)) => return self.throttled(full),
@@ -753,6 +758,7 @@ impl Conversation<'_> {
             // arrived, and is refused in the same words.
             Err(TurnRefused::Seed(seed)) => return Err(refused_seed(seed)),
         };
+        let turn = planned.commit(self.state, now);
         self.frame_intent_result(input_mode, &turn)?;
         // "The event sent from Amazon Lex V2 to your application WITH TEXT to present
         // to the user": a step the bot authors no message for has no text to present,

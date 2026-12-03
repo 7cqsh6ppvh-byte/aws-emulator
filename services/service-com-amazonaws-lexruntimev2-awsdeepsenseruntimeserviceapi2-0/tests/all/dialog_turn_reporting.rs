@@ -16,7 +16,9 @@
 //! 1. A turn that closes the dialog reports `Intent.state` `Fulfilled` when the
 //!    BOT completed the intent itself — it played a closing response of its own
 //!    and has no fulfilment code hook to hand the intent to — and
-//!    `ReadyForFulfillment` when the fulfilment is somebody else's.
+//!    `ReadyForFulfillment` when the fulfilment is somebody else's; an intent
+//!    that hands its fulfilment to a Lambda function the addressed alias names
+//!    none of closes nothing, because the turn is refused.
 //! 2. `Intent.slots` is always reported, naming EVERY slot the intent declares,
 //!    with the documented `null` for each slot that has no value: "a map of all
 //!    of the slots for the intent … if a slot has not been filled, the value is
@@ -265,15 +267,18 @@ fn slots(turn: &Value) -> Value {
 /// elicitation.
 #[tokio::test]
 async fn the_closing_turn_reports_who_completed_the_intent() {
-    // (case, the authored fulfilment, the state the closing turn reports)
-    let rows: Vec<(&str, Fulfilment, &str)> = vec![
+    // (case, the authored fulfilment, the state the closing turn reports — or
+    // `None` where the authored fulfilment hands the intent to a Lambda function
+    // and the alias the turn is addressed through names none, which Amazon Lex
+    // V2 refuses instead of serving)
+    let rows: Vec<(&str, Fulfilment, Option<&str>)> = vec![
         (
             "a closing response and no fulfilment hook: the bot finished it",
             Fulfilment {
                 closing: Some(closing_setting(None)),
                 code_hook: None,
             },
-            FULFILLED,
+            Some(FULFILLED),
         ),
         (
             "a closing response the author switched off, so the bot says nothing",
@@ -281,20 +286,21 @@ async fn the_closing_turn_reports_who_completed_the_intent() {
                 closing: Some(closing_setting(Some(false))),
                 code_hook: None,
             },
-            READY_FOR_FULFILLMENT,
+            Some(READY_FOR_FULFILLMENT),
         ),
         (
             "no closing response at all: the caller fulfils the intent",
             Fulfilment::default(),
-            READY_FOR_FULFILLMENT,
+            Some(READY_FOR_FULFILLMENT),
         ),
         (
-            "a closing response and an enabled fulfilment hook: the hook fulfils it",
+            "a closing response and an enabled fulfilment hook, with no function on the \
+             alias: the turn is refused",
             Fulfilment {
                 closing: Some(closing_setting(None)),
                 code_hook: Some(json!({"enabled": true})),
             },
-            READY_FOR_FULFILLMENT,
+            None,
         ),
         (
             "a closing response and a hook its own active flag switched off",
@@ -302,7 +308,7 @@ async fn the_closing_turn_reports_who_completed_the_intent() {
                 closing: Some(closing_setting(None)),
                 code_hook: Some(json!({"enabled": true, "active": false})),
             },
-            FULFILLED,
+            Some(FULFILLED),
         ),
         (
             "a closing response and a hook that is not enabled",
@@ -310,13 +316,56 @@ async fn the_closing_turn_reports_who_completed_the_intent() {
                 closing: Some(closing_setting(None)),
                 code_hook: Some(json!({"enabled": false})),
             },
-            FULFILLED,
+            Some(FULFILLED),
         ),
     ];
 
     for (index, (case, fulfilment, expected)) in rows.iter().enumerate() {
         let emulator = Emulator::new();
         let bot = shake_bot(&emulator, &format!("ShakeBot{index}"), fulfilment).await;
+
+        // An intent whose fulfilment is a function's cannot be served through an
+        // alias that names none: "indicates whether a Lambda function should be
+        // invoked to fulfill a specific intent"
+        // (`FulfillmentCodeHookSettings$enabled`) and the function is the
+        // ALIAS's, so the dialog reaching the point of fulfilment with no
+        // function attached is refused — and nothing is stored, so the session
+        // the refused turn addressed was never started.
+        let Some(expected) = expected else {
+            let path = bot.session("refused");
+            let refused = emulator
+                .send(
+                    "POST",
+                    &format!("{path}/text"),
+                    Some(json!({"text": "i would like a chocolate shake"})),
+                )
+                .await;
+            assert_eq!(
+                refused.status,
+                400,
+                "case {case:?}: expected the turn to be refused, got {} {:?}",
+                refused.status,
+                String::from_utf8_lossy(&refused.body)
+            );
+            let message = refused.error_message();
+            assert!(
+                message.starts_with(&format!(
+                    "Cannot call FulfillmentCodeHook for Intent {ORDER_SHAKE}. BotAlias/LocaleId "
+                )) && message
+                    .ends_with(&format!("/{LOCALE} doesn't have an associated Lambda Function.")),
+                "case {case:?}: expected the refusal to name the intent, the alias and the \
+                 locale, got {message:?}"
+            );
+            let read = emulator.send("GET", &path, None).await;
+            assert_eq!(
+                read.status,
+                404,
+                "case {case:?}: a refused turn must start no session, got {} {:?}",
+                read.status,
+                String::from_utf8_lossy(&read.body)
+            );
+            continue;
+        };
 
         // The same close reached two ways: one fully specified utterance, and
         // the turn that answers an elicitation.

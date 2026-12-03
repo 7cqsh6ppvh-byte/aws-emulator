@@ -111,6 +111,7 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel, LocaleUnavailable};
 use crate::state::code_hook::CodeHookFailed;
+use crate::state::sentiment::SentimentUnavailable;
 use crate::state::{AttributesRefused, SessionKey, SessionStoreFull, TurnRefused};
 use std::time::SystemTime;
 
@@ -203,6 +204,25 @@ fn code_hook_failed(error: CodeHookFailed) -> RecognizeTextError {
     }
     RecognizeTextErrorModeled::DependencyFailedException(DependencyFailedException { message })
         .into()
+}
+
+/// The sentiment analysis the addressed alias asks for could not be made, which
+/// is the same kind of failure as a code hook that did not answer: a dependency
+/// of the turn, not the request, so it is the modelled
+/// `DependencyFailedException`.
+fn sentiment_unavailable(error: SentimentUnavailable) -> RecognizeTextError {
+    RecognizeTextErrorModeled::DependencyFailedException(DependencyFailedException {
+        message: error.message(),
+    })
+    .into()
+}
+
+/// The bot's own configuration cannot serve the turn the utterance reached: the
+/// intent it matched hands its fulfilment to a Lambda function and the alias the
+/// request was addressed through names none for the locale
+/// ([`crate::state::code_hook::fulfillment_hook_missing`]).
+fn fulfillment_hook_missing(message: String) -> RecognizeTextError {
+    RecognizeTextErrorModeled::ValidationException(ValidationException { message }).into()
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -309,13 +329,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.session_id,
         );
 
+        // The SENTIMENT of the utterance, which the alias this request was
+        // addressed to decides there is any reading of at all:
+        // `sentimentAnalysisSettings` has Amazon Lex "use Amazon Comprehend to
+        // detect the sentiment of user utterances", so the reading reported on
+        // every interpretation of this turn is that service's
+        // ([`crate::state::sentiment`]) and a turn whose alias asks for none
+        // reports none.
+        let sentiment = crate::state::sentiment::utterance_sentiment(
+            &*self.engine,
+            ctx,
+            &input.bot_id,
+            &input.bot_alias_id,
+            &input.locale_id,
+            &input.text,
+        )
+        .await
+        .map_err(sentiment_unavailable)?;
+
         // One turn of the conversation, which is the whole of what this
         // operation does: `text` is the input it processes, and the dialog state
         // it carried is folded into the stored session. The sibling
         // `RecognizeUtterance` takes the same turn from a request payload, so
         // the turn itself lives in `crate::state` and neither operation holds a
         // second copy of it.
-        let turn = crate::state::take_turn(
+        let planned = crate::state::take_turn(
             &state,
             key.clone(),
             now,
@@ -323,8 +361,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &model,
             input.session_state,
             input.request_attributes.as_ref(),
+            sentiment.as_ref(),
         )
         .map_err(turn_refused)?;
+
+        // What the bot's own configuration has to carry for the intent this turn
+        // matched: an intent whose fulfilment is a Lambda function's cannot be
+        // served through an alias that names none. The turn has been DECIDED and
+        // not yet stored, so this refusal leaves the conversation exactly as it
+        // was and starts no session.
+        if let Some(message) = crate::state::code_hook::fulfillment_hook_missing(
+            &*self.engine,
+            &key,
+            &model,
+            planned.intent(),
+        ) {
+            return Err(fulfillment_hook_missing(message));
+        }
+        let turn = planned.commit(&state, now);
 
         // The LAMBDA CODE HOOK the turn owes, which the bot alias this request
         // was addressed to names for this locale: where the matched intent

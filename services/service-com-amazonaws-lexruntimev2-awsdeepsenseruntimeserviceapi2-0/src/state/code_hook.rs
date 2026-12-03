@@ -50,13 +50,13 @@ use aws_smithy_schema_server::DeserializableStruct;
 use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
 
-use super::bot_model::BotLocaleModel;
+use super::bot_model::{BotLocaleModel, CodeHookStep};
 use super::nlu::INTENT_STATE_READY_FOR_FULFILLMENT;
 use super::{
     headers, ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State as RuntimeState,
     SessionKey, Turn,
 };
-use crate::ops::types::{Message, SessionState};
+use crate::ops::types::{Intent, Message, SentimentResponse, SessionState};
 
 /// The version of the event format Amazon Lex V2 hands a code hook, which the
 /// event carries as `messageVersion` and a function reads to know what it is
@@ -76,6 +76,13 @@ pub const INVOCATION_SOURCE_FULFILLMENT_CODE_HOOK: &str = "FulfillmentCodeHook";
 /// interprets: `RecognizeText` carries the utterance as text, and the sibling
 /// `RecognizeUtterance` serves only a text `requestContentType`.
 pub const INPUT_MODE_TEXT: &str = "Text";
+
+/// The confidence a turn's one transcription carries: the input was TEXT, so
+/// what was heard is exactly what the caller typed and nothing was inferred from
+/// an acoustic signal. The modelled confidence of this service ranges "between
+/// 0.00 and 1.00" (`ConfidenceScore$score`), and a reading nothing could have
+/// misheard is at the top of it.
+const FULL_CONFIDENCE: f64 = 1.0;
 
 /// `Delegate`: "the next action is determined by Amazon Lex V2"
 /// (`DialogAction$type`) — so a reply that delegates asks for the step the
@@ -161,6 +168,73 @@ pub fn alias_code_hook<Eng: Send + Sync + 'static>(
         bot_version: alias.bot_version.clone(),
         locale_id: locale_id.to_string(),
     })
+}
+
+/// The NAME of the alias `bot_alias_id` of `bot_id`, or `None` for a pair that
+/// is no alias of that bot.
+///
+/// An alias is ADDRESSED by its id and REPORTED by its name, so a refusal that
+/// names the alias a turn was addressed through reads the name off the record
+/// the control plane holds rather than echoing the id the request carried.
+pub fn alias_name<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    bot_id: &str,
+    bot_alias_id: &str,
+) -> Option<String> {
+    let control_plane = lexmodels::state::service_state(engine)?;
+    let control_plane = control_plane.lock();
+    control_plane
+        .bot_aliases
+        .get(&lexmodels::state::bot_alias_key(bot_id, bot_alias_id))
+        .map(|alias| alias.bot_alias_name.clone())
+}
+
+/// Why a turn whose intent hands its FULFILMENT to a code hook cannot be served
+/// by the alias it was addressed through: that alias names no function for the
+/// locale, so there is nothing to fulfil the intent.
+///
+/// The intent says the fulfilment is a function's — "indicates whether a Lambda
+/// function should be invoked to fulfill a specific intent"
+/// (`FulfillmentCodeHookSettings$enabled`) — while WHICH function it is belongs
+/// to the alias ([`alias_code_hook`]), and the two are configured separately. A
+/// dialog that reaches the point of fulfilment with the intent asking for a
+/// function and the alias naming none is a bot the request cannot be served
+/// against at all, so the turn is refused rather than answered as if the intent
+/// were simply ready: the caller's own fulfilment is not what the bot asked
+/// for.
+///
+/// The sentence is Amazon Lex V2's, and its variable parts are the matched
+/// intent's name, the addressed alias's own name and the locale the request
+/// addressed — the request and this emulator's state, nothing of one run.
+/// `None` where the turn owes no such refusal: the intent asks for no
+/// fulfilment function, the dialog has not reached fulfilment, or the alias
+/// names one.
+pub fn fulfillment_hook_missing<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    key: &SessionKey,
+    model: &BotLocaleModel,
+    intent: &Intent,
+) -> Option<String> {
+    let authored = model.intent(&intent.name)?;
+    if !authored.fulfillment_by_code_hook {
+        return None;
+    }
+    // "The bot has elicited all the slot values for the intent and is ready to
+    // fulfill the intent" (`Intent$state`): the fulfilment is owed at exactly
+    // that point, so a dialog still eliciting slots asks for no function yet.
+    if intent.state.as_deref() != Some(INTENT_STATE_READY_FOR_FULFILLMENT) {
+        return None;
+    }
+    if alias_code_hook(engine, &key.bot_id, &key.bot_alias_id, &key.locale_id).is_some() {
+        return None;
+    }
+    let alias = alias_name(engine, &key.bot_id, &key.bot_alias_id)
+        .unwrap_or_else(|| key.bot_alias_id.clone());
+    Some(format!(
+        "Cannot call FulfillmentCodeHook for Intent {}. BotAlias/LocaleId {alias}/{} doesn't \
+         have an associated Lambda Function.",
+        intent.name, key.locale_id
+    ))
 }
 
 /// What a code hook answered, as a turn applies it: the dialog state it wants
@@ -265,16 +339,34 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
     };
     let dialog_hook = intent.dialog_by_code_hook;
     let fulfillment_hook = intent.fulfillment_by_code_hook;
-    if !dialog_hook && !fulfillment_hook {
+    // The STEP of the bot's dialog this turn reached, which is the step a dialog
+    // pass is taken AT: a turn that ACTIVATED the intent is the step the intent's
+    // own `initialResponseSetting` configures, and a turn that re-asks for a slot
+    // is the step that slot's `elicitationCodeHook` configures
+    // ([`dialog_step`]). A step's setting says both whether a function is invoked
+    // there and which step the event reports it as.
+    let step = dialog_step(model, intent, &turn);
+    // "Indicates whether a Lambda function should be invoked for the dialog"
+    // (`enableCodeHookInvocation`): where the bot configured the step the turn
+    // reached, that setting decides — so a step it turned off invokes nothing
+    // even on an intent whose `dialogCodeHook` is enabled, and a step it turned
+    // on invokes the function even where that setting is not. A step the bot
+    // configured nothing for is the dialog hook the intent itself enables.
+    let step_invokes = step_invokes(step.as_ref(), dialog_hook);
+    if !step_invokes && !fulfillment_hook {
         return Ok(turn);
     }
 
     let mut turn = turn;
-    if dialog_hook {
+    let step_label = step
+        .as_ref()
+        .and_then(|step| step.invocation_label.as_deref());
+    if step_invokes {
         let reply = invoke_code_hook(
             ctx,
             &hook,
             INVOCATION_SOURCE_DIALOG_CODE_HOOK,
+            step_label,
             &turn,
             transcript,
             response_content_type,
@@ -295,6 +387,9 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
             ctx,
             &hook,
             INVOCATION_SOURCE_FULFILLMENT_CODE_HOOK,
+            // The fulfilment pass is not taken at a configured step of the
+            // dialog: it is the fulfilment itself, so it carries no label.
+            None,
             &turn,
             transcript,
             response_content_type,
@@ -304,6 +399,53 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
         turn = record_reply(store, key, now, &reply, turn);
     }
     Ok(turn)
+}
+
+/// Is a dialog pass taken at `step`?
+///
+/// "Indicates whether a Lambda function should be invoked for the dialog"
+/// (`enableCodeHookInvocation`): where the bot configured the step the turn
+/// reached, that setting is what says whether a function runs there — so a step
+/// it turned off invokes nothing even on an intent whose `dialogCodeHook` is
+/// enabled, and a step it turned on invokes the function even where that setting
+/// is not. A step the bot configured nothing for leaves the question to the
+/// intent's own `dialogCodeHook`, which "determines whether Amazon Lex V2 invokes
+/// a Lambda function during each turn of a conversation".
+fn step_invokes(step: Option<&CodeHookStep>, dialog_hook: bool) -> bool {
+    step.map_or(dialog_hook, |step| step.enabled)
+}
+
+/// The dialog STEP this turn was taken at, as the bot configured it.
+///
+/// A turn reaches exactly one step of the bot's dialog, and the bot configures a
+/// code hook per step:
+///
+/// * a turn that ACTIVATED the intent is at the step the intent's
+///   `initialResponseSetting.codeHook` configures — `active` there "determines
+///   whether a dialog code hook is used when the intent is activated";
+/// * a turn that RE-ASKS for a slot is at the step that slot's
+///   `slotCaptureSetting.elicitationCodeHook` configures, the "code hook called
+///   when Amazon Lex doesn't capture a slot value", which is what an elicitation
+///   with more than its first ask behind it states
+///   ([`super::nlu::SlotElicitation`]) — the first ask captured nothing because
+///   nothing had been offered yet, so it is not that step.
+///
+/// `None` where the bot configured nothing for the step the turn reached, and for
+/// every other step of a dialog.
+fn dialog_step(
+    model: &BotLocaleModel,
+    intent: &super::bot_model::ModelIntent,
+    turn: &Turn,
+) -> Option<CodeHookStep> {
+    if turn.opened_intent {
+        return intent.initial_response_code_hook.clone();
+    }
+    let elicited = turn.elicitation.as_ref().filter(|asked| asked.asks > 1)?;
+    model
+        .intent(&elicited.intent)?
+        .slot(&elicited.slot)?
+        .elicitation_code_hook
+        .clone()
 }
 
 /// Is the turn's intent waiting to be fulfilled — "the bot has elicited all the
@@ -363,6 +505,11 @@ fn record_reply(
         session_state: session.visible_session_state(now),
         messages: session.messages.clone(),
         interpretations: turn.interpretations,
+        // The step the turn reached is the dialog engine's, not the reply's: a
+        // function's answer says what the conversation holds, and the pass it
+        // was invoked for was taken at the step the turn had already reached.
+        elicitation: turn.elicitation,
+        opened_intent: turn.opened_intent,
     }
 }
 
@@ -373,6 +520,7 @@ async fn invoke_code_hook(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     hook: &CodeHook,
     invocation_source: &str,
+    invocation_label: Option<&str>,
     turn: &Turn,
     transcript: &str,
     response_content_type: &str,
@@ -381,6 +529,7 @@ async fn invoke_code_hook(
     let event = code_hook_event(
         hook,
         invocation_source,
+        invocation_label,
         turn,
         transcript,
         response_content_type,
@@ -446,6 +595,7 @@ async fn invoke_code_hook(
 fn code_hook_event(
     hook: &CodeHook,
     invocation_source: &str,
+    invocation_label: Option<&str>,
     turn: &Turn,
     transcript: &str,
     response_content_type: &str,
@@ -473,6 +623,17 @@ fn code_hook_event(
         "interpretations": list_json("interpretations", &turn.interpretations)?,
         "sessionState": session_state.clone(),
         "requestAttributes": request_attributes.cloned().unwrap_or_default(),
+        // What the input was HEARD as, which a function ranks or audits: a turn
+        // whose input is text was heard as exactly what was typed, so there is
+        // one transcription, it is certain, and the slots it was interpreted as
+        // are the ones the turn resolved from it. A turn of this emulator has
+        // only that one reading of its input — nothing here transcribes speech —
+        // so the list never holds an alternative.
+        "transcriptions": [{
+            "transcription": transcript,
+            "transcriptionConfidence": FULL_CONFIDENCE,
+            "resolvedSlots": resolved_slots(&session_state),
+        }],
     });
     if invocation_source == INVOCATION_SOURCE_DIALOG_CODE_HOOK {
         // The dialog pass is asked about the step the dialog engine would take
@@ -482,6 +643,27 @@ fn code_hook_event(
             "dialogAction": session_state.get("dialogAction").cloned().unwrap_or(Value::Null),
             "intent": session_state.get("intent").cloned().unwrap_or(Value::Null),
         });
+    }
+    // The label of the step this pass was taken at, where the bot configured
+    // one: "a label that indicates the dialog step from which the dialog code
+    // hook is happening" (`invocationLabel`). A pass taken at a step the bot
+    // labelled nothing — the fulfilment, and a step with no setting of its own —
+    // carries no such member, since there is no step for it to name.
+    if let Some(invocation_label) = invocation_label {
+        event["invocationLabel"] = json!(invocation_label);
+    }
+    // The sentiment of the utterance, where the addressed alias has Amazon Lex
+    // V2 detect it ([`super::sentiment`]): the reading is of the words, so the
+    // event carries the one reading beside the interpretations that each report
+    // it, and an alias that detects none hands the function no such member at
+    // all rather than an empty or neutral one.
+    if let Some(sentiment) = turn
+        .interpretations
+        .iter()
+        .find_map(|interpretation| interpretation.sentiment_response.as_ref())
+    {
+        event["sentimentResponse"] =
+            struct_json("sentimentResponse", &SentimentResponse::SCHEMA, sentiment)?;
     }
     Ok(event)
 }
@@ -525,6 +707,28 @@ fn list_json<T: SerializableStruct>(
         .map_err(|error| event_not_written(member, &error.to_string()))?;
     serde_json::from_slice(&serializer.finish())
         .map_err(|error| event_not_written(member, &error.to_string()))
+}
+
+/// The slots one transcription was interpreted as, read off the dialog state the
+/// turn reached: every slot the intent RESOLVED a value for from what was heard.
+///
+/// A slot the intent declares and nothing filled is reported by
+/// `Intent$slots` as the documented `null` ("if a slot has not been filled, the
+/// value is null"), and a slot with no value was resolved from nothing, so the
+/// transcription carries only the filled ones. The entries are the SAME values
+/// the turn's own `sessionState` reports, taken from the JSON already written
+/// from the model, so a slot cannot read one way in the event and another in the
+/// response.
+fn resolved_slots(session_state: &Value) -> Value {
+    let Some(slots) = session_state.pointer("/intent/slots").and_then(Value::as_object) else {
+        return json!({});
+    };
+    slots
+        .iter()
+        .filter(|(_, value)| !value.is_null())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect::<serde_json::Map<String, Value>>()
+        .into()
 }
 
 /// A member of the event this service could not write, which is this emulator's
@@ -635,11 +839,178 @@ fn lambda_client(
 #[cfg(test)]
 mod tests {
     //! What a reply is read as, over a table of replies: the shapes the response
-    //! format declares, and the ones that are not a response at all. The
+    //! format declares, and the ones that are not a response at all; and which
+    //! STEP of the bot's dialog a turn is taken at, over a table of steps. The
     //! invocation itself is driven end to end against a real function in
-    //! `core/router/tests/all/lexv2_runtime_alias_code_hook.rs`.
+    //! `core/router/tests/all/lexv2_runtime_alias_code_hook.rs` and
+    //! `core/router/tests/all/lexv2_runtime_alias_sentiment.rs`.
 
     use super::*;
+    use crate::state::bot_model::{ModelIntent, ModelSlot};
+    use crate::state::nlu::SlotElicitation;
+
+    /// The intent whose OPENING step the bot configured, named by what that
+    /// setting says.
+    fn intent(name: &str, dialog_hook: bool, opening: Option<CodeHookStep>) -> ModelIntent {
+        ModelIntent {
+            name: name.to_string(),
+            parent_intent_signature: None,
+            sample_utterances: vec!["say it".to_string()],
+            slots: vec![
+                slot("Roast", Some(step(true, Some("RoastRetry")))),
+                slot("Grind", Some(step(false, Some("GrindRetry")))),
+                slot("Cups", None),
+            ],
+            confirmation_messages: Vec::new(),
+            closing_messages: Vec::new(),
+            fulfillment_by_code_hook: false,
+            dialog_by_code_hook: dialog_hook,
+            initial_response_code_hook: opening,
+            input_contexts: Vec::new(),
+            output_contexts: Vec::new(),
+        }
+    }
+
+    /// One slot of that intent, with the elicitation step the bot configured for
+    /// it.
+    fn slot(name: &str, elicitation: Option<CodeHookStep>) -> ModelSlot {
+        ModelSlot {
+            name: name.to_string(),
+            required: true,
+            prompt_messages: Vec::new(),
+            max_retries: 2,
+            failure_messages: Vec::new(),
+            slot_type: None,
+            sub_slots: Vec::new(),
+            elicitation_code_hook: elicitation,
+        }
+    }
+
+    /// One configured step: whether it invokes a function, and the label it
+    /// reports.
+    fn step(enabled: bool, label: Option<&str>) -> CodeHookStep {
+        CodeHookStep {
+            enabled,
+            invocation_label: label.map(str::to_string),
+        }
+    }
+
+    /// One turn of the intent `name`, as the dialog engine left it.
+    fn turn(name: &str, opened_intent: bool, elicited: Option<(&str, u32)>) -> Turn {
+        Turn {
+            session_id: "s".to_string(),
+            session_state: SessionState {
+                intent: Some(crate::ops::types::Intent {
+                    name: name.to_string(),
+                    slots: None,
+                    state: None,
+                    confirmation_state: None,
+                }),
+                ..SessionState::default()
+            },
+            messages: Vec::new(),
+            interpretations: Vec::new(),
+            elicitation: elicited.map(|(slot, asks)| SlotElicitation {
+                intent: name.to_string(),
+                slot: slot.to_string(),
+                asks,
+            }),
+            opened_intent,
+        }
+    }
+
+    /// RULE: a dialog pass is taken at the step the turn reached, that step's own
+    /// setting decides whether a function runs there, and the event reports the
+    /// label the bot gave it.
+    #[test]
+    fn the_step_a_turn_reached_decides_the_pass_it_takes() {
+        // (case, the intent, the turn, whether a pass is taken, the label it
+        // reports)
+        let rows: [(&str, ModelIntent, Turn, bool, Option<&str>); 8] = [
+            (
+                "the turn that activated an intent whose opening step is labelled",
+                intent("Opened", false, Some(step(true, Some("BrewStart")))),
+                turn("Opened", true, None),
+                true,
+                Some("BrewStart"),
+            ),
+            (
+                "the turn that activated an intent whose opening step is switched off",
+                intent("Opened", true, Some(step(false, Some("BrewStart")))),
+                turn("Opened", true, None),
+                false,
+                None,
+            ),
+            (
+                "the turn that activated an intent with no opening step configured",
+                intent("Opened", true, None),
+                turn("Opened", true, None),
+                true,
+                None,
+            ),
+            (
+                "an intent that configures neither a step nor a dialog hook",
+                intent("Opened", false, None),
+                turn("Opened", true, None),
+                false,
+                None,
+            ),
+            (
+                // The first ask captured nothing because nothing had been offered
+                // yet, so it is not the step the slot's elicitation hook
+                // configures.
+                "the first ask for a slot whose elicitation step is labelled",
+                intent("Asking", true, None),
+                turn("Asking", false, Some(("Roast", 1))),
+                true,
+                None,
+            ),
+            (
+                "the re-ask for a slot whose elicitation step is labelled",
+                intent("Asking", true, None),
+                turn("Asking", false, Some(("Roast", 2))),
+                true,
+                Some("RoastRetry"),
+            ),
+            (
+                "the re-ask for a slot whose elicitation step is switched off",
+                intent("Asking", true, None),
+                turn("Asking", false, Some(("Grind", 3))),
+                false,
+                None,
+            ),
+            (
+                "the re-ask for a slot with no elicitation step configured",
+                intent("Asking", true, None),
+                turn("Asking", false, Some(("Cups", 2))),
+                true,
+                None,
+            ),
+        ];
+
+        for (case, authored, taken, expected_pass, expected_label) in rows {
+            let model = BotLocaleModel {
+                nlu_intent_confidence_threshold: 0.4,
+                intents: vec![authored.clone()],
+            };
+            let step = dialog_step(&model, &authored, &taken);
+            let invokes = step_invokes(step.as_ref(), authored.dialog_by_code_hook);
+            // The label the EVENT would carry, which is nothing at all where no
+            // pass is taken and so no event is built.
+            let label = invokes
+                .then(|| {
+                    step.as_ref()
+                        .and_then(|step| step.invocation_label.as_deref())
+                })
+                .flatten();
+            assert_eq!(
+                (invokes, label),
+                (expected_pass, expected_label),
+                "case {case:?}: expected the pass {expected_pass} labelled \
+                 {expected_label:?}, got {step:?}"
+            );
+        }
+    }
 
     /// RULE: a reply is read as the modelled shapes the response format
     /// declares, and a reply that is not one is refused with a detail naming

@@ -27,7 +27,9 @@
 //! the alias disables or that version cannot serve, is refused AS the address by
 //! all of them.
 
-use crate::ops::types::{Button, ImageResponseCard, Message, Value};
+use crate::ops::types::{
+    ActiveContext, ActiveContextTimeToLive, Button, ImageResponseCard, Message, Value,
+};
 use crate::state::FALLBACK_INTENT;
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
 
@@ -151,6 +153,23 @@ pub struct ModelIntent {
     /// setting says only WHETHER one runs: which function it is belongs to the
     /// alias the turn is addressed through ([`crate::state::code_hook`]).
     pub dialog_by_code_hook: bool,
+    /// The code-hook invocation the intent's `initialResponseSetting.codeHook`
+    /// configures: the step a turn that ACTIVATES this intent is taken at, since
+    /// `active` "determines whether a dialog code hook is used when the intent is
+    /// activated" (`DialogCodeHookInvocationSetting`). `None` for an intent that
+    /// configures none, which labels nothing and disables nothing.
+    pub initial_response_code_hook: Option<CodeHookStep>,
+    /// The contexts that have to be ACTIVE in the session for this intent to be
+    /// eligible at all: "a context that must be active for an intent to be
+    /// selected by Amazon Lex" (`InputContext`), by name. Empty for an intent
+    /// that declares none, which is therefore eligible whatever the conversation
+    /// holds.
+    pub input_contexts: Vec<String>,
+    /// The contexts this intent ACTIVATES: "describes a session context that is
+    /// activated when an intent is fulfilled" (`OutputContext`), each with the
+    /// time and turn budget the intent authored for it. Empty for an intent that
+    /// declares none.
+    pub output_contexts: Vec<ActiveContext>,
 }
 
 impl ModelIntent {
@@ -171,6 +190,21 @@ impl ModelIntent {
     /// the runtime.
     pub fn bot_completes_fulfillment(&self) -> bool {
         !self.closing_messages.is_empty() && !self.fulfillment_by_code_hook
+    }
+
+    /// Is this intent ELIGIBLE while `active` are the contexts of the session?
+    ///
+    /// "Use a context to indicate to Amazon Lex V2 intents that should be used as
+    /// follow-up intents … if the active context is `order-fulfilled`, only
+    /// intents that have `order-fulfilled` configured as a trigger are considered
+    /// for follow up" (`ActiveContext`), and an `InputContext` is "a context that
+    /// must be active for an intent to be selected" — so EVERY context the intent
+    /// declares has to be active, and an intent that declares none is eligible
+    /// always.
+    pub fn eligible_in(&self, active: &[&str]) -> bool {
+        self.input_contexts
+            .iter()
+            .all(|required| active.iter().any(|name| *name == required))
     }
 
     /// The slot of this intent that name declares. A sample utterance names a
@@ -215,6 +249,27 @@ pub struct ModelSlot {
     /// constituent sub slot declares no sub slots of its own, so this is the
     /// whole of the names nested below a slot.
     pub sub_slots: Vec<String>,
+    /// The code-hook invocation the slot's
+    /// `valueElicitationSetting.slotCaptureSetting.elicitationCodeHook`
+    /// configures: "code hook called when Amazon Lex doesn't capture a slot
+    /// value" (`SlotCaptureSetting$elicitationCodeHook`), which is the step a
+    /// turn that re-asks for this slot is taken at. `None` for a slot that
+    /// configures none, which labels nothing and disables nothing.
+    pub elicitation_code_hook: Option<CodeHookStep>,
+}
+
+/// What the bot authored for the code hook of ONE step of the dialog.
+///
+/// A step's setting says two things about the pass taken at it: WHETHER a
+/// function is invoked there at all — "indicates whether a Lambda function
+/// should be invoked for the dialog" (`enableCodeHookInvocation`) — and which
+/// step it is, as "a label that indicates the dialog step from which the dialog
+/// code hook is happening" (`invocationLabel`), which is the only thing that
+/// tells one function which of the bot's steps it is serving.
+#[derive(Debug, Clone)]
+pub struct CodeHookStep {
+    pub enabled: bool,
+    pub invocation_label: Option<String>,
 }
 
 impl ModelSlot {
@@ -443,6 +498,49 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
                 .dialog_code_hook
                 .as_ref()
                 .is_some_and(|hook| hook.enabled),
+            initial_response_code_hook: intent
+                .initial_response_setting
+                .as_ref()
+                .and_then(|setting| setting.code_hook.as_ref())
+                .map(|hook| CodeHookStep {
+                    // Two flags, both required of the setting and both about
+                    // whether the function runs at this step: "indicates whether
+                    // a Lambda function should be invoked for the dialog"
+                    // (`enableCodeHookInvocation`) and "determines whether a
+                    // dialog code hook is used when the intent is activated"
+                    // (`active`).
+                    enabled: hook.enable_code_hook_invocation && hook.active,
+                    invocation_label: hook.invocation_label.clone(),
+                }),
+            input_contexts: intent
+                .input_contexts
+                .iter()
+                .flatten()
+                .map(|context| context.name.clone())
+                .collect(),
+            output_contexts: intent
+                .output_contexts
+                .iter()
+                .flatten()
+                .map(|context| ActiveContext {
+                    name: context.name.clone(),
+                    // The authored budgets are the ones the context starts its
+                    // life with: "the amount of time, in seconds, that the output
+                    // context should remain active" and "the number of
+                    // conversation turns that the output context should remain
+                    // active" (`OutputContext`), which are exactly the two the
+                    // runtime's `ActiveContextTimeToLive` carries.
+                    time_to_live: ActiveContextTimeToLive {
+                        time_to_live_in_seconds: context.time_to_live_in_seconds,
+                        turns_to_live: context.turns_to_live,
+                    },
+                    // A context an intent activates carries no attributes of its
+                    // own: the modelled map is "a list of contexts active for the
+                    // request", written by whoever activates it with values, and
+                    // the authored `OutputContext` declares none.
+                    context_attributes: std::collections::HashMap::new(),
+                })
+                .collect(),
         })
         .collect();
 
@@ -593,6 +691,15 @@ fn elicitation_order(
                 })
                 .map(slot_type_model),
             sub_slots: sub_slot_names(slot),
+            elicitation_code_hook: slot
+                .value_elicitation_setting
+                .slot_capture_setting
+                .as_ref()
+                .and_then(|setting| setting.elicitation_code_hook.as_ref())
+                .map(|hook| CodeHookStep {
+                    enabled: hook.enable_code_hook_invocation,
+                    invocation_label: hook.invocation_label.clone(),
+                }),
         })
         .collect()
 }

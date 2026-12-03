@@ -367,6 +367,7 @@ mod tests {
                         failure_messages: Vec::new(),
                         slot_type: None,
                         sub_slots: Vec::new(),
+                        elicitation_code_hook: None,
                     },
                     ModelSlot {
                         name: "Pickup".to_string(),
@@ -376,12 +377,16 @@ mod tests {
                         failure_messages: Vec::new(),
                         slot_type: None,
                         sub_slots: vec!["Date".to_string(), "Time".to_string()],
+                        elicitation_code_hook: None,
                     },
                 ],
                 confirmation_messages: vec![plain("Shall I order it?")],
                 closing_messages: vec![plain("Your order is placed")],
                 fulfillment_by_code_hook: false,
                 dialog_by_code_hook: false,
+                initial_response_code_hook: None,
+                input_contexts: Vec::new(),
+                output_contexts: Vec::new(),
             }],
         }
     }

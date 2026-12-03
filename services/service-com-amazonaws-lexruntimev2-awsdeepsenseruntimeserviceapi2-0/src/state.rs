@@ -14,16 +14,20 @@
 //! the structured `x-amz-lex-*` headers `PutSession` and `RecognizeUtterance`
 //! answer with, [`bot_model`], the built bot locale a call is served against,
 //! [`bot_definition`], what that bot says about a dialog state a caller seeds,
-//! [`code_hook`], the Lambda function the addressed alias runs for a turn, and
-//! [`nlu`], the interpretation and dialog of one turn.
+//! [`code_hook`], the Lambda function the addressed alias runs for a turn,
+//! [`sentiment`], the reading Amazon Comprehend makes of an utterance when that
+//! alias asks for one, and [`nlu`], the interpretation and dialog of one turn.
 
 pub mod bot_definition;
 pub mod bot_model;
 pub mod code_hook;
 pub mod headers;
 pub mod nlu;
+pub mod sentiment;
 
-use crate::ops::types::{ActiveContext, Interpretation, Message, SessionState};
+use crate::ops::types::{
+    ActiveContext, Intent, Interpretation, Message, SentimentResponse, SessionState,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
@@ -513,26 +517,31 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
     /// utterance is not matched inside the critical section every session of the
     /// service shares.
     ///
+    /// The session the turn works on is PREPARED, not stored: the charge and the
+    /// merge below are applied to a copy the caller hands back to
+    /// [`Self::record_turn`] once the turn is settled, so a turn refused after it
+    /// was interpreted — because the bot's own configuration cannot serve it —
+    /// leaves the conversation exactly as it was, and a refused FIRST turn leaves
+    /// no session behind at all.
+    ///
     /// `supplied_state` is the dialog state the request carried. The request
     /// attributes it carried are NOT stored: they are
     /// "request-specific information", reported by the operation that read them
     /// and gone when that call is answered.
     pub fn open_turn(
         &mut self,
-        key: SessionKey,
+        key: &SessionKey,
         now: SystemTime,
         supplied_state: Option<SessionState>,
     ) -> Result<OpenedTurn, TurnRefused> {
-        // Refuse an attribute map this turn may not store BEFORE the session is
-        // looked up for writing, so a refused turn leaves the conversation
-        // exactly as it was — and a refused FIRST turn leaves no session behind
-        // at all, so a following GetSession is still the modelled 404. The
-        // session attributes accumulate over the turns of a session, which is
+        // Refuse an attribute map this turn may not store BEFORE anything is
+        // prepared, so a refused turn leaves the conversation exactly as it was.
+        // The session attributes accumulate over the turns of a session, which is
         // why the bound is checked against the merge with what is already stored
         // (nothing, for a session that does not exist yet) rather than against
         // the request alone.
         {
-            let stored = self.session(&key, now);
+            let stored = self.session(key, now);
             check_attribute_bytes(
                 "sessionState.sessionAttributes",
                 stored.and_then(|session| session.session_state.session_attributes.as_ref()),
@@ -545,12 +554,26 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
 
         // "Amazon Lex V2 creates a session when the user starts a
         // conversation": the first utterance of a session starts it, so an
-        // absent session is created here rather than refused. `session_mut` is
-        // the bounded insertion path: it expires idle sessions and refuses to
-        // grow the store past its cap, so a caller looping over fresh session
-        // ids is refused rather than served until the emulator runs out of
-        // memory.
-        let session = self.session_mut(key, now).map_err(TurnRefused::StoreFull)?;
+        // absent session is started here rather than refused. The two bounds on
+        // the map are applied here, where the room is decided: idle sessions are
+        // expired (that is what makes room), and a turn that would push the map
+        // past [`MAX_SESSIONS`] is refused instead of allocating.
+        self.expire_idle_sessions(now);
+        let mut session = match self.sessions.get(key) {
+            Some(session) => session.clone(),
+            None => {
+                if self.sessions.len() >= MAX_SESSIONS {
+                    return Err(TurnRefused::StoreFull(SessionStoreFull));
+                }
+                // The session a first utterance starts carries the
+                // `originatingRequestId` every state it reports is stamped with,
+                // minted here because this is where the conversation comes into
+                // existence; a turn of a conversation that is already there
+                // mints nothing and keeps the id its own first turn earned.
+                let minted = self.mint_originating_request_id();
+                Session::new(&key.session_id, now, minted)
+            }
+        };
 
         // Charge the turn FIRST, so the contexts already on the session pay for
         // this turn ("each request and response from the bot is a turn") while
@@ -563,27 +586,31 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
 
         // What the utterance is interpreted against: the conversation as it
         // stands, with the dialog state the request supplied already folded in,
-        // beside the asks the prompt it is waiting on has already made.
+        // beside the asks the prompt it is waiting on has already made. The
+        // state is the one a CALLER observes, so the contexts the conversation
+        // holds are part of it: they decide which intents the utterance may be
+        // matched against at all ([`nlu::interpret`]).
         Ok(OpenedTurn {
-            state: session.session_state.clone(),
+            state: session.visible_session_state(now),
             elicitation: session.elicitation.clone(),
+            session,
         })
     }
 
     /// RECORD the turn [`nlu::interpret`] decided on, and report what it left on
     /// the session.
     ///
-    /// The second of [`take_turn`]'s two steps. The session was opened for this
-    /// turn by [`Self::open_turn`]; it is looked up again through the one
-    /// bounded insertion path, so a conversation another request deleted in
-    /// between is started rather than resurrected silently.
+    /// The second of [`take_turn`]'s two steps, and the one that WRITES: the
+    /// session `session` is the copy [`Self::open_turn`] prepared for this turn,
+    /// stored here with what the interpretation decided applied to it. A turn
+    /// that never reaches this step stores nothing.
     pub fn record_turn(
         &mut self,
         key: SessionKey,
         now: SystemTime,
         plan: nlu::TurnPlan,
-    ) -> Result<Turn, TurnRefused> {
-        let session = self.session_mut(key, now).map_err(TurnRefused::StoreFull)?;
+        mut session: Session,
+    ) -> Turn {
         session.session_state.intent = Some(plan.intent);
         // "The next action that the bot should take in its interaction with the
         // user": the step the dialog reached, which is what a caller drives the
@@ -603,9 +630,17 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
         session.interpretations = plan.interpretations;
         // How far the prompt this turn sent has got, so the next turn of the
         // conversation can tell an ask it still may make from one it may not.
-        session.elicitation = plan.elicitation;
+        session.elicitation = plan.elicitation.clone();
+        // The contexts the intent this turn FULFILLED activates, each starting
+        // its time and turn budget now: "describes a session context that is
+        // activated when an intent is fulfilled" (`OutputContext`). They join
+        // the ones the conversation already holds, since a context is activated
+        // by whatever activated it and not replaced by the next intent.
+        if !plan.activated_contexts.is_empty() {
+            session.activate_contexts(plan.activated_contexts, now);
+        }
 
-        Ok(Turn {
+        let turn = Turn {
             session_id: session.session_id.clone(),
             session_state: session.visible_session_state(now),
             messages: session.messages.clone(),
@@ -617,7 +652,14 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
                 session.interpretations.clone(),
                 plan.inserted_fallback,
             ),
-        })
+            // The step the turn ended on, which is what says WHICH step of the
+            // bot's dialog a code hook is invoked for
+            // ([`code_hook::run_code_hooks`]).
+            elicitation: plan.elicitation,
+            opened_intent: plan.opened_intent,
+        };
+        self.sessions.insert(key, session);
+        turn
     }
 }
 
@@ -649,10 +691,22 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
 /// Amazon Lex V2", so the operation that read it is the one that reports it
 /// back, and the next turn of the conversation carries its own or none.
 ///
+/// `sentiment` is the sentiment detected in this utterance, where the alias the
+/// turn was addressed to has Amazon Lex V2 detect it at all
+/// ([`sentiment::utterance_sentiment`]).
+///
+/// What comes back is a turn that has been DECIDED and not yet stored: the
+/// caller answers the preconditions that depend on what the turn decided — the
+/// code hook the bot's own configuration has to have for the intent it matched
+/// ([`code_hook::fulfillment_hook_missing`]) — and only then commits it with
+/// [`PlannedTurn::commit`], so a turn refused for one of them leaves the
+/// conversation exactly as it was and starts no session.
+///
 /// The store is locked TWICE, once to open the turn and once to record it, so
 /// the interpretation — the only caller-driven work of a turn — runs outside the
 /// critical section every session of this service shares, and no request can
 /// hold that lock for longer than a map lookup and a clone.
+#[allow(clippy::too_many_arguments)]
 pub fn take_turn(
     store: &::engine::ServiceState<ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State>,
     key: SessionKey,
@@ -661,7 +715,8 @@ pub fn take_turn(
     model: &bot_model::BotLocaleModel,
     supplied_state: Option<SessionState>,
     supplied_attributes: Option<&HashMap<String, String>>,
-) -> Result<Turn, TurnRefused> {
+    sentiment: Option<&SentimentResponse>,
+) -> Result<PlannedTurn, TurnRefused> {
     // A dialog state a CALLER supplied is checked against the bot locale the
     // call is served against, whichever door delivered it: the reason such a
     // state is refused is a property of the STATE — it names an intent or an
@@ -684,9 +739,53 @@ pub fn take_turn(
     check_request_attributes("requestAttributes", supplied_attributes)
         .map_err(TurnRefused::Attributes)?;
 
-    let opened = store.lock().open_turn(key.clone(), now, supplied_state)?;
-    let plan = nlu::interpret(model, text, &opened.state, opened.elicitation.as_ref());
-    store.lock().record_turn(key, now, plan)
+    let opened = store.lock().open_turn(&key, now, supplied_state)?;
+    let plan = nlu::interpret(
+        model,
+        text,
+        &opened.state,
+        opened.elicitation.as_ref(),
+        sentiment,
+    );
+    Ok(PlannedTurn {
+        key,
+        session: opened.session,
+        plan,
+    })
+}
+
+/// One turn that has been DECIDED and not yet stored.
+///
+/// It is what lets a precondition that can only be answered once the turn's
+/// intent is known refuse the turn without the conversation having changed: the
+/// session the turn worked on is the copy [`ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State::open_turn`]
+/// prepared, so a planned turn that is dropped instead of committed leaves the
+/// store exactly as it was.
+#[derive(Debug, Clone)]
+pub struct PlannedTurn {
+    key: SessionKey,
+    session: Session,
+    plan: nlu::TurnPlan,
+}
+
+impl PlannedTurn {
+    /// The intent this turn decided on, with the state the dialog left it in.
+    pub fn intent(&self) -> &Intent {
+        &self.plan.intent
+    }
+
+    /// STORE the turn and report what it left on the session.
+    pub fn commit(
+        self,
+        store: &::engine::ServiceState<
+            ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State,
+        >,
+        now: SystemTime,
+    ) -> Turn {
+        store
+            .lock()
+            .record_turn(self.key, now, self.plan, self.session)
+    }
 }
 
 /// The identity of a session: the four `@httpLabel` values every operation in
@@ -794,6 +893,27 @@ impl Session {
                 set_at: now,
             })
             .collect();
+    }
+
+    /// ACTIVATE `contexts` beside the ones the session already holds, each
+    /// starting its time- and turn-budget now.
+    ///
+    /// This is how a context an intent declares as an output context becomes
+    /// active: it is activated by the intent that was fulfilled, which says
+    /// nothing about the contexts something else activated, so the ones already
+    /// live stay live. A context activated again under a name the session
+    /// already holds is that one context with a fresh budget rather than a
+    /// second entry under the same name.
+    pub fn activate_contexts(&mut self, contexts: Vec<ActiveContext>, now: SystemTime) {
+        for context in contexts {
+            self.active_contexts
+                .retain(|stored| stored.context.name != context.name);
+            self.active_contexts.push(StoredActiveContext {
+                turns_remaining: context.time_to_live.turns_to_live,
+                context,
+                set_at: now,
+            });
+        }
     }
 
     /// Is this context still active at `now`?
@@ -928,7 +1048,7 @@ impl Session {
             self.session_state.dialog_action = Some(dialog_action);
         }
         if let Some(intent) = supplied.intent {
-            self.session_state.intent = Some(intent);
+            self.session_state.intent = Some(self.merged_intent(intent));
         }
         if let Some(originating_request_id) = supplied.originating_request_id {
             // A caller that names the request its conversation originated from
@@ -948,6 +1068,37 @@ impl Session {
             self.set_active_contexts(contexts, now);
         }
     }
+
+    /// The intent of the conversation once `supplied` is folded into it.
+    ///
+    /// The merge rule reaches INSIDE the intent, because the reason it holds does:
+    /// a member the supplied state does not carry is a member it says nothing
+    /// about, so what the conversation holds for it stands. That is how a code
+    /// hook that delegates — "the next action is determined by Amazon Lex V2"
+    /// (`DialogAction$type`) — names the intent it is still on without unsaying
+    /// the state the dialog had reached, and so leaves the turn able to go on to
+    /// the fulfilment that intent configures.
+    ///
+    /// An intent of ANOTHER name is another dialog, not a partial statement about
+    /// this one, so it replaces what the session held outright. A member supplied
+    /// as an EMPTY collection is a member supplied: a slot map of `{}` says the
+    /// intent holds no slot values, and is not the same as carrying no map.
+    fn merged_intent(&mut self, supplied: Intent) -> Intent {
+        let Some(stored) = self
+            .session_state
+            .intent
+            .take()
+            .filter(|stored| stored.name == supplied.name)
+        else {
+            return supplied;
+        };
+        Intent {
+            name: supplied.name,
+            slots: supplied.slots.or(stored.slots),
+            state: supplied.state.or(stored.state),
+            confirmation_state: supplied.confirmation_state.or(stored.confirmation_state),
+        }
+    }
 }
 
 /// What a turn is interpreted AGAINST, read off the stored session when the turn
@@ -963,6 +1114,10 @@ pub struct OpenedTurn {
     pub state: SessionState,
     /// The asks already made for the slot the conversation is waiting on.
     pub elicitation: Option<nlu::SlotElicitation>,
+    /// The session the turn works on, charged for this turn and carrying the
+    /// dialog state the request supplied — PREPARED and not stored, so a turn
+    /// that is never recorded changes nothing.
+    pub session: Session,
 }
 
 /// What one conversation turn left behind, read back off the stored session:
@@ -977,6 +1132,14 @@ pub struct Turn {
     pub messages: Vec<Message>,
     /// The interpretations of this turn's input.
     pub interpretations: Vec<Interpretation>,
+    /// The slot elicitation the turn ended on, with the asks its prompt has
+    /// made, or `None` for a turn that elicits nothing: which STEP of the bot's
+    /// dialog the turn reached, which is what a code hook is invoked for
+    /// ([`code_hook`]).
+    pub elicitation: Option<nlu::SlotElicitation>,
+    /// Did this turn ACTIVATE its intent? The other half of which step the turn
+    /// reached ([`nlu::TurnPlan::opened_intent`]).
+    pub opened_intent: bool,
 }
 
 /// Why a turn was refused BEFORE it changed anything, so a refused turn leaves

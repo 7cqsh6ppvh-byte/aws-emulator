@@ -11,8 +11,9 @@
 //! > the locale", while the intent only says — through `dialogCodeHook` and
 //! > `fulfillmentCodeHook` — WHETHER one is invoked. So a turn of an intent that enables a
 //! > code hook is served by invoking THAT alias's function and applying what it returned,
-//! > whichever encoding carried the utterance; a turn addressed through an alias whose
-//! > settings name no function is the dialog engine's alone.
+//! > whichever encoding carried the utterance; a turn of an intent whose FULFILMENT is a
+//! > function's, addressed through an alias whose settings name none, is refused with
+//! > `ValidationException` naming the intent, the alias and the locale, and stores nothing.
 //!
 //! What this suite can see without AWS Lambda mounted beside this service is the RESOLUTION
 //! and the attempt: an alias naming a function nothing holds leaves the turn with none of
@@ -53,10 +54,9 @@ const ABSENT_FUNCTION: &str = "arn:aws:lambda:us-east-1:000000000000:function:ab
 /// The text `requestContentType` `RecognizeUtterance` accepts.
 const TEXT_REQUEST_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
-/// `ReadyForFulfillment`: "the bot has elicited all the slot values for the intent and is
-/// ready to fulfill the intent" (`Intent$state`) — where the dialog engine leaves an intent
-/// whose fulfilment is somebody else's and whose hook nothing invoked.
-const READY_FOR_FULFILLMENT: &str = "ReadyForFulfillment";
+/// The NAME of the alias whose `en_US` settings name no function, which the refusal a turn
+/// through it earns reports: an alias is addressed by its id and named by this.
+const PLAIN_ALIAS_NAME: &str = "plain";
 
 /// The bot both rows address: one built `en_US` locale declaring [`INTENT`] with its
 /// fulfilment code hook enabled, published as a version, and two aliases of that version —
@@ -105,7 +105,8 @@ impl Fixture {
             Some(ABSENT_FUNCTION),
         )
         .await;
-        let plain_alias = create_alias(emulator, &bot_id, "plain", &bot_version, None).await;
+        let plain_alias =
+            create_alias(emulator, &bot_id, PLAIN_ALIAS_NAME, &bot_version, None).await;
         Self {
             bot_id,
             hooked_alias,
@@ -241,51 +242,44 @@ async fn a_turn_reaches_for_the_function_its_alias_names() {
         );
 
         // The alias that names NONE: the same bot, the same version, the same intent and the
-        // same utterance, served by the dialog engine alone — the intent is ready for its
-        // caller to fulfil and the bot has nothing authored to say at that step.
+        // same utterance — and the intent hands its fulfilment to a function, so an alias
+        // that names none cannot serve the turn at all. Amazon Lex V2 refuses it, naming the
+        // intent, the alias and the locale, and stores nothing.
         let case = format!("{} through the alias that names no function", turn.name());
         let session = format!("plain-{}", turn.name());
         let path = fixture.session_path(&fixture.plain_alias, &session);
         let reply = turn.take(&emulator, &path).await;
         assert_eq!(
             reply.status,
-            200,
-            "case {case:?}: expected the turn to be served, got {} {:?}",
+            400,
+            "case {case:?}: expected the turn to be refused, got {} {:?}",
             reply.status,
             String::from_utf8_lossy(&reply.body)
         );
-        let state = match turn {
-            // `RecognizeUtterance` answers its structured members as gzipped, base64-encoded
-            // headers rather than in the body.
-            Turn::Text => reply.json().get("sessionState").cloned().unwrap_or(Value::Null),
-            Turn::Utterance => reply
-                .lex_header("x-amz-lex-session-state")
-                .unwrap_or(Value::Null),
-        };
+        assert!(
+            reply.error_type().ends_with("ValidationException"),
+            "case {case:?}: expected ValidationException, got {:?}",
+            reply.error_type()
+        );
         assert_eq!(
-            (
-                state.pointer("/intent/name").and_then(Value::as_str),
-                state.pointer("/intent/state").and_then(Value::as_str),
+            reply.error_message(),
+            format!(
+                "Cannot call FulfillmentCodeHook for Intent {INTENT}. BotAlias/LocaleId \
+                 {PLAIN_ALIAS_NAME}/{LOCALE} doesn't have an associated Lambda Function."
             ),
-            (Some(INTENT), Some(READY_FOR_FULFILLMENT)),
-            "case {case:?}: expected the dialog engine's own close, got {state:?}"
+            "case {case:?}: the sentence the refusal carries"
         );
 
-        // And the session the turn left behind carries that same dialog, so what the read
-        // reports is what the turn stored.
+        // And the refused turn started no conversation: the session it addressed is one this
+        // service does not hold.
         let read = emulator.send("GET", &path, None).await;
         assert_eq!(
-            (
-                read.status,
-                read.json()
-                    .pointer("/sessionState/intent/state")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            ),
-            (200, READY_FOR_FULFILLMENT.to_string()),
-            "case {case:?}: expected the stored session to report the same dialog, got {:?}",
+            read.status,
+            404,
+            "case {case:?}: a refused turn must start no session, got {} {:?}",
+            read.status,
             String::from_utf8_lossy(&read.body)
         );
     }
 }
+

@@ -172,6 +172,7 @@ use crate::state::headers::{
     decode_string_map, decode_struct, encode_list_member, encode_map_member, encode_struct_member,
     encode_text, member_schema, HeaderRejected,
 };
+use crate::state::sentiment::SentimentUnavailable;
 use crate::state::{
     declares_one_of, resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused,
     SessionKey, SessionStoreFull, TurnRefused, AUDIO_REQUEST_PREFIXES, MAX_UTTERANCE_CHARS,
@@ -358,6 +359,26 @@ fn code_hook_failed(error: CodeHookFailed) -> RecognizeUtteranceError {
         message,
     })
     .into()
+}
+
+/// The sentiment analysis the addressed alias asks for could not be made: the
+/// same modelled dependency failure the sibling `RecognizeText` answers, since
+/// the reason belongs to the analysis and not to the encoding that carried the
+/// turn.
+fn sentiment_unavailable(error: SentimentUnavailable) -> RecognizeUtteranceError {
+    RecognizeUtteranceErrorModeled::DependencyFailedException(DependencyFailedException {
+        message: error.message(),
+    })
+    .into()
+}
+
+/// The bot's own configuration cannot serve the turn the utterance reached: the
+/// intent it matched hands its fulfilment to a Lambda function and the alias the
+/// request was addressed through names none for the locale
+/// ([`crate::state::code_hook::fulfillment_hook_missing`]) — the same refusal the
+/// sibling `RecognizeText` gives, worded in one place.
+fn fulfillment_hook_missing(message: String) -> RecognizeUtteranceError {
+    invalid(message)
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -548,11 +569,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.session_id,
         );
 
+        // The SENTIMENT of the utterance, read where the addressed alias asks
+        // for one — the same leg of the same turn the sibling `RecognizeText`
+        // runs ([`crate::state::sentiment`]).
+        let sentiment = crate::state::sentiment::utterance_sentiment(
+            &*self.engine,
+            ctx,
+            &input.bot_id,
+            &input.bot_alias_id,
+            &input.locale_id,
+            &transcript,
+        )
+        .await
+        .map_err(sentiment_unavailable)?;
+
         // The same one turn `RecognizeText` takes: the two operations are two
         // encodings of "sends user input to Amazon Lex V2", so they share the
         // turn in `crate::state` and answer with the same session state,
         // messages and interpretations for the same input.
-        let turn = crate::state::take_turn(
+        let planned = crate::state::take_turn(
             &state,
             key.clone(),
             now,
@@ -560,8 +595,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &model,
             session_state,
             request_attributes.as_ref(),
+            sentiment.as_ref(),
         )
         .map_err(turn_refused)?;
+
+        // What the bot's own configuration has to carry for the intent this turn
+        // matched, answered BEFORE the session is written — the same precondition
+        // the sibling `RecognizeText` applies.
+        if let Some(message) = crate::state::code_hook::fulfillment_hook_missing(
+            &*self.engine,
+            &key,
+            &model,
+            planned.intent(),
+        ) {
+            return Err(fulfillment_hook_missing(message));
+        }
+        let turn = planned.commit(&state, now);
 
         // The LAMBDA CODE HOOK the turn owes, read off the alias this request
         // addressed: the same leg of the same turn the sibling `RecognizeText`
