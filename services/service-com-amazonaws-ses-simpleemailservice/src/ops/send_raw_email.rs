@@ -199,13 +199,6 @@ impl From<SendRawEmailErrorModeled> for SendRawEmailError {
     }
 }
 
-/// The number of recipients one message may address, from this operation's own
-/// documentation: "Each message can include up to 50 recipient addresses across
-/// the To:, CC:, or BCC: lines." The same ceiling every send of this service
-/// documents, so the number itself lives in one place
-/// ([`crate::state::MAX_RECIPIENTS`]).
-const MAX_RECIPIENTS: usize = crate::state::MAX_RECIPIENTS;
-
 /// The bytes one raw message may carry, from this operation's own documentation:
 /// "The maximum message size, including attachments, is 10 MB."
 /// ([`crate::state::MAX_MESSAGE_BYTES`]).
@@ -257,6 +250,50 @@ fn rejected(message: String) -> SendRawEmailError {
         message: Some(message),
     })
     .into()
+}
+
+/// Refuse the REQUEST, as the `InvalidParameterValue` sender error of this query
+/// surface (HTTP 400): the answer a parameter Amazon SES cannot act on gets, which is
+/// not one of the errors this operation models — those state what the ACCOUNT's own
+/// state did to a well-formed request
+/// ([`crate::scaffolded::Scaffolded::invalid_parameter_value`]).
+fn parameter_fault(message: impl Into<String>) -> SendRawEmailError {
+    crate::scaffolded::Scaffolded::invalid_parameter_value(message)
+}
+
+/// The header line a raw message may state its SOURCE's sending-authorization ARN on,
+/// which is the other way such a message states what the `SourceArn` parameter states
+/// ("you can include the following X-headers in the header of your raw email:
+/// X-SES-SOURCE-ARN X-SES-FROM-ARN X-SES-RETURN-PATH-ARN").
+const SOURCE_ARN_HEADER: &str = "X-SES-SOURCE-ARN";
+
+/// The header line a raw message may state its `From` field's sending-authorization ARN
+/// on — what the `FromArn` parameter states ([`SOURCE_ARN_HEADER`]).
+const FROM_ARN_HEADER: &str = "X-SES-FROM-ARN";
+
+/// The header line a raw message may state its `Return-Path` field's
+/// sending-authorization ARN on — what the `ReturnPathArn` parameter states
+/// ([`SOURCE_ARN_HEADER`]).
+const RETURN_PATH_ARN_HEADER: &str = "X-SES-RETURN-PATH-ARN";
+
+/// The value a raw send states EITHER in a request parameter OR in an X-header of the
+/// message itself, with the parameter winning: "If you use both the FromArn parameter and
+/// the corresponding X-header, Amazon SES uses the value of the FromArn parameter."
+///
+/// The same precedence [`selected_configuration_set`] applies to the other value a raw
+/// send may state twice, and a header left empty once the spaces a header's value may be
+/// written with are off it states nothing.
+fn stated_either_way(
+    member: Option<&str>,
+    headers: &[::mailparse::MailHeader<'_>],
+    header: &str,
+) -> Option<String> {
+    if let Some(named) = member {
+        return Some(named.to_string());
+    }
+    ::mailparse::MailHeaderMap::get_first_value(headers, header)
+        .map(|stated| stated.trim().to_string())
+        .filter(|stated| !stated.is_empty())
 }
 
 /// Whether the message carries the header/body separator SES requires: "The
@@ -473,10 +510,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into_iter()
                     .next()
                 else {
-                    return Err(rejected(
-                        "Message must specify a From address in its raw text when the request \
-                         names no Source"
-                            .to_string(),
+                    // The originator field is a header the message has to carry when
+                    // the request names no `Source`, so its absence is a parameter
+                    // fault reported as the missing header it is
+                    // ([`crate::state::send_parameters::MISSING_FROM_HEADER`]).
+                    return Err(parameter_fault(
+                        crate::state::send_parameters::MISSING_FROM_HEADER,
                     ));
                 };
                 mailbox
@@ -499,28 +538,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             for header in RECIPIENT_HEADERS {
                 for value in ::mailparse::MailHeaderMap::get_all_values(headers, header) {
                     let Some(addresses) = header_addresses(&value) else {
-                        return Err(rejected(crate::state::illegal_address_message(&value)));
+                        // A recipient line that is not an address list names no
+                        // mailbox at all, reported as the mail stack's own reading of
+                        // the value it could not read.
+                        return Err(parameter_fault(
+                            crate::state::send_parameters::address_defect(&value)
+                                .unwrap_or(crate::state::send_parameters::ILLEGAL_ADDRESS),
+                        ));
                     };
                     destinations.extend(addresses);
                 }
             }
         }
 
-        // "Each message has to include at least one recipient address."
-        if destinations.is_empty() {
-            return Err(rejected(
-                "Message must include at least one recipient address, across the Destinations \
-                 parameter and the To:, CC: and BCC: lines of the raw message"
-                    .to_string(),
-            ));
-        }
-        if destinations.len() > MAX_RECIPIENTS {
-            return Err(rejected(format!(
-                "Message may include at most {MAX_RECIPIENTS} recipient addresses across the \
-                 To:, CC: and BCC: lines, got {}",
-                destinations.len()
-            )));
-        }
+        // Everything the REQUEST ITSELF settles about this send, settled before any of
+        // the account's state is read, exactly as the non-raw send settles it
+        // (`crate::ops::send_email`): "each message has to include at least one
+        // recipient address" and at most the published ceiling of them, every address
+        // it names has to name a mailbox, the tags it stamps the message with have to
+        // meet the form their member states, and the ARNs it authorizes itself through
+        // have to name identities.
+        validate_request(&input, &source, &destinations, headers, &region)?;
 
         // Authorization, in the place and for the reasons `send_email.rs` records:
         // the caller's identity policies decide this send before anything the
@@ -550,17 +588,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return_path.as_deref(),
             ),
         )?;
-
-        // "If you send a single message to more than one recipient address, and
-        // one of the recipient addresses isn't in a valid format (that is, it's
-        // not in the format UserName@[SubDomain.]Domain.TopLevelDomain), Amazon
-        // SES rejects the entire message, even if the other addresses are valid."
-        if let Some(invalid) = destinations
-            .iter()
-            .find(|address| !crate::state::is_email_address(crate::state::addr_spec(address)))
-        {
-            return Err(rejected(crate::state::illegal_address_message(invalid)));
-        }
 
         // The subject and the first textual part, taken while the parsed message
         // is still in hand: the log keeps a bounded prefix of each.
@@ -632,7 +659,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in the SANDBOX the same check weighs the recipients this message is
         // accepted for too: such an account may only send to identities it has
         // verified, or to the mailbox simulator.
-        if let Some(failed) = state.identities_refusing_send(&source, &destinations, None) {
+        // Where the send is authorized through an identity ARN — stated either in the
+        // request or in the message's own X-header — it is that ARN's identity that is
+        // weighed, named as the request named it
+        // ([`crate::state::send_parameters::weighed_identity`]).
+        let sender_arn = stated_either_way(
+            input.source_arn.as_deref(),
+            headers,
+            SOURCE_ARN_HEADER,
+        )
+        .or_else(|| stated_either_way(input.from_arn.as_deref(), headers, FROM_ARN_HEADER));
+        if let Some(failed) = state.identities_refusing_send(
+            crate::state::send_parameters::weighed_identity(sender_arn.as_deref(), &source),
+            &destinations,
+            None,
+        ) {
             let named: Vec<&str> = failed.iter().map(String::as_str).collect();
             return Err(rejected(crate::state::unverified_identities_message(
                 &region, &named,
@@ -694,4 +735,96 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(SendRawEmailOutput { message_id })
     }
+}
+
+/// What this request's own parameters have to be, settled before any of the account's
+/// state is read.
+///
+/// The same reading the non-raw send applies to the same members
+/// (`crate::ops::send_email`), over the places a RAW send states them: the sender it
+/// resolved (from the `Source` parameter or the message's own `From` line), the
+/// recipients it addresses (from the `Destinations` parameter or the message's own
+/// recipient lines), the tags the request stamps the message with, and the
+/// sending-authorization ARNs, which such a message may state either in the request or in
+/// its own X-headers ([`stated_either_way`]). Every one of them is a property of the
+/// REQUEST, so a defect in any of them is the parameter fault it is
+/// ([`crate::state::send_parameters`]).
+fn validate_request(
+    input: &SendRawEmailInput,
+    source: &str,
+    destinations: &[String],
+    headers: &[::mailparse::MailHeader<'_>],
+    region: &str,
+) -> Result<(), SendRawEmailError> {
+    use crate::state::send_parameters as parameters;
+
+    // The sender, however the message states it: a value that names no mailbox states
+    // no originator.
+    if let Some(defect) = parameters::address_defect(source) {
+        return Err(parameter_fault(defect));
+    }
+
+    // "Each message has to include at least one recipient address", at most the
+    // published ceiling of them, and each of them an address: "if one of the recipient
+    // addresses isn't in a valid format … Amazon SES rejects the entire message, even
+    // if the other addresses are valid."
+    if destinations.is_empty() {
+        return Err(parameter_fault(parameters::MISSING_RECIPIENT_HEADER));
+    }
+    if let Some(defect) = parameters::recipient_set_defect(destinations) {
+        return Err(parameter_fault(defect));
+    }
+
+    // "A list of tags, in the form of name/value pairs, to apply to an email that you
+    // send using SendRawEmail."
+    if let Some(defect) = parameters::tags_defect(input.tags.as_deref().unwrap_or_default()) {
+        return Err(parameter_fault(defect));
+    }
+
+    // The sending-authorization members, each naming an identity that covers the
+    // address it authorizes, whether the request states them as parameters or the
+    // message states them in its own X-headers: the `Source` the send resolved, the
+    // message's own `From` field, and the `Return-Path` field it states its feedback
+    // address on.
+    let from_mailbox = first_mailbox(headers, FROM_HEADER);
+    let return_path_mailbox = first_mailbox(headers, RETURN_PATH_HEADER);
+    for (member, arn, authorized) in [
+        (
+            parameters::AuthorizationArn::Source,
+            stated_either_way(input.source_arn.as_deref(), headers, SOURCE_ARN_HEADER),
+            Some(source),
+        ),
+        (
+            parameters::AuthorizationArn::From,
+            stated_either_way(input.from_arn.as_deref(), headers, FROM_ARN_HEADER),
+            from_mailbox.as_deref().or(Some(source)),
+        ),
+        (
+            parameters::AuthorizationArn::ReturnPath,
+            stated_either_way(
+                input.return_path_arn.as_deref(),
+                headers,
+                RETURN_PATH_ARN_HEADER,
+            ),
+            return_path_mailbox.as_deref(),
+        ),
+    ] {
+        let Some(arn) = arn else { continue };
+        if let Some(defect) = parameters::identity_arn_defect(member, &arn, authorized, region) {
+            return Err(parameter_fault(defect));
+        }
+    }
+
+    Ok(())
+}
+
+/// The first mailbox the header `name` of a message names, or `None` when the message
+/// carries no such field or the field names none.
+///
+/// Read with the crate's own reading of an address field ([`header_addresses`]), so the
+/// mailbox an ARN member is weighed against is the same mailbox the send itself resolved
+/// from that field.
+fn first_mailbox(headers: &[::mailparse::MailHeader<'_>], name: &str) -> Option<String> {
+    let value = ::mailparse::MailHeaderMap::get_first_value(headers, name)?;
+    header_addresses(&value)?.into_iter().next()
 }

@@ -623,27 +623,27 @@ async fn a_send_is_refused_with_the_modeled_error_and_leaves_the_log_alone() {
         (
             "no recipient at all",
             SendRequest::simple("sender@example.com", &[]),
-            "MessageRejected",
+            "InvalidParameterValue",
         ),
         (
             "one recipient past the 50-recipient ceiling",
             SendRequest::simple("sender@example.com", &many),
-            "MessageRejected",
+            "InvalidParameterValue",
         ),
         (
             "a recipient that is not an address",
             SendRequest::simple("sender@example.com", &["not-an-address"]),
-            "MessageRejected",
+            "InvalidParameterValue",
         ),
         (
             "a recipient with no top-level domain",
             SendRequest::simple("sender@example.com", &["user@localhost"]),
-            "MessageRejected",
+            "InvalidParameterValue",
         ),
         (
             "one invalid recipient among valid ones",
             SendRequest::simple("sender@example.com", &["a@example.net", "b@@example.net"]),
-            "MessageRejected",
+            "InvalidParameterValue",
         ),
         (
             "a configuration set that does not exist",
@@ -667,7 +667,7 @@ async fn a_send_is_refused_with_the_modeled_error_and_leaves_the_log_alone() {
         assert_eq!(
             element(&body, "Code").as_deref(),
             Some(*expected_code),
-            "case {case}: expected the modeled {expected_code}, got {body}"
+            "case {case}: expected {expected_code}, got {body}"
         );
     }
 

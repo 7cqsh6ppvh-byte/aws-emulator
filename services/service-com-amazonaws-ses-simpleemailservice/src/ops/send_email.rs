@@ -174,13 +174,6 @@ impl From<SendEmailErrorModeled> for SendEmailError {
     }
 }
 
-/// The number of recipients one message may address, from this operation's own
-/// documentation: "The message may not include more than 50 recipients, across
-/// the To:, CC: and BCC: fields." The same ceiling every send of this service
-/// documents, so the number itself lives in one place
-/// ([`crate::state::MAX_RECIPIENTS`]).
-const MAX_RECIPIENTS: usize = crate::state::MAX_RECIPIENTS;
-
 /// Refuse the message, as `MessageRejected` (HTTP 400): "Indicates that the
 /// action failed, and the message could not be sent."
 fn rejected(message: String) -> SendEmailError {
@@ -188,6 +181,95 @@ fn rejected(message: String) -> SendEmailError {
         message: Some(message),
     })
     .into()
+}
+
+/// Refuse the REQUEST, as the `InvalidParameterValue` sender error of this query
+/// surface (HTTP 400): the answer a parameter Amazon SES cannot act on gets, which
+/// is not one of the errors this operation models — those state what the ACCOUNT's
+/// own state did to a well-formed request
+/// ([`crate::scaffolded::Scaffolded::invalid_parameter_value`]).
+fn parameter_fault(message: impl Into<String>) -> SendEmailError {
+    crate::scaffolded::Scaffolded::invalid_parameter_value(message)
+}
+
+/// What this request's own parameters have to be, settled before any of the account's
+/// state is read.
+///
+/// The order is the order the request states the message: the sender, the recipients it
+/// addresses — how many of them one message may carry, then each of their addresses — the
+/// addresses it nominates for replies and for feedback, the tags it stamps the message
+/// with, and the identity ARNs it authorizes itself through. Every one of them is a
+/// property of the REQUEST, so a defect in any of them is the parameter fault it is and
+/// none of them is reported as a send the account refused
+/// ([`crate::state::send_parameters`]).
+fn validate_request(
+    input: &SendEmailInput,
+    destinations: &[String],
+    region: &str,
+) -> Result<(), SendEmailError> {
+    use crate::state::send_parameters as parameters;
+
+    // "The email address that is sending the email": a send states its originator in
+    // this one member, so a value that names no mailbox states none.
+    if let Some(defect) = parameters::address_defect(&input.source) {
+        return Err(parameter_fault(defect));
+    }
+
+    // "The message must include at least one recipient email address. The recipient
+    // address can be a To: address, a CC: address, or a BCC: address."
+    if destinations.is_empty() {
+        return Err(parameter_fault(parameters::MISSING_RECIPIENT_HEADER));
+    }
+    // "The message may not include more than 50 recipients, across the To:, CC: and
+    // BCC: fields", and "if a recipient email address is invalid … the entire message
+    // is rejected, even if the message contains other recipients that are valid."
+    if let Some(defect) = parameters::recipient_set_defect(destinations) {
+        return Err(parameter_fault(defect));
+    }
+
+    // The two addresses a message nominates beside its own: where a reply goes, and
+    // where bounces and complaints are forwarded. Each names a mailbox.
+    if let Some(defect) = parameters::addresses_defect(
+        input
+            .reply_to_addresses
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .chain(input.return_path.as_deref()),
+    ) {
+        return Err(parameter_fault(defect));
+    }
+
+    // "A list of tags, in the form of name/value pairs, to apply to an email that you
+    // send using SendEmail."
+    if let Some(defect) = parameters::tags_defect(input.tags.as_deref().unwrap_or_default()) {
+        return Err(parameter_fault(defect));
+    }
+
+    // The sending-authorization members: each "is the ARN of the identity that is
+    // associated with the sending authorization policy that permits you to use the
+    // email address specified in the … parameter", so each names an identity, and the
+    // identity it names has to cover the address it is paired with.
+    for (member, arn, authorized) in [
+        (
+            parameters::AuthorizationArn::From,
+            input.source_arn.as_deref(),
+            Some(input.source.as_str()),
+        ),
+        (
+            parameters::AuthorizationArn::ReturnPath,
+            input.return_path_arn.as_deref(),
+            input.return_path.as_deref(),
+        ),
+    ] {
+        let Some(arn) = arn else { continue };
+        if let Some(defect) = parameters::identity_arn_defect(member, arn, authorized, region) {
+            return Err(parameter_fault(defect));
+        }
+    }
+
+    Ok(())
 }
 
 /// The `SendEmail` operation.
@@ -233,30 +315,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let source = crate::state::addr_spec(&input.source).to_string();
         let destinations = crate::state::destination_recipients(&input.destination);
 
-        // "The message must include at least one recipient email address. The
-        // recipient address can be a To: address, a CC: address, or a BCC:
-        // address."
-        if destinations.is_empty() {
-            return Err(rejected(
-                "Destination must include at least one recipient address, across the \
-                 ToAddresses, CcAddresses and BccAddresses fields"
-                    .to_string(),
-            ));
-        }
-        if destinations.len() > MAX_RECIPIENTS {
-            return Err(rejected(format!(
-                "Destination may include at most {MAX_RECIPIENTS} recipients across the \
-                 ToAddresses, CcAddresses and BccAddresses fields, got {}",
-                destinations.len()
-            )));
-        }
+        // Everything the REQUEST ITSELF settles about this send is settled before
+        // any of the account's state is read: a parameter Amazon SES cannot act on
+        // is the caller's mistake whatever the account holds, so it is answered as
+        // the parameter fault it is rather than as one of the modelled refusals,
+        // which state what the account's own state did to a well-formed request.
+        validate_request(&input, &destinations, &region)?;
 
         // Amazon SES is IAM-authorized, and the authorization decision is taken
         // before anything the account holds is read: a caller whose identity
         // policies do not allow this send — for this `Source`, under the sending
         // condition keys the message carries — is refused by the authorization
         // layer rather than told anything about the identities the account holds.
-        // It is taken after only the recipient-set ceiling above, which is what
+        // It is taken after only the request's own form above, which is what
         // bounds how much of the request the decision reads: `ses:Recipients`
         // carries one value per recipient.
         crate::service::authorization::authorize_send(
@@ -270,17 +341,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.return_path.as_deref(),
             ),
         )?;
-
-        // "If a recipient email address is invalid (that is, it is not in the
-        // format UserName@[SubDomain.]Domain.TopLevelDomain), the entire message
-        // is rejected, even if the message contains other recipients that are
-        // valid."
-        if let Some(invalid) = destinations
-            .iter()
-            .find(|address| !crate::state::is_email_address(crate::state::addr_spec(address)))
-        {
-            return Err(rejected(crate::state::illegal_address_message(invalid)));
-        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // See `verify_email_identity.rs`: an engine with no store for this
@@ -344,11 +404,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation results in an 'Email address not verified' error." While the
         // account is in the SANDBOX the same check weighs the recipients too: such
         // an account may only send to identities it has verified, or to the mailbox
-        // simulator. The refusal names every address that failed it.
+        // simulator. The refusal names every address that failed it — and where the
+        // send is authorized through an identity ARN it is that ARN's identity that
+        // is weighed, named as the request named it
+        // ([`crate::state::send_parameters::weighed_identity`]).
         if let Some(failed) = state.identities_refusing_send(
-            &source,
+            crate::state::send_parameters::weighed_identity(
+                input.source_arn.as_deref(),
+                &source,
+            ),
             &destinations,
-            input.return_path.as_deref(),
+            input.return_path.as_deref().map(|return_path| {
+                crate::state::send_parameters::weighed_identity(
+                    input.return_path_arn.as_deref(),
+                    return_path,
+                )
+            }),
         ) {
             let named: Vec<&str> = failed.iter().map(String::as_str).collect();
             return Err(rejected(crate::state::unverified_identities_message(

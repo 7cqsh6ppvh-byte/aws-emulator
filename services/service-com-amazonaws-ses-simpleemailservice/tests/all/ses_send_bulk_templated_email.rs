@@ -711,7 +711,7 @@ async fn a_condition_of_the_whole_bulk_call_refuses_it_with_its_own_error() {
     past_the_ceiling.configuration_set = Some("no-such-set".to_string());
     rows.push(Refusal {
         call: past_the_ceiling,
-        code: "MessageRejected",
+        code: "InvalidParameterValue",
         message: format!(
             "Destinations may include at most {MAX_BULK_DESTINATIONS} Destination objects, got {}",
             MAX_BULK_DESTINATIONS + 1
@@ -794,10 +794,14 @@ async fn a_destination_this_service_cannot_send_to_is_reported_on_its_own() {
     // "If a recipient email address is invalid (that is, it is not in the format
     // UserName@[SubDomain.]Domain.TopLevelDomain), the entire message is
     // rejected, even if the message contains other recipients that are valid."
-    for (case, invalid) in [
-        ("a recipient with no domain", "nobody"),
-        ("a recipient with no local part", "@example.net"),
-        ("a recipient with a doubled dot", "first..last@example.net"),
+    for (case, invalid, defect) in [
+        ("a recipient with no domain", "nobody", "Missing final '@domain'"),
+        ("a recipient with no local part", "@example.net", "Missing local name"),
+        (
+            "a recipient with a doubled dot",
+            "first..last@example.net",
+            "Local address contains dot-dot",
+        ),
     ] {
         rows.push(Row {
             case,
@@ -807,10 +811,7 @@ async fn a_destination_this_service_cannot_send_to_is_reported_on_its_own() {
                 ..Dest::default()
             },
             status: "InvalidParameterValue",
-            error: Some(format!(
-                "Illegal address: {invalid:?} is not of the form \
-                 UserName@[SubDomain.]Domain.TopLevelDomain"
-            )),
+            error: Some(defect.to_string()),
         });
     }
     // One recipient past the documented ceiling of ONE message.
@@ -821,11 +822,7 @@ async fn a_destination_this_service_cannot_send_to_is_reported_on_its_own() {
             ..Dest::default()
         },
         status: "InvalidParameterValue",
-        error: Some(format!(
-            "Destination may include at most {MAX_RECIPIENTS} recipients across the ToAddresses, \
-             CcAddresses and BccAddresses fields, got {}",
-            MAX_RECIPIENTS + 1
-        )),
+        error: Some(format!("Recipient count exceeds {MAX_RECIPIENTS}.")),
     });
     rows.push(accepted(
         "a destination that can be sent to, after the ones that cannot",

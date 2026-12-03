@@ -217,11 +217,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `EmailAddress` is modelled as a plain string, so a value that is not an
         // address at all reaches here: the message could not be sent to it, and no
-        // identity it names could ever be verified.
-        if !crate::state::is_email_address(&address) {
-            return Err(rejected(crate::state::illegal_address_message(
-                &input.email_address,
-            )));
+        // identity it names could ever be verified. A parameter Amazon SES cannot act
+        // on is the caller's mistake, answered as the parameter fault it is and worded
+        // the way every send of this service words the same reading
+        // ([`crate::state::send_parameters::address_defect`]).
+        if let Some(defect) = crate::state::send_parameters::address_defect(&input.email_address) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                defect,
+            ));
         }
 
         // A configuration set the send names must exist, as for every other send.

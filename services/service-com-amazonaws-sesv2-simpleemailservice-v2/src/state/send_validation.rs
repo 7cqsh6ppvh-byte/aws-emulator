@@ -34,8 +34,10 @@ pub fn too_many_recipients() -> String {
 }
 
 /// How many characters a message tag's name or value may carry: "It can contain no more than
-/// 256 characters" (`MessageTag$Name`, `MessageTag$Value`).
-pub const MAX_MESSAGE_TAG_LENGTH: usize = 256;
+/// 256 characters" (`MessageTag$Name`, `MessageTag$Value`) — the SES family's one statement
+/// of that ceiling (`service_common::ses_message_tags`), which the classic surface reads a
+/// send's tags against too.
+pub const MAX_MESSAGE_TAG_LENGTH: usize = ::service_common::ses_message_tags::MAX_TAG_LENGTH;
 
 /// How SES refuses a `Destination` that addresses nobody, in a BULK send's per-entry
 /// result.
@@ -307,131 +309,19 @@ pub fn unsupported_charset(charset: &str) -> String {
 /// A message tag's name and value each have to meet two stated criteria, read in the order
 /// the member states them: "It can only contain ASCII letters (a–z, A–Z), numbers (0–9),
 /// underscores (_), or dashes (-)" and then "It can contain no more than 256 characters"
-/// (`MessageTag$Name`, `MessageTag$Value`). The character set is the FORM of the text, so a
-/// defect in it is reported as the value SES could not read
-/// ([`invalid_tag_name`], [`invalid_tag_value`]), while the ceiling is a bound on text SES
-/// can read, so breaking it is reported as the bound it is ([`tag_text_too_long`]) and the
-/// text is not echoed.
-///
-/// The name is what names the tag, so it carries at least one character, and it names ONE
-/// tag of the message: a second tag of the same name states a second value for the same
-/// characteristic, which is no tag set. A value may be empty, and it admits two marks a name
-/// does not ([`is_message_tag_value`]). The first tag with a defect, in the order the request
-/// lists them, is the one reported.
+/// (`MessageTag$Name`, `MessageTag$Value`). Both APIs of this account's email service
+/// document that one form and refuse a tag outside it with one set of sentences, so the
+/// reading and the wording are the SES family's own
+/// (`service_common::ses_message_tags`) rather than this surface's: the classic surface's
+/// sends read their `Tags` member against exactly this. What stays here is the error
+/// envelope the defect is reported in.
 #[must_use]
 pub fn tags_defect(tags: &[MessageTag]) -> Option<String> {
-    let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
-    for tag in tags {
-        if tag.name.is_empty() || !is_message_tag_name(&tag.name) {
-            return Some(invalid_tag_name(&tag.name));
-        }
-        if !is_message_tag_value(&tag.value) {
-            return Some(invalid_tag_value(&tag.value));
-        }
-        if is_too_long(&tag.name) {
-            return Some(tag_text_too_long(TagMember::Name));
-        }
-        if is_too_long(&tag.value) {
-            return Some(tag_text_too_long(TagMember::Value));
-        }
-        if !seen.insert(tag.name.as_str()) {
-            return Some(duplicate_tag(&tag.name));
-        }
-    }
-    None
-}
-
-/// Which member of a message tag a refusal is about: the two are refused by their own
-/// sentences, since each states what IT may carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TagMember {
-    /// `MessageTag$Name`, which names the characteristic the tag reports.
-    Name,
-    /// `MessageTag$Value`, which is what that characteristic IS for this message.
-    Value,
-}
-
-impl TagMember {
-    /// The member as the refusal names it.
-    fn written(self) -> &'static str {
-        match self {
-            Self::Name => "name",
-            Self::Value => "value",
-        }
-    }
-}
-
-/// How SES refuses a message tag whose name or value is longer than one may be: the fixed
-/// text naming the member and the ceiling it exceeded, with nothing of the request echoed —
-/// the text the caller sent is not what the rule is about, the count of its characters is.
-#[must_use]
-pub fn tag_text_too_long(member: TagMember) -> String {
-    format!(
-        "Tag {} cannot exceed {MAX_MESSAGE_TAG_LENGTH} characters.",
-        member.written()
+    ::service_common::ses_message_tags::tags_defect(
+        tags.iter()
+            .map(|tag| (tag.name.as_str(), tag.value.as_str())),
     )
 }
-
-/// Whether `text` is longer than a message tag's name or value may be: "It can contain no
-/// more than 256 characters", counted in characters rather than bytes.
-fn is_too_long(text: &str) -> bool {
-    text.chars().count() > MAX_MESSAGE_TAG_LENGTH
-}
-
-/// How SES refuses a message that carries two tags of ONE name: the fixed text
-/// `Duplicate tag <` and `>`, with the name the request repeated as its one variable part.
-#[must_use]
-pub fn duplicate_tag(name: &str) -> String {
-    format!("Duplicate tag <{name}>")
-}
-
-/// Whether a message tag's NAME is written in the characters the refusal for a name
-/// enumerates ([`TAG_NAME_FORM`]). How LONG it may be is the member's other criterion, read
-/// on its own ([`is_too_long`]).
-fn is_message_tag_name(name: &str) -> bool {
-    name.chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-')
-}
-
-/// Whether a message tag's VALUE is written in the characters a value may be.
-///
-/// A wider set than a name's: a value also carries the two marks an address is written with,
-/// `.` and `@`, which is what SES's own refusal for a value enumerates beside the letters,
-/// digits, underscore and dash a name admits ([`TAG_VALUE_FORM`]). A value is what a
-/// characteristic of the message IS — a campaign stamped with its version, a sender's
-/// address — so the two members state different sets and each refusal states its own.
-fn is_message_tag_value(value: &str) -> bool {
-    value.chars().all(|character| {
-        character.is_ascii_alphanumeric()
-            || character == '_'
-            || character == '-'
-            || character == '.'
-            || character == '@'
-    })
-}
-
-/// How SES refuses a message tag whose NAME is outside the form its member states: the
-/// fixed text around the name the request spelled, stating the characters the form admits.
-#[must_use]
-pub fn invalid_tag_name(name: &str) -> String {
-    format!("Invalid tag name <{name}>: {TAG_NAME_FORM}")
-}
-
-/// How SES refuses a message tag whose VALUE is outside the form a value has to meet: the
-/// same sentence about the value the request spelled, stating the wider set a value admits.
-#[must_use]
-pub fn invalid_tag_value(value: &str) -> String {
-    format!("Invalid tag value <{value}>: {TAG_VALUE_FORM}")
-}
-
-/// The form a message tag's NAME has to meet, as SES states it in the refusal: the
-/// characters `MessageTag$Name` admits.
-const TAG_NAME_FORM: &str = "only alphanumeric ASCII characters, '_',  '-' are allowed.";
-
-/// The form a message tag's VALUE has to meet, as SES states it in the refusal for a value:
-/// the name's characters and the two marks of an address besides.
-const TAG_VALUE_FORM: &str =
-    "only alphanumeric ASCII characters, '_',  '-' , '.', '@' are allowed.";
 
 /// The defect in the attachments a message includes, or `None` when SES would attach them
 /// all.

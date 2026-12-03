@@ -517,28 +517,25 @@ async fn the_checks_a_templated_send_passes_run_in_one_order() {
     past_the_ceiling.to = recipients(MAX_RECIPIENTS + 1);
     rows.push(Refusal {
         send: past_the_ceiling,
-        code: "MessageRejected",
-        message: format!(
-            "Destination may include at most {MAX_RECIPIENTS} recipients across the ToAddresses, \
-             CcAddresses and BccAddresses fields, got {}",
-            MAX_RECIPIENTS + 1
-        ),
+        code: "InvalidParameterValue",
+        message: format!("Recipient count exceeds {MAX_RECIPIENTS}."),
     });
-    for (case, invalid) in [
-        ("a recipient with no domain", "nobody"),
-        ("a recipient with no local part", "@example.net"),
-        ("a recipient with a doubled dot", "first..last@example.net"),
+    for (case, invalid, defect) in [
+        ("a recipient with no domain", "nobody", "Missing final '@domain'"),
+        ("a recipient with no local part", "@example.net", "Missing local name"),
+        (
+            "a recipient with a doubled dot",
+            "first..last@example.net",
+            "Local address contains dot-dot",
+        ),
     ] {
         let mut send = Send::new(case, MISSING, &["a@example.net"]);
         send.source = PENDING_SENDER.to_string();
         send.cc = vec![invalid.to_string()];
         rows.push(Refusal {
             send,
-            code: "MessageRejected",
-            message: format!(
-                "Illegal address: {invalid:?} is not of the form \
-                 UserName@[SubDomain.]Domain.TopLevelDomain"
-            ),
+            code: "InvalidParameterValue",
+            message: defect.to_string(),
         });
     }
 

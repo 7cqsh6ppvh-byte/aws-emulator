@@ -409,8 +409,10 @@ async fn a_granted_account_refuses_each_cause_the_request_carries_with_its_own_e
     settle_verifications(&engine);
     let before = identities(&router).await;
 
-    // One row per cause this operation models an error for, each named by a
-    // request that carries only that cause.
+    // One row per cause this call is refused for, each named by a request that
+    // carries only that cause: the modelled error where the cause is one the model
+    // declares, and the parameter fault of this query surface where the cause is a
+    // parameter Amazon SES cannot act on.
     let rows: &[(&str, &str, &str, Option<&str>, &str)] = &[
         (
             "unknown template",
@@ -445,14 +447,14 @@ async fn a_granted_account_refuses_each_cause_the_request_carries_with_its_own_e
             "not-an-address",
             STORED_TEMPLATE,
             None,
-            "MessageRejected",
+            "InvalidParameterValue",
         ),
         (
             "address with no domain labels",
             "nobody@localhost",
             STORED_TEMPLATE,
             None,
-            "MessageRejected",
+            "InvalidParameterValue",
         ),
     ];
     for (case, address, template_name, configuration_set, expected) in rows {

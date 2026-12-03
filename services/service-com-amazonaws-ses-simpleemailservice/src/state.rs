@@ -109,6 +109,12 @@ pub mod lambda_action_event;
 /// reading of a raw message every path of this service that reads one applies.
 pub mod mime_bounds;
 
+/// What the REQUEST's own parameters settle about a send — the addresses it names, the
+/// recipients it addresses, the tags it stamps the message with and the identity ARNs it
+/// authorizes itself through — and how a defect in one reads, for every send path of this
+/// surface.
+pub mod send_parameters;
+
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -2328,6 +2334,30 @@ pub fn named_identity(value: &str) -> &str {
     identity_named_by_arn(trimmed).unwrap_or_else(|| addr_spec(trimmed))
 }
 
+/// Whether the identity `identity` names COVERS the mailbox `address` names: the
+/// identity is that mailbox's own, or it is a domain the mailbox sits in — a verified
+/// domain covers the mailboxes of it and of its subdomains.
+///
+/// The reading behind sending AUTHORIZATION: an identity ARN a send authorizes one of
+/// its addresses with has to name an identity that address belongs to, which is the
+/// same relation the sender gate walks when it asks whether this account holds a
+/// verified identity for an address ([`sender_identity_keys`]) — stated once, so the
+/// two cannot disagree about which identity covers which mailbox. Both values are
+/// keyed the way the identity list keys them ([`identity_key`]), so a domain is
+/// compared the way DNS compares one.
+pub fn identity_covers_address(identity: &str, address: &str) -> bool {
+    let covering = identity_key(identity);
+    let covered = identity_key(address);
+    // Finished inside the body: the walk borrows the local `covered`, which has to
+    // outlive the iterator over it.
+    for name in sender_identity_keys(&covered) {
+        if name == covering {
+            return true;
+        }
+    }
+    false
+}
+
 /// The vendor field of this service's own ARNs, which is its signing name.
 const SES_ARN_VENDOR: &str = "ses";
 
@@ -3414,20 +3444,6 @@ pub fn logged_text(text: Option<&str>) -> Option<String> {
     })
 }
 
-/// How a send refuses an address that is not an address, for every operation
-/// that takes one.
-///
-/// `SendEmail` states the rule and the consequence: a recipient address that "is
-/// not in the format UserName@[SubDomain.]Domain.TopLevelDomain" makes the whole
-/// message rejected. One wording here, so the operations that share that reading
-/// ([`is_email_address`]) also share how they report it.
-pub fn illegal_address_message(value: &str) -> String {
-    format!(
-        "Illegal address: {value:?} is not of the form \
-         UserName@[SubDomain.]Domain.TopLevelDomain"
-    )
-}
-
 /// How a send refuses a message whose sending identity this account has not
 /// verified, for every operation that gates a send on one.
 ///
@@ -3435,8 +3451,10 @@ pub fn illegal_address_message(value: &str) -> String {
 /// verified in another — so the refusal names the Region the check ran in, upper
 /// cased, before the identities that failed it. Everything but the Region token
 /// and the identity list is fixed text; the Region comes from the request's
-/// credential scope ([`region_from_request`]) and the identities from the request.
-/// One wording, for the same reason as [`illegal_address_message`].
+/// credential scope ([`region_from_request`]) and the identities from the request —
+/// each of them named as the REQUEST named it, an identity ARN included
+/// ([`send_parameters::weighed_identity`]). One wording, so the operations that share
+/// this gate also share how they report it.
 pub fn unverified_identities_message(region: &str, identities: &[&str]) -> String {
     format!(
         "Email address is not verified. The following identities failed the check in region \
@@ -3452,7 +3470,7 @@ pub fn unverified_identities_message(region: &str, identities: &[&str]) -> Strin
 /// `GetSendQuota$Max24HourSend` is "the maximum number of emails the user is
 /// allowed to send in a 24-hour interval" and `SentLast24Hours` what has been
 /// sent in it, so the refusal names both. One wording, for the same reason as
-/// [`illegal_address_message`].
+/// [`unverified_identities_message`].
 pub fn daily_quota_exceeded_message(quota: f64, already_sent: f64) -> String {
     format!(
         "Daily message quota exceeded: this account may send {quota} messages per 24 hours \
@@ -3469,7 +3487,7 @@ pub fn daily_quota_exceeded_message(quota: f64, already_sent: f64) -> String {
 /// the provided name without quoting it, so no part of it comes from the
 /// request and two calls differing only in the name they ask for are worded
 /// identically. A constant rather than a formatter, because there is nothing to
-/// interpolate. One wording, for the same reason as [`illegal_address_message`]:
+/// interpolate. One wording, for the same reason as [`unverified_identities_message`]:
 /// the operations that resolve a template out of one store report its absence
 /// identically.
 pub const MISSING_CUSTOM_VERIFICATION_EMAIL_TEMPLATE_MESSAGE: &str =
@@ -3483,7 +3501,7 @@ pub const MISSING_CUSTOM_VERIFICATION_EMAIL_TEMPLATE_MESSAGE: &str =
 /// not eligible to send the custom verification email", so the address the
 /// request (or the stored template) carried is the one variable part, stated
 /// bare — the sentence names the address, it does not bracket it. One wording,
-/// for the same reason as [`illegal_address_message`].
+/// for the same reason as [`unverified_identities_message`].
 pub fn unverified_from_address_message(from_email_address: &str) -> String {
     format!("The from email address {from_email_address} is not verified.")
 }
@@ -3497,7 +3515,7 @@ pub fn unverified_from_address_message(from_email_address: &str) -> String {
 /// `No EventDestination found for ` followed by the configuration set the
 /// request named, bare, with no trailing period, and with the destination's own
 /// name absent — the service does not report which destination was asked for.
-/// One wording, for the same reason as [`illegal_address_message`]: the
+/// One wording, for the same reason as [`unverified_identities_message`]: the
 /// operations that resolve a destination out of one set report its absence
 /// identically.
 pub fn missing_event_destination_message(configuration_set_name: &str) -> String {
@@ -3511,7 +3529,7 @@ pub fn missing_event_destination_message(configuration_set_name: &str) -> String
 /// `TemplateDoesNotExistException` is "Indicates that the Template object you specified does
 /// not exist in your Amazon SES account", and the sentence the service answers for it names
 /// the template the request asked for, bare. One wording, for the same reason as
-/// [`illegal_address_message`]: those operations report the absence identically. The RENDERING
+/// [`unverified_identities_message`]: those operations report the absence identically. The RENDERING
 /// of a template reports its own lookup instead
 /// ([`template_rendering::missing_rendering_template_message`]), which is the lookup that
 /// operation made.

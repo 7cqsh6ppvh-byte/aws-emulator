@@ -990,6 +990,10 @@ pub mod sagemaker_resource_refusal;
 /// identities one account holds and the verification state of each, written by
 /// whichever surface records or deletes one and read by both.
 pub mod ses_identities;
+/// The form a MESSAGE TAG a send carries has to meet, shared by the two SES surfaces: the
+/// character set and the ceiling both models document for a tag's name and value, and the
+/// sentences SES refuses a tag outside them with.
+pub mod ses_message_tags;
 /// The account's CONFIGURATION SET registry, shared by the two SES surfaces: the set of
 /// configuration sets one account holds and the options of each that both APIs publish,
 /// written by whichever surface records, configures or deletes one and read by both.

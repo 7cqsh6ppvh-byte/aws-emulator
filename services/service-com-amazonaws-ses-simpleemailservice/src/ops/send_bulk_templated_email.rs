@@ -232,6 +232,83 @@ fn rejected(message: String) -> SendBulkTemplatedEmailError {
     .into()
 }
 
+/// Refuse the whole call, as the `InvalidParameterValue` sender error of this query
+/// surface (HTTP 400): the answer a parameter Amazon SES cannot act on gets, which is not
+/// one of the errors this operation models — those state what the ACCOUNT's own state did
+/// to a well-formed call ([`crate::scaffolded::Scaffolded::invalid_parameter_value`]).
+///
+/// What is refused this way is a parameter of the CALL. A defect in one `Destination` is
+/// that destination's own, and is reported as its [`INVALID_PARAMETER_VALUE`] status inside
+/// a 200 answer rather than failing the destinations beside it.
+fn parameter_fault(message: impl Into<String>) -> SendBulkTemplatedEmailError {
+    crate::scaffolded::Scaffolded::invalid_parameter_value(message)
+}
+
+/// What this call's own parameters have to be, settled before any of the account's state
+/// is read — the same reading the single sends apply to the same members
+/// (`crate::ops::send_email`, [`crate::state::send_parameters`]), over the members a BULK
+/// call states once for every message it sends.
+///
+/// The tags are read here, the call's own and then each entry's replacements: a tag names a
+/// characteristic of the message rather than a destination, so a tag outside the form its
+/// member states is the caller's mistake about the whole call.
+fn validate_request(
+    input: &SendBulkTemplatedEmailInput,
+    region: &str,
+) -> Result<(), SendBulkTemplatedEmailError> {
+    use crate::state::send_parameters as parameters;
+
+    if let Some(defect) = parameters::address_defect(&input.source) {
+        return Err(parameter_fault(defect));
+    }
+    if let Some(defect) = parameters::addresses_defect(
+        input
+            .reply_to_addresses
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .chain(input.return_path.as_deref()),
+    ) {
+        return Err(parameter_fault(defect));
+    }
+
+    if let Some(defect) = parameters::tags_defect(input.default_tags.as_deref().unwrap_or_default())
+    {
+        return Err(parameter_fault(defect));
+    }
+    for bulk_destination in &input.destinations {
+        if let Some(defect) = parameters::tags_defect(
+            bulk_destination
+                .replacement_tags
+                .as_deref()
+                .unwrap_or_default(),
+        ) {
+            return Err(parameter_fault(defect));
+        }
+    }
+
+    for (member, arn, authorized) in [
+        (
+            parameters::AuthorizationArn::From,
+            input.source_arn.as_deref(),
+            Some(input.source.as_str()),
+        ),
+        (
+            parameters::AuthorizationArn::ReturnPath,
+            input.return_path_arn.as_deref(),
+            input.return_path.as_deref(),
+        ),
+    ] {
+        let Some(arn) = arn else { continue };
+        if let Some(defect) = parameters::identity_arn_defect(member, arn, authorized, region) {
+            return Err(parameter_fault(defect));
+        }
+    }
+
+    Ok(())
+}
+
 /// One destination's entry of the reported `Status` list: the status it ended
 /// in, the error explaining a status that is not [`SUCCESS`], and the id of the
 /// message that was logged for it when one was.
@@ -301,11 +378,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every destination, so this ceiling is what bounds how much of a
         // caller's request it has to read.
         if input.destinations.len() > MAX_DESTINATIONS {
-            return Err(rejected(format!(
+            return Err(parameter_fault(format!(
                 "Destinations may include at most {MAX_DESTINATIONS} Destination objects, got {}",
                 input.destinations.len()
             )));
         }
+
+        // Everything else the REQUEST ITSELF settles about this call, settled in the
+        // same place: a parameter Amazon SES cannot act on is the caller's mistake
+        // whatever the account holds.
+        validate_request(&input, &region)?;
 
         // Authorization, as `send_email.rs` records: the caller's identity
         // policies decide this call before anything the account holds is read.
@@ -403,9 +485,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sent to are weighed per destination below, since a bulk call sends one
         // message per destination and a condition of ONE destination is reported as
         // that destination's status.
-        if let Some(failed) =
-            state.identities_refusing_send(&source, &[], input.return_path.as_deref())
-        {
+        if let Some(failed) = state.identities_refusing_send(
+            crate::state::send_parameters::weighed_identity(
+                input.source_arn.as_deref(),
+                &source,
+            ),
+            &[],
+            input.return_path.as_deref().map(|return_path| {
+                crate::state::send_parameters::weighed_identity(
+                    input.return_path_arn.as_deref(),
+                    return_path,
+                )
+            }),
+        ) {
             let named: Vec<&str> = failed.iter().map(String::as_str).collect();
             return Err(rejected(crate::state::unverified_identities_message(
                 &region, &named,
@@ -468,11 +560,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if recipients.len() > MAX_RECIPIENTS {
                 statuses.push(destination_status(
                     INVALID_PARAMETER_VALUE,
-                    Some(format!(
-                        "Destination may include at most {MAX_RECIPIENTS} recipients across the \
-                         ToAddresses, CcAddresses and BccAddresses fields, got {}",
-                        recipients.len()
-                    )),
+                    Some(crate::state::send_parameters::too_many_recipients()),
                     None,
                 ));
                 continue;
@@ -482,13 +570,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // message is rejected, even if the message contains other recipients
             // that are valid." The entire MESSAGE, which in a bulk send is this
             // destination and not the destinations beside it.
-            if let Some(invalid) = recipients
-                .iter()
-                .find(|address| !crate::state::is_email_address(crate::state::addr_spec(address)))
-            {
+            if let Some(defect) = crate::state::send_parameters::addresses_defect(
+                recipients.iter().map(String::as_str),
+            ) {
                 statuses.push(destination_status(
                     INVALID_PARAMETER_VALUE,
-                    Some(crate::state::illegal_address_message(invalid)),
+                    Some(defect.to_string()),
                     None,
                 ));
                 continue;

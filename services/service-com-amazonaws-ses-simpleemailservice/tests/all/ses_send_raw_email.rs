@@ -446,8 +446,8 @@ async fn a_message_with_neither_a_source_nor_a_from_line_is_refused() {
         );
         let (code, _) = refusal(&body);
         assert_eq!(
-            code, "MessageRejected",
-            "case {case}: expected the modelled MessageRejected, got {code:?} in {body}"
+            code, "InvalidParameterValue",
+            "case {case}: expected the parameter fault, got {code:?} in {body}"
         );
         assert_eq!(
             sent_last_24_hours(&router).await,
@@ -576,8 +576,8 @@ async fn the_recipient_ceiling_is_the_published_one_wherever_the_recipients_come
         if *expected == 400 {
             let (code, _) = refusal(&body);
             assert_eq!(
-                code, "MessageRejected",
-                "case {case}: expected the modelled MessageRejected, got {code:?} in {body}"
+                code, "InvalidParameterValue",
+                "case {case}: expected the parameter fault, got {code:?} in {body}"
             );
         }
     }
@@ -816,20 +816,26 @@ async fn a_malformed_or_unaddressed_message_is_refused_and_logs_nothing() {
     verify_email(&router, &engine, "sender@example.com").await;
 
     // Each row is a message SES could not send, for a reason the operation's own
-    // documentation states: no header/body separator, a header block that is not
-    // one, no recipient at all, or a recipient that is not an address.
-    let rows: Vec<(&str, String)> = vec![
+    // documentation states, with the refusal that reason carries: a message whose
+    // DOCUMENT is not a message — no header/body separator, a header block that is
+    // not one — is the modelled `MessageRejected`, while a message whose own
+    // PARAMETERS state no recipient, or one that is not an address, is the parameter
+    // fault the query surface answers such a request with.
+    let rows: Vec<(&str, String, &str)> = vec![
         (
             "no blank line between the headers and the body",
             "From: sender@example.com\r\nTo: one@example.net\r\nSubject: Unseparated".to_string(),
+            "MessageRejected",
         ),
         (
             "a header block that is not a header block",
             "this is not a header line\r\n\r\nBody.\r\n".to_string(),
+            "InvalidParameterValue",
         ),
         (
             "no recipient line and no Destinations",
             message(&[("From", "sender@example.com")], "To nobody.\r\n"),
+            "InvalidParameterValue",
         ),
         (
             "a recipient line naming nobody",
@@ -837,6 +843,7 @@ async fn a_malformed_or_unaddressed_message_is_refused_and_logs_nothing() {
                 &[("From", "sender@example.com"), ("To", "")],
                 "To nobody.\r\n",
             ),
+            "InvalidParameterValue",
         ),
         (
             "a recipient that is not an address",
@@ -844,6 +851,7 @@ async fn a_malformed_or_unaddressed_message_is_refused_and_logs_nothing() {
                 &[("From", "sender@example.com"), ("To", "not-an-address")],
                 "Misaddressed.\r\n",
             ),
+            "InvalidParameterValue",
         ),
         (
             "a recipient with no top-level domain",
@@ -851,6 +859,7 @@ async fn a_malformed_or_unaddressed_message_is_refused_and_logs_nothing() {
                 &[("From", "sender@example.com"), ("To", "user@localhost")],
                 "Misaddressed.\r\n",
             ),
+            "InvalidParameterValue",
         ),
         (
             "one invalid recipient among valid ones",
@@ -861,9 +870,10 @@ async fn a_malformed_or_unaddressed_message_is_refused_and_logs_nothing() {
                 ],
                 "Misaddressed.\r\n",
             ),
+            "InvalidParameterValue",
         ),
     ];
-    for (case, raw) in &rows {
+    for (case, raw, expected) in &rows {
         let (status, body) = send_raw(&router, raw, &[]).await;
         assert_eq!(
             status, 400,
@@ -871,8 +881,8 @@ async fn a_malformed_or_unaddressed_message_is_refused_and_logs_nothing() {
         );
         let (code, _) = refusal(&body);
         assert_eq!(
-            code, "MessageRejected",
-            "case {case}: expected the modelled MessageRejected, got {code:?} in {body}"
+            code, *expected,
+            "case {case}: expected {expected}, got {code:?} in {body}"
         );
     }
 
