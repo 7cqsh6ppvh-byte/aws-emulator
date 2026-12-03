@@ -551,7 +551,8 @@ async fn deleting_a_geofence_collection_retires_it_and_the_geofences_it_held() {
     );
 }
 
-/// A refusal's status, wire error code, `x-amzn-errortype` header and message.
+/// A refusal's status, wire error code, `x-amzn-errortype` header and message,
+/// asserted by the one refusal reading this crate's suites share.
 fn assert_refused(
     answer: &Answer,
     status: u16,
@@ -559,29 +560,7 @@ fn assert_refused(
     message: &str,
     case: &str,
 ) {
-    assert_eq!(
-        answer.status, status,
-        "case {case:?}: expected HTTP {status}, got {} {:?}",
-        answer.status, answer.body
-    );
-    assert_eq!(
-        answer.error_code(),
-        error_code,
-        "case {case:?}: expected error code {error_code}, got {:?} ({:?})",
-        answer.error_code(),
-        answer.body
-    );
-    assert!(
-        answer.error_type.is_some(),
-        "case {case:?}: the refusal must carry the x-amzn-errortype header, got {:?}",
-        answer.error_type
-    );
-    assert_eq!(
-        answer.message(),
-        message,
-        "case {case:?}: expected message {message:?}, got {:?}",
-        answer.message()
-    );
+    crate::harness::assert_refused(case, answer, status, error_code, message);
 }
 
 // ---------------------------------------------------------------------------

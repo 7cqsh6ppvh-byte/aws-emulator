@@ -160,31 +160,10 @@ fn assert_tag_plane_not_found(answer: &Answer, case: &str) {
     );
 }
 
-/// One 404: the status, the header, the wire code and the sentence the caller expects.
+/// One 404: the status, the header, the wire code and the sentence the caller expects,
+/// asserted by the one refusal reading this crate's suites share.
 fn assert_refused_as_missing(answer: &Answer, code: &str, message: &str, case: &str) {
-    assert_eq!(
-        answer.status, 404,
-        "case {case:?}: expected HTTP 404, got {} {:?}",
-        answer.status, answer.body
-    );
-    assert!(
-        answer.error_type.is_some(),
-        "case {case:?}: the refusal must carry the x-amzn-errortype header, got {:?}",
-        answer.error_type
-    );
-    assert_eq!(
-        answer.error_code(),
-        code,
-        "case {case:?}: expected error code {code}, got {:?} ({:?})",
-        answer.error_code(),
-        answer.body
-    );
-    assert_eq!(
-        answer.message(),
-        message,
-        "case {case:?}: expected message {message:?}, got {:?}",
-        answer.message()
-    );
+    crate::harness::assert_refused(case, answer, 404, code, message);
 }
 
 /// The `Tags` member of a response, sorted, or `None` when the member is absent.

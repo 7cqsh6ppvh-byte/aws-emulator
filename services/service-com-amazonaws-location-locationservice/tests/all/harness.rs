@@ -121,6 +121,50 @@ pub fn next_token(answer: &Answer) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Assert one refusal end to end: its status, the `x-amzn-errortype` header naming
+/// `code` as the BARE shape a `restJson1` client resolves the exception class from,
+/// the body's `__type` naming that same shape where it carries one, and the
+/// `message` sentence.
+///
+/// Here rather than in one suite because several suites assert the same four things
+/// about a refusal — a resource read after its delete, a name-addressed read of
+/// something never stored, the shared tag plane's own not-found — and separate
+/// copies could drift on what "refused" means.
+pub fn assert_refused(case: &str, answer: &Answer, status: u16, code: &str, message: &str) {
+    assert_eq!(
+        answer.status, status,
+        "case {case:?}: expected HTTP {status}, got {} {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_type.as_deref(),
+        Some(code),
+        "case {case:?}: the refusal must name {code:?} bare in x-amzn-errortype, got {:?}",
+        answer.error_type
+    );
+    assert_eq!(
+        answer.error_code(),
+        code,
+        "case {case:?}: expected error code {code}, got {:?} ({:?})",
+        answer.error_code(),
+        answer.body
+    );
+    if let Some(named) = answer.json().get("__type").and_then(Value::as_str) {
+        assert_eq!(
+            named.rsplit('#').next().unwrap_or_default(),
+            code,
+            "case {case:?}: the body's __type must name the same shape as the header, got \
+             {named:?}"
+        );
+    }
+    assert_eq!(
+        answer.message(),
+        message,
+        "case {case:?}: expected message {message:?}, got {:?}",
+        answer.message()
+    );
+}
+
 /// Send one request to the emulator, signed into the `geo` credential scope so the
 /// router's `can_handle` claims it for this service.
 pub async fn call(

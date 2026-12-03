@@ -12,6 +12,11 @@
 //! whole still answers 200; a collection name no collection is stored under refuses
 //! the whole request with a 404 `ResourceNotFoundException`. Deletion is addressed by
 //! collection, so a geofence of the same id held by ANOTHER collection is untouched.
+//! Because the delete persists, every later read is answered from a collection the
+//! geofence is gone from: the name-addressed read answers 404
+//! `ResourceNotFoundException`, naming that shape bare in `x-amzn-errortype` and
+//! stating the sentence this service words a geofence it cannot resolve by name
+//! with, and it answers the same however often it is repeated.
 //!
 //! The table spans what the rule generalises over: how many ids one batch names (1
 //! up to 10, the `GeofenceIds` bound of `len 1..10`), how many of them the collection
@@ -31,6 +36,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The one HTTP harness this crate's suites share.
 use crate::harness::{call, counter_clockwise_ring, emulator, Answer};
+// The one assertion both delete suites of this crate make about a read issued
+// after a delete.
+use crate::reads_after_a_delete::{assert_read_as_gone, REPEATED_READS};
 
 /// The `BatchItemError$Code` a per-entry failure about a geofence the collection does
 /// not hold carries: the `BatchItemErrorCode` member for "The target resource does
@@ -40,6 +48,10 @@ const RESOURCE_NOT_FOUND_ERROR: &str = "ResourceNotFoundError";
 /// Largest batch the request admits: `BatchDeleteGeofenceRequest$GeofenceIds` is
 /// `len 1..10` (`smithy_query(query="operation",operation="BatchDeleteGeofence")`).
 const MAX_IDS_PER_BATCH: usize = 10;
+
+// The error shape a read of a geofence this collection no longer holds answers
+// with lives beside the assertion that reads it, in `crate::reads_after_a_delete`,
+// together with `REPEATED_READS`.
 
 async fn create_collection(router: &MultiServiceRouter, name: &str) {
     let answer = call(
@@ -72,6 +84,18 @@ fn geometry_for(index: usize) -> Value {
 /// [`MAX_IDS_PER_BATCH`], which is also the `Entries` bound of the batch write, so a
 /// row that fills a delete batch can still be set up in one call per chunk.
 async fn store_geofences(router: &MultiServiceRouter, collection: &str, ids: &[String]) {
+    store_geofences_from(router, collection, ids, 0).await;
+}
+
+/// The same write with the geometry walk STARTED at `offset`, so a caller that
+/// stores one geofence can choose which of the two geometry members it is measured
+/// by rather than always getting the one at position 0.
+async fn store_geofences_from(
+    router: &MultiServiceRouter,
+    collection: &str,
+    ids: &[String],
+    offset: usize,
+) {
     for (chunk_index, chunk) in ids.chunks(MAX_IDS_PER_BATCH).enumerate() {
         let entries: Vec<Value> = chunk
             .iter()
@@ -79,7 +103,7 @@ async fn store_geofences(router: &MultiServiceRouter, collection: &str, ids: &[S
             .map(|(index, id)| {
                 json!({
                     "GeofenceId": id,
-                    "Geometry": geometry_for(chunk_index * MAX_IDS_PER_BATCH + index),
+                    "Geometry": geometry_for(offset + chunk_index * MAX_IDS_PER_BATCH + index),
                 })
             })
             .collect();
@@ -115,6 +139,23 @@ async fn batch_delete(router: &MultiServiceRouter, collection: &str, ids: &[Stri
     .await
 }
 
+/// `PutGeofence` (`PUT …/geofences/{GeofenceId}`) — the other write a geofence can
+/// arrive through, so a delete is read against both.
+async fn put_geofence(router: &MultiServiceRouter, collection: &str, geofence: &str, index: usize) {
+    let answer = call(
+        router,
+        "PUT",
+        &format!("/geofencing/v0/collections/{collection}/geofences/{geofence}"),
+        Some(json!({ "Geometry": geometry_for(index) })),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "PutGeofence {geofence:?} into {collection:?} must succeed, got {} {:?}",
+        answer.status, answer.body
+    );
+}
+
 async fn get_geofence(router: &MultiServiceRouter, collection: &str, geofence: &str) -> Answer {
     call(
         router,
@@ -123,6 +164,39 @@ async fn get_geofence(router: &MultiServiceRouter, collection: &str, geofence: &
         None,
     )
     .await
+}
+
+/// The `GeofenceId`s `ListGeofences` still projects for `collection`, sorted: the
+/// other read of what a collection has LEFT after a delete.
+async fn listed_geofence_ids(router: &MultiServiceRouter, collection: &str) -> Vec<String> {
+    let answer = call(
+        router,
+        "POST",
+        &format!("/geofencing/v0/collections/{collection}/list-geofences"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "ListGeofences on {collection:?} must be served, got {} {:?}",
+        answer.status, answer.body
+    );
+    let body = answer.json();
+    let mut ids: Vec<String> = body
+        .get("Entries")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("ListGeofences must report an Entries list, got {body}"))
+        .iter()
+        .map(|entry| {
+            entry
+                .get("GeofenceId")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("every listed entry names a GeofenceId, got {entry}"))
+                .to_string()
+        })
+        .collect();
+    ids.sort();
+    ids
 }
 
 async fn geofence_count(router: &MultiServiceRouter, collection: &str) -> i64 {
@@ -614,4 +688,185 @@ async fn a_geofence_stored_again_after_a_delete_reads_as_a_new_geofence() {
         "case \"recycled id\": the collection holds the one geofence stored again, got {:?}",
         after.body
     );
+}
+
+/// One row of the read-after-delete table: how the deleted geofence was stored, and
+/// how the delete batch that named it was composed.
+struct ReadAfterDeleteCase {
+    case: &'static str,
+    /// The geofence the row deletes; the ids span the punctuation `Id` admits.
+    geofence_id: &'static str,
+    /// `true` where the geofence arrived through `PutGeofence` rather than
+    /// `BatchPutGeofence`.
+    through_put: bool,
+    /// `true` where it was stored with the `Circle` member rather than `Polygon`:
+    /// `geometry_for` answers `Circle` at an odd position, so this is the position
+    /// the write starts its geometry walk at.
+    circle: bool,
+    /// The `GeofenceIds` the delete batch names, built around `geofence_id`.
+    batch: Vec<String>,
+}
+
+/// The read-after-delete table. Rows differ along the write the deleted geofence
+/// arrived through, the geometry member it was stored with (both members over both
+/// write paths), the punctuation of its id, and where it sits in the delete batch:
+/// alone, first beside ids the collection never held, last, named twice, and inside
+/// a batch filled to the modelled maximum.
+fn read_after_delete_cases() -> Vec<ReadAfterDeleteCase> {
+    let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    let mut full: Vec<String> = (0..MAX_IDS_PER_BATCH - 1)
+        .map(|index| format!("bulk-{index}"))
+        .collect();
+    full.insert(MAX_IDS_PER_BATCH / 2, "fence.six".to_string());
+
+    vec![
+        ReadAfterDeleteCase {
+            case: "a polygon written one at a time, deleted alone",
+            geofence_id: "fence-1",
+            through_put: true,
+            circle: false,
+            batch: owned(&["fence-1"]),
+        },
+        ReadAfterDeleteCase {
+            case: "a circle written in a batch, deleted alone",
+            geofence_id: "fence.2",
+            through_put: false,
+            circle: true,
+            batch: owned(&["fence.2"]),
+        },
+        ReadAfterDeleteCase {
+            case: "a circle written one at a time, named first beside ids the collection \
+                   never held",
+            geofence_id: "fence_3",
+            through_put: true,
+            circle: true,
+            batch: owned(&["fence_3", "never-stored", "also.missing"]),
+        },
+        ReadAfterDeleteCase {
+            case: "a polygon written in a batch, named last in the batch",
+            geofence_id: "Fence4",
+            through_put: false,
+            circle: false,
+            batch: owned(&["never-stored", "Fence4"]),
+        },
+        ReadAfterDeleteCase {
+            case: "named twice in one batch",
+            geofence_id: "fence-five",
+            through_put: true,
+            circle: false,
+            batch: owned(&["fence-five", "fence-five"]),
+        },
+        ReadAfterDeleteCase {
+            case: "named inside a batch filled to the modelled maximum",
+            geofence_id: "fence.six",
+            through_put: false,
+            circle: true,
+            batch: full,
+        },
+    ]
+}
+
+/// RULE: the delete persists, so EVERY later read is answered from a collection the
+/// geofence is gone from — the name-addressed read answers 404 with its shape named
+/// bare in `x-amzn-errortype` and the service's "Geofence not found: <GeofenceId>."
+/// sentence, the reads that project what is LEFT (`ListGeofences` and the
+/// collection's `GeofenceCount`) no longer carry it, and each of those answers is
+/// the same however often it is read, because a read changes nothing.
+#[tokio::test]
+async fn every_read_after_a_delete_states_the_geofence_sentence_and_stays_gone() {
+    for ReadAfterDeleteCase {
+        case,
+        geofence_id,
+        through_put,
+        circle,
+        batch,
+    } in read_after_delete_cases()
+    {
+        let router = emulator();
+        create_collection(&router, "fences").await;
+        // `geometry_for` answers `Circle` at an odd position and `Polygon` at an
+        // even one, so the row's own geometry member is the position its write
+        // starts at — either member over either write path.
+        let geometry_at = usize::from(circle);
+        if through_put {
+            put_geofence(&router, "fences", geofence_id, geometry_at).await;
+        } else {
+            store_geofences_from(
+                &router,
+                "fences",
+                &[geofence_id.to_string()],
+                geometry_at,
+            )
+            .await;
+        }
+        // A geofence the batch never names, so the row shows the delete reached the
+        // named geofence only.
+        store_geofences(&router, "fences", &["untouched.fence".to_string()]).await;
+
+        // The read is served BEFORE the delete, so what it answers afterwards is the
+        // delete's doing rather than a geofence that was never stored.
+        let before = get_geofence(&router, "fences", geofence_id).await;
+        assert_eq!(
+            before.status, 200,
+            "case {case:?}: the geofence must read back before the delete, got {} {:?}",
+            before.status, before.body
+        );
+        // And it was stored with the member the row names, or the row is not the
+        // case it says it is: "The returned geometry will always match the geometry
+        // format used when the geofence was created".
+        let expected_member = if circle { "Circle" } else { "Polygon" };
+        assert!(
+            before
+                .json()
+                .get("Geometry")
+                .and_then(|geometry| geometry.get(expected_member))
+                .is_some(),
+            "case {case:?}: the geofence must be stored with its {expected_member} member, \
+             got {:?}",
+            before.body
+        );
+        let mut both = vec!["untouched.fence".to_string(), geofence_id.to_string()];
+        both.sort();
+        assert_eq!(
+            listed_geofence_ids(&router, "fences").await,
+            both,
+            "case {case:?}: the listing must project both geofences before the delete"
+        );
+
+        let deleted = batch_delete(&router, "fences", &batch).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: BatchDeleteGeofence must answer 200, got {} {:?}",
+            deleted.status, deleted.body
+        );
+
+        for attempt in 1..=REPEATED_READS {
+            assert_read_as_gone(
+                &format!("{case} (read {attempt})"),
+                &get_geofence(&router, "fences", geofence_id).await,
+                &not_found_sentence(geofence_id),
+            );
+
+            // The projections of what is left agree with it, on every attempt.
+            assert_eq!(
+                listed_geofence_ids(&router, "fences").await,
+                vec!["untouched.fence".to_string()],
+                "case {case:?} (read {attempt}): the listing must project only the geofence the \
+                 batch never named"
+            );
+            let count = geofence_count(&router, "fences").await;
+            assert_eq!(
+                count, 1,
+                "case {case:?} (read {attempt}): expected the untouched geofence only, got \
+                 GeofenceCount {count}"
+            );
+        }
+
+        let kept = get_geofence(&router, "fences", "untouched.fence").await;
+        assert_eq!(
+            kept.status, 200,
+            "case {case:?}: the untouched geofence must still be served, got {} {:?}",
+            kept.status, kept.body
+        );
+    }
 }

@@ -14,7 +14,12 @@
 //! "Deletes the position history of one or more devices from a tracker resource",
 //! whose `Errors` member "Contains error details for each device history that failed
 //! to delete", with `DeviceIds` a `len 1..100` list of `Id` and `TrackerName` the
-//! URI label.
+//! URI label. Because the delete persists, every later read is answered from a
+//! tracker the samples are gone from: the latest-position read answers 404
+//! `ResourceNotFoundException`, naming that shape bare in `x-amzn-errortype` and
+//! stating the sentence this service words a device with no records with, while the
+//! history read — whose tracker and device still resolve — answers 200 with its
+//! required `DevicePositions` as the EMPTY list, however often either is repeated.
 //!
 //! The tables span what the rule generalises over: how many devices one request
 //! names (one, several, every device the tracker holds), whether a named device
@@ -31,6 +36,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{call, emulator, iso_millis, millis_of, wire_time, Answer};
+// The one assertion both delete suites of this crate make about a read issued
+// after a delete.
+use crate::reads_after_a_delete::{assert_read_as_gone, REPEATED_READS};
 
 /// The tracker the seeded fixture lives under.
 const TRACKER: &str = "delete-tracker";
@@ -68,6 +76,16 @@ const SEEDED: [(&str, &[&str]); 3] = [
 /// `len 1..100`
 /// (`smithy_query(query="shape",shape="DeviceIdsList")`).
 const MAX_DEVICE_IDS: usize = 100;
+
+/// The sentence a latest-position read states when it RESOLVED its tracker and the
+/// device holds no samples: entirely fixed text, carrying no request value. Written
+/// out here rather than read off the crate, so a reworded constant fails this suite
+/// instead of moving with it.
+const NO_POSITION_RECORDS: &str = "records not found for given deviceId";
+
+// How often a post-delete read is repeated lives beside the assertion that reads
+// it, in `crate::reads_after_a_delete`, so both delete suites repeat it the same
+// number of times.
 
 /// A window wide enough to cover every seeded instant, so a history read reports
 /// everything the tracker holds for the device rather than a slice of it.
@@ -149,10 +167,10 @@ async fn delete_history(router: &MultiServiceRouter, tracker: &str, device_ids: 
     .await
 }
 
-/// The sample instants the tracker still holds for `device`, read back through
-/// `GetDevicePositionHistory` over a window covering every seeded instant.
-async fn held_sample_times(router: &MultiServiceRouter, tracker: &str, device: &str) -> Vec<i64> {
-    let answer = call(
+/// `GetDevicePositionHistory` (`POST …/devices/{DeviceId}/list-positions`) over a
+/// window covering every seeded instant.
+async fn position_history(router: &MultiServiceRouter, tracker: &str, device: &str) -> Answer {
+    call(
         router,
         "POST",
         &format!("/tracking/v0/trackers/{tracker}/devices/{device}/list-positions"),
@@ -161,7 +179,13 @@ async fn held_sample_times(router: &MultiServiceRouter, tracker: &str, device: &
             "EndTimeExclusive": wire_time(WINDOW_END),
         })),
     )
-    .await;
+    .await
+}
+
+/// The sample instants the tracker still holds for `device`, read back through
+/// `GetDevicePositionHistory`.
+async fn held_sample_times(router: &MultiServiceRouter, tracker: &str, device: &str) -> Vec<i64> {
+    let answer = position_history(router, tracker, device).await;
     assert_eq!(
         answer.status, 200,
         "history of {device:?} under {tracker:?}: expected 200, got {} {}",
@@ -469,4 +493,135 @@ async fn a_batch_past_the_published_bound_is_refused_and_deletes_nothing() {
         refused.body
     );
     assert_remaining("past the bound", &router, TRACKER, &[]).await;
+}
+
+/// One row of the read-after-delete table: the device whose history the row
+/// deletes, and how the delete batch that named it was composed.
+struct ReadAfterDeleteCase {
+    case: &'static str,
+    /// A seeded device, so the row's reads are served before the delete. The seeded
+    /// devices differ in how many samples they hold and in the punctuation their
+    /// ids carry.
+    device: &'static str,
+    /// The `DeviceIds` the delete batch names, built around `device`.
+    batch: Vec<String>,
+}
+
+/// The read-after-delete table. Rows differ along how many samples the deleted
+/// device held (one, two, three) and where it sits in the delete batch: alone,
+/// beside ids the tracker holds nothing for, named twice, and inside a batch filled
+/// to the modelled maximum.
+fn read_after_delete_cases() -> Vec<ReadAfterDeleteCase> {
+    let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    let mut full: Vec<String> = (0..MAX_DEVICE_IDS - 1)
+        .map(|index| format!("bulk-{index}"))
+        .collect();
+    full.insert(MAX_DEVICE_IDS / 2, "fleet.beta".to_string());
+
+    vec![
+        ReadAfterDeleteCase {
+            case: "a device holding three samples, deleted alone",
+            device: "fleet-alpha",
+            batch: owned(&["fleet-alpha"]),
+        },
+        ReadAfterDeleteCase {
+            case: "a device holding a single sample, deleted alone",
+            device: "fleet_gamma",
+            batch: owned(&["fleet_gamma"]),
+        },
+        ReadAfterDeleteCase {
+            case: "the device beside ids the tracker holds nothing for",
+            device: "fleet.beta",
+            batch: owned(&["never.seen", "fleet.beta", "also-unseen"]),
+        },
+        ReadAfterDeleteCase {
+            case: "the device named twice in one batch",
+            device: "fleet-alpha",
+            batch: owned(&["fleet-alpha", "fleet-alpha"]),
+        },
+        ReadAfterDeleteCase {
+            case: "the device inside a batch filled to the modelled maximum",
+            device: "fleet.beta",
+            batch: full,
+        },
+    ]
+}
+
+/// RULE: the delete persists, so EVERY later read is answered from a tracker the
+/// device's samples are gone from — the latest-position read answers 404 with its
+/// shape named bare in `x-amzn-errortype` and the no-records sentence, and the
+/// history read, whose tracker and device still resolve, answers 200 with the
+/// required `DevicePositions` as the EMPTY list and no further page — and each
+/// answers the same however often it is read, because a read changes nothing.
+#[tokio::test]
+async fn every_read_after_a_delete_states_the_no_records_sentence_and_stays_empty() {
+    for ReadAfterDeleteCase {
+        case,
+        device,
+        batch,
+    } in read_after_delete_cases()
+    {
+        let router = seeded_emulator().await;
+
+        // Both reads are served BEFORE the delete, so what they answer afterwards is
+        // the delete's doing rather than a device that never held a sample.
+        let before = latest_position(&router, TRACKER, device).await;
+        assert_eq!(
+            before.status, 200,
+            "case {case:?}: the latest position must be served before the delete, got {} {}",
+            before.status, before.body
+        );
+        assert_eq!(
+            held_sample_times(&router, TRACKER, device).await,
+            seeded_sample_times(device),
+            "case {case:?}: the history must hold every seeded sample before the delete"
+        );
+
+        let deleted = delete_history(&router, TRACKER, &batch).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: BatchDeleteDevicePositionHistory must answer 200, got {} {}",
+            deleted.status, deleted.body
+        );
+
+        for attempt in 1..=REPEATED_READS {
+            assert_read_as_gone(
+                &format!("{case} (read {attempt})"),
+                &latest_position(&router, TRACKER, device).await,
+                NO_POSITION_RECORDS,
+            );
+
+            // The tracker and the device still resolve for the history read: only
+            // the samples are gone, so it is a 200 carrying the EMPTY list.
+            let history = position_history(&router, TRACKER, device).await;
+            assert_eq!(
+                history.status, 200,
+                "case {case:?} (read {attempt}): the history read must be served, got {} {}",
+                history.status, history.body
+            );
+            let body = history.json();
+            let left = body
+                .get("DevicePositions")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a DevicePositions list, got {body}")
+                });
+            assert!(
+                left.is_empty(),
+                "case {case:?} (read {attempt}): the deleted history must project no positions, \
+                 got {left:?}"
+            );
+            assert_eq!(
+                body.get("NextToken"),
+                None,
+                "case {case:?} (read {attempt}): an empty history has no further page, got {}",
+                history.body
+            );
+        }
+
+        // Every other seeded device, and the other tracker's devices of the same
+        // ids, still hold exactly what they were seeded with.
+        assert_remaining(case, &router, TRACKER, &[device]).await;
+        assert_remaining(case, &router, OTHER_TRACKER, &[]).await;
+    }
 }

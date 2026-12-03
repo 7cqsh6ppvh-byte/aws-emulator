@@ -340,25 +340,14 @@ const TAG_PLANE_NOT_FOUND_STATUS: u16 = 404;
 const TAG_PLANE_NOT_FOUND_CODE: &str = "NotFoundException";
 
 /// Assert one not-found of the tag plane: its status, that frontend's error code, and the
-/// sentence.
+/// sentence — through the one refusal reading this crate's suites share.
 fn assert_not_found(case: &str, refused: &Answer, sentence: &str) {
-    assert_eq!(
-        refused.status, TAG_PLANE_NOT_FOUND_STATUS,
-        "case {case:?}: expected a {TAG_PLANE_NOT_FOUND_STATUS}, got {} {:?}",
-        refused.status, refused.body
-    );
-    assert_eq!(
-        refused.error_code(),
+    crate::harness::assert_refused(
+        case,
+        refused,
+        TAG_PLANE_NOT_FOUND_STATUS,
         TAG_PLANE_NOT_FOUND_CODE,
-        "case {case:?}: expected error code {TAG_PLANE_NOT_FOUND_CODE}, got {:?} ({:?})",
-        refused.error_code(),
-        refused.body
-    );
-    assert_eq!(
-        refused.message(),
         sentence,
-        "case {case:?}: expected message {sentence:?}, got {:?}",
-        refused.message()
     );
 }
 
