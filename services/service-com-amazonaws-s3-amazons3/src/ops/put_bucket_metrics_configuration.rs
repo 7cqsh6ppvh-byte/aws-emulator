@@ -12,7 +12,9 @@
 //! configuration id shares ([`crate::state::configuration_id_fault`]), an `Id` that is not
 //! the configuration the `id` query argument addresses, a `Filter` that is not EXACTLY ONE
 //! of the union's members (refused before the codec reads the body,
-//! `crate::service::wire`), an `And` filter naming fewer than two predicates, or an access
+//! `crate::service::wire`), an `And` filter naming fewer than two predicates, a filter
+//! `Prefix` past the bytes an object key name prefix may carry
+//! ([`crate::state::exceeds_filter_prefix_bound`]), or an access
 //! point ARN member that is not an access point ARN — and a NEW configuration past
 //! [`crate::state::MAX_METRICS_CONFIGURATIONS_PER_BUCKET`] (`TooManyConfigurations`).
 //!
@@ -335,6 +337,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The filter's `Prefix` predicate is "the prefix used when evaluating a metrics
+        // filter" (`MetricsFilter$Prefix`, and `MetricsAndOperator$Prefix` for the same
+        // predicate inside a conjunction): a prefix of an object KEY, so what bounds the
+        // bytes it may carry is what bounds a key — the crate's one reading of that bound
+        // ([`crate::state::exceeds_filter_prefix_bound`]), counted over ENCODED BYTES. That
+        // bound is the published schema's as much as the id rule is, so a document naming a
+        // longer prefix is the same schema refusal this family answers its other member
+        // rules with.
+        if named_filter_prefix(&input.metrics_configuration)
+            .is_some_and(crate::state::exceeds_filter_prefix_bound)
+        {
+            return Err(malformed_metrics_configuration());
+        }
+
         // "The access point ARN used when evaluating a metrics filter"
         // (`MetricsFilter$AccessPointArn`, and `MetricsAndOperator$AccessPointArn` for the
         // same predicate inside a conjunction): a value that is not an access point ARN —
@@ -409,6 +425,22 @@ fn named_access_point_arn(configuration: &MetricsConfiguration) -> Option<&str> 
     match &configuration.filter {
         Some(MetricsFilter::AccessPointArn(arn)) => Some(arn.as_str()),
         Some(MetricsFilter::And(operator)) => operator.access_point_arn.as_deref(),
+        _ => None,
+    }
+}
+
+/// The key prefix `configuration`'s filter names, or `None` for a filter that names none:
+/// the union's own member, or the one the conjunction carries beside its other predicates.
+///
+/// At most one, for the reason [`named_access_point_arn`] carries at most one, and ONE
+/// reading for both places the document may state it — "the prefix used when evaluating a
+/// metrics filter" and "the prefix used when evaluating an `AND` predicate" are the same
+/// predicate, so a filter cannot be judged one way at the top level and another inside a
+/// conjunction.
+fn named_filter_prefix(configuration: &MetricsConfiguration) -> Option<&str> {
+    match &configuration.filter {
+        Some(MetricsFilter::Prefix(prefix)) => Some(prefix.as_str()),
+        Some(MetricsFilter::And(operator)) => operator.prefix.as_deref(),
         _ => None,
     }
 }

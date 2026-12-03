@@ -16,7 +16,11 @@
 //! states none of, else `InvalidConfigId`; see
 //! [`crate::state::configuration_id_fault`]), an id that disagrees with the payload's own
 //! `Id`, an `And` filter naming fewer than two predicates or an export destination whose
-//! `BucketAccountId` is written EMPTY (`MalformedXML`), and a NEW
+//! `BucketAccountId` is written EMPTY (`MalformedXML`), a filter `Prefix` that states none
+//! or runs past the bytes an object key name prefix may carry (`InvalidPrefix`;
+//! [`crate::state::exceeds_filter_prefix_bound`]), an export destination `Prefix` past the
+//! bytes such a prefix may carry
+//! ([`crate::state::INVALID_S3_DESTINATION_BUCKET_PREFIX_CODE`]), and a NEW
 //! configuration past [`crate::state::MAX_ANALYTICS_CONFIGURATIONS_PER_BUCKET`]
 //! (`TooManyConfigurations`).
 //!
@@ -356,6 +360,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if crate::state::is_present_and_empty(destination.bucket_account_id.as_ref()) {
                 return Err(malformed_analytics_configuration());
             }
+            // "The prefix to use when exporting data. The prefix is prepended to all results"
+            // (`AnalyticsS3BucketDestination$Prefix`): the keys the export is written under
+            // are built beneath it, so the bytes it may carry are bounded
+            // ([`crate::state::exceeds_destination_prefix_bound`], the crate's one reading of
+            // the bound an export destination's prefix shares with the S3 Inventory report
+            // destination's, counted over ENCODED BYTES). The document validates — the member
+            // is a string and it is there — so the refusal names that element rather than the
+            // document ([`crate::state::INVALID_S3_DESTINATION_BUCKET_PREFIX_CODE`]).
+            if destination
+                .prefix
+                .as_deref()
+                .is_some_and(crate::state::exceeds_destination_prefix_bound)
+            {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::INVALID_S3_DESTINATION_BUCKET_PREFIX_CODE,
+                    crate::state::INVALID_S3_DESTINATION_BUCKET_PREFIX_STATUS,
+                    crate::state::over_long_destination_prefix_message(),
+                ));
+            }
         }
 
         let Some(bucket) = store.bucket_mut(&input.bucket) else {
@@ -402,16 +425,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///   predicates … The operator must have at least two predicates" (`AnalyticsFilter$And`),
 ///   over a tag set an object could actually carry — which S3 reports against the OPERATOR
 ///   ([`crate::state::invalid_and_message`] states both bounds);
-/// * a `Prefix` predicate names "the prefix to use when evaluating an analytics filter"
-///   (`AnalyticsFilter$Prefix`), and the EMPTY string names no prefix to evaluate, which S3
-///   reports against the PREFIX ([`crate::state::INVALID_PREFIX_MESSAGE`] states the two
-///   states the member may be in). Judged on both members that carry one, since it is the
-///   same predicate inside a conjunction as it is on its own.
+/// * a `Prefix` predicate has to be a prefix S3 can evaluate objects against
+///   ([`filter_prefix_fault`] states its two rules), which S3 reports against the PREFIX.
+///   Judged on both members that carry one, since it is the same predicate inside a
+///   conjunction as it is on its own.
 fn analytics_filter_fault(filter: &AnalyticsFilter) -> Option<AnalyticsFilterFault> {
     match filter {
-        AnalyticsFilter::Prefix(prefix) => {
-            prefix.is_empty().then_some(AnalyticsFilterFault::Prefix)
-        }
+        AnalyticsFilter::Prefix(prefix) => filter_prefix_fault(prefix),
         AnalyticsFilter::Tag(_) => None,
         AnalyticsFilter::And(operator) => {
             let tags = operator.tags.as_ref().map_or(0, Vec::len);
@@ -421,13 +441,29 @@ fn analytics_filter_fault(filter: &AnalyticsFilter) -> Option<AnalyticsFilterFau
             {
                 return Some(AnalyticsFilterFault::And);
             }
-            operator
-                .prefix
-                .as_deref()
-                .is_some_and(str::is_empty)
-                .then_some(AnalyticsFilterFault::Prefix)
+            operator.prefix.as_deref().and_then(filter_prefix_fault)
         }
     }
+}
+
+/// Why `prefix` is not a prefix an analytics filter may evaluate against, or `None` when it
+/// is one.
+///
+/// The two rules a `Prefix` predicate has, wherever a filter states one — on its own or
+/// inside the conjunction, since it is the same predicate in both places:
+///
+/// * it names "the prefix to use when evaluating an analytics filter", and the EMPTY string
+///   names no prefix to evaluate;
+/// * it is a prefix of an object KEY, so what bounds its bytes is what bounds a key
+///   ([`crate::state::exceeds_filter_prefix_bound`] is the crate's one reading of that
+///   bound, counted over ENCODED BYTES rather than characters), and a prefix past it
+///   describes no set of objects an analysis could be based on.
+fn filter_prefix_fault(prefix: &str) -> Option<AnalyticsFilterFault> {
+    if prefix.is_empty() {
+        return Some(AnalyticsFilterFault::Prefix);
+    }
+    crate::state::exceeds_filter_prefix_bound(prefix)
+        .then_some(AnalyticsFilterFault::PrefixTooLong)
 }
 
 /// What about a filter S3 cannot take — which is what decides the refusal a put carrying it
@@ -439,6 +475,9 @@ enum AnalyticsFilterFault {
     And,
     /// A `Prefix` predicate is stated EMPTY, which names no prefix to evaluate.
     Prefix,
+    /// A `Prefix` predicate runs past the bytes an object key name prefix may carry
+    /// ([`crate::state::exceeds_filter_prefix_bound`]).
+    PrefixTooLong,
 }
 
 impl AnalyticsFilterFault {
@@ -447,7 +486,7 @@ impl AnalyticsFilterFault {
     fn code(self) -> &'static str {
         match self {
             Self::And => crate::state::INVALID_AND_CODE,
-            Self::Prefix => crate::state::INVALID_PREFIX_CODE,
+            Self::Prefix | Self::PrefixTooLong => crate::state::INVALID_PREFIX_CODE,
         }
     }
 
@@ -456,7 +495,7 @@ impl AnalyticsFilterFault {
     fn status(self) -> u16 {
         match self {
             Self::And => crate::state::INVALID_AND_STATUS,
-            Self::Prefix => crate::state::INVALID_PREFIX_STATUS,
+            Self::Prefix | Self::PrefixTooLong => crate::state::INVALID_PREFIX_STATUS,
         }
     }
 
@@ -466,6 +505,7 @@ impl AnalyticsFilterFault {
         match self {
             Self::And => crate::state::invalid_and_message(),
             Self::Prefix => crate::state::INVALID_PREFIX_MESSAGE.to_string(),
+            Self::PrefixTooLong => crate::state::over_long_filter_prefix_message(),
         }
     }
 }

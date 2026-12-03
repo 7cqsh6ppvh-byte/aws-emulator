@@ -10,8 +10,10 @@
 //! configuration S3 can apply: a document the published schema does not admit — an `Id` that
 //! is not the one the request identifies, or a `Filter` naming more than the one predicate
 //! such a container is a choice of ([`crate::state::MALFORMED_XML_CODE`]) — a `Status`
-//! outside its enum (`InvalidArgument`), an `Id` longer than
-//! [`crate::state::MAX_CONFIGURATION_ID_CHARS`] characters (`InvalidConfigId`), or a
+//! outside its enum (`InvalidArgument`), an `Id` outside the id rule every bucket
+//! configuration family shares ([`crate::state::configuration_id_fault`], `InvalidConfigId`),
+//! a filter `Prefix` that states none or runs past its byte bound
+//! ([`crate::state::exceeds_filter_prefix_bound`], `InvalidPrefix`), or a
 //! tiering whose `Days` is outside the range the `AccessTier` it names publishes
 //! (`InvalidAccessTier`). Success is
 //! [`PUT_BUCKET_INTELLIGENT_TIERING_CONFIGURATION_SUCCESS_STATUS`] with an empty body.
@@ -278,21 +280,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(malformed_tiering_configuration());
         }
 
-        // The id is the configuration's KEY on the bucket, and AWS bounds its length: an id
-        // S3 records is non-empty and at most
-        // [`crate::state::MAX_CONFIGURATION_ID_CHARS`] characters, which is what the
-        // refusal's published wording states — this sub-resource's own wording of that rule
-        // ([`crate::state::INTELLIGENT_TIERING_INVALID_CONFIG_ID_MESSAGE`]), which is not
-        // the sentence the analytics sub-resource states the same rule in. The model carries
-        // no `@length` for `IntelligentTieringId`, so the boundary validator lets any length
-        // through and this is where one outside the bound is refused — before anything is
-        // written, so an id S3 would never record cannot become a key in this bucket's map.
-        let id_length = input.id.chars().count();
-        if id_length == 0 || id_length > crate::state::MAX_CONFIGURATION_ID_CHARS {
+        // The id is the configuration's KEY on the bucket, and an id S3 records is one the
+        // id rule every bucket configuration family shares admits: non-empty, spelled in the
+        // published character class and at most
+        // [`crate::state::MAX_CONFIGURATION_ID_CHARS`] characters — the crate's one reading
+        // of that rule ([`crate::state::configuration_id_fault`]), so this family cannot
+        // drift from its siblings on WHICH values identify a configuration. The model
+        // carries no `@length` or `@pattern` for `IntelligentTieringId`, so the boundary
+        // validator lets any value through and this is where one outside the rule is refused
+        // — before anything is written, so an id S3 would never record cannot become a key
+        // in this bucket's map. The WORDING is this sub-resource's own
+        // ([`intelligent_tiering_id_message`]).
+        if let Some(fault) = crate::state::configuration_id_fault(&input.id) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_CONFIG_ID_CODE,
                 crate::state::INVALID_CONFIG_ID_STATUS,
-                crate::state::INTELLIGENT_TIERING_INVALID_CONFIG_ID_MESSAGE,
+                intelligent_tiering_id_message(fault),
             ));
         }
 
@@ -426,9 +429,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ];
             if prefixes.iter().flatten().any(|prefix| prefix.is_empty()) {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    INVALID_PREFIX_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    EMPTY_FILTER_PREFIX_MESSAGE,
+                    crate::state::INVALID_PREFIX_CODE,
+                    crate::state::INVALID_PREFIX_STATUS,
+                    crate::state::INVALID_PREFIX_MESSAGE,
+                ));
+            }
+            // A filter prefix is a prefix of an object KEY, so the bytes it may carry are
+            // bounded by what bounds a key — the crate's one reading of that bound
+            // ([`crate::state::exceeds_filter_prefix_bound`]), counted over ENCODED BYTES —
+            // and a prefix past it identifies no subset of objects the configuration could
+            // apply to. Reported against the PREDICATE, the way this family reports a prefix
+            // that states nothing, with the sentence that states the bound.
+            if prefixes
+                .iter()
+                .flatten()
+                .any(|prefix| crate::state::exceeds_filter_prefix_bound(prefix))
+            {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::INVALID_PREFIX_CODE,
+                    crate::state::INVALID_PREFIX_STATUS,
+                    crate::state::over_long_filter_prefix_message(),
                 ));
             }
             if let Some(and) = &filter.and {
@@ -538,14 +558,27 @@ const AND_TOO_FEW_PREDICATES_MESSAGE: &str =
     "Number of Prefixes and Tags combined cannot be less than 2. And cannot contain less than \
      2 elements.";
 
-/// The code S3 answers a filter `Prefix` that states no prefix with: `InvalidPrefix`, under
-/// HTTP 400 — the prefix is what the filter's scope is read from, so the refusal names it.
-const INVALID_PREFIX_CODE: &str = "InvalidPrefix";
-
-/// See [`INVALID_PREFIX_CODE`] — the fixed text S3 sends for a `Prefix` element spelled out
-/// and left empty, which states the two things a caller may do instead.
-const EMPTY_FILTER_PREFIX_MESSAGE: &str =
-    "Filter Prefix should be set to a valid non-empty value or not set at all.";
+/// The `<Message>` an id outside the id rule is refused with on THIS sub-resource, under the
+/// one code it reports an id against the id itself with
+/// ([`crate::state::INVALID_CONFIG_ID_CODE`]): the sentence S3 words the rule the value broke
+/// in here, which is not the sentence the analytics sub-resource states the same rule in.
+///
+/// The LENGTH half is this family's own wording of the bound
+/// ([`crate::state::INTELLIGENT_TIERING_INVALID_CONFIG_ID_MESSAGE`]), and it is what an id
+/// the request stated NONE of carries too — such an id is outside the very bound that
+/// sentence states, and this sub-resource reports it against the id like every other value
+/// it cannot record. The CHARACTER-CLASS half is the sentence that quotes the pattern an id
+/// has to match ([`crate::state::ConfigurationIdFault::message`] is the crate's one reading
+/// of it). Nothing of the request reaches either: each states the rule rather than the value.
+fn intelligent_tiering_id_message(fault: crate::state::ConfigurationIdFault) -> &'static str {
+    match fault {
+        crate::state::ConfigurationIdFault::OutsidePattern => fault.message(),
+        crate::state::ConfigurationIdFault::Unstated
+        | crate::state::ConfigurationIdFault::TooLong => {
+            crate::state::INTELLIGENT_TIERING_INVALID_CONFIG_ID_MESSAGE
+        }
+    }
+}
 
 /// The refusal for an `IntelligentTieringConfiguration` document that does not validate
 /// against the schema the API publishes for it, carrying that code's own FIXED published

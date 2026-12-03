@@ -15,7 +15,12 @@
 //! publishes for an `InventoryConfiguration` and is [`crate::state::MALFORMED_XML_CODE`], as
 //! is a document that schema cannot READ at all (`crate::service::readable_document`); a
 //! destination that is not a regionless bucket ARN is
-//! [`crate::state::INVALID_S3_DESTINATION_BUCKET_CODE`] and a destination SSE-KMS key that is
+//! [`crate::state::INVALID_S3_DESTINATION_BUCKET_CODE`], a filter `Prefix` past the bytes an
+//! object key name prefix may carry is
+//! [`crate::state::INVALID_FILTER_PREFIX_CODE`], a destination `Prefix` past the
+//! bytes such a prefix may carry is
+//! [`crate::state::INVALID_S3_DESTINATION_BUCKET_PREFIX_CODE`] and a destination SSE-KMS key
+//! that is
 //! not a KMS key ARN is [`crate::state::INVALID_KMS_KEY_ID_CODE`]
 //! ([`inventory_document_fault`] is the one reading of all of them); an `id`
 //! argument that states another configuration's id is
@@ -369,9 +374,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///   at all. The document itself validates here too, so S3 reports the KEY
 ///   ([`crate::state::INVALID_KMS_KEY_ID_CODE`]); and the key is not resolved against KMS
 ///   either — what is judged is the value's form.
+/// * `InventoryS3BucketDestination$Prefix` — "the prefix that is prepended to all inventory
+///   results": the keys the reports are written under are built beneath it, so the bytes it
+///   may carry are bounded ([`crate::state::exceeds_destination_prefix_bound`], counted over
+///   ENCODED BYTES). The document validates here too, so S3 reports that element
+///   ([`crate::state::INVALID_S3_DESTINATION_BUCKET_PREFIX_CODE`]).
 /// * `InventoryFilter$Prefix` — "the prefix that an object must have to be included in the
 ///   inventory results": a filter is present only to state one, so an empty prefix states no
-///   prefix an object could have.
+///   prefix an object could have — which the published schema does not admit — and a prefix
+///   of an object key is bounded by what bounds a key
+///   ([`crate::state::exceeds_filter_prefix_bound`], over encoded bytes as well), which S3
+///   reports against that PREDICATE under this family's own code for it
+///   ([`crate::state::INVALID_FILTER_PREFIX_CODE`]).
 /// * `IncludedObjectVersions`, `Schedule$Frequency`, the destination's `Format` and each
 ///   `OptionalFields` entry — ENUM members, so a value outside the published set names
 ///   nothing the service can apply. The boundary refuses those before this handler runs (and
@@ -400,6 +414,13 @@ fn inventory_document_fault(
     if let Some(fault) = crate::state::bucket_arn_fault(&destination.bucket) {
         return Some(InventoryDocumentFault::Destination(fault));
     }
+    if destination
+        .prefix
+        .as_deref()
+        .is_some_and(crate::state::exceeds_destination_prefix_bound)
+    {
+        return Some(InventoryDocumentFault::DestinationPrefix);
+    }
     if let Some(InventoryEncryption {
         ssekms: Some(kms), ..
     }) = &destination.encryption
@@ -408,12 +429,13 @@ fn inventory_document_fault(
             return Some(InventoryDocumentFault::EncryptionKey);
         }
     }
-    if configuration
-        .filter
-        .as_ref()
-        .is_some_and(|filter| filter.prefix.is_empty())
-    {
-        return Some(InventoryDocumentFault::Malformed);
+    if let Some(filter) = &configuration.filter {
+        if filter.prefix.is_empty() {
+            return Some(InventoryDocumentFault::Malformed);
+        }
+        if crate::state::exceeds_filter_prefix_bound(&filter.prefix) {
+            return Some(InventoryDocumentFault::FilterPrefix);
+        }
     }
     let published_values = [
         (
@@ -447,6 +469,13 @@ enum InventoryDocumentFault {
     /// The document validates, and its export destination is not a bucket inventory reports
     /// could be published to.
     Destination(crate::state::BucketArnFault),
+    /// The document validates, and its filter names a prefix past the bytes an object key
+    /// name prefix may carry ([`crate::state::exceeds_filter_prefix_bound`]).
+    FilterPrefix,
+    /// The document validates, and the prefix its export destination is published under runs
+    /// past the bytes such a prefix may carry
+    /// ([`crate::state::exceeds_destination_prefix_bound`]).
+    DestinationPrefix,
     /// The document validates, and the key its destination encryption names is not a KMS
     /// key.
     EncryptionKey,
@@ -472,6 +501,16 @@ impl InventoryDocumentFault {
                 crate::state::INVALID_S3_DESTINATION_BUCKET_CODE,
                 crate::state::INVALID_S3_DESTINATION_BUCKET_STATUS,
                 fault.message(),
+            ),
+            Self::FilterPrefix => crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_FILTER_PREFIX_CODE,
+                crate::state::INVALID_FILTER_PREFIX_STATUS,
+                crate::state::over_long_filter_prefix_message(),
+            ),
+            Self::DestinationPrefix => crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_S3_DESTINATION_BUCKET_PREFIX_CODE,
+                crate::state::INVALID_S3_DESTINATION_BUCKET_PREFIX_STATUS,
+                crate::state::over_long_destination_prefix_message(),
             ),
             Self::EncryptionKey => crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_KMS_KEY_ID_CODE,

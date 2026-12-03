@@ -4775,3 +4775,8 @@ pub use website::*;
 mod tests;
 mod cors;
 pub use cors::*;
+
+/// The byte bounds the key prefixes of an id-addressed bucket sub-resource configuration are
+/// judged against, read in one place for the four families that state them.
+mod configuration_prefixes;
+pub use configuration_prefixes::*;
