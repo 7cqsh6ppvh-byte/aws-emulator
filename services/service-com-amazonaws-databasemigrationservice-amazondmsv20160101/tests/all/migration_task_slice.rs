@@ -147,7 +147,9 @@ impl Emulator {
         response
     }
 
-    /// A replication instance that has finished provisioning, and its ARN.
+    /// A replication instance that has finished provisioning, and its ARN. The provisioned
+    /// status is POLLED for, so a loaded host waits as long as it needs to rather than
+    /// reading whichever side of the clock-owed span it lands on.
     pub(crate) async fn available_instance(&self, identifier: &str) -> String {
         let created = self
             .ok(
@@ -159,8 +161,9 @@ impl Emulator {
                 }),
             )
             .await;
-        wait_for_transition();
-        text(&created, "/ReplicationInstance/ReplicationInstanceArn")
+        let arn = text(&created, "/ReplicationInstance/ReplicationInstanceArn");
+        poll_until_instance_available(self, identifier, &arn).await;
+        arn
     }
 
     /// An endpoint of `endpoint_type`, and its ARN.
@@ -229,7 +232,7 @@ fn wait_for_transition() {
 }
 
 /// A table-mappings document, which DMS takes as an opaque string.
-fn table_mappings() -> String {
+pub(crate) fn table_mappings() -> String {
     json!({
         "rules": [{
             "rule-type": "selection",

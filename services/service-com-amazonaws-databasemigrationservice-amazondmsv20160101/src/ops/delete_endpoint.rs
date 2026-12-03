@@ -6,8 +6,10 @@
 //! `EndpointIdentifier` it held — and answers with the endpoint that was deleted. An
 //! endpoint a migration resource still names cannot go, whether that resource is a
 //! replication task ("All tasks associated with the endpoint must be deleted before you
-//! can delete the endpoint") or a serverless replication configuration. The notes below
-//! are the scaffold's, kept for the next reader.
+//! can delete the endpoint") or a serverless replication configuration — and the refusal
+//! carries the sentence DMS words for the class of resource that holds it, not one
+//! template shared across the classes. The notes below are the scaffold's, kept for the
+//! next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -153,7 +155,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for every resource that migrates between two endpoints, not only the replication
         // task the sentence names: a DMS Serverless replication configuration names the
         // same two endpoints and holds them the same way. Read before the endpoint is taken
-        // mutably, oldest resource first, so the refusal names the first one that holds it.
+        // mutably, oldest resource first, so a class whose sentence names the holder names
+        // the first resource that holds the endpoint.
         let referencing = store
             .ordered_tasks()
             .into_iter()
@@ -161,9 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 task.source_endpoint_arn == input.endpoint_arn
                     || task.target_endpoint_arn == input.endpoint_arn
             })
-            .map(|task| Holder {
-                resource: "replication task",
-                plural: "tasks",
+            .map(|task| Holder::ReplicationTask {
                 arn: task.arn.clone(),
             })
             .or_else(|| {
@@ -174,11 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         config.source_endpoint_arn == input.endpoint_arn
                             || config.target_endpoint_arn == input.endpoint_arn
                     })
-                    .map(|config| Holder {
-                        resource: "replication config",
-                        plural: "replication configs",
-                        arn: config.arn.clone(),
-                    })
+                    .map(|_| Holder::ReplicationConfigs)
             });
 
         let Some(endpoint) = store.endpoints.get_mut(&input.endpoint_arn) else {
@@ -194,11 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         if let Some(holder) = referencing {
-            return Err(invalid_state(format!(
-                "endpoint {} is used by {} {}, and all {} associated with the endpoint must \
-                 be deleted before you can delete the endpoint",
-                endpoint.arn, holder.resource, holder.arn, holder.plural
-            )));
+            return Err(invalid_state(holder.refusal(&endpoint.arn)));
         }
 
         // An endpoint that is already on its way out cannot be deleted a second time:
@@ -224,16 +217,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The migration resource that holds an endpoint this delete was asked for: what kind of
-/// resource it is, as the refusal names it, and its ARN.
-struct Holder {
-    /// The resource kind, as the refusal names the ONE resource that holds the endpoint.
-    resource: &'static str,
-    /// The same kind in the plural, as the refusal names the class of resource that has to
-    /// be deleted first ("All tasks associated with the endpoint must be deleted").
-    plural: &'static str,
-    /// The ARN of the resource that holds the endpoint.
-    arn: String,
+/// The class of migration resource that holds an endpoint this delete was asked for. Each
+/// class carries its own refusal sentence, because DMS words the refusal per class rather
+/// than from one template: see [`Holder::refusal`].
+enum Holder {
+    /// A replication task names the endpoint at one of its two ends.
+    ReplicationTask {
+        /// The ARN of the task that holds the endpoint, which this class's sentence names.
+        arn: String,
+    },
+    /// A DMS Serverless replication configuration names the endpoint at one of its two
+    /// ends.
+    ReplicationConfigs,
+}
+
+impl Holder {
+    /// The sentence DMS serves for an endpoint this class of resource holds: its fixed text
+    /// for the class, with the ARN of the endpoint the request named as the only variable
+    /// part the class's own wording admits. The holder's own ARN appears only where the
+    /// class's sentence words it in — the serverless-configuration sentence names neither
+    /// a holder nor a count.
+    fn refusal(&self, endpoint_arn: &str) -> String {
+        match self {
+            Holder::ReplicationTask { arn } => format!(
+                "endpoint {endpoint_arn} is used by replication task {arn}, and all tasks \
+                 associated with the endpoint must be deleted before you can delete the \
+                 endpoint"
+            ),
+            Holder::ReplicationConfigs => {
+                format!("Endpoint '{endpoint_arn}' is part of one or more ReplicationConfigs.")
+            }
+        }
+    }
 }
 
 /// The error this operation models for a resource that cannot be used for a database

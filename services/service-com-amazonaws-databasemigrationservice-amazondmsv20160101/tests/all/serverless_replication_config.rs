@@ -662,7 +662,8 @@ async fn an_endpoint_a_replication_config_names_is_not_deleted_until_the_config_
     let config_arn = text(&config, "/ReplicationConfigArn");
 
     // BOTH ends are refused, which is what makes this a rule about the association rather
-    // than about one member of the configuration.
+    // than about one member of the configuration. The WORDING of that refusal is asserted
+    // by `crate::endpoint_hold_refusal_message`.
     for (end, arn) in [("source", &source_arn), ("target", &target_arn)] {
         let (status, refused) = emulator
             .call("DeleteEndpoint", &json!({ "EndpointArn": arn }))
@@ -672,12 +673,11 @@ async fn an_endpoint_a_replication_config_names_is_not_deleted_until_the_config_
             (
                 status,
                 error_code(&refused).contains("InvalidResourceStateFault"),
-                message.contains(arn.as_str()) && message.contains(&config_arn),
+                message.contains(arn.as_str()),
             ),
             (400, true, true),
             "case {case:?}: expected the {end} endpoint of a configuration to be refused, \
-             naming the endpoint and the configuration that holds it, got {status} \
-             {refused}"
+             naming the endpoint the configuration holds, got {status} {refused}"
         );
         let still_there = emulator
             .ok(
