@@ -657,7 +657,7 @@ fn assert_modelled_arn(case: &str, arn: &str, expected_name: &str) {
     assert_eq!(
         fields[5],
         format!(
-            "export/{expected_name}/{}",
+            "export/{expected_name}-{}",
             generated_export_id(case, arn, expected_name)
         ),
         "case {case:?}: unexpected ARN resource in {arn:?}"
@@ -665,8 +665,9 @@ fn assert_modelled_arn(case: &str, arn: &str, expected_name: &str) {
 }
 
 /// The generated id the ARN this service minted for the export called `name` carries: the
-/// resource portion of a minted export ARN is `export/<name>/<generated id>`, where the id
-/// is the SERVER's choice and not the caller's.
+/// resource portion of a minted export ARN is `export/` followed by ONE segment, the name
+/// joined to the generated id by a single `-`, where the id is the SERVER's choice and not
+/// the caller's.
 ///
 /// Panics unless the resource portion has exactly that form and the id is UUID-shaped — the
 /// form this service's export ARNs carry after the export name.
@@ -678,13 +679,18 @@ pub(crate) fn generated_export_id<'a>(case: &str, arn: &'a str, name: &str) -> &
         .nth(5)
         .unwrap_or_else(|| panic!("case {case:?}: {arn:?} carries no ARN resource portion"));
     let id = resource
-        .strip_prefix(&format!("export/{name}/"))
+        .strip_prefix(&format!("export/{name}-"))
         .unwrap_or_else(|| {
             panic!(
-                "case {case:?}: expected a resource of export/{name}/<generated id>, got \
+                "case {case:?}: expected a resource of export/{name}-<generated id>, got \
                  {resource:?}"
             )
         });
+    assert!(
+        !id.contains('/'),
+        "case {case:?}: the name and the generated id are ONE resource segment, got \
+         {resource:?}"
+    );
     assert!(
         is_uuid_shaped(id),
         "case {case:?}: expected a UUID-shaped generated id, got {id:?} in {arn:?}"

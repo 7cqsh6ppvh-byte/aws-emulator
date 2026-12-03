@@ -3,11 +3,12 @@
 //! The identity the server-minted `ExportArn` carries, over the awsJson1_1 wire.
 //!
 //! The rule under test: the ARN this service mints for an export carries a SERVER-GENERATED
-//! unique id segment after the caller's `Export.Name`, so the ARN is not a function of the
-//! name and every created export — including the one that takes a name a deleted export
-//! held — is addressed by an ARN of its own, which is never reused and which every reader
-//! echoes unchanged. The caller's name is unique only among the exports a region currently
-//! holds; the ARN identifies the export itself.
+//! unique id after the caller's `Export.Name`, joined to it by a single `-` inside the ONE
+//! resource segment that follows `export/`, so the ARN is not a function of the name and
+//! every created export — including the one that takes a name a deleted export held — is
+//! addressed by an ARN of its own, which is never reused and which every reader echoes
+//! unchanged. The caller's name is unique only among the exports a region currently holds;
+//! the ARN identifies the export itself.
 //!
 //! What a client does with that: it correlates, caches and deduplicates by ARN. An ARN
 //! recomputed from the name would make a recreated export indistinguishable from the one
@@ -20,6 +21,12 @@
 //! this control plane is region-pinned), and how many times the name is created, deleted
 //! and created again. The ids themselves are compared ACROSS rows, so no two exports of the
 //! whole table may share one.
+//!
+//! The ARN's SHAPE is asserted beside its identity: the name and the generated id are ONE
+//! resource segment after `export/`, joined by a single `-`, which is what a client parses
+//! to recover the export name and what an IAM resource pattern is written against. Names
+//! that are one another's prefixes at that separator are in the table too, because the ARN
+//! is then no index of the name.
 
 use serde_json::{json, Value};
 
@@ -29,8 +36,8 @@ use crate::export_lifecycle::{
 };
 
 /// `Export.Name` is `length 1..128`, `pattern ^[0-9A-Za-z\-_]+$` (smithy_query shape
-/// `Export`, member `Name`): the rows below span those glyph classes, and no name can carry
-/// a `/`, which is why the generated id is the one segment that follows the name.
+/// `Export`, member `Name`): the rows below span those glyph classes, `-` included, which
+/// is the character the generated id is joined to the name by inside one resource segment.
 const NAME_MAX_LEN: usize = 128;
 
 /// One row of the table.
@@ -83,14 +90,19 @@ fn rows() -> Vec<Row> {
 /// The row's `CreateExport` request: a definition from the lifecycle table under this row's
 /// name, so the definition is one the service really accepts and only the name varies.
 fn create_request(row: &Row) -> Value {
+    create_request_named(&row.label, &row.name)
+}
+
+/// A `CreateExport` request under `name`, from the same lifecycle definition, so a suite
+/// that varies only the name states the definition nowhere.
+fn create_request_named(label: &str, name: &str) -> Value {
     assert!(
-        (1..=NAME_MAX_LEN).contains(&row.name.len()),
-        "case {:?}: the row's name must satisfy the modelled length 1..{NAME_MAX_LEN}, got {}",
-        row.label,
-        row.name.len()
+        (1..=NAME_MAX_LEN).contains(&name.len()),
+        "case {label:?}: the name must satisfy the modelled length 1..{NAME_MAX_LEN}, got {}",
+        name.len()
     );
     let mut case: Case = cases().remove(0);
-    case.set_name(&row.name);
+    case.set_name(name);
     case.create_request()
 }
 
@@ -104,7 +116,7 @@ async fn ok_in(client: &Client, label: &str, region: &str, operation: &str, body
     parsed
 }
 
-/// RULE, first half: every minted ARN is `…:export/<Name>/<generated id>`, the id is the
+/// RULE, first half: every minted ARN is `…:export/<Name>-<generated id>`, the id is the
 /// server's own, no two exports share one, and every reader echoes the same ARN.
 #[tokio::test]
 async fn a_minted_export_arn_carries_a_per_export_generated_id() {
@@ -126,8 +138,9 @@ async fn a_minted_export_arn_carries_a_per_export_generated_id() {
             .unwrap_or_else(|| panic!("case {label:?}: CreateExport returns an ExportArn: {created}"))
             .to_string();
 
-        // The resource portion is the export name followed by ONE further segment, the
-        // generated id, which is the server's and not anything the request carried.
+        // The resource portion is `export/` followed by ONE segment: the export name, a
+        // `-`, and the generated id, which is the server's and not anything the request
+        // carried.
         let id = generated_export_id(&label, &arn, &row.name).to_string();
         assert!(
             is_uuid_shaped(&id),
@@ -291,4 +304,213 @@ async fn a_name_created_again_after_a_delete_is_a_new_export_with_a_new_arn() {
             row.label
         );
     }
+}
+
+/// How many hyphen-separated groups a generated export id is laid out in: the 8-4-4-4-12 of
+/// a version 4 UUID (`state::new_export_id`, asserted by [`is_uuid_shaped`]). It is what a
+/// client drops from the END of the one resource segment to recover the export name.
+const GENERATED_ID_GROUPS: usize = 5;
+
+/// The resource-ARN prefix every export of this service is named under (`state`'s
+/// `EXPORT_RESOURCE_PREFIX`), and the only `/` a minted export ARN's resource portion
+/// carries.
+///
+/// Stated here rather than imported from the crate under test ON PURPOSE: it is the form
+/// the recorded wire value carries, so a reader must not "deduplicate" it into the minter's
+/// own constant, which would make the assertion re-state whatever the minter happens to
+/// carry instead of what AWS answered.
+const EXPORT_RESOURCE_PREFIX: &str = "export/";
+
+/// The export name a client recovers from `arn` the way the published form lets it: the ONE
+/// resource segment after `export/`, up to the hyphen groups the generated id is laid out
+/// in. Panics unless that segment really is one segment.
+fn name_parsed_from(case: &str, arn: &str) -> String {
+    let resource = arn
+        .splitn(6, ':')
+        .nth(5)
+        .unwrap_or_else(|| panic!("case {case:?}: {arn:?} carries no ARN resource portion"));
+    let segment = resource
+        .strip_prefix(EXPORT_RESOURCE_PREFIX)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a resource under {EXPORT_RESOURCE_PREFIX}, got \
+                 {resource:?}"
+            )
+        });
+    assert!(
+        !segment.contains('/'),
+        "case {case:?}: the name and the generated id are ONE resource segment, got \
+         {resource:?}"
+    );
+    segment
+        .rsplitn(GENERATED_ID_GROUPS + 1, '-')
+        .nth(GENERATED_ID_GROUPS)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: {segment:?} carries no name ahead of the generated id's \
+                 {GENERATED_ID_GROUPS} groups"
+            )
+        })
+        .to_string()
+}
+
+/// The names the shape table creates, each with the case it stands for. They differ along
+/// what the rule generalises over: how many `-` groups the name itself carries, whether
+/// another row's name is its prefix UP TO that separator (in both orders of creation),
+/// whether the name itself ends in a UUID-shaped tail, and the length extremes
+/// `Export.Name`'s `@length(1, 128)` admits.
+fn shape_names() -> Vec<(&'static str, String)> {
+    vec![
+        ("a name with no hyphen", "plain".to_string()),
+        (
+            "a name that extends an earlier row's name past the separator",
+            "plain-2".to_string(),
+        ),
+        ("a name of many hyphen groups", "a-b-c-d-e-f".to_string()),
+        (
+            "a name an earlier row's name extends past the separator",
+            "a-b-c".to_string(),
+        ),
+        (
+            "a name that itself ends in a UUID-shaped tail",
+            "tail-00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        ("a one-glyph name", "x".to_string()),
+        (
+            "the longest name the model allows",
+            format!("{}-end", "n".repeat(NAME_MAX_LEN - 4)),
+        ),
+    ]
+}
+
+/// RULE: the resource portion of a minted `ExportArn` is `export/` followed by ONE segment —
+/// the submitted `Export.Name`, a single `-`, and the server-generated id — so a client
+/// recovers the name from that one segment, and the service resolves a name through the
+/// definition it stored rather than through the ARN, whose segment a DIFFERENT name's ARN
+/// can be a prefix of.
+#[tokio::test]
+async fn a_minted_export_arn_joins_the_name_and_the_generated_id_in_one_segment() {
+    // One store holds every row at once, so the rows whose names are one another's prefixes
+    // at the separator are live together.
+    let client = Client::new();
+    let mut minted: Vec<(String, String)> = Vec::new();
+
+    for (label, name) in shape_names() {
+        let created = client
+            .ok("CreateExport", &create_request_named(label, &name))
+            .await;
+        let arn = created["ExportArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {label:?}: CreateExport returns an ExportArn: {created}"))
+            .to_string();
+
+        // `export/<name>-<generated id>`: one segment, the id UUID-shaped and the server's.
+        let id = generated_export_id(label, &arn, &name).to_string();
+        assert!(
+            is_uuid_shaped(&id),
+            "case {label:?}: expected a UUID-shaped generated id, got {id:?} in {arn:?}"
+        );
+        let expected_resource = format!("{EXPORT_RESOURCE_PREFIX}{name}-{id}");
+        assert_eq!(
+            arn.splitn(6, ':').nth(5),
+            Some(expected_resource.as_str()),
+            "case {label:?}: the resource must be the name and the id joined by one '-', \
+             got {arn:?}"
+        );
+        assert_eq!(
+            arn.matches('/').count(),
+            1,
+            "case {label:?}: the resource portion carries the one '/' of \
+             {EXPORT_RESOURCE_PREFIX}, got {arn:?}"
+        );
+
+        // What a client parsing the ARN recovers is exactly the name it submitted.
+        assert_eq!(
+            name_parsed_from(label, &arn),
+            name,
+            "case {label:?}: the ARN {arn:?} must yield the submitted name"
+        );
+
+        // The service resolves the name through the stored definition: the export this ARN
+        // addresses reports this row's name, and the name is taken while it holds it —
+        // whichever neighbouring name the ARN's segment happens to extend.
+        let fetched = client.ok("GetExport", &json!({ "ExportArn": &arn })).await;
+        assert_eq!(
+            fetched["Export"]["Name"].as_str(),
+            Some(name.as_str()),
+            "case {label:?}: GetExport of {arn:?} must report the created name, got {fetched}"
+        );
+        let (status, body) = client
+            .call("CreateExport", &create_request_named(label, &name))
+            .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {label:?}: a name a live export holds must be refused, got {status} with \
+             {body}"
+        );
+
+        minted.push((name, arn));
+    }
+
+    // Every row was served, so no name was mistaken for a neighbour whose ARN segment it is
+    // a prefix of, and every ARN is its export's own.
+    assert_eq!(
+        minted.len(),
+        shape_names().len(),
+        "every row must have been created, got {minted:?}"
+    );
+    for (index, (name, arn)) in minted.iter().enumerate() {
+        let shared = minted
+            .iter()
+            .enumerate()
+            .find(|(other, (_, candidate))| *other != index && candidate == arn);
+        assert!(
+            shared.is_none(),
+            "case {name:?}: the ARN {arn:?} is shared with {:?}",
+            shared.map(|(_, (other, _))| other)
+        );
+    }
+
+    // Freeing ONE name leaves its neighbours alone: each still resolves to its own name, and
+    // only the freed name is creatable again.
+    let (freed_name, freed_arn) = minted.remove(0);
+    client
+        .ok("DeleteExport", &json!({ "ExportArn": &freed_arn }))
+        .await;
+    for (name, arn) in &minted {
+        let fetched = client.ok("GetExport", &json!({ "ExportArn": arn })).await;
+        assert_eq!(
+            fetched["Export"]["Name"].as_str(),
+            Some(name.as_str()),
+            "case {name:?}: deleting {freed_name:?} must leave this export addressable, got \
+             {fetched}"
+        );
+        let (status, body) = client
+            .call("CreateExport", &create_request_named("neighbour", name))
+            .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {name:?}: a name still held must stay refused, got {status} with {body}"
+        );
+    }
+    let recreated = client
+        .ok(
+            "CreateExport",
+            &create_request_named("the freed name", &freed_name),
+        )
+        .await;
+    let recreated_arn = recreated["ExportArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {freed_name:?}: the freed name is creatable again"));
+    assert_eq!(
+        name_parsed_from("the freed name", recreated_arn),
+        freed_name,
+        "case {freed_name:?}: the ARN of the export that took the freed name must yield it"
+    );
+    assert_ne!(
+        recreated_arn, freed_arn,
+        "case {freed_name:?}: the export that took the freed name is a new one"
+    );
 }

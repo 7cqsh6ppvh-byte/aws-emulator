@@ -141,8 +141,12 @@ pub const EXPORT_RESOURCE_TYPE: &str = "Export";
 pub const EXECUTION_RESOURCE_TYPE: &str = "Execution";
 
 /// The resource-ARN segment every export of this service is named under:
-/// `export/<Export.Name>/<generated id>` (see [`export_arn`]).
+/// `export/<Export.Name>-<generated id>` (see [`export_arn`]).
 pub const EXPORT_RESOURCE_PREFIX: &str = "export/";
+
+/// What joins an export's name to its generated id inside the ONE resource segment a
+/// minted export ARN carries (see [`export_arn`]).
+pub const EXPORT_ID_SEPARATOR: char = '-';
 
 /// The resource segment of the ARN that names EVERY export of this account: the resource
 /// an authorization decision about an export that does not exist yet is taken against
@@ -315,9 +319,9 @@ pub struct StoredExport {
 
 /// Per-service state for com-amazonaws-bcmdataexports-awsbillingandcostmanagementdataexports. A handler reaches it through [`service_state`].
 ///
-/// There is ONE store, and no second index beside it: the ARN [`export_arn`] mints carries
-/// `Export.Name` ahead of the export's generated id, so the key of this map already IS the
-/// name index and [`Self::export_named`] reads it as one.
+/// There is ONE store, and no second index beside it: an export's name is a member of the
+/// definition this map holds, so [`Self::export_named`] reads the stored definitions rather
+/// than a second map keyed by name that could disagree with them.
 #[derive(Debug, Default)]
 pub struct ComAmazonawsBcmdataexportsAwsbillingandcostmanagementdataexportsState {
     /// The primary store, keyed by the minted export ARN. `BTreeMap` so every list
@@ -344,19 +348,16 @@ impl ComAmazonawsBcmdataexportsAwsbillingandcostmanagementdataexportsState {
     /// The export called `name`, whatever generated id its ARN carries.
     ///
     /// The name a caller chooses is unique among the exports this account HOLDS, while the
-    /// ARN is not a function of it (see [`export_arn`]), so a lookup by name is a walk of
-    /// the ARNs minted under [`export_arn_prefix`] rather than a `get` of one key.
-    /// `Export.Name` cannot carry a `/` (smithy_query shape `Export`, member `Name`:
-    /// `pattern ^[0-9A-Za-z\-_]+$`) and neither can a generated id, so exactly one segment
-    /// follows that prefix for an export of this name and a longer tail belongs to another
-    /// one.
+    /// ARN is not a function of it (see [`export_arn`]), so a lookup by name reads the NAME
+    /// each stored definition carries rather than the key it is stored under. The ARN is no
+    /// index of the name: `Export.Name` may itself carry the character that joins the name
+    /// to the generated id in a minted ARN ([`EXPORT_ID_SEPARATOR`]; smithy_query shape
+    /// `Export`, member `Name`: `pattern ^[0-9A-Za-z\-_]+$`), so the ARN of an export of one
+    /// name can be a prefix-match for another name and only the stored member decides.
     pub fn export_named(&self, name: &str) -> Option<&StoredExport> {
-        let prefix = export_arn_prefix(name);
         self.exports
-            .range(prefix.clone()..)
-            .take_while(|(arn, _)| arn.starts_with(&prefix))
-            .find(|(arn, _)| !arn[prefix.len()..].contains('/'))
-            .map(|(_, export)| export)
+            .values()
+            .find(|stored| stored.export.name == name)
     }
 
     /// The recorded execution `execution_id` of the export `export_arn`, if there is one.
@@ -604,7 +605,13 @@ pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
 }
 
 /// The ARN of the export called `name` whose generated id is `export_id`:
-/// `arn:aws:bcm-data-exports:<this service's Region>:<account>:export/<name>/<export_id>`.
+/// `arn:aws:bcm-data-exports:<this service's Region>:<account>:export/<name>-<export_id>`.
+///
+/// RECORDED AWS behaviour for the resource portion: `export/` is followed by ONE segment,
+/// the submitted name joined to the generated id by a single [`EXPORT_ID_SEPARATOR`] — the
+/// modelled `Arn` pattern would admit a further `/` segment, so the shape is recorded rather
+/// than modelled. Clients recover the name from that one segment and write IAM resource
+/// patterns against it, so a second segment would match neither.
 ///
 /// An export is identified by the ARN the SERVICE mints for it, and that ARN carries a
 /// server-generated id after the caller's name: the name is only unique among the exports the
@@ -620,18 +627,10 @@ pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
 /// Built through `engine::emulator_arn`, so the account segment is the one canonical
 /// emulator account id rather than a literal.
 pub fn export_arn(name: &str, export_id: &str) -> String {
-    format!("{}{export_id}", export_arn_prefix(name))
-}
-
-/// Everything of an [`export_arn`] for `name` but the generated id: the prefix every ARN
-/// this service has ever minted for that name starts with, and which
-/// [`ComAmazonawsBcmdataexportsAwsbillingandcostmanagementdataexportsState::export_named`]
-/// looks the current one up by.
-pub fn export_arn_prefix(name: &str) -> String {
     ::engine::emulator_arn(
         SIGNING_NAME,
         SERVICE_REGION,
-        &format!("{EXPORT_RESOURCE_PREFIX}{name}/"),
+        &format!("{EXPORT_RESOURCE_PREFIX}{name}{EXPORT_ID_SEPARATOR}{export_id}"),
     )
 }
 

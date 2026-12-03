@@ -403,7 +403,7 @@ pub(crate) fn create_request(name: &str) -> Value {
 ///
 /// A CREATE is decided against this resource and not against one export: the export does
 /// not exist when the decision is made, and the ARN this service mints for it carries a
-/// per-export generated id (`export/<name>/<id>`) that no policy author could have written
+/// per-export generated id (`export/<name>-<id>`) that no policy author could have written
 /// down — so a policy that is to allow creating an export names the account's export
 /// resource.
 pub(crate) fn any_export_arn_pattern() -> String {
@@ -411,9 +411,10 @@ pub(crate) fn any_export_arn_pattern() -> String {
 }
 
 /// The resource an IAM policy names to cover the export called `name` in [`REGION`], with
-/// the resource wildcard IAM provides for the generated id the ARN carries after the name.
+/// the resource wildcard IAM provides for the generated id the ARN carries after the name:
+/// the id follows the name inside ONE resource segment, joined to it by a `-`.
 pub(crate) fn export_arn_pattern(name: &str) -> String {
-    ::engine::emulator_arn("bcm-data-exports", REGION, &format!("export/{name}/*"))
+    ::engine::emulator_arn("bcm-data-exports", REGION, &format!("export/{name}-*"))
 }
 
 #[tokio::test]
