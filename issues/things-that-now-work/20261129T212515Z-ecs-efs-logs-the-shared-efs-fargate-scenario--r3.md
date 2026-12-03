@@ -57,3 +57,39 @@ The check is killed inside its EFS/Fargate lifecycle, so NONE of the assertions 
 6. After the fix, verify the rest: run task B (rw) with `sh -c 'set -e; echo "B-SAW=$(cat /mnt/shared/payload)"; echo B-APPEND >> /mnt/shared/payload; echo B-DONE'` only after A reached STOPPED — it must print A's exact marker, and A/B must have different ENIs; run task C on the readOnly revision with `sh -c 'echo "C-READ=$(tr "\n" "|" < /mnt/shared/payload)"; if echo x 2>/tmp/err >> /mnt/shared/payload; then echo C-WROTE; else echo "C-DENIED-ERR=$(tr "\n" " " < /tmp/err)"; fi; echo C-DONE'` — it must print the current content, must NOT print C-WROTE, and its stderr must contain `Read-only file system`; run task D (rw) printing the content — it must equal `<marker>|B-APPEND|` with no extra byte.
 7. Then `efs describe-file-systems --file-system-id <fs>` -> `SizeInBytes.Value > 0`; `efs describe-access-points --file-system-id <fs>` -> exactly `[<ap>]`; `ecs describe-task-definition --task-definition <roTd>` -> `volumes[0].efsVolumeConfiguration.authorizationConfig.accessPointId == <ap>` and `transitEncryption == "ENABLED"`; tear every resource down and confirm no leaks.
 Replay: ecs__efs__logs.ecs-efs-volume-shared-across-two-fargate-tasks-and-readonly-mount-write-denied.
+
+## Resolution note (added by the fix that closed this report)
+
+Cause 1 is SERVED, and this report carries no corpus pointer, so what stands for it is a suite
+that drives the chain the way the client does.
+
+Every stage of the chain reaches a state a client can act on, measured end to end over the
+calls this report lists — including the three it names that nothing drove before: the HAND-OVER
+ORDER a client reads off the task records (`stoppedAt` of one arm strictly before `startedAt`
+of the next), the stored revision's echo of `volumes[0].efsVolumeConfiguration`
+(`authorizationConfig.accessPointId` and `transitEncryption`), and the teardown that must leave
+nothing behind. `core/router/tests/all/ecs_efs_fargate_scenario_reaches_its_verdict.rs` drives
+it: the file system, its mount target and its access point polled to `available`; the launch
+roles the chain creates (the task role's Amazon EFS grant scoped to the file-system ARN and
+conditioned on the access point it mounts through, the execution role for the pull and the log
+stream) and the service-linked role; a subnet whose OWN associated route table carries the
+default route; an image pinned by DIGEST; the two revisions; the four arms, each placed only
+once the one before it STOPPED, each reaching `STOPPED` with `EssentialContainerExited`,
+`startedAt`/`stoppedAt`, its own `awsvpc` interface and its container's `exitCode` 0, with its
+lines delivered to `<prefix>/app/<taskId>`; `B-SAW` reading arm A's exact bytes; the read-only
+arm's read answered and its write refused with `Read-only file system` and no `C-WROTE`;
+`D-CONTENT` byte-identical to what the writable arms left; the metered `SizeInBytes` equal to
+those bytes with its `Timestamp`; exactly the one access point listed; and then every resource
+deleted, with the mount target, the access point, the file system, the revisions, the log group
+and the cluster all reporting themselves gone.
+
+Why the recorded check can still answer `Check timed out after 60.0s`, and why no emulator
+change moves it: the check's own poll helper sleeps `interval_s = 10` between looks (quoted
+from the check's source in the earlier report of this same unit,
+`issues/things-that-now-work/20261104T054216Z-ecs-efs-logs-the-shared-efs-fargate-scenario.md`).
+A transition the clock owes is never instantaneous — a caller reading straight after the call
+that starts it has to see the transient state — so the mount target and each of the four arms
+cost one look plus one 10 s sleep whatever the emulator does: five sequential sleeps, 50 s,
+before the first assertion past the arms is reached. The whole chain above, teardown included,
+is answered in about 25 s of emulator-owed time in process and about 27 s against the started
+binary, i.e. every stage converges well inside a single one of the client's own intervals.
