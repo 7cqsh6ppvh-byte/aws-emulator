@@ -1658,7 +1658,7 @@ async fn a_pending_deletion_archive_serves_no_job_operations() {
         );
         assert_eq!(
             out["Message"].as_str(),
-            Some(state::ARCHIVE_NOT_ACTIVE),
+            Some(state::ARCHIVE_JOB_NOT_ACTIVE),
             "case {operation:?}: unexpected message, got {out:?}"
         );
     }

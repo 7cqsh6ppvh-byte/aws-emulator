@@ -10,17 +10,17 @@
 //! to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a request carrying
 //! one is served the REMAINDER of the listing from that position on, while the ABSENT (or
 //! empty) member asks for the beginning. A listing of this service that SERVES such a token rather
-//! than refusing the modelled `InvalidNextToken` answers a value it can read no cursor out of the
-//! END of its enumeration, because such a value names no position the enumeration still has items
-//! from: the item list present and EMPTY with no token, the same page a READABLE cursor naming a
-//! key past every item is answered, "If this field is absent, there are no more results to
+//! than refusing the modelled `InvalidNextToken` reads no position out of a value carrying no
+//! cursor of its own, so it answers that request as though the member had not been sent — the
+//! first page — while the position a readable cursor past every item names is the end: the item
+//! list present and EMPTY with no token, "If this field is absent, there are no more results to
 //! retrieve." (`ListAlarmMuteRulesOutput$NextToken`).
 //!
 //! What a client gets from it: an SDK paginator walking with the cursors this listing minted
 //! reaches the end delivering each item exactly once, so an inventory diff never sees duplicates;
 //! one that resumes with a token this process did not mint (one kept from another run, one a proxy
-//! rewrote, a tampered value) is told the walk is over rather than being handed items it already
-//! took.
+//! rewrote, a tampered value) is served the listing from the beginning rather than an empty page
+//! claiming the account holds nothing.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
 //! service that serve such a token), how many items it holds, the page size the walk uses, and the
@@ -132,7 +132,7 @@ fn next_token(answered: &Value) -> Option<String> {
 
 /// Each FORM a continuation this process did not mint takes — what a replayed or proxied walk
 /// carries back in: none of them is a cursor of this service's own form, so no position of the
-/// enumeration can be read out of any of them.
+/// enumeration can be read out of any of them and each asks for the first page.
 fn continuations_this_process_did_not_mint() -> Vec<(&'static str, String)> {
     vec![
         ("a word", "not-a-cursor".to_string()),
@@ -213,8 +213,9 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 );
             }
 
-            // A continuation this process did not mint names no position this enumeration still
-            // has items from, so the END of the enumeration is answered: nothing is re-delivered.
+            // A continuation this process did not mint names no position of this enumeration, so
+            // the request is answered as though it carried no token: the first page, which here
+            // holds the whole selection.
             for (form, token) in continuations_this_process_did_not_mint() {
                 let case = format!("{listing:?}: {total} items continued with {form} ({token:?})");
                 let answered = ok(
@@ -224,15 +225,15 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 )
                 .await;
                 assert_eq!(
-                    answered.get(listing.item_member()).and_then(Value::as_array),
-                    Some(&Vec::new()),
-                    "case {case:?}: expected {} present and empty, got {answered}",
-                    listing.item_member()
+                    listing.delivered(&answered),
+                    whole,
+                    "case {case:?}: expected the first page {whole:?}, got {answered}"
                 );
                 assert_eq!(
                     next_token(&answered),
                     None,
-                    "case {case:?}: the terminal page owes no token, got {answered}"
+                    "case {case:?}: a page holding the whole selection owes no token, got \
+                     {answered}"
                 );
             }
 

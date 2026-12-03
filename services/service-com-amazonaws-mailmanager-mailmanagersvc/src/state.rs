@@ -152,24 +152,38 @@ pub fn archive_not_found_message(archive_id: &str) -> String {
     format!("Archive {archive_id} not found.")
 }
 
-/// How EVERY operation that requires an archive to be [`ARCHIVE_STATE_ACTIVE`] words the
-/// refusal of one that is stored but is not.
+/// How an archive RESOURCE operation (`UpdateArchive`) words the refusal of an archive that
+/// is stored but is not [`ARCHIVE_STATE_ACTIVE`].
 ///
-/// One condition, one sentence: an archive in `PENDING_DELETION` is one "marked for
-/// deletion ... No further modifications can be made in this state" (the model's
-/// `Archive$ArchiveState`), so it neither takes a change to its attributes
-/// (`UpdateArchive`) nor starts or reports an archive-scoped job. The text is entirely
-/// fixed and names neither the id the request carried nor the state the archive is in, and
-/// it is carried by the modelled `ValidationException` (`@httpError 400`) — the recorded
-/// wire answer for this refusal.
+/// An archive in `PENDING_DELETION` is "marked for deletion ... No further modifications can
+/// be made in this state" (the model's `Archive$ArchiveState`), so it takes no change to its
+/// attributes. The text is entirely fixed and names neither the id the request carried nor the
+/// state the archive is in, and it is carried by the modelled `ValidationException`
+/// (`@httpError 400`) — the recorded wire answer for this refusal.
+///
+/// The archive-scoped JOB operations state the same condition in their own words
+/// ([`ARCHIVE_JOB_NOT_ACTIVE`]), the way the two families word the LOOKUP miss differently
+/// too ([`archive_not_found_message`] against [`ARCHIVE_NOT_FOUND`]): one sentence per
+/// surface, each as that surface states it.
 pub const ARCHIVE_NOT_ACTIVE: &str = "Archive is not Active";
+
+/// How an archive-scoped JOB operation (an archive search, an archive export) words the
+/// refusal of an archive that is stored but is not [`ARCHIVE_STATE_ACTIVE`].
+///
+/// One condition, one sentence per surface: an archive in `PENDING_DELETION` neither starts
+/// nor reports an archive-scoped job, and the job surface states that as a complete sentence
+/// — the same surface that states the lookup miss as [`ARCHIVE_NOT_FOUND`] where the resource
+/// operations spell the id out. The text is entirely fixed and names neither the id the
+/// request carried nor the state the archive is in, and it is carried by the modelled
+/// `ValidationException` (`@httpError 400`).
+pub const ARCHIVE_JOB_NOT_ACTIVE: &str = "Archive is not active.";
 
 /// Why an archive-scoped job operation (an archive search or an archive export) refuses
 /// the `ArchiveId` it was handed; see
 /// [`ComAmazonawsMailmanagerMailmanagersvcState::check_archive_for_job`]. Each operation
 /// models its own error enum, so the resolution is shared here and the wording of the
-/// refusal is built by the handler out of [`archive_not_found_message`] and
-/// [`ARCHIVE_NOT_ACTIVE`].
+/// refusal is built by the handler out of [`ARCHIVE_NOT_FOUND`] and
+/// [`ARCHIVE_JOB_NOT_ACTIVE`], the job surface's own two sentences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveJobRefusal {
     /// No archive of that id is stored.

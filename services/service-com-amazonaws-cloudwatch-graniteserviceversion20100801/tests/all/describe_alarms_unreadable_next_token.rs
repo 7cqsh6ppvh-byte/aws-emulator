@@ -7,14 +7,14 @@
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a continuation is served the
 //! REMAINDER of the listing from that position on, and an ABSENT (or empty) member asks for
-//! the beginning. This listing refuses no token: a value it cannot read a position out of names no
-//! position the selection still holds alarms from, so the request is answered the END of the
-//! enumeration — the three alarm lists present and EMPTY with no token — whatever the selection
-//! its other filters name holds.
+//! the beginning. This listing refuses no token and reads no position out of a value carrying no
+//! cursor of its own: such a value names nothing, so the request is answered exactly as it is
+//! answered WITHOUT the member — the first page of the selection its other filters name, with the
+//! token that page owes.
 //!
-//! What a client gets from it: a paginator resuming with a token it kept from an earlier walk, or
-//! passing one through from another call, is told the walk is finished instead of being handed the
-//! alarms it already processed, so it terminates rather than looping or double-counting.
+//! What a client gets from it: a caller resuming with a stale, truncated, logged or rewritten
+//! token is served its alarms rather than a successful page saying the account has none, which no
+//! error would let it retry.
 //!
 //! The rows span what the rule generalises over: the FORM the unreadable value takes (a word, text
 //! that is no cursor, a hexadecimal cursor whose bytes are no text, an opaque base64 blob of
@@ -120,7 +120,7 @@ fn unreadable_tokens(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_ends_the_walk() {
+async fn a_next_token_this_listing_cannot_read_is_answered_as_no_token_at_all() {
     let router = build_router();
     for (name, topic) in [
         ("other-quiet", "delta"),
@@ -188,37 +188,44 @@ async fn a_next_token_this_listing_cannot_read_ends_the_walk() {
 
     for (selection, request, expected) in selections {
         let expected: Vec<String> = expected.iter().map(ToString::to_string).collect();
-        // What the selection answers with no token at all, which is what the rows below show
-        // the token does NOT hand back a second time.
+        // What the selection answers with no token at all, which is what the rows below show such
+        // a value is answered too — page and owed token alike.
         let baseline = ok(&router, "DescribeAlarms", &request).await;
         assert_eq!(
             listed(&baseline),
             expected,
             "case {selection:?}: expected the selection {expected:?}, got {baseline}"
         );
+        let baseline_token = next_token(&baseline);
 
         for (form, token) in &tokens {
             let case = format!("{selection} resumed with {form} ({token:?})");
             let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
             for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
-                assert_eq!(
-                    answered.get(member).and_then(Value::as_array),
-                    Some(&Vec::new()),
-                    "case {case:?}: expected {member} present and empty, got {answered}"
+                assert!(
+                    answered.get(member).and_then(Value::as_array).is_some(),
+                    "case {case:?}: expected {member} present, got {answered}"
                 );
             }
             assert_eq!(
+                listed(&answered),
+                expected,
+                "case {case:?}: expected the first page of the selection {expected:?}, got \
+                 {answered}"
+            );
+            assert_eq!(
                 next_token(&answered),
-                None,
-                "case {case:?}: the terminal page owes no token, got {answered}"
+                baseline_token,
+                "case {case:?}: expected the first page's own token {baseline_token:?}, got \
+                 {answered}"
             );
             // Nothing was consumed: the same request answers the same page again, and the
             // selection itself is still there to be read without a token.
             let again = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
             assert_eq!(
                 listed(&again),
-                Vec::<String>::new(),
-                "case {case:?}: expected the same terminal page twice, got {again}"
+                expected,
+                "case {case:?}: expected the same page twice, got {again}"
             );
             let untouched = ok(&router, "DescribeAlarms", &request).await;
             assert_eq!(
@@ -231,12 +238,12 @@ async fn a_next_token_this_listing_cannot_read_ends_the_walk() {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_ends_the_walk_on_a_filtered_selection_too() {
+async fn a_next_token_this_listing_cannot_read_is_ignored_on_a_filtered_selection_too() {
     // The recorded shape of the rule: a name list naming two alarms in DIFFERENT states, narrowed
     // by `StateValue`. "Specify this parameter to receive information only about alarms that are
     // currently in the state that you specify." (`DescribeAlarmsInput$StateValue`) — the selection
-    // the filters name is what the read answers without a token, and the END of that same
-    // selection is what it answers a token it can place nowhere.
+    // the filters name is what the read answers without a token, and it is what it answers a token
+    // it can place nowhere.
     //
     // The states are forced rather than evaluated: "Temporarily sets the state of an alarm for
     // testing purposes." (`SetAlarmState`) — a metric alarm returns to its evaluated state
@@ -274,8 +281,8 @@ async fn a_next_token_this_listing_cannot_read_ends_the_walk_on_a_filtered_selec
         let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
         assert_eq!(
             (listed(&answered), next_token(&answered)),
-            (Vec::new(), None),
-            "case {form:?}: expected the terminal page of the narrowed selection, got {answered}"
+            (expected.clone(), None),
+            "case {form:?}: expected the first page of the narrowed selection, got {answered}"
         );
     }
     // The narrowed selection is still what the same request without a token reports.

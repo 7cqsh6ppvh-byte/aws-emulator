@@ -194,6 +194,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The cluster this request modifies is resolved FIRST: a `clusterArn` this service
+        // holds no cluster under names nothing to update, so it is answered the not-found
+        // of its class before any member value is judged — a member's documented value
+        // domain is a judgement about an existing cluster's configuration, not a reading of
+        // the ARN.
+        let mut guard = store.lock();
+        if !guard.clusters.contains_key(&input.cluster_arn) {
+            return Err(UpdateClusterErrorModeled::ResourceNotFoundException(
+                state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
+            )
+            .into());
+        }
+
         // Constraints the docs state but the model does not express, checked on the
         // members this request actually carries and before anything is written.
         if let Some(capacity) = input.shard_capacity {
@@ -234,7 +247,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(UpdateClusterErrorModeled::ValidationException)?;
         }
 
-        let mut guard = store.lock();
         // `clientToken` is this operation's `@idempotencyToken` and the operation is
         // `@idempotent`: a request carrying a token this service has already applied to
         // this cluster is the SDK's retry of that call, so it is answered with the cluster

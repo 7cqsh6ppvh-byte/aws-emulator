@@ -7,12 +7,11 @@
 //! token returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token returned from a previous call to indicate where to
 //! continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a value no position of
-//! that enumeration can be read out of has no remainder to serve, and a listing that serves such a
-//! token rather than refusing it answers it the END of the enumeration: the terminal page every
-//! walk finishes on, the items member present and EMPTY with no `NextToken`, and never an item the
-//! walk that is holding the token was already given. A listing whose model declares the refusal it
-//! words itself still REFUSES such a value — the rule is about what a listing that serves a page
-//! does with it, not about which value it is.
+//! that enumeration can be read out of names no position at all, and a listing that serves such a
+//! token rather than refusing it answers the request as though the member had not been sent: the
+//! FIRST page of its selection, with the token that page owes. A listing whose model declares the
+//! refusal it words itself still REFUSES such a value — the rule is about what a listing that
+//! serves a page does with it, not about which value it is.
 //!
 //! The rows span what the rule generalises over: WHICH listing is read (the three reads of this
 //! service that serve such a token — the alarm listing, the alarm mute rule listing and the metric
@@ -213,7 +212,7 @@ fn locating_nothing(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serves_one() {
+async fn a_next_token_locating_nothing_is_ignored_by_every_listing_that_serves_one() {
     // The page sizes: the member left out, one, and a size that cuts the three items in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -235,8 +234,8 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
 
         for page_size in page_sizes {
             // What the request is answered carrying NO token: the first page of the selection,
-            // which is what the EMPTY member is answered too — where a value that locates no
-            // position is answered the end of the enumeration instead.
+            // which is what the EMPTY member is answered too — and what a value that locates no
+            // position is answered, since it names none.
             let baseline = ok(
                 &router,
                 listing.operation(),
@@ -244,7 +243,6 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
             )
             .await;
             let first_page = (listing.delivered(&baseline), next_token(&baseline));
-            let terminal: (Vec<String>, Option<String>) = (Vec::new(), None);
 
             for (form, token) in locating_nothing(&minted) {
                 let case = format!("{listing:?} in pages of {page_size:?} with {form} ({token:?})");
@@ -256,8 +254,8 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
                 .await;
                 let served = (listing.delivered(&answered), next_token(&answered));
                 assert_eq!(
-                    served, terminal,
-                    "case {case:?}: expected the terminal page {terminal:?}, got {served:?} in \
+                    served, first_page,
+                    "case {case:?}: expected the first page {first_page:?}, got {served:?} in \
                      {answered}"
                 );
                 // Reading a position consumes nothing: the same request answers the same page.
@@ -269,8 +267,8 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
                 .await;
                 let served = (listing.delivered(&again), next_token(&again));
                 assert_eq!(
-                    served, terminal,
-                    "case {case:?}: expected the same terminal page twice, got {served:?} in \
+                    served, first_page,
+                    "case {case:?}: expected the same first page twice, got {served:?} in \
                      {again}"
                 );
             }
@@ -294,8 +292,8 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
         }
 
         // The other half of the rule: a cursor the listing MINTED names a position, so it is
-        // answered there rather than at the end — which is what makes the pages above an answer
-        // to a value that locates nothing and not to every token.
+        // answered the remainder from there rather than the first page — which is what makes the
+        // pages above an answer to a value that locates nothing and not to every token.
         let whole = listing.delivered(
             &ok(&router, listing.operation(), &listing.request(None, None)).await,
         );

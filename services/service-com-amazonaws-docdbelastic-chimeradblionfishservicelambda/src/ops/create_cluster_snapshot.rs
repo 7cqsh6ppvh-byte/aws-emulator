@@ -159,6 +159,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let region = state::request_region(ctx.parts());
+        let mut guard = store.lock();
+        // The cluster being snapshotted is resolved FIRST, so a request naming a cluster
+        // that does not exist is a 404 rather than a member refusal, a quota or a name
+        // conflict: a member's documented value domain is a judgement about the snapshot
+        // an existing cluster would take, not a reading of the ARN.
+        if !guard.clusters.contains_key(&input.cluster_arn) {
+            return Err(CreateClusterSnapshotErrorModeled::ResourceNotFoundException(
+                state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
+            )
+            .into());
+        }
         // Caller-sized values are bounded BEFORE they are stored. `snapshotName` is
         // stored twice — on the record and as the key of the name index — so it is
         // bounded here as well as by its modelled member length.
@@ -169,9 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(CreateClusterSnapshotErrorModeled::ValidationException)?;
         }
 
-        let mut guard = store.lock();
-        // The cluster being snapshotted is resolved FIRST, so a request naming a
-        // cluster that does not exist is a 404 rather than a quota or name conflict.
         // Everything the snapshot copies is taken here, in one lookup.
         let Some(cluster) = guard.clusters.get(&input.cluster_arn) else {
             return Err(CreateClusterSnapshotErrorModeled::ResourceNotFoundException(

@@ -8,10 +8,13 @@
 //! what it pins is the emulator's HTTP behaviour, not an internal helper.
 //!
 //! RULE (the state gate): an operation that needs an archive to be in the `ACTIVE` state
-//! refuses one that is not with the modelled `ValidationException` — HTTP 400, `Message`
-//! `Archive is not Active` — whatever the operation and whatever the request asked it to do,
-//! and the refusal echoes neither the id the request carried nor the state the archive is
-//! in. `ArchiveState` is an enum of `ACTIVE | PENDING_DELETION`
+//! refuses one that is not with the modelled `ValidationException` — HTTP 400 — whatever the
+//! request asked it to do, and the refusal echoes neither the id the request carried nor the
+//! state the archive is in. The SENTENCE is the one its own surface states: a change to the
+//! archive RESOURCE answers `Archive is not Active`, while the archive-scoped JOB operations
+//! answer `Archive is not active.` — the same two surfaces that word the lookup miss
+//! differently (`Archive <id> not found.` against `Archive not found.`). `ArchiveState` is an
+//! enum of `ACTIVE | PENDING_DELETION`
 //! (`smithy_query(query="shape",shape="ArchiveState")`), so `DeleteArchive` is what puts an
 //! archive outside `ACTIVE`.
 //!
@@ -45,9 +48,13 @@ const REGION: &str = "eu-west-1";
 /// The account id every emulated ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
-/// The message the state gate refuses with, spelled out here rather than read off the
-/// implementation so a change of wording fails this suite.
+/// The sentence the state gate of the archive RESOURCE surface refuses with, spelled out here
+/// rather than read off the implementation so a change of wording fails this suite.
 const ARCHIVE_NOT_ACTIVE: &str = "Archive is not Active";
+
+/// The sentence the state gate of the archive-scoped JOB surface refuses with, spelled out for
+/// the same reason.
+const ARCHIVE_JOB_NOT_ACTIVE: &str = "Archive is not active.";
 
 /// The resource type an archive's ARN carries, spelled out for the same reason.
 const ARCHIVE_RESOURCE_TYPE: &str = "mailmanager-archive";
@@ -142,8 +149,8 @@ fn error_message(body: &Value) -> Option<&str> {
 }
 
 /// One row's request, built from the `ArchiveId` of the archive that row created: the
-/// operation to call and the body to call it with.
-type RequestOfArchive = fn(&str) -> (&'static str, Value);
+/// operation to call, the body to call it with, and the sentence that surface refuses with.
+type RequestOfArchive = fn(&str) -> (&'static str, Value, &'static str);
 
 /// Every operation that needs an `ACTIVE` archive refuses one that is not with the same
 /// status, the same error shape and the same fixed sentence — and changes nothing while
@@ -154,12 +161,17 @@ async fn an_archive_that_is_not_active_is_refused_as_a_validation_failure() {
     // body is built per row from the id the row's own archive was created as.
     let requests: [(&str, RequestOfArchive); 6] = [
         ("a rename", |id| {
-            ("UpdateArchive", json!({ "ArchiveId": id, "ArchiveName": "renamed-after-delete" }))
+            (
+                "UpdateArchive",
+                json!({ "ArchiveId": id, "ArchiveName": "renamed-after-delete" }),
+                ARCHIVE_NOT_ACTIVE,
+            )
         }),
         ("a new retention", |id| {
             (
                 "UpdateArchive",
                 json!({ "ArchiveId": id, "Retention": { "RetentionPeriod": "THREE_MONTHS" } }),
+                ARCHIVE_NOT_ACTIVE,
             )
         }),
         ("a rename and a new retention at once", |id| {
@@ -170,6 +182,7 @@ async fn an_archive_that_is_not_active_is_refused_as_a_validation_failure() {
                     "ArchiveName": "renamed-and-retained",
                     "Retention": { "RetentionPeriod": "NINE_MONTHS" },
                 }),
+                ARCHIVE_NOT_ACTIVE,
             )
         }),
         ("a new search job", |id| {
@@ -183,13 +196,22 @@ async fn an_archive_that_is_not_active_is_refused_as_a_validation_failure() {
                     "ToTimestamp": 1_761_086_400.0,
                     "MaxResults": 10,
                 }),
+                ARCHIVE_JOB_NOT_ACTIVE,
             )
         }),
         ("the search listing", |id| {
-            ("ListArchiveSearches", json!({ "ArchiveId": id }))
+            (
+                "ListArchiveSearches",
+                json!({ "ArchiveId": id }),
+                ARCHIVE_JOB_NOT_ACTIVE,
+            )
         }),
         ("the export listing", |id| {
-            ("ListArchiveExports", json!({ "ArchiveId": id }))
+            (
+                "ListArchiveExports",
+                json!({ "ArchiveId": id }),
+                ARCHIVE_JOB_NOT_ACTIVE,
+            )
         }),
     ];
 
@@ -218,7 +240,7 @@ async fn an_archive_that_is_not_active_is_refused_as_a_validation_failure() {
             };
             harness.delete(&archive_id).await;
 
-            let (operation, body) = request(&archive_id);
+            let (operation, body, expected_message) = request(&archive_id);
             let (status, out) = harness.call(operation, body).await;
             assert_eq!(
                 status, 400,
@@ -232,8 +254,8 @@ async fn an_archive_that_is_not_active_is_refused_as_a_validation_failure() {
             );
             assert_eq!(
                 error_message(&out),
-                Some(ARCHIVE_NOT_ACTIVE),
-                "case {case:?} ({operation}): expected {ARCHIVE_NOT_ACTIVE:?}, got {out:?}"
+                Some(expected_message),
+                "case {case:?} ({operation}): expected {expected_message:?}, got {out:?}"
             );
             // The sentence is wholly fixed: it states neither the id nor the state.
             let message = error_message(&out).unwrap_or_default();

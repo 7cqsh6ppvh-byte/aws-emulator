@@ -10,11 +10,11 @@
 //! to indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
 //! continuation is served the REMAINDER of the listing from that position on, and the ABSENT
 //! (or empty) member asks for the beginning. For **the listings of this service that SERVE such a
-//! token rather than refusing it, a value no position of this enumeration can be read out of has
-//! no remainder to serve: the request is answered the END of the enumeration**, the terminal page
-//! every walk finishes on — each item member present and EMPTY with no `NextToken` — and never
-//! items the walk was already given. A token that IS readable is answered at the position it
-//! names, which for a key no item sits at or after is that same end.
+//! token rather than refusing it, a value no position of this enumeration can be read out of names
+//! no position at all: the request is answered as though the member had not been sent**, the FIRST
+//! page of the selection with the token that page owes. A token that IS readable is answered at
+//! the position it names, which for a key no item sits at or after is the END of the enumeration:
+//! each item member present and EMPTY with no `NextToken`.
 //!
 //! The rows span what the rule generalises over: both listings of this service that serve such a
 //! token, the FORM an unreadable value takes (a word, a hexadecimal cursor whose bytes are no
@@ -44,7 +44,7 @@ const RULE_PREFIX: &str = "cursor-page-rule-";
 /// The first three are values of no form this service mints; `cursor` is a token the listing really
 /// minted, so the next two are that cursor broken rather than a value written out by hand (they are
 /// offered only where the listing owed a cursor at all, since a listing that fits in one page mints
-/// none to break).
+/// none to break). None of them carries a position, so each is answered the first page.
 fn unreadable_tokens(cursor: &str) -> Vec<(String, String)> {
     let mut rows = vec![
         ("a word".to_string(), "not-a-cursor".to_string()),
@@ -137,7 +137,7 @@ async fn given_rules(router: &MultiServiceRouter, count: usize) {
 }
 
 #[tokio::test]
-async fn a_token_the_alarm_listing_cannot_read_ends_the_walk() {
+async fn a_token_the_alarm_listing_cannot_read_is_answered_as_no_token_at_all() {
     // (case, how many alarms the prefix holds, the page size the rows ask for)
     let rows: [(&str, usize, Option<i64>); 4] = [
         ("one alarm, no page size asked for", 1, None),
@@ -177,28 +177,32 @@ async fn a_token_the_alarm_listing_cannot_read_ends_the_walk() {
             }
             let listed = ok(&router, "DescribeAlarms", &request).await;
             let case = format!("{case} with {token_case} ({token:?})");
-            // No position of this enumeration can be read out of that value, so it has no
-            // remainder to serve: the answer is the END of the enumeration, every one of the
-            // three lists present and EMPTY with no token, rather than alarms the walk that is
-            // holding the token already took.
+            // No position of this enumeration can be read out of that value, so it names none:
+            // the request is answered the page it is answered without the member, with the token
+            // that page owes.
             for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
-                assert_eq!(
-                    listed.get(member).and_then(Value::as_array),
-                    Some(&Vec::new()),
-                    "case {case:?}: expected {member} present and empty, got {listed}"
+                assert!(
+                    listed.get(member).and_then(Value::as_array).is_some(),
+                    "case {case:?}: expected {member} present, got {listed}"
                 );
             }
             assert_eq!(
+                listed_alarms(&listed),
+                baseline_alarms,
+                "case {case:?}: expected the first page {baseline_alarms:?}, got {listed}"
+            );
+            assert_eq!(
                 next_token(&listed),
-                None,
-                "case {case:?}: the terminal page owes no token, got {listed}"
+                baseline_token,
+                "case {case:?}: expected the first page's own token {baseline_token:?}, got \
+                 {listed}"
             );
             // Asking for it again answers the same page: a read of a position consumes nothing.
             let again = ok(&router, "DescribeAlarms", &request).await;
             assert_eq!(
                 listed_alarms(&again),
-                Vec::<String>::new(),
-                "case {case:?}: expected the same terminal page twice, got {again}"
+                baseline_alarms,
+                "case {case:?}: expected the same first page twice, got {again}"
             );
         }
 
@@ -294,7 +298,7 @@ async fn a_token_the_alarm_listing_cannot_read_ends_the_walk() {
 }
 
 #[tokio::test]
-async fn a_token_the_mute_rule_listing_cannot_read_ends_the_walk() {
+async fn a_token_the_mute_rule_listing_cannot_read_is_answered_as_no_token_at_all() {
     // The same rule through the other listing of this service that serves such a token.
     for (case, total) in [("one rule", 1_usize), ("three rules", 3)] {
         let router = build_router();
@@ -315,19 +319,19 @@ async fn a_token_the_mute_rule_listing_cannot_read_ends_the_walk() {
             let case = format!("{case} with {token_case} ({token:?})");
             assert_eq!(
                 listed_arns(&listed),
-                Vec::<String>::new(),
-                "case {case:?}: expected the terminal page, got {listed}"
+                whole,
+                "case {case:?}: expected the first page {whole:?}, got {listed}"
             );
             assert_eq!(
                 next_token(&listed),
                 None,
-                "case {case:?}: the terminal page owes no token, got {listed}"
+                "case {case:?}: a page holding every rule owes no token, got {listed}"
             );
             let again = ok(&router, "ListAlarmMuteRules", &request).await;
             assert_eq!(
                 listed_arns(&again),
-                Vec::<String>::new(),
-                "case {case:?}: expected the same terminal page twice, got {again}"
+                whole,
+                "case {case:?}: expected the same first page twice, got {again}"
             );
         }
 

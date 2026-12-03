@@ -176,9 +176,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this page resumes from, read off the token the request offered
         // (`crate::state::ResumedAt`, the one rule every listing of this service that SERVES an
         // unreadable token shares): a value this listing can read a cursor out of names the
-        // definition the page starts at, and one it cannot names no position this enumeration
-        // still holds definitions from, so the END of the listing is answered rather than
-        // definitions the walk already took.
+        // definition the page starts at, and one it cannot names no position at all, so the
+        // request is answered as though the member had not been sent — the FIRST page.
         let resume = crate::state::ResumedAt::of(input.next_token.as_deref());
 
         let store = state.lock();

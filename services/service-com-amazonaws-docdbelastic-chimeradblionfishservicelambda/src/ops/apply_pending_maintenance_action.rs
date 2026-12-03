@@ -116,7 +116,7 @@ impl From<ApplyPendingMaintenanceActionErrorModeled> for ApplyPendingMaintenance
 ///
 /// Parsing the request into this enum first is what keeps the request rules (which
 /// members may travel together) apart from the state rules (which actions are pending),
-/// so a request that cannot hold together is refused before any record is looked at.
+/// so a request that cannot hold together is refused before any pending action is read.
 enum OptIn {
     /// Apply the action on the date the request named (`APPLY_ON`).
     On(String),
@@ -135,7 +135,7 @@ impl OptIn {
     ///
     /// `applyOn` is read only by the opt-in type that asks for a date of its own, and it
     /// documents the exact form that date takes, so the value is held to that form here —
-    /// before any record is looked at — rather than being carried into state as written.
+    /// before any pending action is read — rather than being carried into state as written.
     fn parse(opt_in_type: &str, apply_on: Option<&str>) -> Result<Self, ValidationException> {
         match opt_in_type {
             state::OPT_IN_APPLY_ON => match apply_on {
@@ -299,20 +299,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // Request rules first: whether the members can hold together does not depend on
-        // any record, and a request that breaks them records nothing.
-        //
-        // `applyAction` documents the actions this service knows, so a value outside that
-        // set is refused for the domain it broke rather than reported as an action this
-        // resource has nothing pending for.
-        state::validate_apply_action("applyAction", &input.apply_action)
-            .map_err(ApplyPendingMaintenanceActionErrorModeled::ValidationException)?;
-        let opt_in = OptIn::parse(&input.opt_in_type, input.apply_on.as_deref())
-            .map_err(ApplyPendingMaintenanceActionErrorModeled::ValidationException)?;
-
-        let mut guard = store.lock();
-        // A pending maintenance action belongs to a cluster, so an ARN no cluster
+        // The resource comes FIRST: an opt-in is a request about a pending action OF a
+        // resource, so a `resourceArn` that names none is answered the not-found of its
+        // class whatever else the request carried — the members' own value domains are
+        // this service's judgement about an existing resource's actions, not a reading of
+        // the ARN. A pending maintenance action belongs to a cluster, so an ARN no cluster
         // carries is the cluster not-found refusal.
+        let mut guard = store.lock();
         let Some(record) = guard.clusters.get_mut(&input.resource_arn) else {
             return Err(
                 ApplyPendingMaintenanceActionErrorModeled::ResourceNotFoundException(
@@ -325,6 +318,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carrying is no longer in flight; this call acts on the cluster, so it is the
         // status the cluster is owed that it reports and opts in on.
         record.settle_unless_in_flight();
+
+        // Then the request rules: whether the members can hold together does not depend on
+        // which actions are pending, and a request that breaks them records nothing.
+        //
+        // `applyAction` documents the actions this service knows, so a value outside that
+        // set is refused for the domain it broke rather than reported as an action this
+        // resource has nothing pending for.
+        state::validate_apply_action("applyAction", &input.apply_action)
+            .map_err(ApplyPendingMaintenanceActionErrorModeled::ValidationException)?;
+        let opt_in = OptIn::parse(&input.opt_in_type, input.apply_on.as_deref())
+            .map_err(ApplyPendingMaintenanceActionErrorModeled::ValidationException)?;
 
         // Only an action the service has already scheduled for this cluster can be
         // opted in to. There is no such action for a cluster with nothing pending, so

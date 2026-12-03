@@ -6,8 +6,10 @@
 //! The rule these suites assert: a request member whose documentation states an exact
 //! value domain — a `Format:` for `applyOn`, a list of valid actions for `applyAction` —
 //! is held to that domain and refused with a 400 `ValidationException` naming the rule it
-//! broke, before any resource is looked at and before anything is recorded; a value
-//! inside the domain is accepted and is what the action afterwards reports.
+//! broke, before any pending action is looked at and before anything is recorded; a value
+//! inside the domain is accepted and is what the action afterwards reports. The domain is
+//! judged about an EXISTING resource, so a `resourceArn` that names none is answered the
+//! not-found of its class first (`missing_resource_precedes_member_value_domains.rs`).
 //!
 //! The rows span what the rule generalises over: for the date, which field is out of the
 //! documented form (separator, field width, calendar month, day of that month, hour,

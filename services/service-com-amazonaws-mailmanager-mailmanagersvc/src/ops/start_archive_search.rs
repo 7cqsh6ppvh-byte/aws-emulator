@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 crate::state::ArchiveJobRefusal::NotActive => {
                     StartArchiveSearchErrorModeled::ValidationException(ValidationException {
-                        message: Some(crate::state::ARCHIVE_NOT_ACTIVE.to_string()),
+                        message: Some(crate::state::ARCHIVE_JOB_NOT_ACTIVE.to_string()),
                     })
                     .into()
                 }

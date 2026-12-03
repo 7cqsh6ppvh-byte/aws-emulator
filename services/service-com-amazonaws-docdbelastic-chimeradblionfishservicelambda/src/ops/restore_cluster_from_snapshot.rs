@@ -173,6 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The snapshot being restored is resolved FIRST: a `snapshotArn` this service holds
+        // no snapshot under names nothing to restore, so it is answered the snapshot
+        // not-found refusal before any member value is judged — a member's documented value
+        // domain is a judgement about the cluster an existing snapshot would rebuild, not a
+        // reading of the ARN.
+        if !store.lock().snapshots.contains_key(&input.snapshot_arn) {
+            return Err(
+                RestoreClusterFromSnapshotErrorModeled::ResourceNotFoundException(
+                    state::not_found(state::ResourceKind::ClusterSnapshot, &input.snapshot_arn),
+                )
+                .into(),
+            );
+        }
+
         // The restored cluster is a NEW cluster, so every value the request may carry
         // for it is held to the same rule `CreateCluster` holds it to, and refused
         // before anything is minted.
