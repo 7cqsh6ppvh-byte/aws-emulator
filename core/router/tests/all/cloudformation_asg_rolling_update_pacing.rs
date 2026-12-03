@@ -26,8 +26,12 @@
 //! and three), how many one batch takes (one and two), the floor that must stay in service
 //! (none, and one), how many batches the replacement therefore takes (one and two), and
 //! whether the policy waits on the replacements' own signals. Nothing here waits for a span to
-//! pass: every wait polls for the CONDITION it is about, on a cadence derived from the
-//! emulator's own replacement span, and the counts asserted are what those polls saw.
+//! pass: every wait, the WATCH of the group included, polls for the CONDITION it is about, and
+//! the counts asserted are what those polls saw — floors on the reads a dip answers rather than
+//! a measure of how fast the host took them, so a loaded host takes fewer and larger looks and
+//! every row holds all the same. The one SPAN a row holds the emulator to is the one the
+//! emulator itself holds: a batch's dip must still be there a good fraction of
+//! `BATCH_REPLACEMENT` after the look that first found it.
 //!
 //! `cloudformation_asg_rolling_update_batches.rs` beside this file is the suite for the batch
 //! BOUNDARIES themselves — which instances one batch may take, and what the signal gate decides
@@ -65,27 +69,47 @@ const IN_SERVICE: &str = "InService";
 /// (`SignalResource$LogicalResourceId`).
 const GROUP: &str = "Asg";
 
-/// How often a row LOOKS at the group while the update runs: a tenth of the span the emulator
-/// gives a batch's replacements, so the cadence follows the emulator rather than a number
-/// written here, and never so fast that a look is a busy wait.
-const LOOK_AGAIN_AFTER: Duration = match BATCH_REPLACEMENT.as_secs() / 10 {
-    0 => Duration::from_millis(250),
-    seconds => Duration::from_secs(seconds),
-};
-
-/// How many looks a row must get IN TOTAL per batch, and how many of them must land while the
-/// batch holds the group below its capacity, before the counts it observed say anything.
+/// How many looks a row must get IN TOTAL per batch, how many of them must find a batch holding
+/// the group below the capacity the replacement works at, and how many of THOSE must come one
+/// after another, before the counts a row observed say anything.
 ///
-/// A third of the looks the cadence above would give an unloaded host, so a host doing other
-/// work as well still gets them.
+/// Each is a floor on the READS a dip answers, never a measure of how quickly the host took
+/// them: a look is taken every time the poll below comes round, so a host doing other work as
+/// well takes fewer and larger looks and the floors still hold. How LONG the dip those looks
+/// found was held for is [`HELD_AT_LEAST`]'s to hold the emulator to, which is where the span
+/// the policy's floor is a floor under is pinned.
 const LOOKS_PER_BATCH: usize = 3;
 const DIPPED_LOOKS_PER_BATCH: usize = 2;
 
-/// How long a row gives the whole replacement, and the conditions it polls for. Generous — a
-/// row's replacement takes one span per batch — and only here so a failure is a failure rather
-/// than a hang.
-const DEADLINE: Duration = Duration::from_secs(300);
+/// How often a row LOOKS at the group while the update runs, and how often every other wait in
+/// this suite looks again at whatever condition it is about.
+///
+/// Both are POLL cadences and neither is a span a row waits out: a look IS the poll of the one
+/// condition the watch is waiting for, the stack settling. The quarter-second the watch keeps is
+/// the cadence of the suites beside this one — fast enough that what a row observes of a batch's
+/// hold is a matter of how long the emulator holds it rather than of how quickly the host
+/// answers a read, and slow enough that a look is not a busy wait.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(250);
 const POLL: Duration = Duration::from_millis(25);
+
+/// How long a row gives the whole replacement. Generous — a row's replacement takes about one of
+/// the emulator's own batch spans per batch, and this is ten of them — and only here so a
+/// failure is a failure rather than a hang.
+const DEADLINE: Duration = BATCH_REPLACEMENT.saturating_mul(10);
+
+/// The least of a batch's dip a row may OBSERVE before it holds the emulator to having HELD it:
+/// half the span the emulator gives a batch's replacements to come up
+/// ([`BATCH_REPLACEMENT`]), which is the span the group holds the capacity a batch took out of
+/// service for.
+///
+/// A lower bound on a span the EMULATOR holds, which is the one kind of span a row can hold it
+/// to without asking anything of the host: the hold is ended by the emulator's own clock, and
+/// all a slow host costs the row is the gap before the first look that found the dip and the gap
+/// after the last. Half the span leaves room for a host answering reads a hundred times slower
+/// than the cadence above, while still failing a batch whose dip is a moment rather than the
+/// span a client watching the group has to be able to read it over.
+const HELD_AT_LEAST: Duration =
+    Duration::from_millis((BATCH_REPLACEMENT.as_millis() / 2) as u64);
 
 /// The whole emulator over one engine, exactly as the binary assembles it.
 fn router() -> MultiServiceRouter {
@@ -400,25 +424,116 @@ async fn deployed(router: &MultiServiceRouter, row: &Row) -> (String, BTreeSet<S
     (group, serving)
 }
 
+/// ONE look at the group: what a single read of it reported, and when it was taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Look {
+    /// The instant the look was taken, which is what a dip's observed HOLD is read off
+    /// ([`Watched::held`]). Only ever read as a lower bound on a span the emulator holds.
+    at: Instant,
+    /// How many instances the group reported in service.
+    serving: usize,
+    /// Whether the replacement had taken any of the instances the group started with out of
+    /// service by the time of this look, which is what tells a batch's DIP apart from the group
+    /// not yet holding the capacity a replacement borrows.
+    replacing: bool,
+}
+
+/// The shape a run of looks saw, for a failure to report: each run of looks reporting the same
+/// in-service count as that count and how many looks it was held for. What a reader moved
+/// through, rather than one entry per look.
+fn shape(looks: &[Look]) -> Vec<(usize, usize)> {
+    let mut shape: Vec<(usize, usize)> = Vec::new();
+    for look in looks {
+        match shape.last_mut() {
+            Some((serving, held)) if *serving == look.serving => *held += 1,
+            _ => shape.push((look.serving, 1)),
+        }
+    }
+    shape
+}
+
 /// What a client watching the group through the whole update saw.
 struct Watched {
     /// The status the stack settled at.
     settled_at: String,
-    /// The in-service count each look reported, in the order they were taken.
-    counts: Vec<usize>,
+    /// Every look, in the order they were taken.
+    looks: Vec<Look>,
+}
+
+/// What one run of looks that all found the same dip saw of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Held {
+    /// How many looks IN A ROW found it: a dip the group HOLDS answers one read after another,
+    /// where one it merely passes through is caught at most once.
+    looks: usize,
+    /// How long the run spanned, from its first look to its last. A LOWER bound on the span the
+    /// emulator held the dip for: it leaves out whatever passed before the run's first look and
+    /// after its last, so a host answering reads slowly observes less of the hold, never more.
+    span: Duration,
 }
 
 impl Watched {
-    /// How many looks landed while the group was below its declared capacity.
-    fn dipped(&self, desired: usize) -> usize {
-        self.counts.iter().filter(|count| **count < desired).count()
+    /// How many looks found a batch holding the group below the capacity the replacement works
+    /// at.
+    fn dipped(&self, working: usize) -> usize {
+        self.looks
+            .iter()
+            .filter(|look| look.replacing && look.serving < working)
+            .count()
+    }
+
+    /// The most of a dip to `serving` instances any one run of looks saw: the run of consecutive
+    /// looks that found the group held there, with a batch of it out of service, that spanned
+    /// the longest.
+    fn held(&self, serving: usize) -> Held {
+        let mut longest = Held::default();
+        let mut run: Option<(Instant, usize)> = None;
+        for look in &self.looks {
+            if !(look.replacing && look.serving == serving) {
+                run = None;
+                continue;
+            }
+            let (first, looks) = run.map_or((look.at, 1), |(first, looks)| (first, looks + 1));
+            run = Some((first, looks));
+            let held = Held {
+                looks,
+                span: look.at.saturating_duration_since(first),
+            };
+            if held.span >= longest.span {
+                longest = held;
+            }
+        }
+        longest
+    }
+
+    /// The lowest in-service count any look reported.
+    fn floor(&self, default: usize) -> usize {
+        self.looks
+            .iter()
+            .map(|look| look.serving)
+            .min()
+            .unwrap_or(default)
+    }
+
+    /// The highest in-service count any look reported.
+    fn ceiling(&self) -> usize {
+        self.looks
+            .iter()
+            .map(|look| look.serving)
+            .max()
+            .unwrap_or_default()
     }
 }
 
-/// Update one row's stack and WATCH the group until the stack settles: one look per
-/// [`LOOK_AGAIN_AFTER`], each recording the group's in-service count, signalling any
+/// Update one row's stack and WATCH the group until the stack settles: a look every
+/// [`LOOK_AGAIN_AFTER`], each recording what the group reported and when, signalling any
 /// replacement a signalled row's gate is waiting for exactly as that instance's own bootstrap
 /// would.
+///
+/// The looks ARE the poll of the one condition this watch is about — the stack reaching a
+/// settled status — so nothing here waits a span out: how many looks a row gets, and how much
+/// of each batch's hold they find, is a matter of how long the emulator holds the batch and not
+/// of how quickly the host answers a read.
 async fn watched_update(
     router: &MultiServiceRouter,
     row: &Row,
@@ -435,11 +550,15 @@ async fn watched_update(
     )
     .await;
     let deadline = Instant::now() + DEADLINE;
-    let mut counts = Vec::new();
+    let mut looks: Vec<Look> = Vec::new();
     let mut signalled: BTreeSet<String> = BTreeSet::new();
     loop {
         let serving = in_service(router, group).await;
-        counts.push(serving.len());
+        looks.push(Look {
+            at: Instant::now(),
+            serving: serving.len(),
+            replacing: !originals.is_subset(&serving),
+        });
         if row.wait_on_signals {
             for instance_id in serving.difference(originals) {
                 if signalled.insert(instance_id.clone()) {
@@ -451,14 +570,15 @@ async fn watched_update(
         if settled(&status) {
             return Watched {
                 settled_at: status,
-                counts,
+                looks,
             };
         }
         assert!(
             Instant::now() < deadline,
             "case {:?}: the update never settled: it is {status:?} after the in-service counts \
-             {counts:?}, with the failures {:?}",
+             {:?}, with the failures {:?}",
             row.case,
+            shape(&looks),
             failed_events(router, row.stack).await
         );
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
@@ -466,9 +586,10 @@ async fn watched_update(
 }
 
 /// Deploy one row, update it while watching the group, and hold the whole replacement to the
-/// rule: the dip is held at the capacity the batch leaves, a reader sees it, the floor is never
-/// breached, the group is never taken past the capacity it works at, and the update completes
-/// with every instance of the earlier configuration replaced.
+/// rule: the dip is held at the capacity the batch leaves, a reader sees it there read after
+/// read and for a good fraction of the span a batch's replacements take to come up, the floor is
+/// never breached, the group is never taken past the capacity it works at, and the update
+/// completes with every instance of the earlier configuration replaced.
 pub(crate) async fn a_watched_rolling_update(row: &Row) {
     let case = row.case;
     let router = router();
@@ -480,7 +601,9 @@ pub(crate) async fn a_watched_rolling_update(row: &Row) {
     );
 
     let watched = watched_update(&router, row, &group, &originals).await;
-    let counts = &watched.counts;
+    // The in-service counts the looks reported, as the runs a reader moved through: what every
+    // failure below prints.
+    let counts = shape(&watched.looks);
     assert_eq!(
         watched.settled_at, "UPDATE_COMPLETE",
         "case {case:?}: expected the paced replacement to complete, got {:?} after the \
@@ -491,12 +614,11 @@ pub(crate) async fn a_watched_rolling_update(row: &Row) {
 
     // A reader got to look at the group several times per batch, which is what makes the
     // counts below evidence rather than one glance at a swap.
-    let looks = counts.len();
+    let looks = watched.looks.len();
     assert!(
         looks >= LOOKS_PER_BATCH * row.batches,
-        "case {case:?}: a client looking every {LOOK_AGAIN_AFTER:?} must get at least \
-         {LOOKS_PER_BATCH} look(s) per batch of the {} this replacement takes, got {looks} \
-         ({counts:?})",
+        "case {case:?}: a client polling the group must get at least {LOOKS_PER_BATCH} look(s) \
+         per batch of the {} this replacement takes, got {looks} ({counts:?})",
         row.batches
     );
     let dipped = watched.dipped(row.working);
@@ -506,12 +628,32 @@ pub(crate) async fn a_watched_rolling_update(row: &Row) {
          held below the {} instance(s) it works at, got {dipped} of {looks} ({counts:?})",
         row.working
     );
+    // ...and the dip is HELD rather than passed through: looks ONE AFTER ANOTHER found the group
+    // at the count the batch leaves it at, and they span at least half the span the emulator
+    // gives a batch's replacements to come up — the dip a canary or a deployment gate reading the
+    // group has to be able to catch and then keep reading, which a dip of a moment is not.
+    let held = watched.held(row.dipped_to());
+    assert!(
+        held.looks >= DIPPED_LOOKS_PER_BATCH,
+        "case {case:?}: the dip to {} in-service instance(s) must be held across at least \
+         {DIPPED_LOOKS_PER_BATCH} look(s) in a row, the longest held run being {} ({counts:?})",
+        row.dipped_to(),
+        held.looks
+    );
+    assert!(
+        held.span >= HELD_AT_LEAST,
+        "case {case:?}: the dip to {} in-service instance(s) must be held for at least \
+         {HELD_AT_LEAST:?} of the {BATCH_REPLACEMENT:?} a batch's replacements take to come up, \
+         and the looks that found it span only {:?} ({counts:?})",
+        row.dipped_to(),
+        held.span
+    );
 
     // The deepest the group was taken is exactly the batch the policy allows: a lower count
     // means a batch larger than `MaxBatchSize`, and the capacity it works at means nothing was
     // ever taken out of service — the replacements were launched before the instances they
     // replace left, which this policy does not do.
-    let floor = counts.iter().copied().min().unwrap_or(row.working);
+    let floor = watched.floor(row.working);
     assert_eq!(
         floor,
         row.dipped_to(),
@@ -530,7 +672,7 @@ pub(crate) async fn a_watched_rolling_update(row: &Row) {
     // ...and it never took the group PAST the capacity it works at: this policy replaces in
     // place, and borrows capacity only where the floor leaves it nothing to spare — which its
     // `MaxSize` is the ceiling on.
-    let ceiling = counts.iter().copied().max().unwrap_or_default();
+    let ceiling = watched.ceiling();
     assert!(
         ceiling <= row.working && row.working <= row.max_size,
         "case {case:?}: the replacement must not take the group past the {} instance(s) it \
