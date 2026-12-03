@@ -915,12 +915,12 @@ impl DbClusterRecord {
     /// AWS uses for a cluster's automated backup under this service's `rds` ARN namespace,
     /// and it carries the cluster's immutable resource id rather than its identifier,
     /// which can be renamed.
+    ///
+    /// The ONE reading of that form ([`cluster_automated_backup_arn`]), shared with the
+    /// RETAINED record a delete leaves behind, so the ARN a caller read before the cluster
+    /// was deleted still names the backup after it.
     pub fn automated_backup_arn(&self) -> String {
-        emulator_server::emulator_arn(
-            ARN_NAMESPACE,
-            &self.region,
-            &format!("cluster-auto-backup:{}", self.resource_id),
-        )
+        cluster_automated_backup_arn(&self.region, &self.resource_id)
     }
 
     /// The VPC this cluster sits in: the one its DB subnet group's subnets belong to, which

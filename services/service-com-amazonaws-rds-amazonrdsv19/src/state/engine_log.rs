@@ -12,10 +12,12 @@
 //! operations report: the file's size is the size of those lines, and its last-written time is
 //! the instant of the last one.
 //!
-//! An instance has the server log its engine writes ([`log_file_name`]), and the MySQL family
-//! also has the GENERAL QUERY LOG, a file of its own that carries the statements the server
-//! ran while `general_log` was on ([`MYSQL_GENERAL_LOG_FILE`]); a file nothing has written to
-//! is not one the instance has.
+//! An instance has the log files its engine's own RDS log configuration writes, which is a
+//! set per engine family ([`published_log_files`]): the engine's log ([`log_file_name`]), the
+//! generation RDS is currently writing where that engine's log ROTATES into one, and the
+//! generations it retains; the MySQL family also has the GENERAL QUERY LOG, a file of its own
+//! that carries the statements the server ran while `general_log` was on
+//! ([`MYSQL_GENERAL_LOG_FILE`]). A file nothing has written to is not one the instance has.
 //!
 //! Each log lives ON the DB instance record, so it is removed with the instance and is
 //! bounded by [`MAX_LOG_ENTRIES`] lines of at most [`MAX_LOG_LINE_LEN`] characters each.
@@ -92,33 +94,205 @@ impl InstanceLog {
 
     /// The file's lines as a client downloading it reads them.
     pub fn lines(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .map(|entry| entry.line.clone())
-            .collect()
+        self.whole().lines()
     }
 
     /// `DescribeDBLogFilesDetails$Size`: "The size, in bytes, of the log file" — the size
     /// of the lines above, each with its newline, so it cannot disagree with what a
     /// download returns.
     pub fn size(&self) -> i64 {
-        let bytes: usize = self
-            .lines()
-            .iter()
-            .map(|line| line.len() + "\n".len())
-            .sum();
-        i64::try_from(bytes).unwrap_or(i64::MAX)
+        self.whole().size()
     }
 
     /// `DescribeDBLogFilesDetails$LastWritten`: "A POSIX timestamp when the last log entry
     /// was written", which Amazon RDS reports in MILLISECONDS, or `None` for a log with no
     /// lines yet.
     pub fn last_written(&self) -> Option<i64> {
+        self.whole().last_written()
+    }
+
+    /// Every line of this log as ONE file: what a log whose engine writes a single file
+    /// holds, and what the engine's own log file holds where that log also rotates
+    /// ([`published_log_files`]).
+    pub fn whole(&self) -> LogFileView<'_> {
+        LogFileView {
+            entries: &self.entries,
+        }
+    }
+
+    /// The lines of this log that fall in the hour `hour` BEGAN, where `hour` is an instant
+    /// inside it, as one rotated generation of the file.
+    ///
+    /// The entries are kept oldest first, so one hour's lines are a contiguous run of them:
+    /// the generation is a window over the stored log rather than a copy of it, which is what
+    /// keeps a rotated file's size and last-written time those of the lines it really holds.
+    fn hour(&self, hour: i64) -> LogFileView<'_> {
+        let first = self
+            .entries
+            .iter()
+            .position(|entry| entry_hour(entry) == hour);
+        let Some(first) = first else {
+            return LogFileView { entries: &[] };
+        };
+        let past = self.entries[first..]
+            .iter()
+            .position(|entry| entry_hour(entry) != hour)
+            .map_or(self.entries.len(), |offset| first + offset);
+        LogFileView {
+            entries: &self.entries[first..past],
+        }
+    }
+
+    /// The hours this log holds lines in, oldest first: one rotated generation each.
+    fn hours(&self) -> Vec<i64> {
+        let mut hours: Vec<i64> = Vec::new();
+        for entry in &self.entries {
+            let hour = entry_hour(entry);
+            if hours.last() != Some(&hour) {
+                hours.push(hour);
+            }
+        }
+        hours
+    }
+}
+
+/// ONE log FILE of a DB instance: the lines of the instance's stored log that this file holds
+/// — every one of them for the engine's own log, and one hour's run for a rotated generation
+/// ([`published_log_files`]).
+///
+/// A window over the stored lines, never a copy, so what `DescribeDBLogFiles` reports about a
+/// file and what `DownloadDBLogFilePortion` serves from it are the same lines.
+#[derive(Debug, Clone, Copy)]
+pub struct LogFileView<'a> {
+    /// The entries this file holds, oldest first.
+    entries: &'a [LogEntry],
+}
+
+impl LogFileView<'_> {
+    /// The file's lines as a client downloading it reads them.
+    pub fn lines(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|entry| entry.line.clone())
+            .collect()
+    }
+
+    /// `DescribeDBLogFilesDetails$Size`: "The size, in bytes, of the log file" — the size of
+    /// the lines above, each with its newline, so it cannot disagree with what a download
+    /// returns.
+    pub fn size(&self) -> i64 {
+        let bytes: usize = self
+            .entries
+            .iter()
+            .map(|entry| entry.line.len() + "\n".len())
+            .sum();
+        i64::try_from(bytes).unwrap_or(i64::MAX)
+    }
+
+    /// `DescribeDBLogFilesDetails$LastWritten`: "A POSIX timestamp when the last log entry
+    /// was written", which Amazon RDS reports in MILLISECONDS, or `None` for a file with no
+    /// lines yet.
+    pub fn last_written(&self) -> Option<i64> {
         self.entries
             .last()
             .map(|entry| (entry.at.as_secs_f64() * 1_000.0) as i64)
     }
+
+    /// Whether anything has been written to this file at all. A file nothing has written to
+    /// is not one the instance HAS, so it is not reported or served.
+    pub fn is_written(&self) -> bool {
+        !self.entries.is_empty()
+    }
 }
+
+/// The hour of the wall clock a log entry was written in, counted from the epoch: the
+/// generation an hourly rotation puts that line in.
+fn entry_hour(entry: &LogEntry) -> i64 {
+    (entry.at.as_secs_f64() / SECONDS_PER_HOUR as f64).floor() as i64
+}
+
+/// How many seconds one hourly generation covers.
+const SECONDS_PER_HOUR: i64 = 60 * 60;
+
+/// How many hours of the clock a day has, which an hourly generation's own suffix counts
+/// within: the MySQL family's retained generations are suffixed with the HOUR OF DAY they
+/// hold (`error/mysql-error-running.log.0` through `.23`), not with a running count.
+const HOURS_PER_DAY: i64 = 24;
+
+/// The log FILES a DB instance running `engine` has, given the engine's own log and the
+/// general query log it may also have written.
+///
+/// One set per engine family, as Amazon RDS publishes it in "Monitoring Amazon RDS log files"
+/// (Amazon RDS User Guide) and lists it through `DescribeDBLogFiles`:
+///
+/// * the MySQL family (MySQL, MariaDB and Aurora MySQL) has the ERROR LOG
+///   `error/mysql-error.log` and, beside it, the file the server is currently writing,
+///   `error/mysql-error-running.log`, which "is flushed every 5 minutes" and is "rotated
+///   every hour", the rotated generations being retained for 24 hours under the hour of day
+///   they hold (`error/mysql-error-running.log.0` through `.23`). So such an instance has more
+///   than one describable log file from the moment its engine has logged a line. The error log
+///   and the running file hold the SAME lines while those lines are within the current
+///   generation, because the error log is what the running file is flushed into — which is why
+///   each file's size and last-written time are those of the lines IT holds rather than a
+///   partition of the log, exactly as the two files report on Amazon RDS.
+/// * every other engine family has the ONE log file its own page names
+///   ([`log_file_name`]): this service publishes one name for it, so one file is what the
+///   instance has.
+///
+/// The MySQL family's general query log is a file of its own either way
+/// ([`MYSQL_GENERAL_LOG_FILE`]).
+///
+/// Each entry is a window over the lines the instance really logged, and a file nothing has
+/// written to is left out — "a DB log file for the DB instance" is a file that exists.
+pub fn published_log_files<'a>(
+    engine: &str,
+    log: &'a InstanceLog,
+    general_query_log: &'a InstanceLog,
+) -> Vec<(String, LogFileView<'a>)> {
+    let mut files: Vec<(String, LogFileView<'a>)> =
+        vec![(log_file_name(engine).to_string(), log.whole())];
+    if rotates_hourly(engine) {
+        let hours = log.hours();
+        for (index, hour) in hours.iter().enumerate() {
+            // The generation the server is writing NOW is the file without a suffix; the ones
+            // behind it are the retained generations, each named for the hour of day it holds.
+            let name = match index + 1 == hours.len() {
+                true => MYSQL_RUNNING_LOG_FILE.to_string(),
+                false => format!(
+                    "{MYSQL_RUNNING_LOG_FILE}.{}",
+                    hour.rem_euclid(HOURS_PER_DAY)
+                ),
+            };
+            files.push((name, log.hour(*hour)));
+        }
+    }
+    if general_query_log.whole().is_written() {
+        files.push((
+            MYSQL_GENERAL_LOG_FILE.to_string(),
+            general_query_log.whole(),
+        ));
+    }
+    files.retain(|(_, file)| file.is_written());
+    files.sort_by(|(left, _), (right, _)| left.cmp(right));
+    files
+}
+
+/// Whether the log of an instance running `engine` is one Amazon RDS ROTATES into a
+/// generation file of its own, so the instance has those generations beside the engine's log.
+///
+/// Source: the MySQL family's own page (see [`published_log_files`]), which is where the
+/// generation file this service publishes a name for is documented
+/// ([`MYSQL_RUNNING_LOG_FILE`]).
+fn rotates_hourly(engine: &str) -> bool {
+    log_file_name(engine) == MYSQL_ERROR_LOG_FILE
+}
+
+/// The file the MySQL family's server is CURRENTLY writing its error log into, as Amazon RDS
+/// names it in `DescribeDBLogFiles`; see [`published_log_files`] for the rotation it names.
+pub const MYSQL_RUNNING_LOG_FILE: &str = "error/mysql-error-running.log";
+
+/// The MySQL family's ERROR LOG, the name [`log_file_name`] gives that family.
+const MYSQL_ERROR_LOG_FILE: &str = "error/mysql-error.log";
 
 /// The name of the log file a DB instance running `engine` writes.
 ///

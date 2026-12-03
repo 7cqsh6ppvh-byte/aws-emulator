@@ -454,6 +454,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_performance_insights_retention_period(period)
                 .map_err(ModifyDBClusterError::invalid_parameter_value)?;
         }
+        // `MonitoringInterval` names the period Enhanced Monitoring collects OS metrics at,
+        // so it is held to the values the member publishes before anything is stored
+        // ([`crate::state::check_monitoring_interval`]).
+        if let Some(seconds) = input.monitoring_interval {
+            crate::state::check_monitoring_interval(seconds)
+                .map_err(ModifyDBClusterError::invalid_parameter_value)?;
+        }
         if let Some(exports) = &input.cloudwatch_logs_export_configuration {
             for (member, values) in [
                 ("EnableLogTypes", exports.enable_log_types.as_ref()),

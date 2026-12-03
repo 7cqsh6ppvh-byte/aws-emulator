@@ -6,8 +6,12 @@
 //!
 //! An automated backup is not a record a caller creates: a DB cluster HAS one exactly while
 //! it retains automated backups ("the number of days for which automated backups are
-//! retained"), so every backup reported here is projected from the cluster it is of, and a
-//! cluster that retains none has none to report. An identifier that resolves to no such
+//! retained"), so the backup of a cluster this store still holds is projected from that
+//! cluster — `active` — and a cluster that retains none has none to report. "Displays
+//! backups for both current and deleted DB clusters": a cluster deleted with
+//! `DeleteAutomatedBackups` turned off leaves a `retained` record behind, which this
+//! operation reports beside the `active` ones ([`crate::state::RetainedClusterBackupRecord`])
+//! until `DeleteDBClusterAutomatedBackup` reclaims it. An identifier that resolves to no such
 //! backup is `DBClusterAutomatedBackupNotFoundFault`.
 //!
 //! ## Shape of an operation
@@ -184,12 +188,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_due_transitions(&region);
 
         // RDS is regional: a request sees only the automated backups of the region it was
-        // signed for, and only the clusters that retain any have one at all.
-        let mut candidates: Vec<&crate::state::DbClusterRecord> = store
+        // signed for. "Displays backups for both current and deleted DB clusters": a cluster
+        // this store still holds has an `active` backup projected from its own record, and a
+        // cluster that has been deleted with its backup retained leaves a `retained` record
+        // behind ([`crate::state::RetainedClusterBackupRecord`]) — one report over both
+        // sources, keyed by the cluster's immutable resource id so a page boundary is a
+        // cursor that cannot move when a cluster is renamed.
+        let mut candidates: Vec<(String, DBClusterAutomatedBackup)> = store
             .clusters_in(&region)
             .into_iter()
-            .filter(|cluster| cluster.has_automated_backup())
+            .filter(|cluster| cluster.reports_own_automated_backup())
+            .map(|cluster| (cluster.resource_id.clone(), cluster.automated_backup_to_wire()))
+            .chain(
+                store
+                    .retained_cluster_backups_in(&region)
+                    .into_iter()
+                    .map(|backup| (backup.resource_id.clone(), backup.to_wire())),
+            )
             .collect();
+        candidates.sort_by(|(left, _), (right, _)| left.cmp(right));
         // "The user-supplied DB cluster identifier" and "the resource ID of the DB
         // cluster" each narrow the report to one cluster's backup, and a value that
         // resolves to no backup is the modelled not-found fault — which is also the answer
@@ -201,13 +218,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let requested = crate::state::db_cluster_lookup_identifier(requested)
                 .map_err(DescribeDBClusterAutomatedBackupsError::invalid_parameter_value)?;
             let identifier = requested.to_ascii_lowercase();
-            candidates.retain(|cluster| cluster.identifier == identifier);
+            candidates.retain(|(_, backup)| {
+                backup.db_cluster_identifier.as_deref() == Some(identifier.as_str())
+            });
             if candidates.is_empty() {
                 return Err(not_found(requested));
             }
         }
         if let Some(requested) = &input.db_cluster_resource_id {
-            candidates.retain(|cluster| cluster.resource_id == *requested);
+            candidates.retain(|(resource_id, _)| resource_id.eq_ignore_ascii_case(requested));
             if candidates.is_empty() {
                 return Err(not_found(requested));
             }
@@ -215,10 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let matching: Vec<(String, DBClusterAutomatedBackup)> = candidates
             .into_iter()
-            .filter(|cluster| filters.iter().all(|filter| matches_filter(cluster, filter)))
-            // Keyed by the cluster's immutable resource id, so a page boundary is a cursor
-            // that cannot move when a cluster is renamed.
-            .map(|cluster| (cluster.resource_id.clone(), cluster.automated_backup_to_wire()))
+            .filter(|(_, backup)| filters.iter().all(|filter| matches_filter(backup, filter)))
             .collect();
 
         // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
@@ -234,17 +250,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The modelled not-found fault for a value that resolves to no automated backup.
 ///
-/// Amazon RDS words it as a statement about the BACKUP, naming its own resource type and
-/// the DB cluster the request named it by — `DBClusterAutomatedBackup for DBCluster
-/// <value> not found.` — rather than as a sentence about the cluster. `requested` is the
-/// value the request carried, whichever member narrowed the report (the cluster identifier
-/// or the cluster's resource id), so a caller matching the message against what it sent
-/// finds it there.
+/// Amazon RDS words it as a statement about the BACKUP, naming its own resource type and the DB
+/// cluster the request named it by, rather than as a sentence about the cluster
+/// ([`crate::state::cluster_automated_backup_not_found_message`]). `requested` is the value the
+/// request carried, whichever member narrowed the report (the cluster identifier or the
+/// cluster's resource id), so a caller matching the message against what it sent finds it
+/// there. The DELETE of a backup words the same fault as the model states that error class,
+/// which is a sentence with no variable part at all.
 fn not_found(requested: &str) -> DescribeDBClusterAutomatedBackupsError {
     DescribeDBClusterAutomatedBackupsErrorModeled::DBClusterAutomatedBackupNotFoundFault(
         DBClusterAutomatedBackupNotFoundFault {
-            message: Some(format!(
-                "DBClusterAutomatedBackup for DBCluster {requested} not found."
+            message: Some(crate::state::cluster_automated_backup_not_found_message(
+                requested,
             )),
         },
     )
@@ -269,20 +286,32 @@ fn check_filter_names(filters: &[Filter]) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the backup of `cluster` matches one filter: true when any of the filter's values
+/// Whether one automated backup matches one filter: true when any of the filter's values
 /// matches the member that filter names. "Filter values are case-sensitive."
-fn matches_filter(cluster: &crate::state::DbClusterRecord, filter: &Filter) -> bool {
+///
+/// Read off the PROJECTION rather than off either source record, so the backup of a cluster
+/// this store still holds and the retained backup of one it no longer holds are narrowed by
+/// the same reading of each filter.
+fn matches_filter(backup: &DBClusterAutomatedBackup, filter: &Filter) -> bool {
+    /// The member `wanted` is compared against, as the projection carries it.
+    fn names(member: Option<&String>, wanted: &str) -> bool {
+        member.is_some_and(|value| value == wanted)
+    }
+
     filter.values.iter().any(|wanted| match filter.name.as_str() {
         // The member documents one value for this filter, `retained` — "automated backups
-        // for deleted clusters" — which is the status of a backup whose cluster is gone; a
-        // backup reported here belongs to a cluster that is still stored, so it is `active`
-        // and a request filtering for `retained` matches none of them.
-        "status" => *wanted == crate::state::DB_CLUSTER_AUTOMATED_BACKUP_STATUS_ACTIVE,
+        // for deleted clusters" — and the backup of a cluster this store still holds is
+        // `active`, so each matches the status its own projection publishes.
+        "status" => names(backup.status.as_ref(), wanted),
         // "Accepts DB cluster identifiers and Amazon Resource Names (ARNs)."
-        "db-cluster-id" => *wanted == cluster.identifier || *wanted == cluster.arn(),
+        "db-cluster-id" => {
+            names(backup.db_cluster_identifier.as_ref(), wanted)
+                || names(backup.db_cluster_arn.as_ref(), wanted)
+        }
         // "Accepts DB resource identifiers and Amazon Resource Names (ARNs)."
         "db-cluster-resource-id" => {
-            *wanted == cluster.resource_id || *wanted == cluster.automated_backup_arn()
+            names(backup.db_cluster_resource_id.as_ref(), wanted)
+                || names(backup.db_cluster_automated_backups_arn.as_ref(), wanted)
         }
         // Unreachable: `check_filter_names` has already refused every name outside
         // `SUPPORTED_FILTER_NAMES`. A `&str` match needs the arm all the same.

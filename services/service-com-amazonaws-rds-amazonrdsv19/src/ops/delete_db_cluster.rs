@@ -411,6 +411,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The automated backup this delete is asked to KEEP, taken from the cluster as it
+        // stands: "the database cluster properties that existed at the time you deleted the
+        // source cluster". `DeleteAutomatedBackups` — "specifies whether to remove automated
+        // backups immediately after the DB cluster is deleted … the default is to remove
+        // automated backups immediately" — so a backup outlives the cluster only where the
+        // request asked for exactly that by sending the member FALSE, and only a cluster that
+        // HAS an automated backup leaves one at all: one whose `BackupRetentionPeriod` is
+        // zero keeps no backups to retain ([`crate::state::DbClusterRecord::
+        // has_automated_backup`]). It is kept below, once every refusal has been answered,
+        // so a delete that is refused retains nothing.
+        let retained = match input.delete_automated_backups == Some(false) {
+            true => store
+                .db_clusters
+                .get(&key)
+                .filter(|cluster| cluster.has_automated_backup())
+                .map(crate::state::RetainedClusterBackupRecord::of),
+            false => None,
+        };
+        // The region's RETAINED automated backup allowance, read before the delete is
+        // accepted: reaching it is the modelled `DBClusterAutomatedBackupQuotaExceededFault`
+        // and the cluster is not deleted either — a delete that cannot keep the backup it was
+        // asked to keep performs nothing.
+        if retained.as_ref().is_some_and(|backup| {
+            !store.has_room_for_retained_cluster_backup(&region, &backup.resource_id)
+        }) {
+            return Err(
+                DeleteDBClusterErrorModeled::DBClusterAutomatedBackupQuotaExceededFault(
+                    DBClusterAutomatedBackupQuotaExceededFault {
+                        // The statement the fault itself is documented as, with the quota this
+                        // service holds the Region to in place of the DB cluster quota it is
+                        // documented as being the same as.
+                        message: Some(format!(
+                            "The quota for retained automated backups was exceeded. This \
+                             prevents you from retaining any additional automated backups. The \
+                             retained automated backups quota is {}.",
+                            crate::state::RETAINED_CLUSTER_BACKUP_QUOTA_PER_REGION
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Every refusal is behind us, so the delete is ACCEPTED from here.
         //
         // What the request asked for decides what the cluster is doing now. A delete that
@@ -506,6 +549,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cluster as it found it — the `deleting` the record now carries is the status the
         // NEXT read reports, which is where a waiter picks the delete up.
         let answered = if final_snapshot { accepted } else { found };
+        // The automated backup the delete was asked to keep, stored now that the delete is
+        // accepted: the cluster record itself is dropped when the removal falls due, and this
+        // record is what `DescribeDBClusterAutomatedBackups` reports as `retained` after that
+        // and `DeleteDBClusterAutomatedBackup` reclaims.
+        if let Some(backup) = retained {
+            store.retain_cluster_automated_backup(backup);
+        }
         // A Multi-AZ DB cluster's members are terminated with it, as the operation
         // documents; each reports `deleting` and is removed by the same clock.
         //
@@ -654,13 +704,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .await;
         }
 
-        // `DeleteAutomatedBackups` "specifies whether to remove automated backups
-        // immediately after the DB cluster is deleted", and the documented default is to
-        // remove them. This service schedules no automated backup for a cluster at all —
-        // there is no automated-backup store, and `DescribeDBClusterAutomatedBackups` is
-        // scaffolded — so the cluster has none to retain or remove and the member leaves
-        // nothing to do either way.
-        let _ = input.delete_automated_backups;
+        // `DeleteAutomatedBackups` is answered above, where the delete is accepted: the
+        // backup it was asked to keep is stored as a retained record there, and a delete that
+        // takes the documented default leaves nothing behind.
 
         Ok(DeleteDBClusterOutput {
             db_cluster: Some(db_cluster),

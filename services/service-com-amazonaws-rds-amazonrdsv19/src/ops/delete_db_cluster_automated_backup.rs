@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDBClusterAutomatedBackup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDBClusterAutomatedBackup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reclaims the RETAINED automated backup of a DB cluster that has been deleted. This is the
+//! ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDBClusterAutomatedBackup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Deletes automated backups using the DbClusterResourceId value of the source DB cluster":
+//! the one backup that id names, which is the record `DeleteDBCluster` left behind when it was
+//! asked to keep it ([`crate::state::RetainedClusterBackupRecord`]). The operation also takes
+//! "the Amazon Resource Name (ARN) of the automated backups" in that member, so either
+//! spelling of the backup is resolved. The call answers the backup it removed, after which
+//! `DescribeDBClusterAutomatedBackups` reports it no more and a repeat delete is the modelled
+//! not-found fault.
+//!
+//! The backup of a cluster this service STILL holds is not this call's to delete — "the
+//! automated backup is in an invalid state. For example, this automated backup is associated
+//! with an active cluster" — so such an id is refused
+//! `InvalidDBClusterAutomatedBackupStateFault` and nothing is removed; `DeleteDBCluster` is
+//! what retires those.
 //!
 //! ## Shape of an operation
 //!
@@ -142,18 +149,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDBClusterAutomatedBackup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDBClusterAutomatedBackupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDBClusterAutomatedBackup"))
+        let region = crate::state::request_region(ctx)
+            .map_err(DeleteDBClusterAutomatedBackupError::validation)?;
+        // "Deletes automated backups using the DbClusterResourceId value of the source DB
+        // cluster OR the Amazon Resource Name (ARN) of the automated backups": either spelling
+        // names the one backup of one cluster, so the value is read to the resource id it
+        // carries before anything is resolved against it
+        // ([`crate::state::cluster_resource_id_named_by`]) — the same two spellings the report
+        // resolves in its `db-cluster-resource-id` filter.
+        let requested = crate::state::cluster_resource_id_named_by(&input.db_cluster_resource_id);
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a delete nothing performed.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // The transitions the clock already made due — owed at this instant whether or not
+        // anybody called — so the backup this delete is judged against is the current one: a
+        // cluster whose own delete has run its course is gone by now, which is what leaves its
+        // RETAINED backup as the only one under this id.
+        store.settle_due_transitions(&region);
+
+        // "The automated backup is in an invalid state. For example, this automated backup is
+        // associated with an active cluster": the backup of a LIVE cluster goes with that
+        // cluster — `DeleteDBCluster` is what retires it — so this call refuses it and deletes
+        // nothing. RDS is regional: only the region the request was signed for is in scope.
+        let active = store
+            .cluster_with_automated_backup_named(&region, &requested)
+            .map(|cluster| cluster.identifier.clone());
+        if let Some(identifier) = active {
+            return Err(
+                DeleteDBClusterAutomatedBackupErrorModeled::InvalidDBClusterAutomatedBackupStateFault(
+                    InvalidDBClusterAutomatedBackupStateFault {
+                        message: Some(format!(
+                            "The automated backup is associated with the active DB cluster \
+                             {identifier} and can't be deleted."
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The retained backup is REMOVED and reported back as it was: "an automated backup of
+        // a DB cluster ... the database cluster properties that existed at the time you
+        // deleted the source cluster", which is what the caller is told it deleted. A value
+        // that resolves to no backup at all is the modelled not-found fault, worded as the
+        // model states that error class — fixed text, naming no value
+        // ([`crate::state::delete_cluster_automated_backup_not_found_message`]); the REPORT
+        // words the same fault about the cluster it was narrowed to.
+        let Some(removed) = store.remove_retained_cluster_backup(&region, &requested) else {
+            return Err(
+                DeleteDBClusterAutomatedBackupErrorModeled::DBClusterAutomatedBackupNotFoundFault(
+                    DBClusterAutomatedBackupNotFoundFault {
+                        message: Some(
+                            crate::state::delete_cluster_automated_backup_not_found_message(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(DeleteDBClusterAutomatedBackupOutput {
+            db_cluster_automated_backup: Some(removed.to_wire()),
+        })
     }
 }

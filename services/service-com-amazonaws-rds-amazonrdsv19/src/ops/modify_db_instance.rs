@@ -386,6 +386,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_performance_insights_retention_period(period)
                 .map_err(ModifyDBInstanceError::invalid_parameter_value)?;
         }
+        // `MonitoringInterval` names the period Enhanced Monitoring collects this instance's
+        // OS metrics at, so it is held to the values the member publishes before anything is
+        // stored ([`crate::state::check_monitoring_interval`]) — the same rule the create is
+        // held to, so a modification cannot leave an interval a create would have refused.
+        if let Some(seconds) = input.monitoring_interval {
+            crate::state::check_monitoring_interval(seconds)
+                .map_err(ModifyDBInstanceError::invalid_parameter_value)?;
+        }
         // The log types `CloudwatchLogsExportConfiguration` names are STORED on the instance
         // and are what the groups below are provisioned from, so each list's length and each
         // entry are bounded where they enter the handler, exactly as `ModifyDBCluster` bounds
@@ -1120,6 +1128,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed = true;
             record.monitoring_interval = value;
         }
+        // `MonitoringRoleArn`: the role Enhanced Monitoring publishes under. `PendingModified
+        // Values` carries no member for it, so the change lands as soon as possible whatever
+        // `ApplyImmediately` says, like the interval beside it — the two together are what
+        // decides whether the instance publishes at all
+        // ([`crate::state::enhanced_monitoring`]).
+        if let Some(value) = input.monitoring_role_arn {
+            changed = true;
+            record.monitoring_role_arn = Some(value);
+        }
         // `ReplicaMode`: "the open mode of a replica database", which only a read replica of
         // the engine families that HAVE an open mode runs in — so it is written only onto
         // such an instance ([`crate::state::DbInstanceRecord::replica_mode`] is what reports
@@ -1272,6 +1289,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .lock()
                 .record_monitoring(&dbi_resource_id, monitoring);
         }
+        drop(store);
+        // Enhanced Monitoring follows the configuration the instance carries NOW: a
+        // modification that turns an interval on starts the documents, and one that sets it
+        // back to 0 stops them ([`crate::state::enhanced_monitoring`]). Driven here, with the
+        // guard released — the publisher takes this same store, and its publication reaches
+        // CloudWatch Logs over the in-process transport.
+        crate::state::drive_enhanced_monitoring(&self.engine, ctx.callback());
 
         Ok(ModifyDBInstanceOutput {
             db_instance: Some(db_instance),

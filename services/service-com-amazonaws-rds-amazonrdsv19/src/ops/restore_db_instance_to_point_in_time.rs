@@ -992,6 +992,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // of this operation, so Enhanced Monitoring is off and the insights mode is
                 // the one a new instance gets.
                 monitoring_interval: crate::state::DEFAULT_MONITORING_INTERVAL,
+                // Enhanced Monitoring being off, the restored instance publishes nothing and
+                // so names no role to publish under.
+                monitoring_role_arn: None,
                 performance_insights_enabled: false,
                 performance_insights_kms_key_id: None,
                 performance_insights_retention_period: None,

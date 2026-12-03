@@ -360,6 +360,10 @@ mod cluster_endpoint_names;
 // backups has, and the record a delete that asked to keep it leaves behind.
 mod instance_automated_backups;
 pub use instance_automated_backups::*;
+// The same for a DB CLUSTER: the `active` backup of a cluster this store holds, and the
+// `retained` record a delete that asked to keep it leaves behind.
+mod cluster_automated_backups;
+pub use cluster_automated_backups::*;
 // And the REPLICATION of those automated backups to another Amazon Web Services Region: the
 // destination Region's own record of one, which the start enables and the stop ends.
 mod instance_backup_replication;
@@ -377,6 +381,13 @@ pub use metric_publisher::PublisherClock;
 // CONNECTIONS it is holding, which an alarm over connection load is evaluated from.
 pub mod instance_metrics;
 pub use instance_metrics::{drive_instance_metrics, InstanceMetricPublisher};
+// ENHANCED MONITORING: the OS metric documents a monitored DB instance publishes into its own
+// CloudWatch Logs group, and the interval the caller asked to be monitored at.
+pub mod enhanced_monitoring;
+pub use enhanced_monitoring::{
+    check_monitoring_interval, drive_enhanced_monitoring, EnhancedMonitoringPublisher,
+    MONITORING_INTERVALS, OS_METRICS_LOG_GROUP,
+};
 // How many client SESSIONS a DB resource is serving, which both the connections series and the
 // idleness an auto-pause is owed on read through one traversal.
 mod instance_connections;
@@ -537,6 +548,19 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// ([`DbInstanceRecord::automated_backup_to_wire`]), so an instance and its automated
     /// backup cannot disagree.
     pub db_instance_automated_backups: BTreeMap<RegionalKey, RetainedInstanceBackupRecord>,
+    /// The RETAINED automated backups of DB CLUSTERS that have been DELETED, by
+    /// `(region, DbClusterResourceId)` — the id of the source cluster, which "can't be
+    /// changed and ... is unique to an Amazon Web Services Region", so one deleted cluster
+    /// leaves one record here. Ordered, so `DescribeDBClusterAutomatedBackups` pages
+    /// deterministically within a region.
+    ///
+    /// `DeleteDBCluster` with `DeleteAutomatedBackups` turned off inserts here — bounded by
+    /// [`RETAINED_CLUSTER_BACKUP_QUOTA_PER_REGION`] per region and by [`MAX_REGIONS`]
+    /// regions — and `DeleteDBClusterAutomatedBackup` is the reclamation path. The `active`
+    /// backups of clusters this store still holds are NOT here: they are projected from the
+    /// cluster records themselves ([`DbClusterRecord::automated_backup_to_wire`]), so a
+    /// cluster and its automated backup cannot disagree.
+    pub db_cluster_automated_backups: BTreeMap<RegionalKey, RetainedClusterBackupRecord>,
     /// The automated backups REPLICATED INTO a Region from a DB instance of another one, by
     /// `(destination region, DbiResourceId)` — the id of the source instance, so one source
     /// instance has one record per destination Region. Ordered, so
@@ -862,6 +886,13 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// [`MAX_REGIONS`] bound it; an entry is dropped by the publisher's own pass once the
     /// instance it belongs to is gone or has stopped serving.
     pub instance_metrics: InstanceMetricPublisher,
+    /// Where the ENHANCED MONITORING schedule of each MONITORED DB instance has got to, and
+    /// the one in-process clock that advances them ([`enhanced_monitoring`]).
+    ///
+    /// One entry per monitored DB instance, so the per-region DB instance quota and
+    /// [`MAX_REGIONS`] bound it; an entry is dropped by the publisher's own pass once the
+    /// instance it belongs to is gone or is no longer being monitored.
+    pub enhanced_monitoring: EnhancedMonitoringPublisher,
     /// How long each DB instance that keeps STORAGE AUTOSCALING on has been low on storage,
     /// and when its storage was last raised ([`storage_autoscaling`]), by
     /// `(region, DbiResourceId)` — the instance's immutable id, so a rename cannot orphan a
@@ -2320,6 +2351,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             // And so do the automated backups replicated INTO a region, which outlive both
             // the source instance and the replication that took them.
             .chain(self.db_instance_automated_backup_replications.keys())
+            // A retained CLUSTER automated backup outlives the cluster it was taken of, for
+            // the same reason as the instance one above.
+            .chain(self.db_cluster_automated_backups.keys())
             .chain(self.db_cluster_snapshots.keys())
             .chain(self.db_clusters.keys())
             .chain(self.db_cluster_endpoints.keys())
@@ -4042,7 +4076,8 @@ pub const DEFAULT_ENGINE_LIFECYCLE_SUPPORT: &str = "open-source-rds-extended-sup
 
 /// The Enhanced Monitoring interval an instance is created with when the request names
 /// none: `MonitoringInterval` "Valid Values: 0 | 1 | 5 | 10 | 15 | 30 | 60. Default:
-/// 0" — zero disables collection.
+/// 0" — zero disables collection. The whole value list, and the rule a request is held to,
+/// live with the publisher that reads it ([`enhanced_monitoring::MONITORING_INTERVALS`]).
 pub const DEFAULT_MONITORING_INTERVAL: i32 = 0;
 
 /// The baseline storage throughput, in MiBps, of the `gp3` storage type — the only

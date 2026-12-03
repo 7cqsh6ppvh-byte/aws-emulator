@@ -939,6 +939,28 @@ pub fn delete_automated_backup_not_found_message(named: &str) -> String {
     format!("Automated backups could not be found for: {named}")
 }
 
+/// How `DeleteDBClusterAutomatedBackup` words `DBClusterAutomatedBackupNotFoundFault`: the
+/// statement the model itself states for that error class —
+/// `DBClusterAutomatedBackupNotFoundFault`: "No automated backup for this DB cluster was
+/// found." — which is entirely FIXED text and names no value of the request.
+///
+/// The model carries no message TEMPLATE for the fault, so what it states for the error class
+/// is the requirement rather than a sentence of this service's own. Worded apart from the
+/// REPORT's sentence below for the reason
+/// [`describe_automated_backup_not_found_message`] gives: two operations answer this one fault
+/// and each is worded as that operation answers it.
+pub fn delete_cluster_automated_backup_not_found_message() -> String {
+    "No automated backup for this DB cluster was found.".to_string()
+}
+
+/// How `DescribeDBClusterAutomatedBackups` words the same fault: a statement about the
+/// automated backup of ONE DB cluster, naming its own resource type and the value the request
+/// named the cluster by — which is what a report narrowed to a cluster that has no backup
+/// answers, whichever member narrowed it.
+pub fn cluster_automated_backup_not_found_message(named: &str) -> String {
+    format!("DBClusterAutomatedBackup for DBCluster {named} not found.")
+}
+
 /// How every front door that RESOLVES an `OptionGroupName` words the not-found fault: the
 /// member, then the value it could not resolve.
 ///

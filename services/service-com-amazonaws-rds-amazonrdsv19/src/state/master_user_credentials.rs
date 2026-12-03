@@ -148,6 +148,7 @@ mod tests {
             domain: None,
             ca_certificate_identifier: DEFAULT_CA_CERTIFICATE_IDENTIFIER.to_string(),
             monitoring_interval: 0,
+            monitoring_role_arn: None,
             performance_insights_enabled: false,
             performance_insights_kms_key_id: None,
             performance_insights_retention_period: None,

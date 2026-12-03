@@ -489,6 +489,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_performance_insights_retention_period(period)
                 .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
         }
+        // `MonitoringInterval` names the period Enhanced Monitoring collects OS metrics at,
+        // so it is held to the values the member publishes before anything is stored
+        // ([`crate::state::check_monitoring_interval`]).
+        if let Some(seconds) = input.monitoring_interval {
+            crate::state::check_monitoring_interval(seconds)
+                .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
+        }
         if let Some(network_type) = &input.network_type {
             if !crate::state::NETWORK_TYPES
                 .iter()
@@ -974,6 +981,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 monitoring_interval: input
                     .monitoring_interval
                     .unwrap_or(crate::state::DEFAULT_MONITORING_INTERVAL),
+                // `MonitoringRoleArn`: the role Enhanced Monitoring publishes under, as the
+                // request named it ([`crate::state::enhanced_monitoring`]).
+                monitoring_role_arn: input.monitoring_role_arn.clone(),
                 performance_insights_enabled: input.enable_performance_insights.unwrap_or(false),
                 performance_insights_kms_key_id: input.performance_insights_kms_key_id.clone(),
                 // The period Performance Insights data is retained for: the documented
@@ -1254,6 +1264,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // series to evaluate ([`crate::state::instance_metrics`]). The store guard is already
         // released — the publisher takes this same store.
         crate::state::drive_instance_metrics(&self.engine);
+        // And a restored instance created WITH Enhanced Monitoring publishes its OS metric
+        // documents from the moment it is available, exactly as one `CreateDBInstance` brought
+        // up does ([`crate::state::enhanced_monitoring`]): this operation takes both the
+        // interval and the role, so the configuration it stores is one that publishes.
+        crate::state::drive_enhanced_monitoring(&self.engine, ctx.callback());
 
         Ok(RestoreDBInstanceFromS3Output {
             db_instance: Some(db_instance),

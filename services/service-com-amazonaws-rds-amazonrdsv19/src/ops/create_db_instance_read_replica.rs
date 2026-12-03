@@ -473,6 +473,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `MonitoringInterval` names the period Enhanced Monitoring collects the replica's OS
+        // metrics at, so it is held to the values the member publishes before anything is
+        // stored ([`crate::state::check_monitoring_interval`]).
+        if let Some(seconds) = input.monitoring_interval {
+            crate::state::check_monitoring_interval(seconds)
+                .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_value)?;
+        }
+
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a fabricated replica.
@@ -825,6 +833,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 monitoring_interval: input
                     .monitoring_interval
                     .unwrap_or(source.monitoring_interval),
+                // The role Enhanced Monitoring publishes the REPLICA's OS metric documents
+                // under: what its own request named, else the source's — a replica is created
+                // with the source's settings where the request names none.
+                monitoring_role_arn: input
+                    .monitoring_role_arn
+                    .clone()
+                    .or_else(|| source.monitoring_role_arn.clone()),
                 performance_insights_enabled: input
                     .enable_performance_insights
                     .unwrap_or(source.performance_insights_enabled),
@@ -1105,6 +1120,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // series to evaluate ([`crate::state::instance_metrics`]). The guard is released first —
         // the publisher takes this same store.
         crate::state::drive_instance_metrics(&self.engine);
+        // And a replica created WITH Enhanced Monitoring publishes its OS metric documents
+        // from the moment it is available ([`crate::state::enhanced_monitoring`]).
+        crate::state::drive_enhanced_monitoring(&self.engine, ctx.callback());
 
         Ok(CreateDBInstanceReadReplicaOutput {
             db_instance: Some(db_instance),
@@ -1533,6 +1551,9 @@ fn resolve_source_cluster(
         domain: cluster.domain.clone(),
         ca_certificate_identifier: cluster.ca_certificate_identifier.clone(),
         monitoring_interval: cluster.monitoring_interval,
+        // The Enhanced Monitoring role the SOURCE CLUSTER publishes under, which a replica of
+        // it starts with.
+        monitoring_role_arn: cluster.monitoring_role_arn.clone(),
         // A cluster no request configured Performance Insights on is a cluster Performance
         // Insights is off for, so a replica of it starts with it off.
         performance_insights_enabled: cluster.performance_insights_enabled.unwrap_or(false),

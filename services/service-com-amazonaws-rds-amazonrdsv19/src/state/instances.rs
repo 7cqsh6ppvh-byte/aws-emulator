@@ -322,7 +322,18 @@ pub struct DbInstanceRecord {
     pub domain: Option<String>,
     /// The CA the instance's server certificate is issued under.
     pub ca_certificate_identifier: String,
+    /// `MonitoringInterval`: "the interval, in seconds, between points when Enhanced
+    /// Monitoring metrics are collected for the DB instance", zero being off
+    /// ([`DEFAULT_MONITORING_INTERVAL`]).
     pub monitoring_interval: i32,
+    /// `MonitoringRoleArn`: "the ARN for the IAM role that permits RDS to send enhanced
+    /// monitoring metrics to Amazon CloudWatch Logs", for an instance whose request named one.
+    ///
+    /// Enhanced Monitoring publishes only for an instance that has BOTH an interval and this
+    /// role — "if MonitoringInterval is set to a value other than 0, then you must supply a
+    /// MonitoringRoleArn value" — so the two are read together
+    /// ([`super::enhanced_monitoring`]).
+    pub monitoring_role_arn: Option<String>,
     pub performance_insights_enabled: bool,
     /// `PerformanceInsightsKMSKeyId`: the key the instance's Performance Insights data is
     /// encrypted under, for an instance whose request named one.
@@ -739,20 +750,17 @@ impl DbInstanceRecord {
         engine_log::log_file_name(&self.engine)
     }
 
-    /// The log FILES this instance has: its engine's server log, which every instance has,
-    /// and the MySQL general query log where that engine has written one.
+    /// The log FILES this instance has: the set its engine's own RDS log configuration writes
+    /// ([`engine_log::published_log_files`]) — the engine's log, the generations RDS rotates it
+    /// into where that engine's log rotates, and the MySQL general query log where that engine
+    /// has written one.
     ///
     /// A file the engine has written nothing to is not a file the instance has, which is why
     /// the general query log appears only once a statement has been logged to it
     /// ([`data_plane::statement_log`]): `DescribeDBLogFiles` lists "the DB log files for the
     /// DB instance", and `DownloadDBLogFilePortion` serves exactly those.
-    pub fn log_files(&self) -> Vec<(&'static str, &InstanceLog)> {
-        let mut files: Vec<(&'static str, &InstanceLog)> =
-            vec![(self.log_file_name(), &self.engine_log)];
-        if !self.general_query_log.entries.is_empty() {
-            files.push((engine_log::MYSQL_GENERAL_LOG_FILE, &self.general_query_log));
-        }
-        files
+    pub fn log_files(&self) -> Vec<(String, engine_log::LogFileView<'_>)> {
+        engine_log::published_log_files(&self.engine, &self.engine_log, &self.general_query_log)
     }
 
     /// `DBParameterGroupStatus$ParameterApplyStatus` for the group this instance names:
@@ -840,11 +848,11 @@ impl DbInstanceRecord {
     }
 
     /// The log file `named`, or `None` when this instance has no such file.
-    pub fn log_file(&self, named: &str) -> Option<&InstanceLog> {
+    pub fn log_file(&self, named: &str) -> Option<engine_log::LogFileView<'_>> {
         self.log_files()
             .into_iter()
-            .find(|(name, _)| *name == named)
-            .map(|(_, log)| log)
+            .find(|(name, _)| name == named)
+            .map(|(_, file)| file)
     }
 
     /// `ActivityStreamStatus` for this instance's database activity stream: the status the
@@ -1414,6 +1422,10 @@ impl DbInstanceRecord {
             ),
             copy_tags_to_snapshot: Some(self.copy_tags_to_snapshot),
             monitoring_interval: Some(self.monitoring_interval),
+            // `MonitoringRoleArn`: the role Enhanced Monitoring publishes under, for an
+            // instance whose request named one; absent for one that has none, rather than a
+            // role nothing asked for.
+            monitoring_role_arn: self.monitoring_role_arn.clone(),
             db_instance_arn: Some(self.arn()),
             iam_database_authentication_enabled: Some(self.iam_database_authentication_enabled),
             database_insights_mode: Some(self.database_insights_mode.clone()),

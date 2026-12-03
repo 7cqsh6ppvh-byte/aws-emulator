@@ -401,6 +401,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_performance_insights_retention_period(period)
                 .map_err(CreateDBInstanceError::invalid_parameter_value)?;
         }
+        // `MonitoringInterval` names the period Enhanced Monitoring collects this instance's
+        // OS metrics at, so it is held to the values the member publishes before anything is
+        // stored ([`crate::state::check_monitoring_interval`]).
+        if let Some(seconds) = input.monitoring_interval {
+            crate::state::check_monitoring_interval(seconds)
+                .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+        }
 
         // `EnableCloudwatchLogsExports` is STORED on the instance and is what the log-export
         // groups are provisioned from, so the list's length and each entry are bounded where
@@ -1088,6 +1095,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             monitoring_interval: input
                 .monitoring_interval
                 .unwrap_or(crate::state::DEFAULT_MONITORING_INTERVAL),
+            // `MonitoringRoleArn`: the role Enhanced Monitoring publishes the instance's OS
+            // metric documents under, as the request named it ([`crate::state::
+            // enhanced_monitoring`]); `None` for an instance that named none.
+            monitoring_role_arn: input.monitoring_role_arn.clone(),
             // `EnablePerformanceInsights`, `EnableIAMDatabaseAuthentication`,
             // `EnableCustomerOwnedIp` and `DedicatedLogVolume` each enable something
             // the request asks for, so an instance created without them has it off.
@@ -1434,6 +1445,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // available, so an alarm over its connection load has a series to evaluate
         // ([`crate::state::instance_metrics`]).
         crate::state::drive_instance_metrics(&self.engine);
+        // And an instance created WITH Enhanced Monitoring publishes its OS metric documents
+        // from the moment it is available, so a consumer of the log group reads them without
+        // calling this service again ([`crate::state::enhanced_monitoring`]). The guard is
+        // released above — the publisher takes this same store, and its publication reaches
+        // CloudWatch Logs over the in-process transport.
+        crate::state::drive_enhanced_monitoring(&self.engine, ctx.callback());
 
         Ok(CreateDBInstanceOutput {
             db_instance: Some(db_instance),

@@ -79,17 +79,21 @@ const ACCELERATED_SPACING: Duration = Duration::from_millis(250);
 
 /// The shortest a clock wake-up waits, so a datapoint already past its due instant still costs a
 /// yield rather than a CPU-bound spin.
-const MIN_PUBLISH_WAIT: Duration = Duration::from_millis(50);
+///
+/// Shared with the publisher that drives its own wake-up loop because its pass is ASYNC
+/// ([`super::enhanced_monitoring`]), so both wait the same way.
+pub(super) const MIN_PUBLISH_WAIT: Duration = Duration::from_millis(50);
 
 /// The longest a clock wake-up waits, so the clock re-reads the store — which a write, a session
-/// or an advance of the emulator's clock may have changed since — at least this often.
-const MAX_PUBLISH_WAIT: Duration = Duration::from_secs(5);
+/// or an advance of the emulator's clock may have changed since — at least this often. Shared for
+/// the reason [`MIN_PUBLISH_WAIT`] is.
+pub(super) const MAX_PUBLISH_WAIT: Duration = Duration::from_secs(5);
 
 /// How many times one clock wakes up before it stands down.
 ///
 /// A backstop, not a schedule: it bounds the work one request can start, and the next write that
 /// brings such a resource into being starts a clock again if none is running.
-const MAX_CLOCK_WAKE_UPS: usize = 2_000;
+pub(super) const MAX_CLOCK_WAKE_UPS: usize = 2_000;
 
 /// How many datapoints ONE pass of one publisher appends, over every series it holds.
 ///
@@ -297,7 +301,11 @@ pub fn drive<Eng: Send + Sync + 'static>(
 
 /// Claim one publisher's clock: the claim's GENERATION when the caller may start one, `None` when
 /// one already runs.
-fn claim(clock: &mut PublisherClock) -> Option<u64> {
+///
+/// Shared with the publisher whose own pass is ASYNC and so drives its own wake-up loop rather
+/// than [`drive`]'s ([`super::enhanced_monitoring`]): the claim, the release and the task handle
+/// are the same three, so however a publisher waits there is at most one clock per publisher.
+pub(super) fn claim(clock: &mut PublisherClock) -> Option<u64> {
     if clock.running {
         return None;
     }
@@ -308,7 +316,7 @@ fn claim(clock: &mut PublisherClock) -> Option<u64> {
 
 /// Release the claim `generation` took — and ONLY that one, so a clock that ended on the wake-up
 /// cap cannot clear a claim a clock started since is holding.
-fn release(clock: &mut PublisherClock, generation: u64) {
+pub(super) fn release(clock: &mut PublisherClock, generation: u64) {
     if clock.generation == generation {
         clock.running = false;
     }
@@ -317,7 +325,7 @@ fn release(clock: &mut PublisherClock, generation: u64) {
 /// Keep the running clock's task handle, aborting the one it replaces — and only while
 /// `generation` is still the CURRENT claim, so a starter whose own task has already stood down
 /// installs nothing and aborts nothing.
-fn install(clock: &mut PublisherClock, generation: u64, handle: ::tokio::task::JoinHandle<()>) {
+pub(super) fn install(clock: &mut PublisherClock, generation: u64, handle: ::tokio::task::JoinHandle<()>) {
     if clock.generation != generation {
         handle.abort();
         return;

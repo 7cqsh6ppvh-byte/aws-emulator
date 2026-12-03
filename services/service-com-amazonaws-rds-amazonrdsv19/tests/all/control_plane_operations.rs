@@ -2241,19 +2241,46 @@ async fn log_file_access_reports_the_file_each_engine_writes() {
             )
             .await,
         );
-        assert_eq!(
-            text(&reported, "LogFileName"),
-            *expected_name,
-            "case {case:?}: {reported}"
+        // The instance has the files its engine's own RDS log configuration writes: its log,
+        // and — for the MySQL family, whose error log RDS rotates into a generation file of
+        // its own — the file the server is currently writing beside it
+        // (`crate::state::engine_log::published_log_files`). Every engine's log is among them,
+        // which is what this row names.
+        let listed = texts(&reported, "LogFileName");
+        assert!(
+            listed.contains(&(*expected_name).to_string()),
+            "case {case:?}: expected {expected_name} among the listed files, got {listed:?} in \
+             {reported}"
         );
-        let size: i64 = text(&reported, "Size")
+        let expected_files: Vec<String> = match engine_log::log_file_name(engine)
+            == "error/mysql-error.log"
+        {
+            true => vec![
+                engine_log::MYSQL_RUNNING_LOG_FILE.to_string(),
+                (*expected_name).to_string(),
+            ],
+            false => vec![(*expected_name).to_string()],
+        };
+        assert_eq!(
+            listed, expected_files,
+            "case {case:?}: expected exactly this engine's published file set, got {listed:?} \
+             in {reported}"
+        );
+        // The members of the entry this row names, read off that entry rather than off the
+        // first one the report carries.
+        let entry = reported
+            .split("<DescribeDBLogFilesDetails")
+            .find(|entry| entry.contains(&format!("<LogFileName>{expected_name}<")))
+            .unwrap_or_else(|| panic!("case {case:?}: the named file is reported: {reported}"))
+            .to_string();
+        let size: i64 = text(&entry, "Size")
             .parse()
             .expect("the reported size is a number");
         assert!(
             size > 0,
             "case {case:?}: the file carries the lines this service recorded: {reported}"
         );
-        let last_written: i64 = text(&reported, "LastWritten")
+        let last_written: i64 = text(&entry, "LastWritten")
             .parse()
             .expect("the reported timestamp is a number");
         assert!(
@@ -2508,9 +2535,8 @@ async fn log_file_access_does_not_reach_an_instance_that_is_still_being_created(
         )
         .await,
     );
-    assert_eq!(
-        text(&reported, "LogFileName"),
-        log_file_name,
+    assert!(
+        texts(&reported, "LogFileName").contains(&log_file_name.to_string()),
         "an available instance's log file is listed: {reported}"
     );
 }

@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region =
             crate::state::request_region(ctx).map_err(DescribeDBLogFilesError::validation)?;
-        let page_size = crate::state::check_max_records(input.max_records)
+        let page_size = page_size_of(input.max_records)
             .map_err(DescribeDBLogFilesError::invalid_parameter_value)?;
         // This operation's `Filters` member documents "this parameter isn't currently
         // supported", so there is nothing to match on: a request that carries one is
@@ -214,10 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // The instance has the log files it has WRITTEN: its engine's server log, and the
-        // general query log where the engine has logged a statement to one
-        // ([`crate::state::DbInstanceRecord::log_files`]). Each file's size and
-        // last-written time are those of the lines it holds.
+        // The instance has the log files it has WRITTEN: the set its engine's own RDS log
+        // configuration writes — the engine's log, the generations RDS rotates it into, and
+        // the general query log where the engine has logged a statement to one
+        // ([`crate::state::DbInstanceRecord::log_files`]). Each file's size and last-written
+        // time are those of the lines it holds.
         //
         // The three narrowing members each drop a file when it does not match:
         // `FilenameContains` is "filters the available log files for log file names that
@@ -227,13 +228,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let files: Vec<(String, DescribeDBLogFilesDetails)> = instance
             .log_files()
             .into_iter()
-            .map(|(name, log)| {
+            .map(|(name, file)| {
                 (
-                    name.to_string(),
+                    name.clone(),
                     DescribeDBLogFilesDetails {
-                        log_file_name: Some(name.to_string()),
-                        last_written: log.last_written(),
-                        size: Some(log.size()),
+                        log_file_name: Some(name),
+                        last_written: file.last_written(),
+                        size: Some(file.size()),
                     },
                 )
             })
@@ -261,3 +262,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The page size THIS operation serves for a `MaxRecords`.
+///
+/// Every other describe of this front door publishes "Constraints: Minimum 20, maximum 100" on
+/// its own `MaxRecords` member and is held to it ([`crate::state::MAX_RECORDS_RANGE`]); this
+/// operation's member publishes NO window at all — only what the value means and that a marker
+/// is returned when more records exist — so neither a smaller page nor a larger one is a bad
+/// request here, and no bound of this service's own is imposed on it. What IS refused is a
+/// value that names no page at all: a page of no records could never carry one, and a negative
+/// count is no number of records. A request that names nothing takes the page size every
+/// describe of this front door defaults to.
+fn page_size_of(max_records: Option<i32>) -> Result<usize, String> {
+    match max_records {
+        None => Ok(crate::state::DEFAULT_MAX_RECORDS),
+        Some(value) if value >= MIN_PAGE_RECORDS => Ok(value as usize),
+        Some(value) => Err(format!(
+            "Invalid value {value} for MaxRecords. Must be at least {MIN_PAGE_RECORDS}"
+        )),
+    }
+}
+
+/// The fewest records a page may be asked for: one, since a page of none names no page.
+const MIN_PAGE_RECORDS: i32 = 1;

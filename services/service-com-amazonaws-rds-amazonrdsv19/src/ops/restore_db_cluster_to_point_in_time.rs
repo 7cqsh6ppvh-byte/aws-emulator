@@ -476,6 +476,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_performance_insights_retention_period(period)
                 .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
         }
+        // `MonitoringInterval` names the period Enhanced Monitoring collects OS metrics at,
+        // so it is held to the values the member publishes before anything is stored
+        // ([`crate::state::check_monitoring_interval`]).
+        if let Some(seconds) = input.monitoring_interval {
+            crate::state::check_monitoring_interval(seconds)
+                .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
+        }
         if let Some(window) = input.backtrack_window {
             // "If specified, this value must be set to a number from 0 to 259,200 (72
             // hours)"; whether the restored cluster's engine can backtrack at all is settled
