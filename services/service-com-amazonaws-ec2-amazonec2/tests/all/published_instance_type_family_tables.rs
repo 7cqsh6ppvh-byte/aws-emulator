@@ -417,13 +417,15 @@ async fn attachment_limit_kind_and_bandwidth_weightings_are_published_per_type()
     let (router, _engine) = super::ec2_query::emulator();
 
     // Rows: four sizes of the family whose EBS devices have hardware of their own and whose
-    // bandwidth split is configurable, and three types from families whose volumes come out of
-    // the shared pool and whose split is fixed — which publish no weightings at all.
+    // bandwidth split is configurable — its BARE METAL size holding the attachment pool of a
+    // whole host, shared between its volumes, its interfaces and its local devices — and three
+    // types from families whose volumes come out of the shared pool and whose split is fixed,
+    // which publish no weightings at all.
     let rows = [
         ("c9gd.medium", true, "dedicated"),
         ("c9gd.8xlarge", true, "dedicated"),
         ("c9gd.48xlarge", true, "dedicated"),
-        ("c9gd.metal-48xl", true, "dedicated"),
+        ("c9gd.metal-48xl", true, "shared"),
         ("c5.large", false, "shared"),
         ("m6i.32xlarge", false, "shared"),
         ("r7gd.metal", false, "shared"),

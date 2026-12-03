@@ -3415,9 +3415,13 @@ pub(super) fn network_cards(
             .unwrap_or_else(|| default_ena_queues_per_interface(vcpus)),
     );
     // The queue LIMITS of that adapter, where the type's row publishes them: a card holds the
-    // queues its row states and gives one interface at most the count it states, and a row that
-    // publishes no ceiling leaves both members absent.
-    let published_limits = facts.and_then(|facts| facts.ena_queue_limits);
+    // queues its row states and gives one interface at most the count it states. The two are
+    // read APART, because a type whose card publishes a per-interface ceiling need publish no
+    // total for the card — a bare metal size has no hypervisor to redistribute its queues — and
+    // a member no row publishes stays absent.
+    let published_queue_count = facts.and_then(|facts| facts.maximum_ena_queue_count);
+    let published_queue_count_per_interface =
+        facts.and_then(|facts| facts.maximum_ena_queue_count_per_interface);
     let additional_interfaces =
         facts.and_then(|facts| facts.additional_flexible_network_interfaces);
     (0..cards.max(1))
@@ -3429,9 +3433,8 @@ pub(super) fn network_cards(
             baseline_bandwidth_in_gbps: Some(per_card_baseline_gbps),
             peak_bandwidth_in_gbps: Some(per_card_peak_gbps),
             default_ena_queue_count_per_interface: default_queues,
-            maximum_ena_queue_count: published_limits.map(|(per_card, _)| per_card),
-            maximum_ena_queue_count_per_interface: published_limits
-                .map(|(_, per_interface)| per_interface),
+            maximum_ena_queue_count: published_queue_count,
+            maximum_ena_queue_count_per_interface: published_queue_count_per_interface,
             interface_types: Some(interface_types.clone()),
         })
         .collect()
