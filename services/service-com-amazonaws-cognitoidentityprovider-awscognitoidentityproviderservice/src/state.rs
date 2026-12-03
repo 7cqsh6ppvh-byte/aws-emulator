@@ -4688,19 +4688,18 @@ pub fn default_api_category_quota_ceiling(category: &ApiCategory) -> i32 {
 impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// The limit this account holds for `category`.
     ///
-    /// A PURE read: the provisioned rate is the one a previous update stored,
-    /// and a limit nothing has adjusted reports the rate the category includes
-    /// at no additional cost — the rate Amazon Cognito enforces until the
-    /// account provisions more.
+    /// A PURE read: the limit reports the rate the category includes at no
+    /// additional cost as its free value, and the rate the ACCOUNT has
+    /// provisioned — the one a previous update stored — as its provisioned
+    /// value. A limit the account has provisioned nothing on carries no
+    /// provisioned rate at all, so the limit reports none and a caller takes
+    /// the rate in force from the rate the category includes, which is what
+    /// Amazon Cognito enforces until the account provisions more.
     #[must_use]
     pub fn api_category_limit(&self, category: &ApiCategory) -> LimitType {
         LimitType {
             limit_definition: api_category_definition(category),
-            provisioned_limit_value: self
-                .provisioned_api_rates
-                .get(category.name)
-                .copied()
-                .unwrap_or(category.free_rate),
+            provisioned_limit_value: self.provisioned_api_rate(category),
             free_limit_value: category.free_rate,
         }
     }
@@ -4708,10 +4707,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// The rate this account has PROVISIONED for `category`'s limit, in
     /// requests per second, or `None` while the account has provisioned none.
     ///
-    /// A limit no adjustment has moved holds no provisioned rate of its own: it
-    /// REPORTS the rate the category includes, because that is the rate Amazon
-    /// Cognito enforces until the account provisions more, which is not the
-    /// same as the account having set it.
+    /// A limit no adjustment has moved holds no provisioned rate of its own,
+    /// and reports none: the rate in force is then the rate the category
+    /// includes, because that is the rate Amazon Cognito enforces until the
+    /// account provisions more, which is not the same as the account having set
+    /// it. This is the one rate [`Self::set_api_category_limit`] refuses to set
+    /// again, so the rate a read reports and the rate that refusal is made
+    /// against are one rate.
     #[must_use]
     pub fn provisioned_api_rate(&self, category: &ApiCategory) -> Option<i32> {
         self.provisioned_api_rates.get(category.name).copied()
@@ -4770,11 +4772,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// PROVISIONED for the limit: that rate is "the current provisioned limit",
     /// so a request for it adjusts nothing the account itself has set
     /// ([`RateRefusal::AlreadyInForce`]). A limit the account has provisioned
-    /// NOTHING on has no such rate to repeat — it reports the rate the category
-    /// includes because that is what Amazon Cognito enforces until the account
-    /// provisions more — so the first write of any rate in the range is stored,
-    /// the included rate itself included, which is what an apply of observed
-    /// configuration writes back.
+    /// NOTHING on has no such rate to repeat — it reports no provisioned rate,
+    /// because the rate in force is the one the category includes until the
+    /// account provisions more — so the first write of any rate in the range is
+    /// stored, the included rate itself included, which is what an apply of
+    /// observed configuration writes back. That rate is the one
+    /// [`Self::api_category_limit`] reports, so the rate a read reports and the
+    /// rate this refusal is made against are one rate.
     ///
     /// A rate OUTSIDE the range is refused as well ([`RateRefusal`]), and every
     /// refused call stores nothing, so the limit a later read reports is the one

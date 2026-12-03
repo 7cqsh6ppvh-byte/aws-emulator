@@ -446,8 +446,13 @@ async fn a_definition_that_identifies_no_limit_is_a_bad_parameter() {
     let free = read["Limit"]["FreeLimitValue"].as_i64();
     assert_eq!(
         read["Limit"]["ProvisionedLimitValue"].as_i64(),
-        free,
-        "case \"a published category\": an unadjusted limit reports its included rate, got {read}"
+        None,
+        "case \"a published category\": a limit nothing has provisioned reports its included \
+         rate and no provisioned rate, got {read}"
+    );
+    assert!(
+        free.is_some(),
+        "case \"a published category\": a limit must report its included rate, got {read}"
     );
     // The ceiling this account holds for a limit is the limit's own default
     // rate while no Service Quotas increase has raised it, so a rate past that
@@ -476,8 +481,13 @@ async fn a_definition_that_identifies_no_limit_is_a_bad_parameter() {
     )
     .await;
     assert_eq!(
-        read_back["Limit"]["ProvisionedLimitValue"].as_i64(),
+        read_back["Limit"]["FreeLimitValue"].as_i64(),
         free,
+        "case \"a published category\": a refused update must store nothing, got {read_back}"
+    );
+    assert_eq!(
+        read_back["Limit"]["ProvisionedLimitValue"].as_i64(),
+        None,
         "case \"a published category\": a refused update must store nothing, got {read_back}"
     );
 }

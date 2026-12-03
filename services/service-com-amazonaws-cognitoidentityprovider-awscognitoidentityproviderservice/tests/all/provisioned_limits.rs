@@ -7,9 +7,10 @@
 //! The rule under test: an account holds one request-rate limit per API
 //! category, and a limit is identified by its class and the attributes of that
 //! class (`LimitClass` `API_CATEGORY` plus the `Category` attribute).
-//! `GetProvisionedLimit` reports the rate in force for the identified limit
-//! beside the rate that category includes at no additional cost — the included
-//! rate itself while nothing has adjusted the limit — and changes nothing.
+//! `GetProvisionedLimit` reports the rate the identified limit includes at no
+//! additional cost beside the rate the ACCOUNT has provisioned for it — and no
+//! provisioned rate at all while the account has provisioned none, the state in
+//! which the included rate is the rate in force — and changes nothing.
 //! `UpdateProvisionedLimit` stores EVERY OTHER rate in the account's range, the
 //! range running from the limit's included rate up to the account's Service
 //! Quotas ceiling for that limit. The one rate the account cannot ask for is a
@@ -175,6 +176,26 @@ fn rendered(limit: &Limit, provisioned: i64) -> Value {
     })
 }
 
+/// The limit a reader renders for `category` while this account has provisioned
+/// NO rate for it: the rate it includes, and no provisioned rate at all.
+fn unprovisioned(limit: &Limit) -> Value {
+    json!({
+        "LimitDefinition": definition(limit.category),
+        "FreeLimitValue": limit.included,
+    })
+}
+
+/// The rate a client takes from a read as the one in force: the limit's
+/// provisioned value, falling back to the rate it includes when the limit
+/// reports no provisioned value.
+fn rate_in_force(case: &str, limit: &Value) -> i64 {
+    limit
+        .get("ProvisionedLimitValue")
+        .and_then(Value::as_i64)
+        .or_else(|| limit.get("FreeLimitValue").and_then(Value::as_i64))
+        .unwrap_or_else(|| panic!("case {case:?}: the read must report a rate, got {limit}"))
+}
+
 #[tokio::test]
 async fn a_limit_nothing_has_adjusted_reports_its_included_rate() {
     let (router, _engine) = router_and_engine();
@@ -184,9 +205,9 @@ async fn a_limit_nothing_has_adjusted_reports_its_included_rate() {
         let reported = read_back(&router, &case, limit.category).await;
         assert_eq!(
             reported,
-            rendered(limit, limit.included),
-            "case {case:?}: an unadjusted limit reports the rate it includes as the rate in \
-             force, got {reported}"
+            unprovisioned(limit),
+            "case {case:?}: an unadjusted limit reports the rate it includes and no provisioned \
+             rate of its own, got {reported}"
         );
 
         // The read is a read: a second one answers the same limit.
@@ -278,9 +299,9 @@ async fn each_limit_holds_its_own_provisioned_rate() {
     let reported = read_back(&router, &case, second.category).await;
     assert_eq!(
         reported,
-        rendered(second, second.included),
-        "case {case:?}: provisioning another limit must leave this one at its included rate, \
-         got {reported}"
+        unprovisioned(second),
+        "case {case:?}: provisioning another limit must leave this one unprovisioned at its \
+         included rate, got {reported}"
     );
 
     // The increase was granted for the first limit alone, so the same rate on
@@ -538,11 +559,11 @@ async fn an_account_with_no_increase_has_the_included_rate_as_its_ceiling() {
             );
 
             // The refusal wrote nothing: the limit still reports the rate it
-            // held.
+            // held, and still no provisioned rate of its own.
             let reported = read_back(&router, &case, limit.category).await;
             assert_eq!(
                 reported,
-                rendered(limit, limit.included),
+                unprovisioned(limit),
                 "case {case:?}: a refused update must store nothing, got {reported}"
             );
         }
@@ -645,16 +666,16 @@ async fn an_account_with_no_increase_has_the_included_rate_as_its_ceiling() {
 
 #[tokio::test]
 async fn the_rate_a_read_reports_is_stored_unless_the_account_provisioned_it() {
-    // The two states a limit reports a rate in force from, which is what the
-    // rows vary: one nothing has provisioned, where the rate in force is the
-    // rate the category includes and no provisioned rate exists for a write of
-    // it to repeat — so writing it back is stored — and one a provisioning
-    // stored a rate on, where the value a read REPORTS is the account's own
-    // provisioned rate, so asking for it adjusts nothing and is refused with the
-    // limit left where it stood. Either way the neighbouring rate inside the
-    // range is the control: it moves the limit and is stored. Every limit this
-    // account holds is driven through both states, so the rule is asserted over
-    // categories with different included rates rather than over one.
+    // The two states a limit reports from, which is what the rows vary: one
+    // nothing has provisioned, where the limit reports no provisioned rate and
+    // the rate in force is the rate the category includes — so writing that rate
+    // back is stored — and one a provisioning stored a rate on, where the value
+    // a read REPORTS as the provisioned rate is the account's own, so asking for
+    // it adjusts nothing and is refused with the limit left where it stood.
+    // Either way the neighbouring rate inside the range is the control: it moves
+    // the limit and is stored. Every limit this account holds is driven through
+    // both states, so the rule is asserted over categories with different
+    // included rates rather than over one.
     for provisioned_first in [false, true] {
         let (router, engine) = router_and_engine();
         let state = if provisioned_first {
@@ -680,9 +701,17 @@ async fn the_rate_a_read_reports_is_stored_unless_the_account_provisioned_it() {
             }
 
             let reported = read_back(&router, &case, limit.category).await;
-            let in_force = reported["ProvisionedLimitValue"].as_i64().unwrap_or_else(|| {
-                panic!("case {case:?}: the read must report a rate in force, got {reported}")
-            });
+            let in_force = rate_in_force(&case, &reported);
+            assert_eq!(
+                reported,
+                if provisioned_first {
+                    rendered(limit, in_force)
+                } else {
+                    unprovisioned(limit)
+                },
+                "case {case:?}: the limit must report the rate in force only as a rate the \
+                 account provisioned, got {reported}"
+            );
 
             // The rate the read reports goes back in. Where a provisioning
             // stored it, it repeats the account's own rate and adjusts nothing;
@@ -713,10 +742,12 @@ async fn the_rate_a_read_reports_is_stored_unless_the_account_provisioned_it() {
                 );
             }
 
-            // Neither answer moved the limit: it still reports that rate.
+            // Neither answer moved the rate in force: the limit stands at that
+            // rate, which the accepted write made the account's own.
             let after = read_back(&router, &case, limit.category).await;
             assert_eq!(
-                after, reported,
+                after,
+                rendered(limit, in_force),
                 "case {case:?}: the limit must stand at {in_force}, got {after}"
             );
 

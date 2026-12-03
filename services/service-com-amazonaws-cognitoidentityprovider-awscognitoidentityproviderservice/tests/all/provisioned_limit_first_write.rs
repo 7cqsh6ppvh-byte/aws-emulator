@@ -13,12 +13,13 @@
 //! `ProvisionedLimitValue`. The only no-op the operation refuses is a request
 //! for a rate the account has ALREADY PROVISIONED for that limit, the current
 //! provisioned limit; a limit the account has provisioned nothing on holds no
-//! such rate — it reports the default rate because that is what Amazon Cognito
-//! enforces until the account provisions more — so its first write is stored
-//! whatever rate in the range it asks for, the default rate included. That makes
-//! the rate `GetProvisionedLimit` itself reports a writable value, which is what
-//! an apply of observed configuration sends. Above the account's ceiling the
-//! refusal is the quota one, and it stores nothing.
+//! such rate and reports none — the rate in force there is the default rate,
+//! because that is what Amazon Cognito enforces until the account provisions
+//! more — so its first write is stored whatever rate in the range it asks for,
+//! the default rate included. That makes the rate a read of the limit leaves in
+//! force a writable value, which is what an apply of observed configuration
+//! sends. Above the account's ceiling the refusal is the quota one, and it
+//! stores nothing.
 //!
 //! The rows span what the rule generalises over: the limit (every API category
 //! this account holds, whose default rates differ), where the first write lands
@@ -39,7 +40,7 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
     assert_stored, granted_increase, provision, rate_in_force, read_back, rendered,
-    router_and_engine, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{above_ceiling_message, already_in_force_message};
 
@@ -71,13 +72,14 @@ async fn the_first_write_of_any_rate_in_the_range_is_stored_and_the_repeat_is_re
                 "case {case:?}: the granted increase must be the ceiling in force, got {granted}"
             );
 
-            // The limit before the write: nothing provisioned, so it reports the
-            // rate the category includes.
+            // The limit before the write: nothing provisioned, so it reports no
+            // provisioned rate and the rate the category includes is the one in
+            // force.
             let before = read_back(&router, &case, category.name).await;
             assert_eq!(
                 before,
-                rendered(category, category.free_rate),
-                "case {case:?}: a limit nothing has provisioned reports the rate it includes, \
+                unprovisioned(category),
+                "case {case:?}: a limit nothing has provisioned reports no provisioned rate, \
                  got {before}"
             );
 
@@ -122,9 +124,15 @@ async fn an_account_with_no_increase_writes_back_the_rate_its_read_reported() {
         let reported = read_back(&router, &case, category.name).await;
         let observed = rate_in_force(&case, &reported);
         assert_eq!(
-            observed, category.free_rate,
-            "case {case:?}: the rate a read reports is the one the category includes, got \
+            reported,
+            unprovisioned(category),
+            "case {case:?}: a limit nothing has provisioned reports no provisioned rate, got \
              {reported}"
+        );
+        assert_eq!(
+            observed, category.free_rate,
+            "case {case:?}: the rate such a read leaves in force is the one the category \
+             includes, got {observed}"
         );
 
         assert_stored(

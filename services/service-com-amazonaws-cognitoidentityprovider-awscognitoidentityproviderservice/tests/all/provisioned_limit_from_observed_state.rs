@@ -12,13 +12,11 @@
 //! limit, the current provisioned limit: writing that same rate back adjusts
 //! nothing and is refused `InvalidParameterException` with the limit left
 //! exactly where the read found it. A limit the account has provisioned nothing
-//! on holds no such rate, so writing back the rate `GetProvisionedLimit`
-//! reported as its `ProvisionedLimitValue` — the rate the category includes,
-//! "the rate that Amazon Cognito currently enforces for your account" until the
-//! account provisions more — is stored, and the answer carries the required
-//! `Limit` structure (`LimitDefinition`, `ProvisionedLimitValue` and
-//! `FreeLimitValue` are all required members of `LimitType`) with the requested
-//! rate as the provisioned value. The other refusal that remains is a rate past
+//! on holds no such rate and reports none, so writing back the rate such a read
+//! leaves in force — the rate the category includes, which Amazon Cognito
+//! enforces until the account provisions more — is stored, and the answer
+//! carries the `Limit` structure with the requested rate as its
+//! `ProvisionedLimitValue`. The other refusal that remains is a rate past
 //! the account's Service Quotas ceiling, a quota excess; neither refusal stores
 //! anything.
 //!
@@ -36,7 +34,7 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
     assert_stored, granted_increase, provision, rate_in_force, read_back, rendered,
-    router_and_engine, GRANTED_INCREASE,
+    router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{above_ceiling_message, already_in_force_message};
 
@@ -82,9 +80,15 @@ async fn the_rate_a_read_reports_is_written_back_until_the_account_holds_it() {
             let observed = rate_in_force(&case, &reported);
             if !provisioned_first {
                 assert_eq!(
+                    reported,
+                    unprovisioned(category),
+                    "case {case:?}: a limit nothing has provisioned reports no provisioned \
+                     rate, got {reported}"
+                );
+                assert_eq!(
                     observed, category.free_rate,
-                    "case {case:?}: a limit nothing has provisioned reports the rate it \
-                     includes, got {reported}"
+                    "case {case:?}: the rate such a read leaves in force is the one the \
+                     category includes, got {observed}"
                 );
             }
 
@@ -131,7 +135,8 @@ async fn the_rate_a_read_reports_is_written_back_until_the_account_holds_it() {
                 );
                 let after = read_back(&router, &case, category.name).await;
                 assert_eq!(
-                    after, reported,
+                    after,
+                    rendered(category, observed),
                     "case {case:?}: a refused update must store nothing, got {after}"
                 );
             }
@@ -161,6 +166,11 @@ async fn a_rate_past_the_ceiling_is_the_other_refusal_and_stores_nothing() {
 
         let reported = read_back(&router, &case, category.name).await;
         let observed = rate_in_force(&case, &reported);
+        assert_eq!(
+            observed, category.free_rate,
+            "case {case:?}: the rate a fresh limit leaves in force is the one it includes, got \
+             {observed}"
+        );
 
         // A rate past the account's ceiling needs a quota increase, whatever the
         // limit reports in force. The rows differ along how far past it reaches.
@@ -187,7 +197,7 @@ async fn a_rate_past_the_ceiling_is_the_other_refusal_and_stores_nothing() {
             let after = read_back(&router, &case, category.name).await;
             assert_eq!(
                 after,
-                rendered(category, observed),
+                unprovisioned(category),
                 "case {case:?}: a refused update must store nothing, got {after}"
             );
         }

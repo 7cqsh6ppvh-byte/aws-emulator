@@ -1026,13 +1026,11 @@ pub struct LimitDefinitionType {
     pub attributes: std::collections::HashMap<String, String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#LimitType")]
-#[derive(Debug, Clone, Default)]
-pub struct LimitType {
-    pub limit_definition: LimitDefinitionType,
-    pub provisioned_limit_value: i32,
-    pub free_limit_value: i32,
-}
+// `com.amazonaws.cognitoidentityprovider#LimitType` is NOT declared here: AWS reports
+// `ProvisionedLimitValue` only for a limit the account has provisioned a rate for, and
+// this snapshot marks that member `@required`, so the shape is declared in `limit_wire.rs`
+// from the overlay model `smithy-model/local-additions.json`
+// (see `smithy-model/LOCAL-ADDITIONS.md`).
 
 // `com.amazonaws.cognitoidentityprovider#UICustomizationType` is NOT declared here: AWS
 // answers it with a member this snapshot does not declare (`CSSUrl`, the locator of the

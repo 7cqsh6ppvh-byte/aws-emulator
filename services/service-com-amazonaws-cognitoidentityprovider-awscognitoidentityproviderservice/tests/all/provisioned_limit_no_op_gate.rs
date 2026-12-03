@@ -13,10 +13,10 @@
 //! account has ALREADY PROVISIONED for that limit: that rate is the current
 //! provisioned limit, so asking for it adjusts nothing and is refused as a
 //! malformed parameter with a sentence that quotes no value back. A limit the
-//! account has provisioned nothing on holds no such rate — it reports the
-//! default rate because that is what Amazon Cognito enforces until the account
-//! provisions more — so every rate in the range is an accepted write there, the
-//! default rate included. A refused request stores nothing.
+//! account has provisioned nothing on holds no such rate and reports none — the
+//! rate in force there is the default rate, which Amazon Cognito enforces until
+//! the account provisions more — so every rate in the range is an accepted write
+//! there, the default rate included. A refused request stores nothing.
 //!
 //! The suite asserts that predicate as a MATRIX, so both directions of the gate
 //! are pinned in one place: the rows are every state the limit can be in before
@@ -38,27 +38,28 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    granted_increase, provision, read_back, rendered, router_and_engine, GRANTED_INCREASE,
+    granted_increase, provision, read_back, rendered, router_and_engine, unprovisioned,
+    GRANTED_INCREASE,
 };
 use super::provisioned_limits::already_in_force_message;
 
 /// What this account has put in force for a limit before the probe runs.
 #[derive(Debug, Clone, Copy)]
 enum Standing {
-    /// Nothing: the account has adjusted this limit at all, so the rate it
-    /// reports in force is the category's default rate.
+    /// Nothing: the account has adjusted this limit at all, so the limit reports
+    /// no provisioned rate and the rate in force is the category's default rate.
     Unadjusted,
     /// A rate this account provisioned, which the limit now reports in force.
     Provisioned(i32),
 }
 
 impl Standing {
-    /// The rate the limit reports in force in this state, which is the one rate
-    /// a request cannot ask for.
-    fn rate_in_force(self, default_rate: i32) -> i32 {
+    /// The limit a read reports in this state: a rate the account provisioned
+    /// where it set one, and no provisioned rate at all where it set none.
+    fn reported(self, category: &cognito_idp::state::ApiCategory) -> Value {
         match self {
-            Self::Unadjusted => default_rate,
-            Self::Provisioned(rate) => rate,
+            Self::Unadjusted => unprovisioned(category),
+            Self::Provisioned(rate) => rendered(category, rate),
         }
     }
 
@@ -176,13 +177,12 @@ async fn the_refusal_fires_exactly_on_a_request_for_the_rate_the_account_provisi
                         .await;
                 }
 
-                let in_force = standing.rate_in_force(category.free_rate);
+                let standing_reports = standing.reported(category);
                 let reported = read_back(&router, &case, category.name).await;
                 assert_eq!(
-                    reported,
-                    rendered(category, in_force),
-                    "case {case:?}: the rate in force before the probe is {in_force}, got \
-                     {reported}"
+                    reported, standing_reports,
+                    "case {case:?}: the limit before the probe must report \
+                     {standing_reports}, got {reported}"
                 );
 
                 // The predicate itself: a request for the rate the account has
@@ -204,9 +204,10 @@ async fn the_refusal_fires_exactly_on_a_request_for_the_rate_the_account_provisi
 async fn reading_the_limit_never_changes_which_rate_the_account_may_provision() {
     // The gate reads the rate the account PROVISIONED, which a read does not
     // create: reading the limit — any number of times — provisions nothing, so
-    // the default rate every read reported is still an accepted write
-    // afterwards, and only the account's own write of it makes the request for
-    // it the one this operation refuses.
+    // the limit still reports no provisioned rate afterwards, the default rate
+    // every read left in force is still an accepted write, and only the
+    // account's own write of it makes the request for it the one this operation
+    // refuses.
     const READS: usize = 3;
 
     for category in cognito_idp::state::API_CATEGORIES {
@@ -216,12 +217,12 @@ async fn reading_the_limit_never_changes_which_rate_the_account_may_provision() 
         // in force for the control below.
         granted_increase(&engine, category, category.free_rate + GRANTED_INCREASE);
 
-        let unadjusted = rendered(category, category.free_rate);
+        let unadjusted = unprovisioned(category);
         for read in 1..=READS {
             let reported = read_back(&router, &format!("{case} (read {read})"), category.name).await;
             assert_eq!(
                 reported, unadjusted,
-                "case {case:?}: read {read} must report the default rate in force, got {reported}"
+                "case {case:?}: read {read} must report no provisioned rate, got {reported}"
             );
         }
 
@@ -235,7 +236,7 @@ async fn reading_the_limit_never_changes_which_rate_the_account_may_provision() 
             &format!("{case}, re-applied"),
             category,
             category.free_rate,
-            &unadjusted,
+            &rendered(category, category.free_rate),
         )
         .await;
         assert_stored(

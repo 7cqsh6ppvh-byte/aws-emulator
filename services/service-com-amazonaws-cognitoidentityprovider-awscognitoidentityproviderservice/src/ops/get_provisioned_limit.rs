@@ -3,9 +3,11 @@
 //! @op GetProvisionedLimit
 //!
 //! Reports the limit this account holds for the API category a limit definition
-//! identifies: the provisioned rate in force, which is the one a previous
-//! `UpdateProvisionedLimit` stored or the rate that category includes at no
-//! additional cost while nothing has adjusted it.
+//! identifies: the rate the category includes at no additional cost, and the
+//! rate the account has PROVISIONED for it, which a previous
+//! `UpdateProvisionedLimit` stored. A limit the account has provisioned nothing
+//! on reports no provisioned rate, so the rate in force is the one the category
+//! includes until the account provisions more.
 //!
 //! A PURE read: nothing about the account moves, so two calls in a row report
 //! the same limit, and a definition that identifies no limit this account holds

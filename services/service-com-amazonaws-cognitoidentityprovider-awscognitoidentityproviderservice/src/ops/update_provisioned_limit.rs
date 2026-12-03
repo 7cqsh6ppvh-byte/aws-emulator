@@ -10,9 +10,9 @@
 //! stored and echoed back, except a rate the account has ALREADY PROVISIONED
 //! for that limit: asking for that one adjusts nothing the account itself has
 //! set and is refused as a bad parameter. A limit the account has provisioned
-//! nothing on has no such rate, so the first write of any rate in the range is
-//! stored. A refused request stores nothing, so the limit a later read reports
-//! is the one that was already in force.
+//! nothing on has no such rate and reports none, so the first write of any rate
+//! in the range is stored. A refused request stores nothing, so the limit a
+//! later read reports is the one that was already in force.
 //!
 //! ## Shape of an operation
 //!

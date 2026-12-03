@@ -12,9 +12,9 @@
 //! PROVISIONED for that limit, which is the current provisioned limit: asking
 //! for that one adjusts nothing and is refused with
 //! `InvalidParameterException`. A limit the account has provisioned nothing on
-//! has no such rate, so writing back the rate a read of it reported — the
-//! default rate it reports until the account provisions more — is stored, and
-//! only a repeat of that write is refused. A rate outside the range is refused on
+//! has no such rate and reports none, so writing back the rate a read of it
+//! leaves in force — the rate it includes — is stored, and only a repeat of that
+//! write is refused. A rate outside the range is refused on
 //! the bound it missed: above the ceiling with `ServiceQuotaExceededException`,
 //! below the included rate with `InvalidParameterException`. Every refused
 //! request stores nothing, so the limit a later read reports is the one that was
@@ -131,6 +131,19 @@ pub fn rendered(category: &cognito_idp::state::ApiCategory, rate: i32) -> Value 
     })
 }
 
+/// The limit as every reader of it renders `category` while this account has
+/// provisioned NO rate for it: the rate it includes, and no provisioned rate at
+/// all.
+///
+/// Shared with the sibling suites that read a limit in that state, so the
+/// rendering has one home in this test crate.
+pub fn unprovisioned(category: &cognito_idp::state::ApiCategory) -> Value {
+    json!({
+        "LimitDefinition": definition(category.name),
+        "FreeLimitValue": category.free_rate,
+    })
+}
+
 /// Record a granted Service Quotas increase raising this account's ceiling for
 /// `category` to `ceiling`, and return the ceiling now in force.
 ///
@@ -229,8 +242,15 @@ async fn the_rate_a_read_reports_is_written_once_and_refused_on_every_repeat() {
             let requested = rate_in_force(&case, &baseline);
             let expected = rendered(category, requested);
             assert_eq!(
-                baseline, expected,
-                "case {case:?}: the rate in force is what the read reports, got {baseline}"
+                baseline,
+                unprovisioned(category),
+                "case {case:?}: a limit the account has provisioned nothing on reports no \
+                 provisioned rate, got {baseline}"
+            );
+            assert_eq!(
+                requested, category.free_rate,
+                "case {case:?}: the rate such a read leaves in force is the rate the limit \
+                 includes, got {requested}"
             );
 
             // The write the read's own answer asks for: an in-range rate the
@@ -371,9 +391,9 @@ async fn a_rate_outside_the_range_is_refused_on_the_bound_it_missed_and_stores_n
 
             // The rate the refusals are measured against: where the increase
             // opened the range, a rate this account really provisioned; where it
-            // did not, the included rate, which is the only rate the range
-            // holds.
-            let in_force = if increase > 0 {
+            // did not, nothing is provisioned at all and the included rate — the
+            // only rate the range holds — is the rate in force.
+            let expected = if increase > 0 {
                 let requested = category.free_rate + 1;
                 let (status, answered) = provision(&router, category.name, requested).await;
                 assert_eq!(
@@ -382,11 +402,10 @@ async fn a_rate_outside_the_range_is_refused_on_the_bound_it_missed_and_stores_n
                      got {status} with {answered}",
                     category.name
                 );
-                requested
+                rendered(category, requested)
             } else {
-                category.free_rate
+                unprovisioned(category)
             };
-            let expected = rendered(category, in_force);
 
             let rows = [
                 ("the first rate past the ceiling", ceiling + 1),

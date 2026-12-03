@@ -16,7 +16,7 @@
 //! the account has provisioned for its other limits; the one rate the operation
 //! refuses as adjusting nothing is the rate the account provisioned for THAT
 //! limit, so the rate a read of a limit the account has provisioned nothing on
-//! reports is still a writable rate for it; and a refusal stores nothing
+//! leaves in force is still a writable rate for it; and a refusal stores nothing
 //! anywhere.
 //!
 //! That scope is what the suites beside this one do not measure: each of them
@@ -45,30 +45,33 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
     assert_stored, granted_increase, provision, rate_in_force, read_back, rendered,
-    router_and_engine, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{
     above_ceiling_message, already_in_force_message, below_included_message,
 };
 
 /// The rates this account has provisioned, limit by limit: a limit absent from
-/// the list has been provisioned nothing and stands at the rate it includes.
+/// the list has been provisioned nothing, so it reports no provisioned rate and
+/// stands at the rate it includes.
 type Provisioned<'a> = (&'a cognito_idp::state::ApiCategory, i32);
 
-/// Assert that EVERY limit of this account reports the rate its own history put
-/// in force: the rate a write stored for it, or the rate the category includes
-/// while the account has provisioned it nothing.
+/// Assert that EVERY limit of this account reports what its own history put in
+/// force: the rate a write stored for it, or no provisioned rate at all while
+/// the account has provisioned it nothing.
 async fn assert_account(router: &MultiServiceRouter, case: &str, provisioned: &[Provisioned<'_>]) {
     for category in cognito_idp::state::API_CATEGORIES {
-        let in_force = provisioned
+        let expected = provisioned
             .iter()
             .find(|(provisioned_category, _)| provisioned_category.name == category.name)
-            .map_or(category.free_rate, |(_, rate)| *rate);
+            .map_or_else(
+                || unprovisioned(category),
+                |(_, rate)| rendered(category, *rate),
+            );
         let reported = read_back(router, case, category.name).await;
         assert_eq!(
-            reported,
-            rendered(category, in_force),
-            "case {case:?}: the limit of {} must report {in_force} in force, got {reported}",
+            reported, expected,
+            "case {case:?}: the limit of {} must report {expected}, got {reported}",
             category.name
         );
     }
@@ -105,9 +108,15 @@ async fn the_rate_each_limit_reports_is_written_back_on_an_account_holding_the_o
         let reported = read_back(&router, &case, category.name).await;
         let observed = rate_in_force(&case, &reported);
         assert_eq!(
+            reported,
+            unprovisioned(category),
+            "case {case:?}: a limit this account has provisioned nothing on reports no \
+             provisioned rate, got {reported}"
+        );
+        assert_eq!(
             observed, category.free_rate,
-            "case {case:?}: a limit this account has provisioned nothing on reports the rate it \
-             includes, got {reported}"
+            "case {case:?}: the rate such a read leaves in force is the one the limit includes, \
+             got {observed}"
         );
 
         // The write the read's own answer asks for. It repeats no rate the
@@ -288,7 +297,7 @@ async fn a_granted_increase_opens_the_range_of_the_limit_it_was_granted_for_only
             let after = read_back(&router, &case, other.name).await;
             assert_eq!(
                 after,
-                rendered(other, other.free_rate),
+                unprovisioned(other),
                 "case {case:?}: a refused update must store nothing, got {after}"
             );
         }
