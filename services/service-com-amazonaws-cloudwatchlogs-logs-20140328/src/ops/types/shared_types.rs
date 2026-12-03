@@ -241,7 +241,17 @@ pub struct IndexPolicy {
     pub source: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#MetricTransformation")]
+// `metricNamespace` is the member whose character class this service judges itself: the live
+// validator bounds only its FIRST character, so the snapshot's class would refuse a namespace
+// the service stores and admit the empty one it refuses
+// (`crate::service::published_member_classes::PUBLISHED_CLASSES`, which the handler judges the
+// member against). `skip_validation` drops only this member's constraint traits, so
+// `crate::ops::put_metric_filter` applies the published class and the member's own `@length`
+// bounds; every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#MetricTransformation",
+    skip_validation = ["metricNamespace"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct MetricTransformation {
     pub metric_name: String,

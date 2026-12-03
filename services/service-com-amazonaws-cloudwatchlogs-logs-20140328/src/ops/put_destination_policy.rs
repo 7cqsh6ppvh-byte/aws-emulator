@@ -181,6 +181,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // `destinationName` names the destination this policy is attached to, and the FORM of
+        // that name is a precondition on the request: the class the live service holds a
+        // destination's name to requires at least one character that is not whitespace
+        // ([`crate::service::published_member_classes`]), so a name of whitespace alone is
+        // refused before the document is read or a destination resolved.
+        if let Some(message) = crate::service::published_member_classes::outside_published_class(
+            "destinationName",
+            &input.destination_name,
+        ) {
+            return Err(invalid(message));
+        }
+
         // `accessPolicy` is documented "This can be up to 5120 bytes" — a ceiling the model's
         // `AccessPolicy` shape does not carry (`@length` min 1 only), so it is held here
         // (`crate::state::MAX_ACCESS_POLICY_BYTES`). It is checked FIRST, so neither the parse

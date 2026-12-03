@@ -164,6 +164,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and by nothing about the request.
         let _ = ctx;
 
+        // `destinationName` names the destination to delete, and the FORM of that name is a
+        // precondition on the request: the class the live service holds a destination's name to
+        // requires at least one character that is not whitespace
+        // ([`crate::service::published_member_classes`]), so a name of whitespace alone is the
+        // malformed parameter it is rather than a destination this account happens not to hold
+        // — and it is refused before anything is looked up.
+        if let Some(message) = crate::service::published_member_classes::outside_published_class(
+            "destinationName",
+            &input.destination_name,
+        ) {
+            return Err(DeleteDestinationErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteDestinationError::from(
                 DeleteDestinationErrorModeled::ServiceUnavailableException(

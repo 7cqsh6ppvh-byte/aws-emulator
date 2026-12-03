@@ -215,6 +215,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         };
 
+        // Two constraints on a `metricTransformations` entry the framework's validating walk
+        // does not report are judged here, at the position the walk would have reported them
+        // at: the character class of `metricNamespace`, whose live expression is not the
+        // snapshot's so the member carries `skip_validation`
+        // ([`crate::service::published_member_classes`]), and the `@length` bounds of the KEYS
+        // of its `dimensions`, which the walk reads as path segments and judges by nothing
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]). Both are
+        // constraints on the REQUEST, so they are answered before any rule spanning members,
+        // and in the order the walk reports a transformation's members.
+        for (position, transformation) in input.metric_transformations.iter().enumerate() {
+            let at = |member: &str| {
+                format!(
+                    "metricTransformations.{}.member.{member}",
+                    position.saturating_add(1)
+                )
+            };
+            if let Some(message) = crate::service::published_member_classes::outside_published_class(
+                &at("metricNamespace"),
+                &transformation.metric_namespace,
+            ) {
+                return Err(invalid(message));
+            }
+            if let Some(message) = crate::service::element_constraints::outside_map_key_constraints(
+                &at("dimensions"),
+                transformation
+                    .dimensions
+                    .iter()
+                    .flatten()
+                    .map(|(key, _value)| key.as_str()),
+            ) {
+                return Err(invalid(message));
+            }
+        }
+
         // The filter pattern is READ at configuration time, so a pattern the service cannot
         // read — one that opens a bracketed form and never closes it, or one of the
         // structured forms whose conditions do not parse — is refused here rather than

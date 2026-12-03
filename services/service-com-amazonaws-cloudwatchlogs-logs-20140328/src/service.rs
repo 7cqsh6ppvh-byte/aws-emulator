@@ -119,13 +119,14 @@
 //!   ([`PUBLISHED_ENUM_SETS`]) — the values its own validator states, in the order it
 //!   states them, which for most of this service's enums is neither the model's
 //!   declaration order nor the ascending order of the values — and, for an enum this
-//!   service publishes nothing of its own for, in ASCENDING ORDER of its values: the
+//!   service publishes nothing of its own for, in the order that validator's own HASH TABLE
+//!   holds the values in ([`enum_value_set`]): the
 //!   recorded refusals list `StorageTier` as `[INTELLIGENT_TIERING, STANDARD]` where the
 //!   model declares `[STANDARD, INTELLIGENT_TIERING]`, and
 //!   `ListAggregateLogGroupSummariesGroupBy` as
 //!   `[DATA_SOURCE_NAME_AND_TYPE, DATA_SOURCE_NAME_TYPE_AND_FORMAT]` where the model
 //!   declares the format value first — two enums whose declaration order differs from the
-//!   recorded one, and in both the recorded order is the sorted set.
+//!   recorded one, and in both the recorded order is the hashed one.
 //!
 //! The published order is a property of the ENUM rather than of one member referencing it,
 //! so it is stated the same way wherever this service lists that enum's admissible
@@ -146,8 +147,10 @@
 //! admits cannot drift apart.
 //!
 //! A `@pattern` is stated as AWS publishes the expression for that shape — the model's
-//! expression, except for the shapes whose published form drops its `^`…`$` anchors
-//! ([`PUBLISHED_PATTERNS`]); the reasoning for that one is on [`requirement`], which is
+//! expression, except for the shapes whose published form drops the anchors AWS's own
+//! validator does not state ([`PUBLISHED_PATTERNS`]) and the members whose shape that
+//! expression does not identify ([`published_member_classes`], which also owns the values
+//! such a member ADMITS); the reasoning for both is on [`requirement`], which is
 //! also where the handler-side refusal in `crate::state` reads its wording from
 //! ([`one_violation_message`]), so both refusal paths read alike.
 //!
@@ -255,6 +258,11 @@ pub(crate) mod element_constraints;
 /// validator holds its elements to something the model does not declare: the set a clause
 /// states for it, and the set the member's own handler admits at it.
 pub(crate) mod element_constraint_clauses;
+
+/// The CLASS this service PUBLISHES for a SCALAR member whose live validator holds its value
+/// to an expression the model does not declare: the expression a clause states for it, and the
+/// values the member's own handler admits at it.
+pub(crate) mod published_member_classes;
 
 /// Whether IAM lets the principal that signed a request perform the action it asked for,
 /// which is decided in front of every operation this service serves
@@ -790,8 +798,10 @@ const SUBJECT: &str = "Value at";
 /// THE PATTERN RENDERING RULE, stated once for the whole service (the handler-side
 /// refusal in `crate::state` words its clause through [`one_violation_message`], so both
 /// refusal paths read alike): a `@pattern` is stated as AWS PUBLISHES the expression for
-/// that shape — the model's trait string, except for the shapes whose published expression
-/// drops the trait's surrounding `^`…`$` anchors ([`PUBLISHED_PATTERNS`]). The anchoring is
+/// that shape — the expression its own request validator holds, which is the model's trait
+/// string without the anchors that validator does not state ([`PUBLISHED_PATTERNS`]: the
+/// trailing `$` for every shape named there, and the leading `^` for all but one of them).
+/// The anchoring is
 /// a property of the SHAPE rather than of a member or an operation, and the recorded
 /// refusals of this service differ on it — the three recorded `DeliveryId` refusals print
 /// the model's `^[0-9A-Za-z]+$` anchored, while the recorded `DeliverySourceName` one prints
@@ -800,11 +810,17 @@ const SUBJECT: &str = "Value at";
 /// differs from the model's are named in that table and every other shape's expression is
 /// rendered as the model spells it.
 ///
+/// Where the model's expression does not identify ONE shape, because two shapes of this
+/// model declare it and publish different forms, the expression is looked up by the MEMBER
+/// the violation was reported at ([`requirement_at`],
+/// [`published_member_classes::published_pattern_at`]) — and for such a member the published
+/// expression is also the one the service ADMITS, which the member's own handler applies.
+///
 /// THE ENUM VALUE SET RULE: an enum's admissible set is listed as the set and order AWS
 /// publishes for that enum where it publishes one ([`PUBLISHED_ENUM_SETS`]), and otherwise
-/// in ascending order of its VALUES rather than in the model's declaration order, which is
-/// what the recordings show for the enums this service publishes nothing of its own for
-/// (see "How this service words a refusal"). Both halves are keyed on the enum's own
+/// in the order the validator's own hash table holds the values in rather than in the
+/// model's declaration order ([`enum_value_set`], which states the derivation). Both halves
+/// are keyed on the enum's own
 /// values rather than on the member or the operation carrying it, so they hold for every
 /// enum this service declares rather than for the ones the recordings happen to cover
 /// ([`enum_value_set`]).
@@ -828,12 +844,7 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
         ViolationKind::MaxValue(max) => {
             format!("Member must have value less than or equal to {max}")
         }
-        ViolationKind::Pattern(pattern) => {
-            format!(
-                "Member must satisfy regular expression pattern: {}",
-                published_pattern(pattern)
-            )
-        }
+        ViolationKind::Pattern(pattern) => pattern_requirement(published_pattern(pattern)),
         // A "value set" is just that: the requirement is WHICH values are admissible,
         // stated as the one set and order this service states that enum's values in (the
         // enum value set rule above).
@@ -845,20 +856,49 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
     })
 }
 
+/// The requirement a value outside a `@pattern` failed, around the expression `expression`:
+/// the ONE place that sentence is spelled, so a clause the boundary walk's refusal carries and
+/// one a HANDLER words for a member that walk no longer judges
+/// ([`published_member_classes`]) state it alike.
+pub(crate) fn pattern_requirement(expression: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {expression}")
+}
+
+/// The requirement one violation reported AT `member` states: [`requirement`]'s sentence, with
+/// a `@pattern` stated as the shape THAT MEMBER targets publishes it.
+///
+/// The model's expression alone does not always identify the shape a violation is about — two
+/// shapes of this model can declare the one expression and publish different ones — so a
+/// member whose shape is not identified by it is looked up by the member
+/// ([`published_member_classes::published_pattern_at`]) before the shape-keyed table is read.
+fn requirement_at(member: &str, kind: &ViolationKind) -> Option<String> {
+    match kind {
+        ViolationKind::Pattern(pattern) => Some(pattern_requirement(
+            published_member_classes::published_pattern_at(member, pattern)
+                .unwrap_or_else(|| published_pattern(pattern)),
+        )),
+        _ => requirement(kind),
+    }
+}
+
 /// The shapes whose PUBLISHED `@pattern` expression is not the trait string the model
 /// carries: one entry per shape, as `(the model's expression, the expression AWS states)`.
 ///
 /// AWS states the expression its own request validator holds, which for these shapes is the
-/// model's expression WITHOUT the surrounding `^`…`$` anchors — the recorded
+/// model's expression without the anchors that validator does not state — the trailing `$`
+/// for every entry, and the leading `^` for all but `QueryParameterName`, whose recorded
+/// refusal keeps it. The recorded
 /// `DeliverySourceName` refusal states `[\w-]*` for the model's `^[\w-]*$`. The entry is
 /// keyed on the model's expression rather than on a member or an operation, so it holds for
 /// every member of every operation that targets the shape (`DeliverySourceName` is reached by
 /// `name` of the four delivery-source operations and by `deliverySourceName` of
 /// `CreateDelivery`), and a shape not named here is stated as the model spells it — which is
-/// what the recorded `DeliveryId` refusals show for `^[0-9A-Za-z]+$`.
+/// what the recorded `DeliveryId` refusals show for `^[0-9A-Za-z]+$`. A shape whose
+/// expression ANOTHER shape of this model declares too cannot be keyed this way and is keyed
+/// on the member instead ([`published_member_classes`]).
 ///
-/// Each entry's published form is the declared one unanchored, which
-/// `a_published_pattern_is_the_declared_expression_unanchored` pins.
+/// Each entry's published form is the declared one without those anchors, which
+/// `a_published_pattern_drops_the_anchors_aws_does_not_state` pins.
 const PUBLISHED_PATTERNS: &[(&str, &str)] = &[
     // `DeliverySourceName` (`@length` 1..60, `@pattern ^[\w-]*$`).
     (r"^[\w-]*$", r"[\w-]*"),
@@ -900,6 +940,22 @@ const PUBLISHED_PATTERNS: &[(&str, &str)] = &[
     // `clientToken` of the query-definition put. Published UNANCHORED, as its recorded
     // refusal states it.
     (r"^\S{36,128}$", r"\S{36,128}"),
+    // `ImportId` (`@length` 1..256, `@pattern ^[\-a-zA-Z0-9]+$`), reached by the `importId`
+    // member of the import-task cancel and of the import-task and batch reads. Published
+    // UNANCHORED, as the recorded `importId` refusal of a cancel states it.
+    (r"^[\-a-zA-Z0-9]+$", r"[\-a-zA-Z0-9]+"),
+    // `ResourceIdentifier` (`@length` 1..2048, `@pattern ^[\w#+=/:,.@\-\*]*$` as this crate
+    // declares it — the live class admits `#`, which the snapshot's does not, see
+    // `smithy-model/LOCAL-ADDITIONS.md`), reached by the `resourceIdentifier` member of the
+    // KMS-key associate and disassociate. Published UNANCHORED, as the recorded
+    // `resourceIdentifier` refusal states it.
+    (r"^[\w#+=/:,.@\-\*]*$", r"[\w#+=/:,.@\-\*]*"),
+    // `QueryParameterName` (`@length` 1..128, `@pattern ^[a-zA-Z_][a-zA-Z0-9_]*$`), reached by
+    // the `name` of each parameter of the query-definition put. The one shape of this service
+    // whose published form keeps the trait's LEADING anchor and drops only the trailing one,
+    // as the recorded `parameters.1.member.name` refusal states it — which is why the rule is
+    // "the anchors AWS does not state" rather than "both anchors".
+    (r"^[a-zA-Z_][a-zA-Z0-9_]*$", r"^[a-zA-Z_][a-zA-Z0-9_]*"),
 ];
 
 /// The expression this service states for the `@pattern` the model spells `pattern`: the
@@ -1056,7 +1112,7 @@ const PUBLISHED_ENUM_SETS: &[(&[&str], &[&str])] = &[
 ];
 
 /// The set this service states for the admissible values `allowed`, or `None` when AWS
-/// publishes nothing of its own for that enum and the ascending order of the values stands.
+/// publishes nothing of its own for that enum and the hashed order of the values stands.
 ///
 /// The match is on membership and size, never on position, so a model that reordered its
 /// own declaration of the same enum would still be stated in the published order. An entry
@@ -1077,19 +1133,33 @@ fn published_enum_order<'a>(
 }
 
 /// An enum's admissible values as this service states them: the set and order AWS publishes
-/// for that enum ([`published_enum_order`]), and otherwise the ascending order of the
-/// values.
+/// for that enum ([`published_enum_order`]), and otherwise the order the front door in front
+/// of this service lists an enumerated type's values in.
+///
+/// That order is the iteration order of the HASH TABLE the validator holds the admissible
+/// values in, derived from the values themselves by the shared
+/// `service_common::validation_message::enum_value_bucket` — the bucket each value hashes
+/// into, and within one bucket the reverse of the order the values reached the clause in, the
+/// chain being read from the head each value was pushed onto. It is a property of the enum
+/// rather than of a member or an operation, and it is the order every set
+/// [`PUBLISHED_ENUM_SETS`] carries is in as well
+/// (`a_published_enum_set_is_listed_in_the_hashed_order`), so a type the table names nothing
+/// of is stated the same way the recorded ones are rather than in an ascending order no
+/// validator states.
 ///
 /// Shared with the handler-side refusals in `crate::state`, which list a policy-document
 /// attribute's admissible values in a sentence of their own, so one enum reads the same
 /// way whichever refusal states it.
 pub(crate) fn enum_value_set<'a>(declared: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut values: Vec<&str> = declared.into_iter().collect();
+    let values: Vec<&str> = declared.into_iter().collect();
     if let Some(published) = published_enum_order(values.iter().copied()) {
         return published.to_vec();
     }
-    values.sort_unstable();
-    values
+    // The declared order REVERSED first, so the stable sort below leaves two values that share
+    // a bucket in that reverse order.
+    let mut stated: Vec<&str> = values.into_iter().rev().collect();
+    stated.sort_by_key(|value| ::service_common::validation_message::enum_value_bucket(value));
+    stated
 }
 
 /// The requirement a value outside an enumerated member's admissible set failed: WHICH
@@ -1190,7 +1260,7 @@ fn constraint_clause(violation: &Violation, stated: &StatedClauses<'_>) -> Optio
         let absent = requirement(&ViolationKind::MissingRequiredMember)?;
         return Some(absent_member_clause(&violation.path, &absent));
     }
-    let requirement = requirement(&violation.kind)?;
+    let requirement = requirement_at(&violation.path, &violation.kind)?;
     // The submitted collections are keyed by COLLECTION member paths only — they are built
     // out of the positions a collection's elements were read at — so a scalar member, and a
     // clause stated at one ELEMENT of a collection (`<list>.<position>.member`), are offered
@@ -1869,20 +1939,20 @@ mod tests {
     };
     use smithy_server_runtime::{Violation, ViolationKind};
 
-    /// Every published pattern is the DECLARED expression with its anchors dropped — a table
-    /// entry cannot rewrite the expression itself — and the lookup is keyed on the declared
-    /// string, so a shape the table does not name keeps the model's spelling.
+    /// Every published pattern is the DECLARED expression with the anchors AWS's own validator
+    /// does not state dropped — its trailing `$` always, and its leading `^` for every shape
+    /// but the one whose recorded refusal keeps it — so a table entry cannot rewrite the
+    /// expression itself; and the lookup is keyed on the declared string, so a shape the table
+    /// does not name keeps the model's spelling.
     #[test]
-    fn a_published_pattern_is_the_declared_expression_unanchored() {
+    fn a_published_pattern_drops_the_anchors_aws_does_not_state() {
         for (declared, published) in PUBLISHED_PATTERNS {
-            let unanchored = declared
-                .strip_prefix('^')
-                .and_then(|pattern| pattern.strip_suffix('$'));
-            assert_eq!(
-                unanchored,
-                Some(*published),
-                "case {declared:?}: the published form is the declared expression unanchored, \
-                 got {published:?}"
+            let both_anchors = *declared == format!("^{published}$");
+            let trailing_only = *declared == format!("{published}$");
+            assert!(
+                both_anchors || trailing_only,
+                "case {declared:?}: the published form is the declared expression without the \
+                 anchors AWS does not state, got {published:?}"
             );
             let stated = published_pattern(declared);
             assert_eq!(
@@ -1899,6 +1969,36 @@ mod tests {
         assert_eq!(
             stated, declared,
             "case {declared:?}: an unnamed shape keeps the model's expression, got {stated:?}"
+        );
+    }
+
+    /// Every set [`PUBLISHED_ENUM_SETS`] carries is the DECLARED values in the order the
+    /// validator's own hash table lists an enumerated type's values in — the order
+    /// [`enum_value_set`] states a type the table names nothing of in — so the two halves of
+    /// the enum value set rule are one rule rather than a table beside a default.
+    ///
+    /// The four entries whose published MEMBERSHIP is not the snapshot's are not among them:
+    /// a value the snapshot does not declare has no declared position to break a tie with, so
+    /// their order is the one the recordings state and this cannot derive it.
+    #[test]
+    fn a_published_enum_set_is_listed_in_the_hashed_order() {
+        let mut derived = 0usize;
+        for (declared, published) in PUBLISHED_ENUM_SETS {
+            let same_membership = declared.len() == published.len()
+                && declared.iter().all(|value| published.contains(value));
+            if !same_membership {
+                continue;
+            }
+            let hashed = ::service_common::validation_message::hashed_enum_order(declared);
+            assert_eq!(
+                hashed, *published,
+                "case {declared:?}: the published order is the hashed one, got {published:?}"
+            );
+            derived = derived.saturating_add(1);
+        }
+        assert!(
+            derived >= 10,
+            "most of the published sets are the snapshot's membership reordered, got {derived}"
         );
     }
 
@@ -2268,10 +2368,10 @@ mod tests {
                 "case {values:?}: this service publishes no set of its own for the enum"
             );
             let stated = enum_value_set(values.iter().copied());
+            let hashed = ::service_common::validation_message::hashed_enum_order(values);
             assert_eq!(
-                stated,
-                as_set(values),
-                "case {values:?}: expected the ascending order, got {stated:?}"
+                stated, hashed,
+                "case {values:?}: expected the hashed order, got {stated:?}"
             );
         }
     }

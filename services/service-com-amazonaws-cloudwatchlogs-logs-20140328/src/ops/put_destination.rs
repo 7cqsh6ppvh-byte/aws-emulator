@@ -179,6 +179,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         };
 
+        // `destinationName` names the destination this put configures, and the FORM of that
+        // name is a precondition on the request: the class the live service holds a
+        // destination's name to requires at least one character that is not whitespace
+        // ([`crate::service::published_member_classes`]), so a name of whitespace alone is
+        // refused here and nothing is stored.
+        if let Some(message) = crate::service::published_member_classes::outside_published_class(
+            "destinationName",
+            &input.destination_name,
+        ) {
+            return Err(invalid(&message));
+        }
+
         // Both ARNs this operation takes are parsed as ARNs — `targetArn` "The ARN of an
         // Amazon Kinesis stream to which to deliver matching log events" and `roleArn` "The
         // ARN of an IAM role that grants CloudWatch Logs permissions to call the Amazon

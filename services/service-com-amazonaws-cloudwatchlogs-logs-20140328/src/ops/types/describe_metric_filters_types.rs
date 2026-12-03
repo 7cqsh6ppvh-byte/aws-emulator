@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#DescribeMetricFiltersRequest")]
+// `metricNamespace` carries `skip_validation` for the reason given on
+// `crate::ops::types::MetricTransformation`: the live class of that shape is not the
+// snapshot's, so this read's namespace filter is judged by the published class in
+// `crate::ops::describe_metric_filters` instead. Every other member is still validated at the
+// boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#DescribeMetricFiltersRequest",
+    skip_validation = ["metricNamespace"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeMetricFiltersInput {
     pub log_group_name: Option<String>,

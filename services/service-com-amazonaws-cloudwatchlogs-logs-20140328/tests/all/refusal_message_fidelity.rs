@@ -84,9 +84,15 @@ const LOG_NAME_LENGTH_TEXT: &str =
 /// model's `LogGroupName` and `LogStreamName` shapes (`@length` 1..512 on each).
 const MAX_LOG_NAME_CHARS: usize = 512;
 
-/// The expression AWS publishes for `LogStreamName`, which `FilterName` and
-/// `DestinationName` share: the model's `^[^:*]*$` without its anchors.
+/// The expression AWS publishes for `LogStreamName`, which `FilterName` shares: the model's
+/// `^[^:*]*$` without its anchors.
 const LOG_STREAM_NAME_PATTERN: &str = r"[^:*]*";
+
+/// The expression AWS publishes for `DestinationName`, which the model declares `^[^:*]*$`
+/// too: the live class also requires at least one character that is not whitespace, so the
+/// expression a refusal of a destination's name states is not the one `LogStreamName`
+/// publishes.
+const DESTINATION_NAME_PATTERN: &str = r"(?!\s*$)[^:*]+";
 
 /// The expression AWS publishes for `LogGroupName`: the model's `^[\.\-_/#A-Za-z0-9]+$`
 /// without its anchors.
@@ -466,9 +472,10 @@ async fn an_over_long_log_name_states_the_services_own_length_text() {
 }
 
 /// A value outside a `@pattern` states the expression AWS PUBLISHES for that shape: for a log
-/// stream, metric-filter and destination name, and for a log group name, the model's
-/// expression with its `^`…`$` anchors dropped — whichever operation and member carried the
-/// value, and whichever character put it outside the class.
+/// stream and metric-filter name, and for a log group name, the model's expression with its
+/// `^`…`$` anchors dropped, and for a destination name the live expression, which is not the
+/// one the shape its model expression is shared with publishes — whichever operation and
+/// member carried the value, and whichever character put it outside the class.
 #[tokio::test]
 async fn a_value_outside_a_pattern_states_the_published_expression() {
     const GROUP: &str = "/wording/pattern";
@@ -510,7 +517,14 @@ async fn a_value_outside_a_pattern_states_the_published_expression() {
             "DeleteDestination",
             json!({"destinationName": "dest:1"}),
             "destinationName",
-            LOG_STREAM_NAME_PATTERN,
+            DESTINATION_NAME_PATTERN,
+        ),
+        (
+            "a destination name of whitespace alone",
+            "DeleteDestination",
+            json!({"destinationName": "   "}),
+            "destinationName",
+            DESTINATION_NAME_PATTERN,
         ),
         (
             "a log group name with a space and a bang",

@@ -248,6 +248,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // `metricNamespace`'s character class is judged here rather than at the boundary (the
+        // member carries `skip_validation`, because the live expression bounds only the first
+        // character where the snapshot's class bounds every one), at the member the filter
+        // arrived on ([`crate::service::published_member_classes`]).
+        if let Some(namespace) = input.metric_namespace.as_deref() {
+            if let Some(message) = crate::service::published_member_classes::outside_published_class(
+                "metricNamespace",
+                namespace,
+            ) {
+                return Err(invalid(&message));
+            }
+        }
+
         // The two metric-identity members document each other as required: either both or
         // neither.
         if input.metric_name.is_some() != input.metric_namespace.is_some() {

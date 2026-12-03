@@ -49,7 +49,8 @@
 
 use ::aws_smithy_schema::{Schema, ShapeType};
 use ::service_common::validation_message::{
-    element_constraint_set, element_set_requirement, map_value_set_requirement,
+    element_constraint_set, element_set_requirement, map_key_set_requirement,
+    map_value_set_requirement,
 };
 use ::smithy_server_runtime::ViolationKind;
 
@@ -219,8 +220,9 @@ pub(super) fn element_set_requirement_at(
 ///
 /// The map counterpart of [`element_set_requirement_at`], over the same reading of the same
 /// schemas: codegen attaches a map member's VALUE constraints to that member in the one
-/// element-constraint trait a list member's element constraints arrive in, and a map's KEY
-/// constraints reach no refusal seam at all (the walk treats a key as a path segment).
+/// element-constraint trait a list member's element constraints arrive in, while a map's KEY
+/// constraints reach no schema at all (the walk reads a key as a path segment), so those are
+/// carried by [`MAP_KEY_CONSTRAINTS`] and applied by the member's own handler.
 pub(super) fn map_value_set_requirement_at(
     input_schema: Option<&'static Schema>,
     map: &str,
@@ -320,6 +322,57 @@ fn is_map_member(input_schema: Option<&'static Schema>, member: &str) -> bool {
 /// that declares it names it. A top-level member is its own path.
 fn declaring_member(path: &str) -> &str {
     path.rsplit_once('.').map_or(path, |(_outer, member)| member)
+}
+
+/// The constraints the KEYS of a map member are held to, as `(the member, the `@length`
+/// minimum, the maximum)` — one entry per map member of this model whose key shape declares
+/// any.
+///
+/// Carried here rather than read off the schema because codegen captures a map member's VALUE
+/// constraints only: the validating walk reads a KEY as the path segment of the entry it
+/// descended into and judges it by nothing
+/// (`aws_smithy_schema_server::constraints`), so a key outside its shape's bounds reaches the
+/// handler, which is where [`outside_map_key_constraints`] is applied. Source: the model —
+/// `Dimensions`, the map a metric transformation's `dimensions` targets, keys it with
+/// `DimensionsKey` (`@length` 0..255).
+const MAP_KEY_CONSTRAINTS: &[(&str, i64, i64)] = &[("dimensions", 0, 255)];
+
+/// The whole refusal message for the `keys` a request carried at the map member `path`, when
+/// one of them is outside the constraints that map's keys are held to — and `None` when every
+/// key is inside them, and for a map member whose keys this model constrains in no way.
+///
+/// The key counterpart of [`map_value_set_requirement_at`], stated the same way a clause about
+/// a map's VALUES is: ONCE at the map member, carrying every requirement the KEY shape
+/// declares rather than the one a key happened to miss, inside
+/// `Map keys must satisfy constraint: [ … ]`. The requirement sentences and the envelope are
+/// the ones every other refusal of this service carries, so a key a handler refuses reads like
+/// a value the walk refused.
+pub(crate) fn outside_map_key_constraints<'k>(
+    path: &str,
+    keys: impl IntoIterator<Item = &'k str>,
+) -> Option<String> {
+    let member = declaring_member(path);
+    let &(_bounded, min_length, max_length) = MAP_KEY_CONSTRAINTS
+        .iter()
+        .find(|(bounded, _min, _max)| *bounded == member)?;
+    let outside = keys.into_iter().any(|key| {
+        let characters = i64::try_from(key.chars().count()).unwrap_or(i64::MAX);
+        characters > max_length || characters < min_length
+    });
+    if !outside {
+        return None;
+    }
+    let requirements = [
+        ViolationKind::MaxLength(max_length),
+        ViolationKind::MinLength(min_length),
+    ]
+    .iter()
+    .map(super::requirement)
+    .collect::<Option<Vec<String>>>()?;
+    Some(super::one_violation_message(
+        path,
+        &map_key_set_requirement(&requirements),
+    ))
 }
 
 #[cfg(test)]
@@ -525,5 +578,50 @@ mod tests {
                 "case {member}: expected the published set, got {stated:?}"
             );
         }
+    }
+
+    /// A constraint one of a map's KEYS broke is stated ONCE at the map member, with the key
+    /// shape's whole declared set inside `Map keys must satisfy constraint: [ … ]` — and a key
+    /// inside those bounds, or a map member whose keys this model constrains in no way, states
+    /// nothing.
+    ///
+    /// Source: the model's `Dimensions` map, whose keys target `DimensionsKey`
+    /// (`@length` 0..255).
+    #[test]
+    fn a_map_key_outside_its_bounds_is_stated_at_the_map_member() {
+        let path = "metricTransformations.1.member.dimensions";
+        let expected = format!(
+            "1 validation error detected: Value at '{path}' failed to satisfy constraint: Map \
+             keys must satisfy constraint: [Member must have length less than or equal to 255, \
+             Member must have length greater than or equal to 0]"
+        );
+        let past = "k".repeat(256);
+        // (case, the keys the request carried, the refusal expected)
+        let rows: [(&str, Vec<&str>, Option<&str>); 5] = [
+            ("one key past the maximum", vec![past.as_str()], Some(expected.as_str())),
+            (
+                "one of several keys past it",
+                vec!["Field", past.as_str()],
+                Some(expected.as_str()),
+            ),
+            ("keys inside the bounds", vec!["Field", "Other"], None),
+            ("the empty key, which the minimum admits", vec![""], None),
+            ("no key at all", Vec::new(), None),
+        ];
+        for (case, keys, refused) in rows {
+            let stated = outside_map_key_constraints(path, keys.iter().copied());
+            assert_eq!(
+                stated.as_deref(),
+                refused,
+                "case {case:?}: expected {refused:?}, got {stated:?}"
+            );
+        }
+        // A map member this model bounds no key of keeps the clause the walk would report.
+        let long = "k".repeat(300);
+        let stated = outside_map_key_constraints("tags", [long.as_str()]);
+        assert_eq!(
+            stated, None,
+            "case \"a map with no bounded keys\": expected nothing stated, got {stated:?}"
+        );
     }
 }
