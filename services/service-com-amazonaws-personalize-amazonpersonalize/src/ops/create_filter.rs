@@ -19,6 +19,10 @@
 //! because which datasets an expression may read is a question about what the group
 //! holds.
 //!
+//! The registry is handed the instant the filter is due its terminal status, the same one
+//! this operation stores for `DescribeFilter`, so the inference plane applies the filter
+//! only once it is ACTIVE and refuses a request naming it before then.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -246,7 +250,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    it registers the filter: a filter the runtime could not apply is refused
         //    here, naming what the parser could not read, rather than accepted and
         //    silently ignored at inference time.
-        match runtime::register_filter(&*self.engine, &arn, &input.filter_expression) {
+        //
+        //    The registry is handed the instant this filter is due its terminal status,
+        //    the same one the record below stores: the inference plane applies a filter
+        //    only once it is ACTIVE, so a filter still being created must be refused
+        //    there as well as reported CREATE PENDING here.
+        let active_at = due_after(now, group_active_at);
+        match runtime::register_filter_active_at(
+            &*self.engine,
+            &arn,
+            &input.filter_expression,
+            active_at,
+        ) {
             Ok(true) => {}
             // The engine is the shared in-memory one (the mount check above), so a
             // declined registration is an ARN the registry already holds.
@@ -272,8 +287,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 last_updated_date_time: now,
                 // The filter's own creation work is this insert, so its terminal status is
                 // due the instant this create answers (`crate::state::CREATE_SPAN`), and
-                // never before its dataset group is due.
-                active_at: due_after(now, group_active_at),
+                // never before its dataset group is due. The inference registry was handed
+                // the same instant above, so both planes agree on when it is ACTIVE.
+                active_at,
                 tags: input.tags.clone().unwrap_or_default(),
             },
         );

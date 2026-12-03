@@ -61,9 +61,12 @@
 //! The rule, stated once so no handler has to re-decide it:
 //!
 //! * A campaign, recommender or filter exists **only** after its seam registered it,
-//!   and a campaign is served only once the clock has completed its create
-//!   ([`Campaign::active_at`]). There is deliberately NO auto-registration on first
-//!   reference: auto-registration
+//!   and each of the three is served only once the clock has completed its create
+//!   ([`Campaign::active_at`], [`Recommender::active_at`], [`Filter::active_at`]): a
+//!   resource whose create is still outstanding is refused exactly as one that was
+//!   never registered, because that is the one thing the two have in common — the
+//!   control plane has not reported it ACTIVE yet. There is deliberately NO
+//!   auto-registration on first reference: auto-registration
 //!   would make `GetRecommendations` answer 200 for a campaign that was never
 //!   created, which is the one answer the real service never gives.
 //! * A seam registers a resource only under an ARN that references a resource of ITS OWN
@@ -486,6 +489,17 @@ impl Campaign {
         self
     }
 
+    /// The same campaign with the instant its own create completes, leaving the solution
+    /// version it deploys as it is ([`Campaign::active_at`]).
+    ///
+    /// For a caller whose campaign is still being created: an instant in the future is
+    /// what makes this campaign "created, not ACTIVE yet", which the inference plane
+    /// refuses exactly as it refuses one that was never registered.
+    pub fn active_from(mut self, active_at: SystemTime) -> Self {
+        self.active_at = active_at;
+        self
+    }
+
     /// The same campaign fitted to the dataset group `dataset_group_arn`, at the instant
     /// `fitted_at` its catalog was read from that group's data.
     ///
@@ -528,6 +542,10 @@ pub struct Recommender {
     pub metadata_enabled: bool,
     /// The Items catalog it recommends from.
     pub items: Vec<Item>,
+    /// The instant this recommender's own create is due to complete, after which — and
+    /// only after which — the inference plane serves it, as [`Campaign::active_at`] is
+    /// for a campaign.
+    pub active_at: SystemTime,
     /// The dataset group whose LIVE ingestion data this recommender's inference reads
     /// beside its stored catalog, as [`Campaign::dataset_group_arn`] does.
     pub dataset_group_arn: Option<String>,
@@ -550,9 +568,27 @@ impl Recommender {
             use_case: use_case.into(),
             metadata_enabled: false,
             items,
+            // Ready as registered; a caller whose recommender is still being created says
+            // so with [`Recommender::active_from`].
+            active_at: SystemTime::now(),
             dataset_group_arn: None,
             fitted_at: None,
         }
+    }
+
+    /// The same recommender with the instant its own create completes
+    /// ([`Recommender::active_at`]), as [`Campaign::active_from`] states it for a
+    /// campaign.
+    pub fn active_from(mut self, active_at: SystemTime) -> Self {
+        self.active_at = active_at;
+        self
+    }
+
+    /// Whether the inference plane serves this recommender at `now`: a recommender is
+    /// served once its create is complete, and refused as "not active yet" before then,
+    /// exactly as [`Campaign::is_active`] decides it for a campaign.
+    pub fn is_active(&self, now: SystemTime) -> bool {
+        now >= self.active_at
     }
 
     /// The same recommender fitted to the dataset group `dataset_group_arn` at the
@@ -589,12 +625,29 @@ pub struct Filter {
     pub expression: String,
     /// The parsed expression the runtime applies.
     pub parsed: FilterExpression,
+    /// The instant this filter's own create is due to complete, after which — and only
+    /// after which — the inference plane applies it, as [`Campaign::active_at`] is for a
+    /// campaign.
+    ///
+    /// A filter is "CREATE PENDING > CREATE IN_PROGRESS > ACTIVE" on the control plane
+    /// (`Filter$status`), and `filterArn`'s own documentation warns "When using this
+    /// parameter, be sure the filter resource is `ACTIVE`" — a filter whose create the
+    /// clock has not completed is therefore no filter this plane can apply, and the
+    /// seam that registered it carries the instant it is due.
+    pub active_at: SystemTime,
 }
 
 impl Filter {
     /// Every `$placeholder` the expression references.
     pub fn referenced_parameters(&self) -> Vec<String> {
         self.parsed.referenced_parameters()
+    }
+
+    /// Whether the inference plane applies this filter at `now`: a filter is applied
+    /// once its create is complete, and the request naming it is refused as "not active
+    /// yet" before then, exactly as [`Campaign::is_active`] decides it for a campaign.
+    pub fn is_active(&self, now: SystemTime) -> bool {
+        now >= self.active_at
     }
 }
 
@@ -671,6 +724,11 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
     ///
     /// A value that is no complete reference to a recommender is refused as the invalid
     /// reference it is, before anything is looked up ([`require_reference`]).
+    ///
+    /// A recommender whose create the clock has not completed yet resolves to the SAME
+    /// refusal as one that was never registered, for the reason [`Self::campaign`]
+    /// states: this plane serves a resource only once it is ACTIVE and cannot tell the
+    /// two apart (see [`Denied::unresolvable`] and [`Recommender::active_at`]).
     pub fn recommender(
         &self,
         arn: &str,
@@ -679,6 +737,7 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
         require_reference(arn, ResourceKind::Recommender, wording)?;
         self.recommenders
             .get(arn)
+            .filter(|recommender| recommender.is_active(SystemTime::now()))
             .ok_or_else(|| Denied::unresolvable(arn))
     }
 
@@ -686,10 +745,18 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
     ///
     /// A value that is no complete reference to a filter is refused as the invalid
     /// reference it is, before anything is looked up ([`require_reference`]).
+    ///
+    /// A filter whose create the clock has not completed yet resolves to the SAME
+    /// refusal as one that was never registered, for the reason [`Self::campaign`]
+    /// states — which is what `filterArn`'s own documentation warns about ("When using
+    /// this parameter, be sure the filter resource is `ACTIVE`"): a request naming such
+    /// a filter is refused rather than served with the filter applied (see
+    /// [`Denied::unresolvable`] and [`Filter::active_at`]).
     pub fn filter(&self, arn: &str, wording: InvalidArnWording) -> Result<&Filter, Denied> {
         require_reference(arn, ResourceKind::Filter, wording)?;
         self.filters
             .get(arn)
+            .filter(|filter| filter.is_active(SystemTime::now()))
             .ok_or_else(|| Denied::unresolvable(arn))
     }
 
@@ -1245,6 +1312,11 @@ pub fn register_recommender<Eng: Send + Sync + 'static>(
 
 /// Register a filter, validating its expression the way `CreateFilter` does.
 ///
+/// The filter is registered as READY — served from the instant it is registered. A caller
+/// whose filter is still being created (a `CreateFilter` that answers before the control
+/// plane reports the filter ACTIVE) registers it through
+/// [`register_filter_active_at`] instead, which is the same seam handed that due instant.
+///
 /// `Err` carries the parse error, so an expression the runtime could not apply is
 /// refused where the filter is created — never at inference time, and never by
 /// quietly filtering nothing. `Ok(false)` means the ARN references no filter at all (an
@@ -1255,6 +1327,22 @@ pub fn register_filter<Eng: Send + Sync + 'static>(
     engine: &Eng,
     arn: impl Into<String>,
     expression: impl Into<String>,
+) -> Result<bool, String> {
+    register_filter_active_at(engine, arn, expression, SystemTime::now())
+}
+
+/// [`register_filter`], for a filter whose create the clock has not completed yet:
+/// `active_at` is the instant from which the inference plane applies it
+/// ([`Filter::active_at`]), as the campaign seam is handed the campaign's own
+/// ([`Campaign::deployed`]).
+///
+/// Until that instant, a request naming this filter is refused exactly as one naming a
+/// filter that was never registered ([`Denied::unresolvable`]).
+pub fn register_filter_active_at<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: impl Into<String>,
+    expression: impl Into<String>,
+    active_at: SystemTime,
 ) -> Result<bool, String> {
     let arn = arn.into();
     let expression = expression.into();
@@ -1275,6 +1363,7 @@ pub fn register_filter<Eng: Send + Sync + 'static>(
             arn,
             expression,
             parsed,
+            active_at,
         },
     );
     Ok(true)
