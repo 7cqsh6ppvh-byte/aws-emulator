@@ -872,7 +872,8 @@ async fn a_comment_the_comparison_cannot_carry_is_refused_with_the_modeled_error
         (
             "location naming no file",
             post(json!({ "location": { "filePosition": 1 } })),
-            "InvalidFileLocationException",
+            // A comment sits on a file, so a location naming none is a missing path.
+            "PathRequiredException",
         ),
         (
             "before version of a comparison with no before commit",

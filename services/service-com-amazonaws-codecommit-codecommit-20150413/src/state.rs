@@ -1277,17 +1277,21 @@ pub fn is_client_request_token(candidate: &str) -> bool {
     (1..=CLIENT_REQUEST_TOKEN_MAX_LENGTH).contains(&characters)
 }
 
-/// `CommentIdRequiredException`'s and `InvalidCommentIdException`'s messages: the
-/// FIXED sentences CodeCommit words each code with, naming nothing from the request
-/// — an absent id has nothing to name, and a malformed one is answered with the rule
-/// instead (an id is the FULL pair, not half of one). Worded here once for the
-/// request boundary (`crate::service`) and for every operation that takes a comment
-/// id.
-pub const COMMENT_ID_REQUIRED_MESSAGE: &str =
-    "The comment ID is missing or null. A comment ID is required.";
-pub const INVALID_COMMENT_ID_MESSAGE: &str =
-    "The comment ID is not in a valid format. Make sure that you have provided the full comment \
-     ID.";
+/// `CommentIdRequiredException`'s message: the FIXED sentence CodeCommit words that
+/// code with, naming nothing from the request — an absent id has nothing to name.
+/// Worded here once for the request boundary (`crate::service`) and for every
+/// operation that takes a comment id.
+pub const COMMENT_ID_REQUIRED_MESSAGE: &str = "Comment id is missing";
+
+/// `InvalidCommentIdException`'s message for an id that is not the form a comment id
+/// takes: the id as the request spelled it, then the fixed text CodeCommit words that
+/// code with. The id is the one variable part, so a caller is told WHICH value was
+/// rejected — the same shape as this crate's other malformed-identifier refusals
+/// ([`invalid_commit_id_message`], [`invalid_path_message`]). Worded here once for
+/// every operation that takes a comment id.
+pub fn invalid_comment_id_message(comment_id: &str) -> String {
+    format!("{comment_id} is not a valid comment id")
+}
 
 /// `ClientRequestTokenRequiredException`'s message: a FIXED sentence naming nothing
 /// from the request, for a request that carries no `clientRequestToken` AT ALL where
@@ -2077,7 +2081,8 @@ impl CommentRecord {
             // whose credentials are associated with the call to the API": a caller
             // that has reacted with nothing has an EMPTY list of its own
             // reactions, not no list at all, so the member is always reported —
-            // the same reading as `reactionCounts` above.
+            // the same reading as `reactionCounts` above, so a client iterating
+            // either one needs no null guard.
             caller_reactions: Some(
                 self.reactions
                     .get(caller_arn)
@@ -2220,30 +2225,36 @@ pub const INVALID_RELATIVE_FILE_VERSION_ENUM_MESSAGE: &str =
      BEFORE, AFTER. Verify that your specified values exactly match these two values, and then \
      try again.";
 
-/// `InvalidFileLocationException`'s and `PathRequiredException`'s messages for a
-/// comment `location`: the sentence each exception states its own rule with
-/// (`smithy_query(query="shape",shape="InvalidFileLocationException")`,
-/// `smithy_query(query="shape",shape="PathRequiredException")`), naming nothing
-/// from the request. Worded here once for every operation that places a comment.
-pub const INVALID_FILE_LOCATION_MESSAGE: &str =
-    "The location of the file is not valid. Make sure that you include the file name and \
-     extension.";
+/// `PathRequiredException`'s message for a `filePath`/`folderPath` that a request
+/// left out: the sentence that exception states its rule with
+/// (`smithy_query(query="shape",shape="PathRequiredException")`), naming nothing
+/// from the request. Worded here once for the request boundary (`crate::service`)
+/// and for every operation that takes a path.
 pub const PATH_REQUIRED_MESSAGE: &str = "The folderPath for a location cannot be null.";
+
+/// `PathRequiredException`'s message for the `location` of a COMMENT that names no
+/// file: the requirement, then the rule that bounds it — a comment sits on a file,
+/// so a location that addresses anything else addresses no place a comment can go.
+/// Fixed text, naming nothing from the request, and the comment operations' own
+/// wording for this code rather than the one a missing `filePath`/`folderPath` is
+/// refused with elsewhere ([`PATH_REQUIRED_MESSAGE`]).
+pub const COMMENT_PATH_REQUIRED_MESSAGE: &str =
+    "You must provide the full path and file name. Comments are only allowed on files, not \
+     directories.";
 
 /// Why the `location` a comment names is not a place in a comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentLocationProblem {
-    /// The location names a position or a portion of the comparison but no file at
-    /// all: `InvalidFileLocationException`.
-    FileLocation,
     /// The location anchors to a LINE and carries only one half of that anchor —
     /// a position with no side of the comparison, or a side with no position:
     /// `InvalidFileLocationException`, carrying the name of the member that was
     /// not provided ([`LINE_ANCHOR_SIDE_MEMBER`],
     /// [`LINE_ANCHOR_POSITION_MEMBER`]).
     HalfAnchored(&'static str),
-    /// The location carries a `filePath` that is empty once its leading separators
-    /// are removed, so it addresses no entry of a tree: `PathRequiredException`.
+    /// The location names no FILE: a position or a portion of the comparison with no
+    /// `filePath` at all, or a `filePath` that is empty once its leading separators
+    /// are removed and so addresses no entry of a tree. Either way the location
+    /// addresses no file to comment on: `PathRequiredException`.
     PathRequired,
     /// `InvalidPathException`, carrying the path as the request spelled it.
     InvalidPath(String),
@@ -2256,15 +2267,15 @@ pub enum CommentLocationProblem {
 
 impl CommentLocationProblem {
     /// What the refusal says, worded here once for every operation that places a
-    /// comment. Each sentence is the one the exception the case raises states the
-    /// rule with, and names nothing from the request.
+    /// comment. Each text is the one CodeCommit words the code the case raises with,
+    /// naming nothing from the request but the value at fault where the wording has
+    /// a variable part for it.
     pub fn message(&self) -> String {
         match self {
-            Self::FileLocation => INVALID_FILE_LOCATION_MESSAGE.to_string(),
             // The member whose absence left the line anchor half-specified, then
             // the fixed text CodeCommit words that absence with.
             Self::HalfAnchored(member) => format!("{member} is not provided"),
-            Self::PathRequired => PATH_REQUIRED_MESSAGE.to_string(),
+            Self::PathRequired => COMMENT_PATH_REQUIRED_MESSAGE.to_string(),
             Self::InvalidPath(file_path) => invalid_path_message(file_path),
             // Worded (naming the two accepted values, and nothing from the
             // request) in the one place this crate words this code.
@@ -2297,7 +2308,7 @@ pub fn normalized_comment_location(
     if place.file_path.is_none()
         && (place.file_position.is_some() || place.relative_file_version.is_some())
     {
-        return Err(CommentLocationProblem::FileLocation);
+        return Err(CommentLocationProblem::PathRequired);
     }
     if let Some(file_path) = place.file_path.as_deref() {
         place.file_path = Some(match normalize_path(file_path) {
@@ -2357,16 +2368,16 @@ pub enum CommentAnchorProblem {
     /// `InvalidRelativeFileVersionEnumException`, naming the portion the request
     /// asked for.
     FileAbsentFromVersion { version: String },
-    /// `PathDoesNotExistException`.
-    PathDoesNotExist,
+    /// `PathDoesNotExistException`, naming the path the comparison was searched for.
+    PathDoesNotExist { file_path: String },
 }
 
 impl CommentAnchorProblem {
     /// What the refusal says, worded here once for every operation that anchors a
     /// comment: for a comment on the wrong portion, the fixed text whose one
     /// variable part is that portion's name as the request spelled it; for a path
-    /// the comparison does not know, the sentence that exception states its rule
-    /// with (`smithy_query(query="shape",shape="PathDoesNotExistException")`).
+    /// the comparison does not know, the fixed text whose one variable part is the
+    /// path that was asked for.
     pub fn message(&self) -> String {
         match self {
             Self::FileAbsentFromVersion { version } => format!(
@@ -2376,7 +2387,13 @@ impl CommentAnchorProblem {
                  time of this commit. Try commenting on the file in the other commit portion of \
                  the comparison."
             ),
-            Self::PathDoesNotExist => "The specified path does not exist.".to_string(),
+            // The path the comparison does not hold, then the fixed text CodeCommit
+            // words that code with: the requested path is the one variable part, and
+            // the only thing that tells a caller WHICH path was rejected.
+            Self::PathDoesNotExist { file_path } => format!(
+                "The following file was not found or does not exist: {file_path}. Make sure that \
+                 the file name is correct and that you provided the full path to the file."
+            ),
         }
     }
 }
@@ -2434,7 +2451,9 @@ pub fn comment_anchor(
         return Err(if before_entry.is_some() || after_entry.is_some() {
             CommentAnchorProblem::FileAbsentFromVersion { version }
         } else {
-            CommentAnchorProblem::PathDoesNotExist
+            CommentAnchorProblem::PathDoesNotExist {
+                file_path: file_path.to_string(),
+            }
         });
     }
     Ok((
@@ -3866,14 +3885,16 @@ pub enum CommentIdProblem {
 }
 
 impl CommentIdProblem {
-    /// What the refusal says. Each sentence is the one this crate words that code
-    /// with ([`COMMENT_ID_REQUIRED_MESSAGE`], [`INVALID_COMMENT_ID_MESSAGE`]), so
-    /// every operation taking a comment id answers the same text for the same
-    /// code.
-    pub fn message(self) -> String {
+    /// What the refusal says, worded here once for every operation that takes a
+    /// comment id, so no two of them answer one code differently: the fixed sentence
+    /// for an id that is not there ([`COMMENT_ID_REQUIRED_MESSAGE`]), and for an id
+    /// that is not one, the text naming the rejected value
+    /// ([`invalid_comment_id_message`]). `comment_id` is the value as the request
+    /// spelled it.
+    pub fn message(self, comment_id: &str) -> String {
         match self {
             Self::Missing => COMMENT_ID_REQUIRED_MESSAGE.to_string(),
-            Self::Invalid => INVALID_COMMENT_ID_MESSAGE.to_string(),
+            Self::Invalid => invalid_comment_id_message(comment_id),
         }
     }
 }
@@ -4115,11 +4136,15 @@ fn long_term_caller_identity<Eng: Send + Sync + 'static>(
 /// SDK date type and sends it back reads back what the service reported, which it
 /// cannot when the service emits a precision the type cannot hold. Every date this
 /// service reports goes through here, so no two of them are encoded differently.
+///
+/// Truncated rather than rounded, so a reported instant is at or before the one it
+/// records and the order of two instants is kept.
 pub fn to_date_time(time: SystemTime) -> ::aws_smithy_types::DateTime {
+    const NANOS_PER_MILLISECOND: u32 = 1_000_000;
     let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     ::aws_smithy_types::DateTime::from_secs_and_nanos(
         i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
-        since_epoch.subsec_millis() * 1_000_000,
+        since_epoch.subsec_millis() * NANOS_PER_MILLISECOND,
     )
 }
 

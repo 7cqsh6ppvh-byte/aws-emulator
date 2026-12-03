@@ -711,7 +711,8 @@ async fn a_comment_the_pull_request_cannot_carry_is_refused_with_the_modeled_err
         (
             "location naming no file",
             fixture.post_body(json!({ "location": { "filePosition": 1 } })),
-            "InvalidFileLocationException",
+            // A comment sits on a file, so a location naming none is a missing path.
+            "PathRequiredException",
         ),
     ];
     for (case, body, expected) in rows {

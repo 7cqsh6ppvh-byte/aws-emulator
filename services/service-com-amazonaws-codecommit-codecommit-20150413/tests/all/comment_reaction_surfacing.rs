@@ -11,9 +11,9 @@
 //! reaction), its graphic and its Unicode codepoint — and the reaction a comment
 //! then holds is reported from stored state on every path that carries one: as a
 //! reaction VALUE, which is the reaction's name, in `callerReactions` and in the
-//! keys of `reactionCounts`, a map a comment always carries and which is empty
-//! where nobody has reacted, and as the three spellings of
-//! `ReactionValueFormats` in the reactions of the comment.
+//! keys of `reactionCounts` — a list and a map a comment ALWAYS carries, each
+//! empty where the asking principal, respectively nobody, has reacted — and as
+//! the three spellings of `ReactionValueFormats` in the reactions of the comment.
 //!
 //! The tables below span the class that rule covers — every reaction in the
 //! catalog in every form a request may name it by, comments holding no reaction,
@@ -399,10 +399,12 @@ async fn reaction_counts_count_principals_while_caller_reactions_name_the_asking
                 "case {access_key_id} on {path}: expected {shared} counted over principals, \
                  got {comment}"
             );
+            // The principal holding none sees the EMPTY list, not an absent member.
+            let expected_own = json!(own.map_or_else(Vec::new, |own| vec![own]));
             assert_eq!(
                 comment.get("callerReactions"),
-                Some(&own.map_or_else(|| json!([]), |own| json!([own]))),
-                "case {access_key_id} on {path}: expected {own:?} as the caller's own, \
+                Some(&expected_own),
+                "case {access_key_id} on {path}: expected {expected_own} as the caller's own, \
                  got {comment}"
             );
         }

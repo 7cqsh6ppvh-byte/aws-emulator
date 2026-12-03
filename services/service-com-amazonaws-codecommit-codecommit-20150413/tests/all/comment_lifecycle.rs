@@ -483,7 +483,9 @@ async fn a_post_that_names_what_the_service_does_not_hold_is_refused() {
         RefusalCase {
             label: "a location with a position but no path",
             patch: json!({ "location": { "filePosition": 1 } }),
-            expected: "InvalidFileLocationException",
+            // A comment sits on a FILE, so a location that names none names no place
+            // a comment can go: the path is what is required.
+            expected: "PathRequiredException",
         },
         RefusalCase {
             label: "a path that cannot name a file in a tree",

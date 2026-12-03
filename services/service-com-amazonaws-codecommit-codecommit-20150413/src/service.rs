@@ -339,13 +339,15 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // Every member that carries a `CommentId` names a comment, so each takes the
         // comment id errors: `inReplyTo` is `PostCommentReply`'s name for one, and it
         // models these same codes for it.
+        //
+        // Only the ABSENCE of one is refused here. `CommentId` carries no modelled
+        // constraint, so a value that is not the form a comment id takes reaches the
+        // handler, which refuses it as `InvalidCommentIdException` naming the
+        // rejected id (`crate::state::invalid_comment_id_message`) — which this seam
+        // cannot do, because it words a refusal with a fixed sentence.
         ("commentId" | "inReplyTo", _) if missing => (
             "CommentIdRequiredException",
             crate::state::COMMENT_ID_REQUIRED_MESSAGE,
-        ),
-        ("commentId" | "inReplyTo", _) => (
-            "InvalidCommentIdException",
-            crate::state::INVALID_COMMENT_ID_MESSAGE,
         ),
         ("reactionValue", _) if missing => (
             "ReactionValueRequiredException",

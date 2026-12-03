@@ -1788,8 +1788,8 @@ async fn a_half_specified_comment_location_is_refused_and_stores_nothing() {
 /// other portion does, is refused with `InvalidRelativeFileVersionEnumException`: a
 /// comment is placed on the file as that portion holds it, so the remedy is the other
 /// portion — which is what the message says, its one variable part being the named
-/// portion. A path NEITHER portion holds is `PathDoesNotExistException`, worded with
-/// the sentence that exception states its rule with.
+/// portion. A path NEITHER portion holds is `PathDoesNotExistException`, whose one
+/// variable part is the path that was asked for.
 ///
 /// The rows differ along which side lacks the file and why (a file added between the
 /// two commits, one deleted between them, and a path neither commit holds), and the
@@ -1859,6 +1859,14 @@ async fn a_comment_on_a_file_missing_from_the_named_side_is_refused_for_that_sid
              comparison."
         )
     };
+    // `PathDoesNotExistException`'s text: the path the comparison was asked for is
+    // its one variable part.
+    let no_such_path = |file_path: &str| {
+        format!(
+            "The following file was not found or does not exist: {file_path}. Make sure that the \
+             file name is correct and that you provided the full path to the file."
+        )
+    };
 
     let rows: [(&str, &str, &str, &str, String); 3] = [
         (
@@ -1880,7 +1888,7 @@ async fn a_comment_on_a_file_missing_from_the_named_side_is_refused_for_that_sid
             "docs/absent.md",
             "AFTER",
             "PathDoesNotExistException",
-            "The specified path does not exist.".to_string(),
+            no_such_path("docs/absent.md"),
         ),
     ];
     for (case, file_path, side, expected_code, expected_message) in rows {

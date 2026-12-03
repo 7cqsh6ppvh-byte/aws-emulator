@@ -21,7 +21,10 @@
 //! * A comment whose location names a file the commented PORTION of the comparison
 //!   does not hold, while the other portion does, is refused with
 //!   `InvalidRelativeFileVersionEnumException` naming that portion; a path NEITHER
-//!   commit carries is `PathDoesNotExistException`.
+//!   commit carries is `PathDoesNotExistException` naming that path.
+//! * A comment is placed on a FILE, so a location that names none — a line anchor
+//!   with no path, a path that is nothing but tree separators — is refused with
+//!   `PathRequiredException` and the text that asks for the full path and file name.
 //! * A `relativeFileVersion` outside the model's `RelativeFileVersionEnum` is
 //!   refused with the same code and the sentence that names both allowed values.
 //! * A side of the comparison that names a commit the repository does not hold is a
@@ -74,8 +77,14 @@ fn file_absent_from(version: &str) -> String {
 }
 
 /// `PathDoesNotExistException`'s text for a path neither commit of the comparison
-/// carries: the sentence that exception states its rule with.
-const PATH_DOES_NOT_EXIST: &str = "The specified path does not exist.";
+/// carries: the fixed text CodeCommit words that code with, whose one variable part
+/// is the path that was asked for.
+fn path_does_not_exist(file_path: &str) -> String {
+    format!(
+        "The following file was not found or does not exist: {file_path}. Make sure that the file \
+         name is correct and that you provided the full path to the file."
+    )
+}
 
 /// `InvalidRelativeFileVersionEnumException`'s text for a value outside the enum.
 fn not_a_relative_file_version() -> String {
@@ -397,14 +406,14 @@ async fn a_comment_on_a_file_a_portion_lacks_names_that_portion_or_the_path() {
             "docs/absent.txt",
             "BEFORE",
             "PathDoesNotExistException",
-            PATH_DOES_NOT_EXIST.to_string(),
+            path_does_not_exist("docs/absent.txt"),
         ),
         (
             "a path neither commit holds, commented on the after side",
             "docs/absent.txt",
             "AFTER",
             "PathDoesNotExistException",
-            PATH_DOES_NOT_EXIST.to_string(),
+            path_does_not_exist("docs/absent.txt"),
         ),
     ];
     for (label, file_path, version, expected_code, expected_message) in rows {
@@ -617,4 +626,71 @@ async fn a_side_of_the_comparison_naming_no_commit_is_a_commit_lookup_miss() {
             );
         }
     }
+}
+
+/// `PathRequiredException`'s text for the location of a comment that names no file:
+/// the requirement, then the rule that bounds it.
+const COMMENT_PATH_REQUIRED: &str =
+    "You must provide the full path and file name. Comments are only allowed on files, not \
+     directories.";
+
+#[tokio::test]
+async fn a_comment_location_naming_no_file_requires_the_path() {
+    let f = fixture("comment-locations-need-a-path").await;
+
+    // A comment is placed ON A FILE, so a location that addresses anything else
+    // addresses no place a comment can go, and what the refusal asks for is the
+    // path. The rows differ along what the location does carry instead of a usable
+    // path: a line number, a side of the comparison, both of them, and a path that
+    // is nothing but tree separators.
+    let rows: [(&str, Value); 5] = [
+        ("a position with no path", json!({ "filePosition": 1 })),
+        (
+            "a side with no path",
+            json!({ "relativeFileVersion": "AFTER" }),
+        ),
+        (
+            "a whole line anchor with no path",
+            json!({ "filePosition": 2, "relativeFileVersion": "BEFORE" }),
+        ),
+        ("a path of one separator", json!({ "filePath": "/" })),
+        (
+            "a path of nothing but separators",
+            json!({ "filePath": "///" }),
+        ),
+    ];
+    for (label, location) in rows {
+        // `PostCommentReply` models no `location`: it is posted into the thread of
+        // the comment it answers, which is where that comment already sits.
+        for (operation, body) in f
+            .bodies(json!({ "location": location }))
+            .into_iter()
+            .filter(|(operation, _)| *operation != "PostCommentReply")
+        {
+            let case = format!("{operation} with {label}");
+            let (code, message) = error_with_message(
+                &f.router,
+                operation,
+                &under_a_fresh_token(body),
+                CLIENT_ERROR_STATUS,
+            )
+            .await;
+            assert_eq!(
+                code, "PathRequiredException",
+                "case {case:?}: expected PathRequiredException, got {code:?} saying {message:?}"
+            );
+            assert_eq!(
+                message, COMMENT_PATH_REQUIRED,
+                "case {case:?}: expected message {COMMENT_PATH_REQUIRED:?}, got {message:?}"
+            );
+        }
+    }
+
+    // None of those refusals wrote anything: the fixture's one comment still stands
+    // alone.
+    assert_eq!(
+        f.stored_comments(),
+        1,
+        "expected the refused writes to store nothing beside the fixture's comment"
+    );
 }

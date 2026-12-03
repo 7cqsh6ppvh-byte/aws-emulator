@@ -9,16 +9,19 @@
 //! no stored comment is a not-found (`CommentDoesNotExistException`, with the
 //! fixed sentence "The following comment ID does not exist: " and the id the
 //! request named) while an id that is not of that form, half an id included, is
-//! malformed (`InvalidCommentIdException`). Both are HTTP 400. The id the service
+//! malformed (`InvalidCommentIdException`, naming the value it rejected); an id that
+//! is not there at all — empty, blank or left out — is neither, but a required member
+//! missing (`CommentIdRequiredException`, naming nothing). All three are HTTP 400.
+//! The id the service
 //! mints is of the same form, so the form it accepts and the form it issues are
 //! one rule: a minted id addresses its comment, and either half of it alone does
 //! not.
 //!
 //! The tables below span the class the rule covers — the halves' digits and case,
-//! identical and distinct halves, and each way a candidate can miss the form
+//! identical and distinct halves, each way a candidate can miss the form
 //! (half an id, an empty half, a third half, a half of the wrong width, a
 //! non-hexadecimal digit, the halves joined by something else, no id shape at
-//! all) — rather than one recorded id.
+//! all), and each way one can be absent — rather than one recorded id.
 
 use serde_json::{json, Value};
 
@@ -259,15 +262,13 @@ async fn a_comment_id_is_classified_by_its_form_before_it_is_looked_up() {
                     operation.operation
                 );
             } else {
-                // The malformed refusal's own wording is not asserted here: no
-                // recorded answer for it exists, and this family's templates are
-                // demonstrably not the exception's documentation (the not-found
-                // template above is not its documented sentence either), so only
-                // what is known is pinned — the code, the status and that a
-                // message came with it.
-                assert!(
-                    !message.is_empty(),
-                    "case {label:?} on {}: expected a message with the refusal, got {message:?}",
+                // The malformed refusal names the value it rejected, then states
+                // the rule: the id is the message's one variable part, so a caller
+                // is told WHICH value was not a comment id.
+                let expected_message = format!("{id} is not a valid comment id");
+                assert_eq!(
+                    message, expected_message,
+                    "case {label:?} on {}: expected {expected_message:?}, got {message:?}",
                     operation.operation
                 );
             }
@@ -288,6 +289,46 @@ async fn a_comment_id_is_classified_by_its_form_before_it_is_looked_up() {
         real,
         "expected the real comment {real} to still be readable, got {read}"
     );
+}
+
+#[tokio::test]
+async fn a_comment_id_that_is_not_there_at_all_is_refused_as_a_required_member() {
+    let fixture = fixture("comment-id-form-absent").await;
+    // An absent id names no value, so the refusal states the requirement and names
+    // nothing — the same text wherever the member is read, whether the request left
+    // it out or carried it empty.
+    let expected_message = "Comment id is missing";
+
+    for operation in comment_id_operations() {
+        // The rows differ along HOW the id is absent: carried empty, carried as
+        // nothing but space, and left out of the request altogether.
+        for (label, id) in [
+            ("an empty id", Some("")),
+            ("an id of nothing but space", Some("   ")),
+            ("no id member at all", None),
+        ] {
+            let mut input = body(&operation, id.unwrap_or_default());
+            if id.is_none() {
+                input
+                    .as_object_mut()
+                    .expect("a request body is an object")
+                    .remove(operation.member);
+            }
+            let (code, message) =
+                error_with_message(&fixture.router, operation.operation, &input, 400).await;
+            assert_eq!(
+                code, "CommentIdRequiredException",
+                "case {label:?} on {}: expected CommentIdRequiredException, got {code:?} saying \
+                 {message:?}",
+                operation.operation
+            );
+            assert_eq!(
+                message, expected_message,
+                "case {label:?} on {}: expected {expected_message:?}, got {message:?}",
+                operation.operation
+            );
+        }
+    }
 }
 
 #[tokio::test]

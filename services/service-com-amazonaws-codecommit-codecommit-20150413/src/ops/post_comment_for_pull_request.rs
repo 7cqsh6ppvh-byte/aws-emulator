@@ -344,8 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(|problem| {
                 let message = Some(problem.message());
                 match problem {
-                    crate::state::CommentLocationProblem::FileLocation
-                    | crate::state::CommentLocationProblem::HalfAnchored(_) => {
+                    crate::state::CommentLocationProblem::HalfAnchored(_) => {
                         PostCommentForPullRequestErrorModeled::InvalidFileLocationException(
                             InvalidFileLocationException { message },
                         )
@@ -507,7 +506,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         InvalidRelativeFileVersionEnumException { message },
                     )
                 }
-                crate::state::CommentAnchorProblem::PathDoesNotExist => {
+                crate::state::CommentAnchorProblem::PathDoesNotExist { .. } => {
                     PostCommentForPullRequestErrorModeled::PathDoesNotExistException(
                         PathDoesNotExistException { message },
                     )

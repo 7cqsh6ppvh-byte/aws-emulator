@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let comment_id = match crate::state::normalize_comment_id(&input.comment_id) {
             Ok(comment_id) => comment_id,
             Err(problem) => {
-                let message = Some(problem.message());
+                let message = Some(problem.message(&input.comment_id));
                 return Err(match problem {
                     crate::state::CommentIdProblem::Missing => {
                         GetCommentErrorModeled::CommentIdRequiredException(

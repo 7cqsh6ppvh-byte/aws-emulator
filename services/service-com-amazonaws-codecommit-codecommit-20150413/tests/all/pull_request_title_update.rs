@@ -307,12 +307,20 @@ async fn every_title_the_member_admits_replaces_it_and_nothing_else() {
             "case {case:?}: expected every member but the title and lastActivityDate to be \
              unchanged, got {after} for {before}"
         );
-        // Replacing a pull request's text is activity on it, so the instant moved.
+        // Replacing a pull request's text is activity on it, so the instant moved:
+        // the write above was made in a later millisecond than the one reported, so
+        // the refreshed instant is a different reported value.
+        let activity = |record: &Value| {
+            record
+                .pointer("/lastActivityDate")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("case {case:?}: no lastActivityDate in {record}"))
+        };
         assert!(
-            after.pointer("/lastActivityDate") != before.pointer("/lastActivityDate"),
-            "case {case:?}: expected lastActivityDate to move off {:?}, got {:?}",
-            before.pointer("/lastActivityDate"),
-            after.pointer("/lastActivityDate")
+            activity(&after) > activity(&before),
+            "case {case:?}: expected lastActivityDate to move forward from {}, got {}",
+            activity(&before),
+            activity(&after)
         );
         // `PullRequestEventType` names no kind of event for a text change.
         let log_after = events(&opened.router, &opened.pull_request_id).await;
