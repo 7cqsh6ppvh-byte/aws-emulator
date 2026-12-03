@@ -1177,6 +1177,12 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     // the request), so they are carried out to the delivery rather than reaching the
     // integration alone ([`stage_logs`]).
     let mut recorded = stage_logs::Recorded::default();
+    // What a stage that is TRACING holds about this request, filled by the resolution below:
+    // the chain it belongs to, the api and stage it reached and the call out its integration
+    // makes, all of which the stage's own X-Ray segment is recorded from once the request has
+    // been answered ([`trace_context`]). A stage that is not tracing leaves it empty and
+    // records nothing.
+    let mut traced: Option<trace_context::Recording> = None;
     // The documented payload limit is the ENDPOINT's, and it is answered HERE, before
     // anything the api's own records decide: not the stage, the route, the authorization, the
     // validator or the integration, and not the content coding `minimumCompressionSize` asks
@@ -1196,7 +1202,19 @@ pub async fn serve<Eng: Send + Sync + 'static>(
         None => compression::compressed(
             engine,
             req,
-            serve_resolved(engine, req, ctx, 0, &ids, &mut recorded, None).await,
+            serve_resolved(
+                engine,
+                req,
+                ctx,
+                0,
+                &ids,
+                ServedRecords {
+                    logs: &mut recorded,
+                    traced: &mut traced,
+                },
+                None,
+            )
+            .await,
         ),
     };
     // BOTH ids are reported on the answer: the request id in the header API Gateway reports a
@@ -1216,6 +1234,12 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     // of the stage's own traffic ([`stage_metrics`]), which is what every dashboard and every
     // alarm over this api reads. Off the answer, like the logs below.
     stage_metrics::published(engine, req, &served, latency, &recorded.observed);
+    // What the STAGE RECORDS about the request it just answered, where it is tracing: one
+    // X-Ray segment of its own, under the chain the request named ([`trace_context`]). Off the
+    // answer, like the metrics above and the logs below, and from the one funnel every outcome
+    // reaches — so the record is of the request the stage SERVED rather than of whichever
+    // integration answered it.
+    recorded_segment(ctx, traced.as_ref(), &served).await;
     // What the STAGE logs about the request it just answered — its access-log record and the
     // execution log its method settings turn on — delivered to the destinations the stage
     // and the account name ([`stage_logs`]). After the response is computed and never
@@ -1247,10 +1271,43 @@ fn serve_resolved<'a, 'c: 'a, Eng: Send + Sync + 'static>(
     ctx: &'a OperationContext<'c>,
     hop: u8,
     ids: &'a CallIds,
-    recorded: &'a mut stage_logs::Recorded,
+    records: ServedRecords<'a>,
     delivered_through: Option<&'a str>,
 ) -> BoxFuture<'a, RtResponse> {
-    Box::pin(async move { serving(engine, req, ctx, hop, ids, recorded, delivered_through).await })
+    Box::pin(async move { serving(engine, req, ctx, hop, ids, records, delivered_through).await })
+}
+
+/// The two records SERVING a request fills for the funnel that delivers them off the answer
+/// ([`serve`]): what the stage logs about the request ([`stage_logs::Recorded`]) and what a
+/// stage that is tracing records about it ([`trace_context::Recording`]).
+///
+/// They travel together because they are owed together: both are about a request that was
+/// ANSWERED, so neither can be delivered from inside the serving that computes the answer, and
+/// each hop a request is passed through fills a pair of its own.
+struct ServedRecords<'a> {
+    /// What the stage's own access and execution logs are rendered from.
+    logs: &'a mut stage_logs::Recorded,
+    /// What the stage's own X-Ray segment is recorded from, where it is tracing.
+    traced: &'a mut Option<trace_context::Recording>,
+}
+
+/// Submit the X-Ray segment a tracing stage recorded for the request it answered with
+/// `served`, where it recorded one ([`trace_context::Recording`]).
+///
+/// Made off the answer, so a submission that could not be made never changes what the client
+/// is served, and taken from the response the stage actually served — so the status, and the
+/// outcome flags X-Ray derives from it, are the ones the caller was answered with.
+async fn recorded_segment(
+    ctx: &OperationContext<'_>,
+    traced: Option<&trace_context::Recording>,
+    served: &RtResponse,
+) {
+    let Some(recording) = traced else { return };
+    let status = served.status().as_u16();
+    if let Some(document) = recording.document(Some(status), SystemTime::now()) {
+        ::service_common::xray_segments::report_segments(ctx, &recording.region, vec![document])
+            .await;
+    }
 }
 
 /// [`serve_resolved`]'s body, written as an ordinary `async fn` so only the recursion
@@ -1261,9 +1318,16 @@ async fn serving<Eng: Send + Sync + 'static>(
     ctx: &OperationContext<'_>,
     hop: u8,
     ids: &CallIds,
-    recorded: &mut stage_logs::Recorded,
+    records: ServedRecords<'_>,
     delivered_through: Option<&str>,
 ) -> RtResponse {
+    let ServedRecords {
+        logs: recorded,
+        traced,
+    } = records;
+    // When this stage began serving the request, which is the instant its own segment reports
+    // as the start of the work it covers ([`trace_context`]).
+    let serving_started = SystemTime::now();
     let Some(state) = crate::state::service_state(engine) else {
         return refusal_response(None, API_CONFIGURATION_ERROR);
     };
@@ -1841,6 +1905,32 @@ async fn serving<Eng: Send + Sync + 'static>(
                 method: performed_method,
                 call,
             };
+            // What this STAGE records about the request, where it is tracing: the chain the
+            // request belongs to, the api and stage it reached, and the call out this
+            // integration makes — a function where it addresses one, and nothing where it
+            // answers from the api's own records. The segment itself is written once the
+            // request has been ANSWERED, by the funnel every outcome reaches
+            // ([`recorded_segment`]), because what the stage records is the request it served
+            // rather than the work of whichever integration served it.
+            //
+            // Asked of the request's own trace context FIRST, so a stage that records nothing
+            // keeps nothing of the call: the decision is the one that would answer with no
+            // document anyway ([`trace_context::Propagated::records`]).
+            if integration.call.trace.records() {
+                *traced = Some(trace_context::Recording {
+                    propagated: integration.call.trace.clone(),
+                    api_name: api.name.clone(),
+                    stage: stage.stage_name.clone(),
+                    proxy: integration.call.proxy.clone(),
+                    function_name: integration
+                        .method
+                        .as_ref()
+                        .and_then(|method| method.integration.as_ref())
+                        .and_then(lambda_proxy::called_function),
+                    region: api.arn_region().to_string(),
+                    started: serving_started,
+                });
+            }
             // The 429s this call earns if the plans metering it have no request left for
             // it — one for the quota's count and one for the throttle's rate — rendered now
             // because each is rendered from the api's own gateway responses.
@@ -2063,6 +2153,11 @@ async fn serving<Eng: Send + Sync + 'static>(
                 // own authorization, and the configuration error that stopped its own
                 // integration, belong to that request and not to this one's record.
                 let mut onward_recorded = stage_logs::Recorded::default();
+                // And what a tracing stage records about it is that request's own too: the
+                // onward request is one hop further along the chain, served by whichever
+                // stage it reached, so that stage's segment is submitted for the answer IT
+                // served ([`recorded_segment`]).
+                let mut onward_traced: Option<trace_context::Recording> = None;
                 // The VPC ENDPOINT that onward request ARRIVES through, asked for only now
                 // that there IS one to serve, and with no lock of this service held because
                 // it asks the two services that own those records ([`private_delivery`]):
@@ -2079,16 +2174,21 @@ async fn serving<Eng: Send + Sync + 'static>(
                     integration.connection_load_balancers.as_deref(),
                 )
                 .await;
-                serve_resolved(
+                let onward_answered = serve_resolved(
                     engine,
                     &onward,
                     ctx,
                     hop + 1,
                     &onward_ids,
-                    &mut onward_recorded,
+                    ServedRecords {
+                        logs: &mut onward_recorded,
+                        traced: &mut onward_traced,
+                    },
                     delivered_through.as_deref(),
                 )
-                .await
+                .await;
+                recorded_segment(ctx, onward_traced.as_ref(), &onward_answered).await;
+                onward_answered
             }
             // Another endpoint of this emulator: the request crosses the in-process
             // transport, and what the service claiming that endpoint answered is the

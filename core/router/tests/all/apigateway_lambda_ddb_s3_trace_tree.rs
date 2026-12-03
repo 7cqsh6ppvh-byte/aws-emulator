@@ -86,6 +86,10 @@ const FUNCTION_ORIGIN: &str = "AWS::Lambda::Function";
 const TABLE_ORIGIN: &str = "AWS::DynamoDB::Table";
 const BUCKET_ORIGIN: &str = "AWS::S3::Bucket";
 
+/// `RestApi$name` of the api this chain starts at — the name its stage's own segment is named
+/// for, beside the stage: X-Ray names an API Gateway stage by the api and the stage.
+const API_NAME: &str = "trace-tree-api";
+
 /// The spans the handler reports its two downstream calls under. 16 hexadecimal
 /// digits, as a segment id is, and distinct per call so each names one node.
 const DDB_SPAN: &str = "aa00000000000001";
@@ -718,7 +722,7 @@ async fn given_api(router: &MultiServiceRouter, function_arn: &str) -> String {
         "CreateRestApi",
         "POST",
         "/restapis",
-        Some(json!({ "name": "trace-tree-api" })),
+        Some(json!({ "name": API_NAME })),
         201,
     )
     .await;
@@ -936,7 +940,7 @@ async fn a_traced_proxy_stage_leaves_one_trace_tree_over_lambda_dynamodb_and_s3(
         if row.stage_segment {
             assert_eq!(
                 text_of(roots[0], "name"),
-                format!("{api}/{}", row.stage),
+                format!("{API_NAME}/{}", row.stage),
                 "case {case:?}: expected the api and stage as the stage segment's name, got {:?}",
                 roots[0]
             );

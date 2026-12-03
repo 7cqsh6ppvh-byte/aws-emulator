@@ -487,44 +487,36 @@ async fn served(
     call: &MethodRequest,
     invocation: &Invocation,
 ) -> Result<ProxyAnswer, UnservedIntegration> {
-    // The stage's own work begins here. The trace context it propagates onto the invocation
-    // was decided when the method request was built — ONCE for the request, so an
-    // authorizer's function and this integration's belong to one trace
-    // ([`super::trace_context`]).
-    let started = SystemTime::now();
-    let propagated = &call.trace;
-    let outcome = invoked(
+    // The trace context this invocation carries was decided when the method request was
+    // built — ONCE for the request, so an authorizer's function and this integration's belong
+    // to one trace ([`super::trace_context`]). What the STAGE itself records about the request
+    // is not this integration's to submit: a stage records the request it SERVED, whatever
+    // served it, so the segment is submitted off the answer by the one funnel every outcome of
+    // this plane reaches ([`super::serve`]).
+    invoked(
         ctx,
         region,
         function,
         call,
-        propagated.header.as_deref(),
+        call.trace.header.as_deref(),
         invocation,
     )
-    .await;
-    // What the stage recorded about the request it served, submitted once the outcome is
-    // known — off the answer, so a submission that could not be made never changes what the
-    // client is served. A stage that is not tracing, and a request the sampling decision
-    // says is not recorded, record nothing at all.
-    let context = &call.inputs.context;
-    let served = super::trace_context::Served {
-        api_id: context.get("apiId").map(String::as_str).unwrap_or_default(),
-        stage: context.get("stage").map(String::as_str).unwrap_or_default(),
-        function_name: function,
-        status: match &outcome {
-            Ok(answered) => Some(answered.response.status),
-            // An integration this stage could not perform is answered through a gateway
-            // response of the api's own, whose status this layer does not resolve: the
-            // segment records the FAULT rather than a status nothing answered with.
-            Err(_unserved) => None,
-        },
-        started,
-        ended: SystemTime::now(),
-    };
-    if let Some(document) = super::trace_context::stage_segment(propagated, &call.proxy, &served) {
-        ::service_common::xray_segments::report_segments(ctx, region, vec![document]).await;
+    .await
+}
+
+/// The Lambda function `integration`'s own call out addresses, where it is an `AWS_PROXY`
+/// integration whose `uri` names one — the name the aws-namespace subsegment of the stage's
+/// own segment reports for that call ([`super::trace_context`]).
+///
+/// `None` for every integration that makes no such call: one of another type, and one whose
+/// `uri` names no function-invoking path at all. A subsegment is only ever written for a call
+/// that was made.
+pub(super) fn called_function(integration: &GetIntegrationOutput) -> Option<String> {
+    if integration.r#type.as_deref() != Some(LAMBDA_PROXY_INTEGRATION_TYPE) {
+        return None;
     }
-    outcome
+    let (_region, function) = invoked_function(integration.uri.as_deref().unwrap_or_default())?;
+    Some(function.to_string())
 }
 
 /// The invocation itself: the function's policy decides whether it is made, the run decides

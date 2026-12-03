@@ -22,16 +22,29 @@
 //! WHICH of those two a stage does is decided by one record: `Stage$tracingEnabled`,
 //! "specifies whether active tracing with X-ray is enabled for the Stage". A stage that is
 //! tracing RECORDS the request — so it stamps the header, and submits a segment of its own
-//! ([`stage_segment`]) whose `origin` is the stage resource type and which carries the call
-//! out to the backend as a nested aws-namespace subsegment, the span the backend's own
-//! segment then names as its parent. A stage that is NOT tracing records nothing: it has no
-//! span to name and no decision to take, so the caller's own header travels on as written and
-//! no segment is submitted, which is what makes the backend's own segment the root of such a
-//! trace.
+//! ([`stage_segment`]) whose `origin` is the stage resource type and whose `name` is the api
+//! and the stage, as X-Ray names an API Gateway stage. A stage that is NOT tracing records
+//! nothing: it has no span to name and no decision to take, so the caller's own header travels
+//! on as written and no segment is submitted, which is what makes the backend's own segment the
+//! root of such a trace.
+//!
+//! What a tracing stage records is the REQUEST it served, so it does not depend on what served
+//! it: a stage records one segment for every request it answered, through a mock integration,
+//! an HTTP endpoint or a function alike. Only the nested aws-namespace SUBSEGMENT is the
+//! integration's own — it covers the call out to a Lambda backend and is the span that
+//! backend's own segment names as its parent — so an integration that makes no such call out
+//! carries none.
+//!
+//! The record covers the request from the point the stage RESOLVED it to the integration that
+//! is to answer it ([`Recording`], filled there and written once the request has been
+//! answered): everything from that point on is recorded, the statuses an integration the stage
+//! could not perform earns included. A request the stage refused BEFORE it resolved one — the
+//! endpoint's own payload limit, a route no deployed method serves, an authorization or a
+//! validator the method declares — records nothing yet.
 //!
 //! Nothing here is kept: the context and the segment are built per call from the request, the
-//! stage's own record and what the integration answered, and the segment is submitted through
-//! the one in-process X-Ray client this tree has
+//! stage's own record and what the request was answered with ([`Recording`]), and the segment
+//! is submitted through the one in-process X-Ray client this tree has
 //! ([`::service_common::xray_segments`]) — off the answer, so a submission that could not be
 //! made never changes what the client is served.
 
@@ -118,7 +131,11 @@ pub(super) struct Propagated {
 
 impl Propagated {
     /// Whether this stage RECORDS the request, which is what decides both halves above.
-    fn records(&self) -> bool {
+    ///
+    /// `pub(super)` because it also decides whether there is anything to HOLD about the request
+    /// at all ([`Recording`]): a stage that records nothing is asked to build nothing, so
+    /// nothing of the call is kept for it.
+    pub(super) fn records(&self) -> bool {
         self.recorded
     }
 }
@@ -179,14 +196,68 @@ pub(super) fn propagated(proxy: &ProxyInputs, at: SystemTime) -> Propagated {
     }
 }
 
+/// What a stage holds about the request it is SERVING, so the segment can be recorded once
+/// that request has been answered.
+///
+/// A stage's own segment covers the WHOLE request — every step of it, whatever answered it —
+/// so it cannot be written while one integration is being performed: it is this, filled when
+/// the stage resolved the request to an integration, that the answer is then recorded against
+/// ([`Self::document`]). That is what makes the record the STAGE's rather than one integration
+/// type's: a stage that is tracing records the request it served through a mock integration,
+/// an HTTP one and a function alike.
+#[derive(Debug, Clone)]
+pub(super) struct Recording {
+    /// The trace context this request belongs to, which is what decides whether this stage
+    /// records anything at all.
+    pub propagated: Propagated,
+    /// `RestApi$name`, the api whose stage served the request: X-Ray names an API Gateway
+    /// stage by the api and the stage, so the segment is named for both.
+    pub api_name: String,
+    /// `Stage$stageName`, the stage within it.
+    pub stage: String,
+    /// What the request named itself by — its verb, the path it arrived at, the endpoint it
+    /// was addressed on and the headers it carried — which the segment reports as the call it
+    /// covers.
+    pub proxy: ProxyInputs,
+    /// The Lambda function the integration's call out addresses, where this integration makes
+    /// a call out through the AWS SDK, and `None` where it makes none — an integration this
+    /// api answers from its own records calls nothing downstream, so the segment carries no
+    /// subsegment for a call that was never made.
+    pub function_name: Option<String>,
+    /// The Region the segment is submitted at: the api's own.
+    pub region: String,
+    /// When this stage began serving the request.
+    pub started: SystemTime,
+}
+
+impl Recording {
+    /// The segment document for the request this stage answered with `status` at `ended`, or
+    /// `None` where this stage records none ([`stage_segment`]).
+    pub(super) fn document(&self, status: Option<u16>, ended: SystemTime) -> Option<String> {
+        stage_segment(
+            &self.propagated,
+            &self.proxy,
+            &Served {
+                api_name: &self.api_name,
+                stage: &self.stage,
+                function_name: self.function_name.as_deref(),
+                status,
+                started: self.started,
+                ended,
+            },
+        )
+    }
+}
+
 /// The segment document this stage recorded for the request, or `None` where it recorded
 /// none: a stage that is not tracing, and a request the decision says is not recorded.
 ///
 /// Every value is read off the call and this api's own records: the chain the header named,
 /// the api and stage the request reached, the verb and path it arrived at, the status it was
-/// answered with, and the instants the stage began and finished serving it. The call out to
-/// the backend is a nested aws-namespace subsegment naming the function the integration
-/// addressed, which is the span the function's own segment hangs from.
+/// answered with, and the instants the stage began and finished serving it. A call out to a
+/// Lambda backend is a nested aws-namespace subsegment naming the function the integration
+/// addressed, which is the span the function's own segment hangs from; an integration that
+/// makes no such call out carries no subsegment.
 pub(super) fn stage_segment(
     propagated: &Propagated,
     proxy: &ProxyInputs,
@@ -217,18 +288,19 @@ pub(super) fn stage_segment(
     if let Some(status) = served.status {
         insert(&mut http, "response", json!({ "status": status }));
     }
+    let outcome = outcome_flags(served.status);
     let mut document = json!({
         "trace_id": root,
         "id": stage_span,
-        "name": format!("{}/{}", served.api_id, served.stage),
+        "name": format!("{}/{}", served.api_name, served.stage),
         "start_time": started,
         "end_time": ended,
         "origin": STAGE_ORIGIN,
         // The outcome FLAGS X-Ray reads a segment's own result off, derived from the status
         // the request was answered with ([`outcome_flags`]).
-        "error": outcome_flags(served.status).error,
-        "throttle": outcome_flags(served.status).throttle,
-        "fault": outcome_flags(served.status).fault,
+        "error": outcome.error,
+        "throttle": outcome.throttle,
+        "fault": outcome.fault,
         "http": http,
     });
     // The stage's work is a CHILD of the caller's where the caller named its own span, and
@@ -237,7 +309,9 @@ pub(super) fn stage_segment(
     if let Some(caller_span) = propagated.caller_span.as_deref() {
         insert(&mut document, "parent_id", json!(caller_span));
     }
-    if let Some(call_span) = propagated.call_span.as_deref() {
+    if let (Some(call_span), Some(function_name)) =
+        (propagated.call_span.as_deref(), served.function_name)
+    {
         insert(
             &mut document,
             "subsegments",
@@ -247,7 +321,7 @@ pub(super) fn stage_segment(
                 "namespace": AWS_NAMESPACE,
                 "start_time": started,
                 "end_time": ended,
-                "aws": { "function_name": reported_function_name(served.function_name) },
+                "aws": { "function_name": reported_function_name(function_name) },
             }]),
         );
     }
@@ -296,12 +370,13 @@ const THROTTLED_STATUS: u16 = 429;
 /// instants the stage began and finished serving it.
 #[derive(Debug)]
 pub(super) struct Served<'a> {
-    /// `$context.apiId`, the api whose stage served the request.
-    pub api_id: &'a str,
+    /// `RestApi$name`, the api whose stage served the request.
+    pub api_name: &'a str,
     /// `$context.stage`, the stage within it.
     pub stage: &'a str,
-    /// The function the integration addressed, as its `uri` named it.
-    pub function_name: &'a str,
+    /// The function the integration addressed, as its `uri` named it, or `None` for an
+    /// integration that addressed no function at all.
+    pub function_name: Option<&'a str>,
     /// The status the request was answered with, or `None` for a request the stage could
     /// not serve through its integration at all.
     pub status: Option<u16>,
@@ -712,7 +787,7 @@ mod tests {
             );
             assert_eq!(
                 document["name"].as_str(),
-                Some("api1234/traced"),
+                Some("orders-api/traced"),
                 "case {case:?}: expected the api and stage as the name in {segment}"
             );
             assert_eq!(
@@ -762,12 +837,68 @@ mod tests {
         }
     }
 
+    /// What a tracing stage records is the REQUEST it served, not the integration that served
+    /// it — over a TABLE whose rows differ along WHETHER the integration made a call out to a
+    /// function at all. Every row records the one stage segment; only the nested call out
+    /// follows the integration, because a subsegment for a call nothing made would name work
+    /// that never happened.
+    #[test]
+    fn a_tracing_stage_records_its_own_segment_whatever_the_integration_called() {
+        let at = UNIX_EPOCH + Duration::from_secs(0x5759_e988);
+        // (case, the function the integration addressed, the call out the segment carries)
+        let rows = [
+            ("an integration calling a function", Some("probe"), Some("probe")),
+            ("an integration that calls nothing downstream", None, None),
+        ];
+        for (case, addressed, expected_call_out) in rows {
+            let proxy = call(
+                Some((
+                    "x-amzn-trace-id",
+                    "Root=1-5759e988-bd862e3fe1be46a994272794;Sampled=1",
+                )),
+                true,
+            );
+            let propagation = propagated(&proxy, at);
+            let recorded = stage_segment(
+                &propagation,
+                &proxy,
+                &Served {
+                    function_name: addressed,
+                    ..served()
+                },
+            );
+            let segment =
+                recorded.unwrap_or_else(|| panic!("case {case:?}: expected a recorded segment"));
+            let document: ::serde_json::Value =
+                ::serde_json::from_str(&segment).expect("the segment document is JSON");
+            assert_eq!(
+                document["origin"].as_str(),
+                Some(STAGE_ORIGIN),
+                "case {case:?}: expected the stage's own origin in {segment}"
+            );
+            assert_eq!(
+                document["name"].as_str(),
+                Some("orders-api/traced"),
+                "case {case:?}: expected the api and stage as the name in {segment}"
+            );
+            let call_out = document["subsegments"][0]["aws"]["function_name"]
+                .as_str()
+                .map(str::to_string);
+            assert_eq!(
+                call_out.as_deref(),
+                expected_call_out,
+                "case {case:?}: expected the call out {expected_call_out:?} in {segment}, got \
+                 {call_out:?}"
+            );
+        }
+    }
+
     /// What the stage served, for the rows above.
     fn served() -> Served<'static> {
         Served {
-            api_id: "api1234",
+            api_name: "orders-api",
             stage: "traced",
-            function_name: "probe",
+            function_name: Some("probe"),
             status: Some(200),
             started: UNIX_EPOCH + Duration::from_secs(0x5759_e988),
             ended: UNIX_EPOCH + Duration::from_millis(0x5759_e988 * 1000 + 25),

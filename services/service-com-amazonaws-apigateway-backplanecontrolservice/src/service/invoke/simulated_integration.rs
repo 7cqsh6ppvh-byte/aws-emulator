@@ -144,18 +144,25 @@ pub(crate) async fn performed<Eng: Send + Sync + 'static>(
             let sent = request_payload(&onward);
             let ids = CallIds::of_request(&onward);
             let mut onward_recorded = stage_logs::Recorded::default();
+            // The stage that onward request reaches serves a request of its own, so what IT
+            // records about it is that request's own too ([`super::recorded_segment`]).
+            let mut onward_traced: Option<super::trace_context::Recording> = None;
             let reached = super::serve_resolved(
                 engine,
                 &onward,
                 ctx,
                 SIMULATED_HOP + 1,
                 &ids,
-                &mut onward_recorded,
+                super::ServedRecords {
+                    logs: &mut onward_recorded,
+                    traced: &mut onward_traced,
+                },
                 // A simulated call arrived over no connection, so it was delivered through
                 // no interface VPC endpoint for the reached stage's policy to be decided on.
                 None,
             )
             .await;
+            super::recorded_segment(ctx, onward_traced.as_ref(), &reached).await;
             (sent, reached)
         }
         PassedThrough::Onward(onward) => {

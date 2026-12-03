@@ -50,6 +50,10 @@ const UNTRACED_STAGE: &str = "untraced";
 /// The resource path the one method of the api is bound at.
 const RESOURCE_PATH: &str = "probe";
 
+/// `RestApi$name` of the api every row's request reaches — the name a stage's own segment is
+/// named for, beside the stage: X-Ray names an API Gateway stage by the api and the stage.
+const API_NAME: &str = "trace-context-api";
+
 /// The function the method is integrated with.
 const FUNCTION: &str = "trace-probe";
 
@@ -464,7 +468,7 @@ async fn given_api(router: &MultiServiceRouter, function_arn: &str) -> String {
         "CreateRestApi",
         "POST",
         "/restapis",
-        Some(json!({ "name": "trace-context-api" })),
+        Some(json!({ "name": API_NAME })),
         201,
     )
     .await;
@@ -842,7 +846,7 @@ async fn a_deployed_stage_propagates_the_trace_context_onto_its_proxy_integratio
             let stage = by_origin(STAGE_ORIGIN);
             assert_eq!(
                 stage.get("name").and_then(Value::as_str),
-                Some(format!("{api}/{}", row.stage).as_str()),
+                Some(format!("{API_NAME}/{}", row.stage).as_str()),
                 "case {case:?}: expected the stage segment named for the api and stage, got \
                  {held:?}"
             );
