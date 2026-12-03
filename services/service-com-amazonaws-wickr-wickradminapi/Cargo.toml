@@ -34,6 +34,8 @@ hex = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a new suite needs no edit here.
 automod = { workspace = true }
+# Draws the generated network ids and path labels the refusal-class property runs over.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
