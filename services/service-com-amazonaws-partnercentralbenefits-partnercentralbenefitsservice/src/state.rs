@@ -3494,6 +3494,11 @@ pub enum WriteRequestRefusal {
 /// an un-entitled caller naming a real catalog is still denied. A store that cannot be
 /// reached answers `None`, exactly as [`entitlement_refusal`] does, and the handler's own
 /// store check turns that into the modelled server error.
+///
+/// This call IS the catalog resolution of a writing request, the single one
+/// [`ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState::catalog_refusal`]
+/// documents: a handler that has called it goes on to resolve the resource inside the
+/// catalog rather than resolving the catalog key again.
 pub fn write_request_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     catalog: &str,

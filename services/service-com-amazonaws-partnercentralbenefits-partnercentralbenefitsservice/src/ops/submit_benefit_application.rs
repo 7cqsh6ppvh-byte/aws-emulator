@@ -178,14 +178,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now_millis();
         let mut store = state.lock();
-        // The catalog the request names is resolved FIRST: an application lives inside a
-        // catalog, so a catalog that does not exist is the missing resource and is what
-        // the answer names — see [`crate::state::catalog_refusal`].
-        if let Some(missing) = store.catalog_refusal(&input.catalog) {
-            return Err(
-                SubmitBenefitApplicationErrorModeled::ResourceNotFoundException(missing).into(),
-            );
-        }
 
         // The application and the refusal a missing one is answered with are ONE
         // resolution — see [`crate::state::require_application_mut`].

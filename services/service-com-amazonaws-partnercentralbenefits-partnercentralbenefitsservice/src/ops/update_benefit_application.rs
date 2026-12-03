@@ -295,15 +295,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The catalog the request names is resolved FIRST: an application lives inside a
-        // catalog, so a catalog that does not exist is the missing resource and is what
-        // the answer names — see [`crate::state::catalog_refusal`].
-        if let Some(missing) = store.catalog_refusal(&input.catalog) {
-            return Err(
-                UpdateBenefitApplicationErrorModeled::ResourceNotFoundException(missing).into(),
-            );
-        }
-
         // The application's own benefit governs the document this update would store, the
         // way it governs the one the create stores. The schema is read — and cloned —
         // BEFORE the application is borrowed for writing, and judged after the retry check

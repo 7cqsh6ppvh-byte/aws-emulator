@@ -246,14 +246,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
-        // The catalog the request names is resolved FIRST: an application lives inside a
-        // catalog, so a catalog that does not exist is the missing resource and is what
-        // the answer names — see [`crate::state::catalog_refusal`].
-        if let Some(missing) = store.catalog_refusal(&input.catalog) {
-            return Err(
-                RecallBenefitApplicationErrorModeled::ResourceNotFoundException(missing).into(),
-            );
-        }
 
         // The identity of this REQUEST, which is what the `ClientToken` below is judged
         // against: every member the request carries other than the token itself. The
