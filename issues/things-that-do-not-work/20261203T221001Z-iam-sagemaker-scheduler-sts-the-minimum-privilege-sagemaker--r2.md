@@ -1,0 +1,37 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: iam__sagemaker__scheduler__sts.minimum-privilege-caller-trigger-starts-pipeline-with-parameter
+Issue-Key: iam__sagemaker__scheduler__sts.minimum-privilege-caller-trigger-starts-pipeline-with-parameter|run#23|Timeout|time.sleep(2)
+Issue-Commit: 02684c8ea2dc063947b518bde616b31ef7fb83ff
+
+# iam__sagemaker__scheduler__sts: the minimum-privilege SageMaker pipeline-trigger flow reaches no verdict — the check is cut off at the 60 s harness cap with no pipeline execution started
+
+> _Note: this issue was identified against the code base at commit `02684c8ea2dc063947b518bde616b31ef7fb83ff`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartPipelineExecution
+
+## Description
+Cause 1 of 1: the documented SageMaker pipeline-trigger flow (a caller holding only the minimum trigger policy creates a one-time EventBridge Scheduler schedule whose templated target is a SageMaker Model Building Pipeline, and the schedule starts that pipeline with the parameter it carried) never produces an observable outcome: the check is killed at the harness cap with the single diagnostic `Check timed out after 60.0s`, so neither the delivery nor the parameter propagation is ever graded. Sibling scheduler delivery checks in the same run DO reach their delivery assertions inside their budgets (e.g. the scheduler__sqs and kinesis__scheduler checks report 'no record reached stream ... within 240 s' / assert on delivered bodies), so this is not simply a lead-time budget: this trajectory stalls where they do not.
+
+AWS: Smithy (scheduler) models the templated SageMaker target explicitly — Target.SageMakerPipelineParameters -> SageMakerPipelineParameters, documented as "The templated target type for the Amazon SageMaker StartPipelineExecution API operation", with PipelineParameterList (@length min 0, max 200) of SageMakerPipelineParameter{Name @required @length 1..256 @pattern ^[A-Za-z0-9\-_]*$, Value @required @length 1..1024}. Target.Arn and Target.RoleArn are @required. Per the SageMaker developer guide (pipeline-eventbridge), a caller holding only scheduler:ListSchedules/GetSchedule/CreateSchedule/UpdateSchedule/DeleteSchedule plus iam:PassRole conditioned on iam:PassedToService=scheduler.amazonaws.com can create such a trigger; the schedule then calls sagemaker:StartPipelineExecution under the target role, exactly once for an `at(...)` schedule, and the started execution carries the PipelineParameterList entries as its execution parameters and reaches PipelineExecutionStatus `Succeeded` for a definition whose only step is a Condition on a parameter. Recorded behavior shows the whole trajectory — create role/pipeline, assume the minimum-privilege role, CreateSchedule, GetSchedule read-back, one execution started, terminal `Succeeded`, ListPipelineParametersForExecution echoing {RunLabel: <label>} — completing inside the budget.
+
+Emulator: verdict `mismatch` with the only detail `Error: Check timed out after 60.0s`. No pipeline execution, no refusal and no error response were observed, so the run produced no graded state at all. Hypothesis (the timeout carries no location): the stall is in one of the trajectory's bounded polls/retries — most likely the post-create poll of ListPipelineExecutions, because the scheduler's templated SageMaker target never issues StartPipelineExecution, so the one-time schedule fires into nothing; alternatively the CreateSchedule retry loop spins because the freshly assumed minimum-privilege session is refused (UnrecognizedClientException/AccessDeniedException) or because the target role's scheduler.amazonaws.com trust is reported as not yet assumable (ValidationException "The execution role you provide must allow AWS EventBridge Scheduler to assume the role."). Note that whichever of these it is, it is distinct from the already-open SageMaker-side issues 20261127T165701Z-sagemaker-pipeline-executions-always-end-failed-omit-pipelineexecutiondisplayname.md and 20261024T160943Z-sagemaker-runs-no-job-work-processing-pipeline-step.md: those describe a pipeline execution that EXISTS and ends Failed, which would have produced a status assertion here rather than a timeout, and neither carries this check's replay key nor this service heading.
+
+Why: a client following the published SageMaker pipeline-trigger recipe sees CreateSchedule accepted and then nothing ever happens — no execution, no failed-invocation signal, no dead-letter event. Scheduled retraining/inference pipelines silently never run, and because the emulator reports no error the client has nothing to retry or alert on. The minimum-privilege half of the recipe is equally unverifiable: it cannot be distinguished whether the trigger is being refused on the assumed session or merely never delivered.
+
+Fix: the EventBridge Scheduler invocation path for the templated SageMaker target — the dispatcher component that maps Target.SageMakerPipelineParameters onto a sagemaker StartPipelineExecution call under Target.RoleArn (and, if the stall is on the create side instead, the CreateSchedule authorization/execution-role-trust check as exercised by an assumed-role session).
+
+Traces: iam__sagemaker__scheduler__sts.minimum-privilege-caller-trigger-starts-pipeline-with-parameter.
+
+## Evidence
+Expected: a caller holding only the documented minimum trigger policy creates a one-time schedule (`at(<future UTC instant>)`, FlexibleTimeWindow Mode=OFF) whose Target is {Arn: <pipeline ARN>, RoleArn: <scheduler-trusted role>, SageMakerPipelineParameters: {PipelineParameterList: [{Name: RunLabel, Value: <label>}]}}; GetSchedule echoes that target verbatim; the schedule starts exactly ONE pipeline execution; that execution reaches PipelineExecutionStatus `Succeeded`; ListPipelineParametersForExecution returns {RunLabel: <label>}.
+Actual: verdict `mismatch`, whole detail: `Error: Check timed out after 60.0s`. No pipeline execution was observed, no refusal was returned, and none of the four assertions above was ever reached — the run was killed at the harness cap.
+
+## Steps to Reproduce
+1. iam:CreateRole a pipeline role trusting sagemaker.amazonaws.com; sagemaker:CreatePipeline with a definition whose single step is a Condition comparing Parameters.RunLabel to its default.
+2. iam:CreateRole a target role trusting scheduler.amazonaws.com with an inline Allow of sagemaker:StartPipelineExecution on that pipeline ARN.
+3. iam:CreateRole a caller role trusting the account root with ONLY the documented minimum trigger policy (scheduler:ListSchedules/GetSchedule/CreateSchedule/UpdateSchedule/DeleteSchedule on *, plus iam:PassRole on arn:aws:iam::*:role/* conditioned on iam:PassedToService=scheduler.amazonaws.com); sts:AssumeRole into it.
+4. With that session, scheduler:CreateSchedule with ScheduleExpression `at(<now+90s>)`, ScheduleExpressionTimezone UTC, FlexibleTimeWindow Mode=OFF and Target {Arn: <pipeline ARN>, RoleArn: <target role>, SageMakerPipelineParameters: {PipelineParameterList: [{Name: RunLabel, Value: <label>}]}}.
+5. GetSchedule and confirm the stored target, then poll sagemaker:ListPipelineExecutions for the pipeline: no execution ever appears, and the run is cut off at the 60 s harness cap with no error from any call.
