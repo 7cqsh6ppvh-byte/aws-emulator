@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#DescribeQueriesRequest")]
+// `status` is the member whose admissible values this OPERATION judges itself. The
+// snapshot declares an `Unknown` status, which is a status a query can be REPORTED in
+// rather than one this read admits as a filter: the set the service publishes for
+// `QueryStatus` does not list it (`crate::service::PUBLISHED_ENUM_SETS`), and the set it
+// publishes is the set it accepts. `skip_validation` drops only this member's constraint
+// traits, so the handler judges it against that published set
+// (`crate::service::outside_published_enum_set`); every other member of this shape is
+// still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#DescribeQueriesRequest",
+    skip_validation = ["status"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeQueriesInput {
     pub log_group_name: Option<String>,

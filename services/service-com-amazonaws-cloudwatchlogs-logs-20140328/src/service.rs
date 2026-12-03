@@ -55,11 +55,19 @@
 //! The code is a per-OPERATION fact, because the error SET is: the delivery,
 //! scheduled-query and S3-table-source families declare `ValidationException` and no
 //! `InvalidParameterException` ([`VALIDATION_EXCEPTION_OPERATIONS`]), and the two
-//! `@deprecated` tag operations declare neither ([`NO_REFUSAL_ERROR_OPERATIONS`], where
-//! this service has nothing of its own to say and the framework's wording stands). So
-//! the refusal code is chosen by [`refusal_code`] from the operation's own modelled
-//! error set — every set is listed in the crate root's `OPERATIONS.md`, which is
-//! generated from the same Smithy model as the handlers.
+//! `@deprecated` tag operations declare neither ([`NO_REFUSAL_ERROR_OPERATIONS`], whose
+//! recorded refusals carry this service's own [`INVALID_PARAMETER_EXCEPTION`] even so, because
+//! the code is not theirs to declare). So the refusal code is chosen by [`refusal_code`] from
+//! the operation's own modelled error set — every set is listed in the crate root's
+//! `OPERATIONS.md`, which is generated from the same Smithy model as the handlers.
+//!
+//! Two classes are answered under another code than the one the operation states for a
+//! modelled-constraint violation, because the recordings of those classes show it: an ARN the
+//! generic resource-tagging surface will not take ([`INVALID_RESOURCE_ARN_MESSAGE`]) and an
+//! identifier a pre-flighting operation read as an ARN and could not parse
+//! ([`preflighted_identifier_refusal`]) are both request-validation failures of a surface
+//! rather than parameters of an operation, and each carries the code and the sentence that
+//! surface states.
 //!
 //! The framework refuses such a request BEFORE any handler runs — the centralized walk
 //! deserializes, validates, and only then calls `handle` — so [`Service::override_refusal`]
@@ -96,6 +104,9 @@
 //!   collection has no scalar rendering and the elements it held are the only report a
 //!   caller gets of what it sent there. A collection whose elements are not in hand when
 //!   the clause is worded, and one that carries no element at all, keep the subject above;
+//! * a constraint broken by one ELEMENT of a collection is stated ONCE at the collection
+//!   member, carrying every requirement the element shape declares rather than the one that
+//!   element missed ([`element_constraints`]);
 //! * an enum's admissible set is listed as the SET AND ORDER AWS PUBLISHES for that enum
 //!   ([`PUBLISHED_ENUM_SETS`]) — the values its own validator states, in the order it
 //!   states them, which for most of this service's enums is neither the model's
@@ -117,9 +128,10 @@
 //! That published set is also the set the service ADMITS: the values it lists are the values
 //! the request validator accepts, so a member is admitted exactly when its value is one of
 //! them and refused with the clause above when it is not. The model a crate is generated
-//! from is a SNAPSHOT, so for three enums that set is not the snapshot's membership — the
-//! live `IntegrationStatus` and `ScheduleType` accept values the snapshot does not declare
-//! and `EvaluationFrequency` accepts fewer than it declares — and a member targeting one of
+//! from is a SNAPSHOT, so for four enums that set is not the snapshot's membership — the
+//! live `IntegrationStatus` and `ScheduleType` accept values the snapshot does not declare,
+//! and `EvaluationFrequency` and `QueryStatus` accept fewer than they declare — and a member
+//! targeting one of
 //! those is judged by its own handler through [`outside_published_enum_set`], the member
 //! carrying `skip_validation` in `src/ops/types/` so the boundary walk does not judge it by
 //! the snapshot. Both halves read the one table, so the set a refusal states and the set it
@@ -141,7 +153,10 @@
 //! longer than the 512 characters the model allows either of them is refused with the
 //! service's own sentence for that pair of names ([`log_name_length_message`]), which the
 //! service answers in place of the envelope because it holds both names to that one bound
-//! itself rather than reporting the member the name arrived on. And an operation that
+//! itself rather than reporting the member the name arrived on. That sentence is about a
+//! NAME: a member carrying a PREFIX of one ([`LOG_NAME_MEMBERS`] names neither
+//! `logGroupNamePrefix` nor `logStreamNamePrefix`) is held to its own modelled bound and
+//! reported with the standard clause, as its recorded refusal states it. And an operation that
 //! ADDRESSES one resource of the delivery surface by its identifier pre-flights that
 //! identifier before the modelled walk is reported: a BLANK one names no resource to address,
 //! so it is refused with the fixed sentence that surface states for an identifier it will not
@@ -212,15 +227,20 @@
 //! by [`api_usage::Metered`] — one wrapper round each dispatch below — rather than by any one
 //! handler, and the series it lands in belongs to [`crate::state::api_usage`].
 
+use aws_smithy_schema::Schema;
 use service_common::event_stream::EventStreamRoute;
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
-use service_common::validation::SubmittedEcho;
-use service_common::validation_message::quoting_the_submitted_collection;
+use service_common::validation::{list_of_element, SubmittedEcho};
+use service_common::validation_message::{quoting_the_submitted_collection, submitted_collection};
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Refusal, Refused,
     Service, Violation, ViolationKind,
 };
 use std::sync::Arc;
+
+/// WHERE a constraint broken by an ELEMENT of a collection is stated, and what it states:
+/// the collection member, carrying the element shape's whole declared constraint set.
+mod element_constraints;
 
 /// Whether IAM lets the principal that signed a request perform the action it asked for,
 /// which is decided in front of every operation this service serves
@@ -316,18 +336,38 @@ const VALIDATION_EXCEPTION_OPERATIONS: &[&str] = &[
 
 /// The operations that declare NEITHER refusal error: the two `@deprecated` log-group
 /// tag operations, whose modelled errors are `ResourceNotFoundException` (and, for
-/// `ListTagsLogGroup`, `ServiceUnavailableException`). Naming either refusal shape on
-/// them would answer with an error the operation cannot return, so this service declines
-/// to choose and the framework's own wording stands.
+/// `ListTagsLogGroup`, `ServiceUnavailableException`). The code is therefore not theirs to
+/// declare — and their recorded refusals carry this service's own
+/// [`INVALID_PARAMETER_EXCEPTION`], the code it answers a parameter it will not accept with
+/// everywhere else, rather than the `ValidationException` the framework would render. So they
+/// are worded like every other operation: that code, and this service's own message.
 ///
 /// Sorted, as [`VALIDATION_EXCEPTION_OPERATIONS`] is.
 const NO_REFUSAL_ERROR_OPERATIONS: &[&str] = &["ListTagsLogGroup", "UntagLogGroup"];
 
-/// The error code `operation` answers for a value outside a modelled constraint, or
-/// `None` when it declares no refusal error and the framework's wording stands.
+/// The operations that PRE-FLIGHT the log group name or ARN their `logGroupIdentifier`
+/// carries, before the modelled walk's clause is reported: the data-protection delete, whose
+/// recorded refusals of an over-long identifier state neither the member nor the modelled
+/// 2048-character bound but the sentence for the kind of identifier it was read as — an ARN
+/// that could not be parsed, or a log group NAME past the 512 characters a name may have
+/// ([`preflighted_identifier_refusal`]).
+///
+/// Per OPERATION, because the wording is: the member is carried by every operation that names
+/// a log group by name or ARN, and the recorded refusals of the others state the modelled
+/// clause.
+///
+/// Sorted, like [`VALIDATION_EXCEPTION_OPERATIONS`].
+const IDENTIFIER_PREFLIGHT_OPERATIONS: &[&str] = &["DeleteDataProtectionPolicy"];
+
+/// The error code `operation` answers for a value outside a modelled constraint.
+///
+/// `Option` because the choice can be declined, which keeps the framework's own answer; no
+/// operation of this service declines it today.
 fn refusal_code(operation: &str) -> Option<&'static str> {
     if NO_REFUSAL_ERROR_OPERATIONS.binary_search(&operation).is_ok() {
-        return None;
+        // Not this operation's code to declare, and the code its recorded refusals carry is
+        // this service's own for a parameter it will not accept.
+        return Some(INVALID_PARAMETER_EXCEPTION);
     }
     if VALIDATION_EXCEPTION_OPERATIONS
         .binary_search(&operation)
@@ -346,7 +386,10 @@ fn refusal_code(operation: &str) -> Option<&'static str> {
 /// [`Service::override_refusal`] the violations ALONE — no request, no operation — so every
 /// per-operation fact that refusal states has to travel there through
 /// [`SERVED_REFUSAL_WORDING`]. Each field is one of those facts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// Not `PartialEq`: one field is a model SCHEMA, which the frozen schema crate does not
+/// compare, and a wording is read rather than matched.
+#[derive(Clone, Copy, Debug, Default)]
 struct RefusalWording {
     /// The error code the operation answers a modelled-constraint violation under
     /// ([`refusal_code`]), or `None` where it declares no refusal error and the framework's
@@ -362,6 +405,14 @@ struct RefusalWording {
     /// with the sentence it states that bound with, rather than with a clause
     /// ([`QUERY_ID_SENTENCE_OPERATIONS`]).
     words_query_id_bound: bool,
+    /// Whether this operation PRE-FLIGHTS the log group name or ARN its `logGroupIdentifier`
+    /// carries, which is worded before the modelled walk is reported
+    /// ([`IDENTIFIER_PREFLIGHT_OPERATIONS`]).
+    preflights_log_group_identifier: bool,
+    /// This operation's own input shape, which the constraint set of a COLLECTION member's
+    /// elements is read off ([`element_constraints`]); `None` for an operation whose input
+    /// declares no collection of constrained scalars.
+    input_schema: Option<&'static Schema>,
 }
 
 /// How a modelled-constraint refusal of `operation` is worded.
@@ -371,6 +422,10 @@ fn refusal_wording(operation: &str) -> RefusalWording {
         addressed_resource_member: addressed_resource_member(operation),
         stated_member_name: stated_member_name(operation),
         words_query_id_bound: QUERY_ID_SENTENCE_OPERATIONS.binary_search(&operation).is_ok(),
+        preflights_log_group_identifier: IDENTIFIER_PREFLIGHT_OPERATIONS
+            .binary_search(&operation)
+            .is_ok(),
+        input_schema: element_constraints::collection_input_shape(operation),
     }
 }
 
@@ -524,10 +579,147 @@ fn served_refusal_message(wording: &RefusalWording, violations: &[Violation]) ->
     if wording.words_query_id_bound && violations.iter().any(is_query_id_length_breach) {
         return Some(query_id_length_message());
     }
+    let stated = StatedClauses::of(wording.input_schema);
     match wording.stated_member_name {
-        Some((member, stated)) => constraint_envelope(&restated_at(violations, member, stated)),
-        None => constraint_envelope(violations),
+        Some((member, stated_as)) => {
+            constraint_envelope_stating(&restated_at(violations, member, stated_as), &stated)
+        }
+        None => constraint_envelope_stating(violations, &stated),
     }
+}
+
+/// The member the generic resource-tagging surface carries the ARN of the resource it is
+/// about on, as a violation's path spells it. Source: the model — `resourceArn` of
+/// `ListTagsForResource`, `TagResource` and `UntagResource`, the three operations that reach
+/// `AmazonResourceName`.
+const TAGGING_RESOURCE_ARN_MEMBER: &str = "resourceArn";
+
+/// The `@pattern` the model declares on `AmazonResourceName`
+/// (`smithy_query(query="shape", shape="AmazonResourceName")`): the characters an ARN that
+/// surface takes is built from.
+const TAGGING_RESOURCE_ARN_PATTERN: &str = r"^[\w+=/:,.@-]*$";
+
+/// The whole message the resource-tagging surface refuses an ARN outside that form with:
+/// fixed text naming the member, with nothing of the value in it.
+///
+/// That surface reads the member as an ARN before it reports a modelled constraint, so a
+/// value carrying a character no ARN holds is refused as the ARN it is not — rather than with
+/// the clause naming the character class — and as a request-validation failure of the
+/// surface, which is the code it answers ([`VALIDATION_EXCEPTION`]).
+const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid resourceArn";
+
+/// The refusal the resource-tagging surface states for an ARN it will not take, or `None`
+/// when no violation is about that member's form.
+fn tagging_resource_arn_refusal(violations: &[Violation]) -> Option<Refused> {
+    violations
+        .iter()
+        .any(|violation| {
+            violation.path == TAGGING_RESOURCE_ARN_MEMBER
+                && matches!(&violation.kind, ViolationKind::Pattern(pattern)
+                    if pattern == TAGGING_RESOURCE_ARN_PATTERN)
+        })
+        .then(|| Refused {
+            code: VALIDATION_EXCEPTION.to_string(),
+            message: INVALID_RESOURCE_ARN_MESSAGE.to_string(),
+        })
+}
+
+/// The member an operation names a log group by name or ARN on, as a violation's path spells
+/// it.
+const LOG_GROUP_IDENTIFIER_MEMBER: &str = "logGroupIdentifier";
+
+/// The `@length` maximum the model declares on `LogGroupIdentifier` (1..2048): the characters
+/// a name-or-ARN identifier may be long.
+const MAX_LOG_GROUP_IDENTIFIER_CHARS: i64 = 2048;
+
+/// What an identifier read as an ARN opens with, which is how the pre-flight tells one from a
+/// log group NAME: a log group name's own character class admits no colon, so a value opening
+/// this way was never a name.
+///
+/// `pub(crate)` for the operation that pre-flights the identifier in its HANDLER as well, for
+/// a value the modelled walk admits ([`crate::ops::delete_data_protection_policy`]).
+pub(crate) const ARN_PREFIX: &str = "arn:";
+
+/// The whole message a pre-flighting operation refuses an identifier it read as an ARN and
+/// could not parse with: fixed text for the class, carrying nothing of the value.
+const UNPARSABLE_ARN_MESSAGE: &str = "Could not parse value as a valid ARN.";
+
+/// The refusal an operation that PRE-FLIGHTS its `logGroupIdentifier`
+/// ([`IDENTIFIER_PREFLIGHT_OPERATIONS`]) states for one it will not read, or `None` for a
+/// violation of another class, which keeps the clause.
+///
+/// Such an operation reads the member as a log group name or an ARN before the modelled walk
+/// is reported, so an identifier LONGER than the member admits is refused as whichever of the
+/// two it was read as: an ARN that could not be parsed, or a NAME past the 512 characters a
+/// log group name may have, which is the bound the service holds both log names to
+/// ([`log_name_length_message`]). Neither sentence names the member or the modelled
+/// 2048-character bound, because neither is what was checked.
+fn preflighted_identifier_refusal(violations: &[Violation]) -> Option<Refused> {
+    violations.iter().find_map(|violation| {
+        if violation.path != LOG_GROUP_IDENTIFIER_MEMBER {
+            return None;
+        }
+        let ViolationKind::MaxLength(max) = violation.kind else {
+            return None;
+        };
+        if max != MAX_LOG_GROUP_IDENTIFIER_CHARS {
+            return None;
+        }
+        let read_as_an_arn = violation
+            .value
+            .as_deref()
+            .is_some_and(|value| value.starts_with(ARN_PREFIX));
+        Some(if read_as_an_arn {
+            Refused {
+                code: VALIDATION_EXCEPTION.to_string(),
+                message: UNPARSABLE_ARN_MESSAGE.to_string(),
+            }
+        } else {
+            Refused {
+                code: INVALID_PARAMETER_EXCEPTION.to_string(),
+                message: log_name_length_message(),
+            }
+        })
+    })
+}
+
+/// The code a pre-flighting operation answers the CLAUSE of an identifier violation under,
+/// where that is not the code it states for a parameter of its own: the character class of a
+/// name-or-ARN identifier is read by the surface, so a value outside it is that surface's
+/// request-validation failure ([`VALIDATION_EXCEPTION`]) rather than a parameter the
+/// operation rejected.
+fn preflighted_identifier_code(
+    wording: &RefusalWording,
+    violations: &[Violation],
+) -> Option<&'static str> {
+    (wording.preflights_log_group_identifier
+        && violations.iter().any(|violation| {
+            violation.path == LOG_GROUP_IDENTIFIER_MEMBER
+                && matches!(violation.kind, ViolationKind::Pattern(_))
+        }))
+    .then_some(VALIDATION_EXCEPTION)
+}
+
+/// The whole refusal the served operation answers for `violations`: the code and the message,
+/// chosen together because the two classes a SURFACE words carry both halves of their own
+/// ([`tagging_resource_arn_refusal`], [`preflighted_identifier_refusal`]).
+///
+/// `None` declines the refusal and keeps the framework's wording — see [`requirement`].
+fn served_refusal(wording: &RefusalWording, violations: &[Violation]) -> Option<Refused> {
+    if let Some(refused) = tagging_resource_arn_refusal(violations) {
+        return Some(refused);
+    }
+    if wording.preflights_log_group_identifier {
+        if let Some(refused) = preflighted_identifier_refusal(violations) {
+            return Some(refused);
+        }
+    }
+    let message = served_refusal_message(wording, violations)?;
+    let code = preflighted_identifier_code(wording, violations).or(wording.code)?;
+    Some(Refused {
+        code: code.to_string(),
+        message,
+    })
 }
 
 /// Serves a request as the operation the generated routing table names, with that
@@ -673,6 +865,22 @@ const PUBLISHED_PATTERNS: &[(&str, &str)] = &[
     // `AnomalyDetectorArn`). Published UNANCHORED, as the recorded `logGroupIdentifier`
     // refusal states it — the same way the log group name beside it is published.
     (r"^[\w#+=/:,.@-]*$", r"[\w#+=/:,.@-]*"),
+    // `MetricName` and `MetricNamespace` (`@length` 0..255, `@pattern ^[^:*$]*$` on each),
+    // reached by the `metricName` and `metricNamespace` members of the metric-filter reads.
+    // Published UNANCHORED, as the recorded `metricName` refusal states it.
+    (r"^[^:*$]*$", r"[^:*$]*"),
+    // `Service` (`@length` 1..255, `@pattern ^[\w_-]*$`), reached by the `service` member of
+    // `DescribeConfigurationTemplates`. Published UNANCHORED, as that member's recorded
+    // refusal states it.
+    (r"^[\w_-]*$", r"[\w_-]*"),
+    // `ResourceType` (`@length` 1..255, `@pattern ^[\w-_]*$`), reached by the `resourceTypes`
+    // list of the same configuration-template read, whose recorded refusal states this
+    // expression UNANCHORED as the `service` beside it does.
+    (r"^[\w-_]*$", r"[\w-_]*"),
+    // `ClientToken` (`@length` 36..128, `@pattern ^\S{36,128}$`), reached by the
+    // `clientToken` of the query-definition put. Published UNANCHORED, as its recorded
+    // refusal states it.
+    (r"^\S{36,128}$", r"\S{36,128}"),
 ];
 
 /// The expression this service states for the `@pattern` the model spells `pattern`: the
@@ -695,13 +903,13 @@ fn published_pattern(pattern: &str) -> &str {
 /// for every member of every operation that targets the enum and nothing here can drift
 /// from the model. For most entries the published list is that set reordered.
 ///
-/// For THREE enums it is not the same membership, because the model this crate is generated
+/// For FOUR enums it is not the same membership, because the model this crate is generated
 /// from is a snapshot and the live service's validator has moved past it: `IntegrationStatus`
 /// and `ScheduleType` accept values the snapshot does not declare (and the first accepts
-/// neither of two the snapshot does), while `EvaluationFrequency` accepts fewer than it
-/// declares. The published list is what the service ADMITS as well as what it states, so a
-/// member targeting one of those three is judged against this table by its own handler
-/// ([`outside_published_enum_set`]) rather than against the snapshot at the boundary —
+/// neither of two the snapshot does), while `EvaluationFrequency` and `QueryStatus` accept
+/// fewer than they declare. The published list is what the service ADMITS as well as what it
+/// states, so a member targeting one of those four is judged against this table by its own
+/// handler ([`outside_published_enum_set`]) rather than against the snapshot at the boundary —
 /// `a_published_set_is_the_set_the_service_accepts` pins every half.
 ///
 /// The published order is not derivable from the model: it is the order each enum's own
@@ -810,6 +1018,22 @@ const PUBLISHED_ENUM_SETS: &[(&[&str], &[&str])] = &[
         crate::ops::types::SCHEDULE_TYPE_VALUES,
         &["SCHEDULED", "AWS_MANAGED", "CUSTOMER_MANAGED"],
     ),
+    // The status of one query (`smithy_query(query="shape", shape="QueryStatus")`), reached by
+    // `DescribeQueries$status`. The published set is NARROWER than the model's declaration:
+    // the snapshot declares an `Unknown` status, which is a status a query can be REPORTED in
+    // rather than one the read admits as a filter, so a describe filtering on it is refused
+    // (`crate::ops::describe_queries`).
+    (
+        crate::ops::types::QUERY_STATUS_VALUES,
+        &[
+            "Timeout",
+            "Scheduled",
+            "Cancelled",
+            "Complete",
+            "Failed",
+            "Running",
+        ],
+    ),
 ];
 
 /// The set this service states for the admissible values `allowed`, or `None` when AWS
@@ -895,7 +1119,7 @@ pub(crate) fn outside_published_enum_set(
 ///
 /// Built by `service_common::validation::submitted_lists` from the already-deserialized
 /// input, which is why only a refusal worded with that input in hand carries one (see
-/// [`constraint_envelope_quoting`]).
+/// [`constraint_envelope_stating`]).
 pub(crate) type SubmittedCollections = std::collections::HashMap<String, String>;
 
 /// Render one constraint violation the way this service states it: the input position and
@@ -910,13 +1134,26 @@ pub(crate) type SubmittedCollections = std::collections::HashMap<String, String>
 /// what counts as a restorable collection, so it cannot read that summary differently from
 /// any other service. A value the walk WITHHELD — a `@sensitive` collection member's — is
 /// restored by nothing and keeps the value-less subject.
-fn constraint_clause(violation: &Violation, submitted: &SubmittedCollections) -> Option<String> {
+fn constraint_clause(violation: &Violation, stated: &StatedClauses<'_>) -> Option<String> {
+    // A constraint one ELEMENT of a collection broke is stated ONCE at the collection member,
+    // with every requirement the element shape declares nested in it
+    // ([`element_constraints`]), rather than at the position the walk found the element at.
+    if let Some(collection) = list_of_element(&violation.path) {
+        if let Some(requirement) =
+            element_constraints::element_set_requirement_at(stated.input_schema, collection)
+        {
+            return Some(match stated.collection(collection) {
+                Some(submitted) => collection_clause_at(collection, submitted, &requirement),
+                None => clause_at(collection, &requirement),
+            });
+        }
+    }
     let requirement = requirement(&violation.kind)?;
-    // `submitted` is keyed by COLLECTION member paths only — it is built out of the
-    // positions a collection's elements were read at — so a scalar member, and a clause
-    // stated at one ELEMENT of a collection (`<list>.<position>.member`), are offered no
-    // collection at all and keep this service's value-less subject.
-    let restored = match submitted.get(&violation.path) {
+    // The submitted collections are keyed by COLLECTION member paths only — they are built
+    // out of the positions a collection's elements were read at — so a scalar member, and a
+    // clause stated at one ELEMENT of a collection (`<list>.<position>.member`), are offered
+    // no collection at all and keep this service's value-less subject.
+    let restored = match stated.collection(&violation.path) {
         Some(collection) => quoting_the_submitted_collection(
             violation.clone(),
             SubmittedEcho::Rendered(collection.clone()),
@@ -927,8 +1164,71 @@ fn constraint_clause(violation: &Violation, submitted: &SubmittedCollections) ->
         Some(collection) if restored.value != violation.value => {
             collection_clause_at(&violation.path, collection, &requirement)
         }
+        // The operations that state the value the request submitted at a SCALAR member
+        // ([`StatedClauses::quotes_submitted_values`]): the value the walk recorded, which is
+        // already held to the framework's own echo ceiling. A collection the walk rendered as
+        // its SIZE (`<n> items`) is no value a caller sent, so it is never quoted that way.
+        Some(submitted)
+            if stated.quotes_submitted_values && submitted_collection(violation).is_none() =>
+        {
+            quoted_clause_at(&violation.path, submitted, &requirement)
+        }
         _ => clause_at(&violation.path, &requirement),
     })
+}
+
+/// How one refusal's clauses are stated: what of the REQUEST they may quote, and the input
+/// shape an element constraint set is read off.
+///
+/// Every field is a fact about the operation being served, or about what that operation holds
+/// when it words the refusal, which is why a clause takes this rather than reading anything
+/// global: the refusal seam is handed the violations alone.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StatedClauses<'s> {
+    /// The served operation's own input shape, which the constraint set of a collection
+    /// member's elements is read off ([`element_constraints`]).
+    input_schema: Option<&'static Schema>,
+    /// The COLLECTIONS the request submitted, where the operation wording the refusal still
+    /// holds its input ([`SubmittedCollections`]).
+    submitted: Option<&'s SubmittedCollections>,
+    /// Whether a clause about a SCALAR member states the value submitted there. The default
+    /// is this service's own subject, which states the position alone ([`SUBJECT`]); the
+    /// operations whose recorded refusals quote the value opt in
+    /// ([`StatedClauses::quoting_submitted_values`]).
+    quotes_submitted_values: bool,
+}
+
+impl<'s> StatedClauses<'s> {
+    /// The clauses of an operation whose input shape is `input_schema`, quoting nothing of
+    /// the request.
+    pub(crate) fn of(input_schema: Option<&'static Schema>) -> Self {
+        Self {
+            input_schema,
+            submitted: None,
+            quotes_submitted_values: false,
+        }
+    }
+
+    /// The same clauses, with the collections the request submitted in hand.
+    pub(crate) fn quoting(self, submitted: &'s SubmittedCollections) -> Self {
+        Self {
+            submitted: Some(submitted),
+            ..self
+        }
+    }
+
+    /// The same clauses, stating the value the request submitted at a scalar member.
+    pub(crate) fn quoting_submitted_values(self) -> Self {
+        Self {
+            quotes_submitted_values: true,
+            ..self
+        }
+    }
+
+    /// The collection the request submitted at `path`, where one is in hand.
+    fn collection(&self, path: &str) -> Option<&String> {
+        self.submitted.and_then(|submitted| submitted.get(path))
+    }
 }
 
 /// The clause a member at `path` is refused with: the position and the requirement, with
@@ -958,7 +1258,17 @@ pub(crate) fn clause_at(path: &str, requirement: &str) -> String {
 /// nothing for — one whose elements that walk could not collect in full, one the walk
 /// withheld as `@sensitive`, and an empty one, which has no element to state.
 fn collection_clause_at(path: &str, collection: &str, requirement: &str) -> String {
-    format!("{COLLECTION_SUBJECT} '{collection}' at '{path}' failed to satisfy constraint: {requirement}")
+    quoted_clause_at(path, collection, requirement)
+}
+
+/// The clause a member at `path` is refused with when the value submitted there is STATED:
+/// AWS's own subject, `Value '<value>' at '<member path>'`.
+///
+/// The one place that subject is spelled, so the collection a clause quotes
+/// ([`collection_clause_at`]) and the value the operations that state one quote
+/// ([`StatedClauses::quoting_submitted_values`]) read alike.
+fn quoted_clause_at(path: &str, value: &str, requirement: &str) -> String {
+    format!("{COLLECTION_SUBJECT} '{value}' at '{path}' failed to satisfy constraint: {requirement}")
 }
 
 /// The subject of a clause that quotes the value a member held ([`collection_clause_at`]).
@@ -1000,19 +1310,18 @@ pub(crate) fn one_violation_message(member: &str, requirement: &str) -> String {
 const MAX_LOG_NAME_CHARS: i64 = 512;
 
 /// The members whose value IS a log group name or a log stream name, by the name a
-/// violation's member path carries. Source: the model — `logGroupName` and
-/// `logGroupNamePrefix` target `LogGroupName`, and `logStreamName`, `logStreamNamePrefix`,
-/// `logStreamNames` and `logStreamNamePrefixes` target `LogStreamName` — as the crate root's
-/// `OPERATIONS.md` lists them per operation. A list member's path steps into its element, so
-/// the match is on any segment of the path rather than on the whole of it.
-const LOG_NAME_MEMBERS: &[&str] = &[
-    "logGroupName",
-    "logGroupNamePrefix",
-    "logStreamName",
-    "logStreamNamePrefix",
-    "logStreamNames",
-    "logStreamNamePrefixes",
-];
+/// violation's member path carries. Source: the model — `logGroupName` targets
+/// `LogGroupName`, and `logStreamName` and the `logStreamNames` list of the filtering reads
+/// target `LogStreamName` — as the crate root's `OPERATIONS.md` lists them per operation. A
+/// list member's path steps into its element, so the match is on any segment of the path
+/// rather than on the whole of it.
+///
+/// A member carrying a PREFIX of a name is NOT one of them: the service holds the two NAMES
+/// to one bound and states a sentence about that pair, while a prefix is a filter held to its
+/// own member's modelled bound, which its recorded refusals report with the standard clause
+/// — `logGroupNamePrefix` of the log-group reads, `logStreamNamePrefix` of the stream reads
+/// and the export, and the `logStreamNamePrefixes` of the live tail.
+const LOG_NAME_MEMBERS: &[&str] = &["logGroupName", "logStreamName", "logStreamNames"];
 
 /// The whole message CloudWatch Logs refuses a log group or log stream name longer than the
 /// [`MAX_LOG_NAME_CHARS`] both are held to with.
@@ -1022,7 +1331,10 @@ const LOG_NAME_MEMBERS: &[&str] = &[
 /// than a clause naming the member the name arrived on — which is why this message carries no
 /// `N validation error(s) detected` envelope. Only the bound is interpolated, from the
 /// model's own maximum; nothing of the submitted name is.
-fn log_name_length_message() -> String {
+/// `pub(crate)` for the operation that holds a log group NAME to that bound in its HANDLER,
+/// for a name the modelled walk admits because the member it arrived on is bounded wider
+/// ([`crate::ops::delete_data_protection_policy`]).
+pub(crate) fn log_name_length_message() -> String {
     format!(
         "Invalid LogGroup or LogStream, both must have length less than or equal to \
          {MAX_LOG_NAME_CHARS}."
@@ -1109,21 +1421,16 @@ fn is_query_id_length_breach(violation: &Violation) -> bool {
 /// request-to-response step itself), so it words the violations it finds through this
 /// one function and reads alike.
 pub(crate) fn constraint_envelope(violations: &[Violation]) -> Option<String> {
-    constraint_envelope_quoting(violations, &SubmittedCollections::new())
+    constraint_envelope_stating(violations, &StatedClauses::default())
 }
 
-/// The same refusal message, with the COLLECTIONS the request submitted available to the
-/// clauses stated about them ([`collection_clause_at`]).
+/// The refusal message for `violations`, with every clause stated as `stated` says this
+/// operation states one ([`StatedClauses`]).
 ///
-/// A caller that still holds the deserialized input — the hand-authored event-stream
-/// operations, which the framework's centralized walk does not deserialize or validate for —
-/// passes what the request carried, so a clause about a collection member states it. Every
-/// other refusal of this service is worded through [`Service::override_refusal`], which the
-/// framework hands the violations ALONE: there is no request there to read a collection out
-/// of, so those clauses state the position alone.
-pub(crate) fn constraint_envelope_quoting(
+/// `None` declines the whole refusal — see [`requirement`].
+pub(crate) fn constraint_envelope_stating(
     violations: &[Violation],
-    submitted: &SubmittedCollections,
+    stated: &StatedClauses<'_>,
 ) -> Option<String> {
     // The one violation class this service words as a sentence of its own rather than as a
     // clause wherever it is raised: a log group or log stream name past the bound the service
@@ -1134,10 +1441,16 @@ pub(crate) fn constraint_envelope_quoting(
     if violations.iter().any(is_log_name_length_breach) {
         return Some(log_name_length_message());
     }
-    let clauses: Vec<String> = violations
-        .iter()
-        .map(|violation| constraint_clause(violation, submitted))
-        .collect::<Option<Vec<_>>>()?;
+    let mut clauses: Vec<String> = Vec::new();
+    for violation in violations {
+        let clause = constraint_clause(violation, stated)?;
+        // One clause per member and requirement: a member named by two of a collection's
+        // elements, or by one element breaking two of the element shape's constraints, is one
+        // validation error about that member.
+        if !clauses.contains(&clause) {
+            clauses.push(clause);
+        }
+    }
     match clauses.len() {
         0 => None,
         1 => Some(one_error_envelope(&clauses[0])),
@@ -1379,7 +1692,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // caller sent is not reflected back into a 400 body; a clause about a COLLECTION
         // member states the collection, which this seam cannot — the framework hands it the
         // violations alone, with no request to read one out of (see
-        // `constraint_envelope_quoting`). A `@pattern` is stated as AWS publishes the
+        // `constraint_envelope_stating`). A `@pattern` is stated as AWS publishes the
         // expression for that shape and an enum's value set is listed in ascending order —
         // both rules stated once on `requirement` above, and shared with the handler-side
         // refusal through `one_violation_message`. Two of its facts belong to the SERVED
@@ -1392,10 +1705,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => {
                 let wording = served_refusal_wording()?;
-                Some(Refused {
-                    code: wording.code?.to_string(),
-                    message: served_refusal_message(&wording, violations)?,
-                })
+                served_refusal(&wording, violations)
             }
             _ => None,
         }
@@ -1435,11 +1745,12 @@ mod tests {
     use super::{
         clause_at, constraint_clause, constraint_envelope, enum_value_set,
         enum_value_set_requirement, outside_published_enum_set, published_enum_order,
-        published_pattern, refusal_code, refusal_wording, served_refusal_message,
-        served_refusal_wording, SubmittedCollections, ADDRESSED_DELIVERY_RESOURCES,
-        BLANK_RESOURCE_ID_MESSAGE, INVALID_PARAMETER_EXCEPTION, NO_REFUSAL_ERROR_OPERATIONS,
-        PUBLISHED_ENUM_SETS, PUBLISHED_PATTERNS, QUERY_ID_SENTENCE_OPERATIONS,
-        SERVED_REFUSAL_WORDING, STATED_MEMBER_NAMES, VALIDATION_EXCEPTION,
+        published_pattern, refusal_code, refusal_wording, served_refusal, served_refusal_message,
+        served_refusal_wording, StatedClauses, SubmittedCollections, ADDRESSED_DELIVERY_RESOURCES,
+        BLANK_RESOURCE_ID_MESSAGE, IDENTIFIER_PREFLIGHT_OPERATIONS, INVALID_PARAMETER_EXCEPTION,
+        INVALID_RESOURCE_ARN_MESSAGE, NO_REFUSAL_ERROR_OPERATIONS, PUBLISHED_ENUM_SETS,
+        PUBLISHED_PATTERNS, QUERY_ID_SENTENCE_OPERATIONS, SERVED_REFUSAL_WORDING,
+        STATED_MEMBER_NAMES, UNPARSABLE_ARN_MESSAGE, VALIDATION_EXCEPTION,
         VALIDATION_EXCEPTION_OPERATIONS,
     };
     use smithy_server_runtime::{Violation, ViolationKind};
@@ -1497,8 +1808,9 @@ mod tests {
     }
 
     /// The code is the operation's own: `InvalidParameterException` by default, the
-    /// newer families' `ValidationException` where that is all they declare, and nothing
-    /// at all for an operation that declares neither.
+    /// newer families' `ValidationException` where that is all they declare, and — for the two
+    /// that declare neither, where the code is not theirs to declare — the service's own
+    /// parameter error, which is what their recorded refusals carry.
     #[test]
     fn the_refusal_code_is_the_served_operations_own() {
         let cases = [
@@ -1517,8 +1829,8 @@ mod tests {
                 "AssociateSourceToS3TableIntegration",
                 Some(VALIDATION_EXCEPTION),
             ),
-            ("ListTagsLogGroup", None),
-            ("UntagLogGroup", None),
+            ("ListTagsLogGroup", Some(INVALID_PARAMETER_EXCEPTION)),
+            ("UntagLogGroup", Some(INVALID_PARAMETER_EXCEPTION)),
         ];
         for (operation, expected) in cases {
             let actual = refusal_code(operation);
@@ -1533,9 +1845,8 @@ mod tests {
     /// inside one, the scoped wording is what the refusal seam reads.
     #[tokio::test]
     async fn the_served_code_is_read_back_only_inside_the_scope() {
-        assert_eq!(
-            served_refusal_wording(),
-            None,
+        assert!(
+            served_refusal_wording().is_none(),
             "case outside a scope: no operation is being served"
         );
         let inside = SERVED_REFUSAL_WORDING
@@ -1550,14 +1861,15 @@ mod tests {
             Some(INVALID_PARAMETER_EXCEPTION),
             "case inside GetLogEvents' scope: the served operation's code is read back"
         );
-        let declined = SERVED_REFUSAL_WORDING
+        let deprecated = SERVED_REFUSAL_WORDING
             .scope(refusal_wording("UntagLogGroup"), async {
                 served_refusal_wording().and_then(|wording| wording.code)
             })
             .await;
         assert_eq!(
-            declined, None,
-            "case inside UntagLogGroup's scope: the operation declares no refusal error"
+            deprecated,
+            Some(INVALID_PARAMETER_EXCEPTION),
+            "case inside UntagLogGroup's scope: the code its recorded refusals carry is read back"
         );
     }
 
@@ -1929,7 +2241,7 @@ mod tests {
             ),
         ];
         for (case, violation, expected) in cases {
-            let actual = constraint_clause(violation, &SubmittedCollections::new());
+            let actual = constraint_clause(violation, &StatedClauses::default());
             assert_eq!(
                 actual.as_deref(),
                 Some(expected),
@@ -1952,7 +2264,7 @@ mod tests {
             "[/one, /two]".to_string(),
         );
         assert_eq!(
-            constraint_clause(&over_bound, &submitted).as_deref(),
+            constraint_clause(&over_bound, &StatedClauses::default().quoting(&submitted)).as_deref(),
             Some(
                 "Value '[/one, /two]' at 'logGroupIdentifiers' failed to satisfy constraint: \
                  Member must have length less than or equal to 10"
@@ -1960,14 +2272,15 @@ mod tests {
             "a clause about a collection states the collection"
         );
         assert_eq!(
-            constraint_clause(&over_bound, &SubmittedCollections::new()).as_deref(),
+            constraint_clause(&over_bound, &StatedClauses::default()).as_deref(),
             Some(
                 "Value at 'logGroupIdentifiers' failed to satisfy constraint: Member must \
                  have length less than or equal to 10"
             ),
             "with no elements in hand the position stands alone"
         );
-        // A clause at one ELEMENT of that collection is not a clause about the collection.
+        // A clause at one ELEMENT of a collection whose element set is not in hand — no input
+        // shape declares that member here — keeps the position the walk found it at.
         let element = Violation {
             path: "logGroupIdentifiers.1.member".to_string(),
             kind: ViolationKind::Pattern("^[\\w#+=/:,.@-]*$".to_string()),
@@ -1975,12 +2288,12 @@ mod tests {
             sensitive: false,
         };
         assert_eq!(
-            constraint_clause(&element, &submitted).as_deref(),
+            constraint_clause(&element, &StatedClauses::default().quoting(&submitted)).as_deref(),
             Some(
                 "Value at 'logGroupIdentifiers.1.member' failed to satisfy constraint: Member \
                  must satisfy regular expression pattern: [\\w#+=/:,.@-]*"
             ),
-            "an element's clause states its own position and no collection"
+            "an element's clause with no element set in hand states its own position"
         );
         assert_eq!(constraint_envelope(&[]), None, "nothing to state");
         assert_eq!(
@@ -1999,6 +2312,190 @@ mod tests {
                  'storageTier' failed to satisfy constraint: Member must not be null"
             ),
             "several violations are counted and joined"
+        );
+    }
+
+    /// A constraint broken by an ELEMENT of a collection is stated once at the collection
+    /// member with the element shape's whole set, and two offending elements of one
+    /// collection are ONE validation error about that member.
+    #[test]
+    fn an_elements_constraint_is_stated_once_at_the_collection() {
+        let element = |position: usize, kind: ViolationKind| Violation {
+            path: format!("accountIdentifiers.{position}.member"),
+            kind,
+            value: Some("1234567890123".to_string()),
+            sensitive: false,
+        };
+        let expected = "1 validation error detected: Value at 'accountIdentifiers' failed to \
+                        satisfy constraint: Member must satisfy constraint: [Member must have \
+                        length less than or equal to 12, Member must have length greater than \
+                        or equal to 12, Member must satisfy regular expression pattern: \
+                        ^\\d{12}$]";
+        // (case, the violations the walk found) — one element over the bound, that element
+        // outside two of its constraints, and two elements each outside one.
+        let rows = vec![
+            (
+                "one element past the length bound",
+                vec![element(1, ViolationKind::MaxLength(12))],
+            ),
+            (
+                "one element breaking two constraints",
+                vec![
+                    element(1, ViolationKind::MaxLength(12)),
+                    element(1, ViolationKind::Pattern(r"^\d{12}$".to_string())),
+                ],
+            ),
+            (
+                "two elements each breaking one",
+                vec![
+                    element(1, ViolationKind::MaxLength(12)),
+                    element(2, ViolationKind::Pattern(r"^\d{12}$".to_string())),
+                ],
+            ),
+        ];
+        for (case, violations) in rows {
+            let stated = served_refusal_message(&refusal_wording("DescribeLogGroups"), &violations);
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// Every constraint a member broke is reported, each in its own clause, with a `@pattern`
+    /// stated as the shape publishes the expression: a token outside the 36..128 characters
+    /// its `\S{36,128}` states breaks both its bound and the expression.
+    #[test]
+    fn every_constraint_a_member_broke_is_reported() {
+        const TOKEN_PATTERN: &str = r"^\S{36,128}$";
+        for (case, bound, requirement) in [
+            (
+                "shorter than the minimum",
+                ViolationKind::MinLength(36),
+                "Member must have length greater than or equal to 36",
+            ),
+            (
+                "longer than the maximum",
+                ViolationKind::MaxLength(128),
+                "Member must have length less than or equal to 128",
+            ),
+        ] {
+            let violations = [
+                Violation {
+                    path: "clientToken".to_string(),
+                    kind: bound,
+                    value: Some("short".to_string()),
+                    sensitive: false,
+                },
+                Violation {
+                    path: "clientToken".to_string(),
+                    kind: ViolationKind::Pattern(TOKEN_PATTERN.to_string()),
+                    value: Some("short".to_string()),
+                    sensitive: false,
+                },
+            ];
+            let stated = served_refusal_message(&refusal_wording("PutQueryDefinition"), &violations);
+            let expected = format!(
+                "2 validation errors detected: Value at 'clientToken' failed to satisfy \
+                 constraint: {requirement}; Value at 'clientToken' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: \\S{{36,128}}"
+            );
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// The two classes a SURFACE words rather than the operation: an ARN the resource-tagging
+    /// surface will not take, and the identifier a pre-flighting operation read as a name or
+    /// an ARN — each with the code and the sentence that surface states.
+    #[test]
+    fn a_surface_words_its_own_identifier_refusals() {
+        let pattern_violation = |member: &str, pattern: &str| Violation {
+            path: member.to_string(),
+            kind: ViolationKind::Pattern(pattern.to_string()),
+            value: Some("arn:aws:logs:::*".to_string()),
+            sensitive: false,
+        };
+        // Every operation of the tagging surface: the fixed sentence under the code that
+        // surface answers.
+        for operation in ["ListTagsForResource", "TagResource", "UntagResource"] {
+            let stated = served_refusal(
+                &refusal_wording(operation),
+                &[pattern_violation("resourceArn", r"^[\w+=/:,.@-]*$")],
+            );
+            let expected = Some((VALIDATION_EXCEPTION, INVALID_RESOURCE_ARN_MESSAGE));
+            let actual = stated
+                .as_ref()
+                .map(|refused| (refused.code.as_str(), refused.message.as_str()));
+            assert_eq!(
+                actual, expected,
+                "case {operation}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        // The pre-flighting operation: an over-long NAME, an over-long ARN, and a value
+        // outside the identifier's character class.
+        let over_bound = |value: &str| Violation {
+            path: "logGroupIdentifier".to_string(),
+            kind: ViolationKind::MaxLength(2048),
+            value: Some(value.to_string()),
+            sensitive: false,
+        };
+        for operation in IDENTIFIER_PREFLIGHT_OPERATIONS {
+            let wording = refusal_wording(operation);
+            let name = served_refusal(&wording, &[over_bound("/aws/long-name")]);
+            assert_eq!(
+                name.as_ref()
+                    .map(|refused| (refused.code.as_str(), refused.message.as_str())),
+                Some((
+                    INVALID_PARAMETER_EXCEPTION,
+                    "Invalid LogGroup or LogStream, both must have length less than or equal \
+                     to 512."
+                )),
+                "case {operation} with an over-long name: got {name:?}"
+            );
+            let arn = served_refusal(&wording, &[over_bound("arn:aws:logs:::log-group:long")]);
+            assert_eq!(
+                arn.as_ref()
+                    .map(|refused| (refused.code.as_str(), refused.message.as_str())),
+                Some((VALIDATION_EXCEPTION, UNPARSABLE_ARN_MESSAGE)),
+                "case {operation} with an over-long ARN: got {arn:?}"
+            );
+            let outside_class = served_refusal(
+                &wording,
+                &[pattern_violation("logGroupIdentifier", r"^[\w#+=/:,.@-]*$")],
+            );
+            assert_eq!(
+                outside_class
+                    .as_ref()
+                    .map(|refused| (refused.code.as_str(), refused.message.as_str())),
+                Some((
+                    VALIDATION_EXCEPTION,
+                    "1 validation error detected: Value at 'logGroupIdentifier' failed to \
+                     satisfy constraint: Member must satisfy regular expression pattern: \
+                     [\\w#+=/:,.@-]*"
+                )),
+                "case {operation} with an identifier outside the class: got {outside_class:?}"
+            );
+        }
+        // An operation that does NOT pre-flight that member keeps the clause and its own code.
+        let stated = served_refusal(
+            &refusal_wording("PutTransformer"),
+            &[over_bound("/aws/long-name")],
+        );
+        assert_eq!(
+            stated
+                .as_ref()
+                .map(|refused| (refused.code.as_str(), refused.message.as_str())),
+            Some((
+                INVALID_PARAMETER_EXCEPTION,
+                "1 validation error detected: Value at 'logGroupIdentifier' failed to satisfy \
+                 constraint: Member must have length less than or equal to 2048"
+            )),
+            "case an operation off the pre-flighting surface: got {stated:?}"
         );
     }
 }

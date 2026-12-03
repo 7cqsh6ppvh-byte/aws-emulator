@@ -345,10 +345,11 @@ async fn a_policy_document_in_the_wrong_json_form_states_the_malformed_text() {
     .await;
 }
 
-/// A log group or log stream name past the 512 characters either may have is refused with the
+/// A log group or log stream NAME past the 512 characters either may have is refused with the
 /// service's own sentence for that pair — whichever operation and member carried it — while a
-/// name AT the bound is not refused and another member's length bound keeps the constraint
-/// template.
+/// name AT the bound is not refused, a member carrying a PREFIX of a name is held to its own
+/// modelled bound and reported with the constraint template, and another member's length bound
+/// keeps that template too.
 #[tokio::test]
 async fn an_over_long_log_name_states_the_services_own_length_text() {
     const GROUP: &str = "/wording/length";
@@ -383,16 +384,6 @@ async fn an_over_long_log_name_states_the_services_own_length_text() {
             json!({"logGroupName": GROUP, "logStreamName": over_stream}),
         ),
         (
-            "DescribeLogStreams logStreamNamePrefix past the bound",
-            "DescribeLogStreams",
-            json!({"logGroupName": GROUP, "logStreamNamePrefix": over_stream}),
-        ),
-        (
-            "DescribeLogGroups logGroupNamePrefix past the bound",
-            "DescribeLogGroups",
-            json!({"logGroupNamePrefix": over_group}),
-        ),
-        (
             "PutLogEvents logGroupName past the bound",
             "PutLogEvents",
             json!({
@@ -412,6 +403,35 @@ async fn an_over_long_log_name_states_the_services_own_length_text() {
         assert_eq!(
             message, LOG_NAME_LENGTH_TEXT,
             "case {case:?}: expected {LOG_NAME_LENGTH_TEXT:?}, got {message:?}"
+        );
+    }
+
+    // A member carrying a PREFIX of a name is not a name: it is held to its own modelled
+    // bound and reported with the constraint template, one row per prefix member.
+    let prefixes: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "DescribeLogGroups logGroupNamePrefix past the bound",
+            "DescribeLogGroups",
+            "logGroupNamePrefix",
+            json!({"logGroupNamePrefix": over_group}),
+        ),
+        (
+            "DescribeLogStreams logStreamNamePrefix past the bound",
+            "DescribeLogStreams",
+            "logStreamNamePrefix",
+            json!({"logGroupName": GROUP, "logStreamNamePrefix": over_stream}),
+        ),
+    ];
+    for (case, operation, member, body) in &prefixes {
+        let (code, message) = logs.refusal(operation, body).await;
+        let expected = one_violation(
+            member,
+            &format!("Member must have length less than or equal to {MAX_LOG_NAME_CHARS}"),
+        );
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, expected.as_str()),
+            "case {case:?}: expected ({INVALID_PARAMETER}, {expected:?}), got {code} {message:?}"
         );
     }
 

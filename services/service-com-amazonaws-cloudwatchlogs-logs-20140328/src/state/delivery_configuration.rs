@@ -128,3 +128,25 @@ pub fn record_fields_selection_unsupported(
                     .all(|field| field.mandatory == Some(true))
         })
 }
+
+/// The whole message a `recordFields` selection naming one field TWICE is refused with:
+/// fixed text for the class, naming neither the repeated field nor the member it arrived on.
+pub const REPEATED_RECORD_FIELDS_MESSAGE: &str = "Provided record fields contain duplicates";
+
+/// Why a `recordFields` selection naming one field TWICE is refused, or `None` for a
+/// selection whose fields are distinct.
+///
+/// `recordFields` is "the list of record fields to be delivered to the destination, IN ORDER"
+/// — one record field per position in the record a delivery writes — so a field named twice
+/// asks for a record no delivery writes, and the list a delivery accepts holds distinct
+/// fields. The sentence is the fixed text of that class
+/// ([`REPEATED_RECORD_FIELDS_MESSAGE`]): it carries nothing of the request, not the field
+/// that was repeated and not the member it arrived on.
+///
+/// Shared by the create and the configuration update, so a selection the create refuses
+/// cannot be stored by the update.
+pub fn repeated_record_fields_message(record_fields: &[String]) -> Option<String> {
+    let mut seen = ::std::collections::HashSet::new();
+    let repeated = record_fields.iter().any(|field| !seen.insert(field));
+    repeated.then(|| REPEATED_RECORD_FIELDS_MESSAGE.to_string())
+}

@@ -1070,9 +1070,16 @@ const REFUSALS: [Refusal; 11] = [
             ]
         }),
         code: "InvalidParameterException",
-        message: "1 validation error detected: Value at 'logGroupIdentifiers.1.member' failed to \
-                  satisfy constraint: Member must satisfy regular expression pattern: \
-                  [\\w#+=/:,.@-]*",
+        // A constraint one ELEMENT of a collection breaks is stated once at the collection
+        // member, quoting the collection the request submitted and carrying every
+        // requirement the element shape declares — `LogGroupIdentifier`'s `@length(1, 2048)`
+        // and its character class — rather than the one constraint that element missed.
+        message: "1 validation error detected: Value \
+                  '[arn:aws:logs:eu-west-2:000000000000:log-group:/aws/emulator/live-tail-a:*]' \
+                  at 'logGroupIdentifiers' failed to satisfy constraint: Member must satisfy \
+                  constraint: [Member must have length less than or equal to 2048, Member must \
+                  have length greater than or equal to 1, Member must satisfy regular \
+                  expression pattern: [\\w#+=/:,.@-]*]",
     },
     Refusal {
         case: "a filter pattern that opens a bracketed form it does not close",

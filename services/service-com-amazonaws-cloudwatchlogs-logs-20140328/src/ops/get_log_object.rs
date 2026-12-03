@@ -89,7 +89,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 use aws_smithy_runtime_api::http::{Request, Response};
-use service_common::event_stream::{error_response, read_request, RequestRefusal};
+use service_common::event_stream::{
+    error_response, read_request_restoring_submitted_values, RequestRefusal,
+};
+use aws_smithy_schema_server::constraints::Violation;
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
 use std::sync::Arc;
 
@@ -157,24 +160,40 @@ impl<Eng: Send + Sync + 'static> GetLogObject<Eng> {
 
 /// Read the request into the modelled input shape and check it against the model.
 ///
-/// Driven through the service's own protocol by the shared reader, so the body codec is
-/// the protocol's and the rules checked are the model's; the refusal is worded by
-/// [`crate::service::constraint_envelope`] rather than by the framework's default
-/// envelope, so a bad request to this hand-authored operation reads exactly as the
-/// framework's boundary words the same violation for this service's generated operations.
+/// Driven through the service's own protocol by the shared reader, so the body codec is the
+/// protocol's and the rules checked are the model's; the refusal is worded by
+/// [`crate::service::constraint_envelope_stating`] rather than by the framework's default
+/// envelope, so a bad request to this hand-authored operation reads as this service words
+/// the same violation.
+///
+/// What this operation words DIFFERENTLY from the generated ones is the SUBJECT of a clause:
+/// its recorded refusals state the value submitted at the member, where every other refusal
+/// of this service names the position alone, so its clauses are stated
+/// [`crate::service::StatedClauses::quoting_submitted_values`] — over the shared reader that
+/// restores what the validating walk elided, within the bounds that module states, because a
+/// caller is being told what IT submitted.
 fn read_input(
     protocol: &dyn ServerHttpProtocol,
     req: &Request,
 ) -> Result<GetLogObjectInput, GetLogObjectErrorModeled> {
-    read_request::<GetLogObjectInput>(protocol, req, &GetLogObjectInput::SCHEMA).map_err(
-        |refusal| {
-            let stated = match &refusal {
-                RequestRefusal::Invalid(violations) => crate::service::constraint_envelope(violations),
-                RequestRefusal::Unreadable(_) => None,
-            };
-            invalid(stated.unwrap_or_else(|| refusal.stated()))
-        },
+    read_request_restoring_submitted_values::<GetLogObjectInput>(
+        protocol,
+        req,
+        &GetLogObjectInput::SCHEMA,
     )
+    .map_err(|refusal| match &refusal {
+        RequestRefusal::Invalid(violations) => invalid(refusal_message(violations)),
+        RequestRefusal::Unreadable(_) => invalid(refusal.stated()),
+    })
+}
+
+/// This operation's wording for the violations a request failed, falling back to the
+/// framework's envelope for a class this service words no clause for.
+fn refusal_message(violations: &[Violation]) -> String {
+    let stated = crate::service::StatedClauses::of(Some(&GetLogObjectInput::SCHEMA))
+        .quoting_submitted_values();
+    crate::service::constraint_envelope_stating(violations, &stated)
+        .unwrap_or_else(|| RequestRefusal::Invalid(violations.to_vec()).stated())
 }
 
 /// "A parameter is specified incorrectly" — this operation's refusal for a request it will

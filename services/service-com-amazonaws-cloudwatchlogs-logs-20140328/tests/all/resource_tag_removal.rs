@@ -446,12 +446,16 @@ async fn an_arn_naming_no_stored_taggable_resource_is_refused() {
     );
     let cases: Vec<(&str, &str)> = vec![
         (absent_group.as_str(), "ResourceNotFoundException"),
-        (existing_group_wildcard.as_str(), "InvalidParameterException"),
-        (absent_group_wildcard.as_str(), "InvalidParameterException"),
+        // The `LogGroup$arn` form and the query-result ARN carry a `*`, which
+        // `AmazonResourceName`'s `@pattern` does not admit: the tagging surface reads the
+        // member as an ARN before it resolves anything, so each is refused as the ARN it is
+        // not (`ValidationException`, "Invalid resourceArn").
+        (existing_group_wildcard.as_str(), "ValidationException"),
+        (absent_group_wildcard.as_str(), "ValidationException"),
         (destination.as_str(), "ResourceNotFoundException"),
         (delivery.as_str(), "ResourceNotFoundException"),
         (log_stream.as_str(), "InvalidParameterException"),
-        (query_result.as_str(), "InvalidParameterException"),
+        (query_result.as_str(), "ValidationException"),
         (
             "arn:aws:s3:::vended-logs-bucket",
             "InvalidParameterException",

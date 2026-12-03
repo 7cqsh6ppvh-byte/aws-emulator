@@ -224,7 +224,10 @@ async fn deleting_the_log_group_takes_its_policy_with_it() {
 
 /// A log group's `arn` form ends in `:*`, which `LogGroupIdentifier`'s `@pattern`
 /// (`^[\w#+=/:,.@-]*$`) does not admit: every operation taking a `logGroupIdentifier`
-/// refuses it on that constraint, while the group's `logGroupArn` form is accepted.
+/// refuses it on that constraint, while the group's `logGroupArn` form is accepted. WHICH
+/// code the refusal carries is the served operation's: the data-protection DELETE
+/// pre-flights the identifier and answers the request-validation failure of that surface,
+/// while the read and the put answer the parameter error they declare.
 #[tokio::test]
 async fn the_wildcard_arn_form_is_outside_the_member_pattern() {
     let logs = Logs::new();
@@ -246,20 +249,23 @@ async fn the_wildcard_arn_form_is_outside_the_member_pattern() {
         (
             "GetDataProtectionPolicy",
             json!({"logGroupIdentifier": arn}),
+            "InvalidParameterException",
         ),
         (
             "PutDataProtectionPolicy",
             json!({"logGroupIdentifier": arn, "policyDocument": document}),
+            "InvalidParameterException",
         ),
         (
             "DeleteDataProtectionPolicy",
             json!({"logGroupIdentifier": arn}),
+            "ValidationException",
         ),
     ];
-    for (operation, body) in rows {
+    for (operation, body, expected) in rows {
         let (code, message) = logs.refusal(operation, &body).await;
         assert_eq!(
-            code, "InvalidParameterException",
+            code, expected,
             "case {operation}: expected the member's constraint refusal, got {code} {message:?}"
         );
         assert!(

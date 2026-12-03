@@ -233,6 +233,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .delivery_source(&region, &source_name)
             .and_then(crate::state::delivery_object_layout);
 
+        // "The list of record fields to be delivered to the destination, IN ORDER": one field
+        // per position in the record, so a selection naming one field twice asks for a record
+        // no delivery writes and the delivery keeps the configuration it had
+        // ([`crate::state::repeated_record_fields_message`]) — the same rule the create holds
+        // a selection to.
+        if let Some(message) = input
+            .record_fields
+            .as_deref()
+            .and_then(crate::state::repeated_record_fields_message)
+        {
+            return Err(
+                UpdateDeliveryConfigurationErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "If the delivery's log source has mandatory fields, they must be included in this
         // list": narrowing the delivered fields is the caller leaving some OUT, so a log source
         // that publishes no field a delivery may drop supports no selection at all — the call

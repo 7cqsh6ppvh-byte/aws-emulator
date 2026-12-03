@@ -12,12 +12,14 @@
 //! documents — up to five `|`-separated alternatives, each a case-sensitive substring
 //! match, or a prefix match when it carries a leading `^` — and a request carrying one
 //! is answered with the log groups (or the aggregate counts) it selects, which is an
-//! EMPTY list when it selects none. The only values refused are the ones the member's
-//! own bounds exclude: the `@length(min: 3, max: 129)` on the whole value, more than
-//! five alternatives, an alternative shorter than the documented three characters, and a
-//! character outside the documented class. An alternative LONGER than the `@pattern`'s
-//! 24-character segment is NOT refused — the service answers 200 for one, and a pattern
-//! naming a real log group is longer than that.
+//! EMPTY list when it selects none. The only values refused are the ones the expression the
+//! service PUBLISHES for that member excludes: a value shorter than the `@length(min: 3)`,
+//! more than five alternatives, an alternative shorter than the documented three characters,
+//! a character outside the documented class, and — for a pattern carrying SEVERAL
+//! alternatives — one longer than the documented 24 characters. A pattern carrying a SINGLE
+//! alternative runs to the length of a log group name, past the `@length(max: 129)` the model
+//! declares on the whole value: the service answers 200 for one, and a pattern naming a real
+//! log group is longer than that.
 //!
 //! The tables below span that class: the forms a pattern takes (anchored, unanchored,
 //! one alternative up to five), the lengths at each published bound and one past it, the
@@ -193,18 +195,21 @@ fn matching_table() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     ]
 }
 
-/// `logGroupNamePattern` values the member's bounds exclude, which both operations
+/// `logGroupNamePattern` values the published expression excludes, which both operations
 /// refuse. Each row names the bound it crosses.
 fn refused_patterns() -> Vec<(&'static str, String)> {
-    let longest = "a".repeat(129);
     vec![
         (
             "shorter than the modelled @length minimum of 3",
             "ab".to_string(),
         ),
         (
-            "one character past the modelled @length maximum of 129",
-            format!("{longest}a"),
+            "a single alternative one character past the published 512",
+            "a".repeat(513),
+        ),
+        (
+            "one of several alternatives past the documented 24 characters",
+            format!("/aws/lambda|{}", "b".repeat(25)),
         ),
         (
             "six alternatives, one past the documented five",
@@ -233,9 +238,9 @@ fn refused_patterns() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// `logGroupNamePattern` values inside the member's bounds, which both operations
-/// accept: each published bound, and the segment length the `@pattern` caps at 24 both
-/// at that cap and past it.
+/// `logGroupNamePattern` values the published expression admits, which both operations
+/// accept: each published bound, and the segment length the model's `@pattern` caps at 24
+/// both at that cap and past it on a SINGLE alternative.
 fn accepted_patterns() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -245,6 +250,14 @@ fn accepted_patterns() -> Vec<(&'static str, String)> {
         (
             "the modelled @length maximum of 129",
             "a".repeat(129),
+        ),
+        (
+            "a single alternative past that maximum, which names a whole log group name",
+            "a".repeat(130),
+        ),
+        (
+            "a single alternative at the published 512",
+            "a".repeat(512),
         ),
         (
             "an alternative of exactly the @pattern's 24-character cap",
@@ -353,18 +366,25 @@ async fn pattern_bounds_decide_refusal_not_the_segment_cap() {
         );
     }
 
-    // A refusal names the member and the constraint the value broke, on the template
-    // this service words a constraint violation with: "N validation error detected: Value
+    // A refusal names the member and EVERY constraint the value broke, on the template
+    // this service words a constraint violation with: "N validation error(s) detected: Value
     // at '<member>' failed to satisfy constraint: <constraint>" — carrying nothing of the
-    // submitted value, and stating a `@pattern` constraint as the model spells it (the one
-    // rendering rule, on `requirement` in src/service.rs).
+    // submitted value, and stating a `@pattern` constraint as the service publishes it (the
+    // one rendering rule, on `requirement` in src/service.rs). A value that breaks both its
+    // length and the grammar carries both clauses, the `@pattern` one first.
     for operation in ["ListLogGroups", "ListAggregateLogGroupSummaries"] {
-        for (case, pattern, constraint) in [
-            ("below the member's minimum length", "ab".to_string(), "length"),
+        for (case, pattern, constraint, clauses) in [
+            (
+                "below the member's minimum length",
+                "ab".to_string(),
+                "length",
+                2,
+            ),
             (
                 "a character outside the member's class",
                 "aws lambda".to_string(),
                 "regular expression pattern",
+                1,
             ),
         ] {
             let mut request = json!({"logGroupNamePattern": pattern});
@@ -380,19 +400,31 @@ async fn pattern_bounds_decide_refusal_not_the_segment_cap() {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            let envelope = if clauses == 1 {
+                "1 validation error detected: ".to_string()
+            } else {
+                format!("{clauses} validation errors detected: ")
+            };
             assert!(
-                message.starts_with("1 validation error detected: Value at \
-                                     'logGroupNamePattern' failed to satisfy constraint: ")
-                    && message.contains(constraint),
-                "case {operation} {case}: the refusal names the member and the constraint on the \
-                 service's template, got {message}"
+                message.starts_with(&envelope) && message.contains(constraint),
+                "case {operation} {case}: the refusal states {clauses} clause(s) and names the \
+                 constraint on the service's template, got {message}"
+            );
+            assert_eq!(
+                message
+                    .matches("Value at 'logGroupNamePattern' failed to satisfy constraint: ")
+                    .count(),
+                clauses,
+                "case {operation} {case}: every clause names the member, got {message}"
             );
             assert!(
                 !message.contains(&pattern),
                 "case {operation} {case}: the template carries no submitted value, got {message}"
             );
             let states_the_modelled_pattern = !message.contains("regular expression pattern")
-                || message.ends_with(LOG_GROUP_NAME_REGEX_PATTERN);
+                || message.contains(&format!(
+                    "regular expression pattern: {LOG_GROUP_NAME_REGEX_PATTERN}"
+                ));
             assert!(
                 states_the_modelled_pattern,
                 "case {operation} {case}: a pattern constraint states the modelled expression, \

@@ -427,8 +427,13 @@ async fn a_nested_enum_clause_states_the_same_published_set() {
             "case {name:?}: expected {expected_code:?}, got {code:?}"
         );
         let clause = format!("Member must satisfy enum value set: [{value_set}]");
+        // A clause about one ELEMENT of a list is stated at the LIST member, with the element
+        // shape's whole set nested inside `Member must satisfy constraint: [ … ]` — so the
+        // requirement these rows assert is nested there rather than closing the message. What
+        // the clause names as its subject is the collection-rendering rule's own
+        // ([`crate::validation_message_rendering`]).
         assert!(
-            message.starts_with("1 validation error detected: ") && message.ends_with(&clause),
+            message.starts_with("1 validation error detected: ") && message.contains(&clause),
             "case {name:?}: expected one clause stating {clause:?}, got {message:?}"
         );
     }

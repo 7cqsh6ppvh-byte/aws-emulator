@@ -104,8 +104,13 @@ pub const LOG_GROUP_METERING_INTERVAL_MS: i64 = 60 * 60 * 1_000;
 /// carries `@length(min: 3, max: 129)`.
 pub const LOG_GROUP_NAME_PATTERN_MIN_LEN: usize = 3;
 
-/// The longest `logGroupNamePattern` the model admits. See
+/// The longest `logGroupNamePattern` the MODEL admits. See
 /// [`LOG_GROUP_NAME_PATTERN_MIN_LEN`].
+///
+/// NOT the bound the service applies: it answers 200 for a pattern longer than this —
+/// one naming a whole log group name — so the ceiling a request is held to is the one the
+/// published expression states per alternative
+/// ([`MAX_LOG_GROUP_NAME_PATTERN_ALTERNATIVE_LEN`]).
 pub const LOG_GROUP_NAME_PATTERN_MAX_LEN: usize = 129;
 
 /// How many `|`-separated alternatives one `logGroupNamePattern` carries, from the
@@ -115,12 +120,24 @@ pub const MAX_LOG_GROUP_NAME_PATTERN_ALTERNATIVES: usize = 5;
 
 /// The shortest one alternative of a `logGroupNamePattern` can be, from the same
 /// sentence: "each of which must be between 3 and 24 characters".
-///
-/// The MAXIMUM half of that sentence — and of the `@pattern`'s `{3,24}` segments — is
-/// deliberately NOT a constant here: the service accepts an alternative longer than 24
-/// characters (log group names routinely exceed it), so refusing one would refuse a
-/// request the service answers. See [`check_log_group_name_pattern`].
 pub const MIN_LOG_GROUP_NAME_PATTERN_ALTERNATIVE_LEN: usize = 3;
+
+/// The longest one alternative of a pattern carrying SEVERAL of them can be, from the other
+/// half of that sentence and from the `@pattern`'s `{3,24}` segments: the recorded refusal of
+/// a multi-pattern value carrying a longer alternative states that expression, so the
+/// maximum is applied to that form.
+pub const MAX_LOG_GROUP_NAME_PATTERN_ALTERNATIVE_LEN: usize = 24;
+
+/// The longest a pattern carrying a SINGLE alternative can be: the ceiling the expression
+/// the service PUBLISHES states for that form
+/// (`crate::state::LOG_GROUP_NAME_REGEX_PATTERN`'s `{3,512}`), which is also the longest a
+/// log group name may be — an alternative is literal text matched against those names.
+///
+/// This is why the model's `@length` MAXIMUM on the whole value is not the bound a request is
+/// held to: the service answers 200 for a single pattern naming a whole log group name, which
+/// is routinely longer than those 129 characters. A pattern carrying several alternatives is
+/// held to [`MAX_LOG_GROUP_NAME_PATTERN_ALTERNATIVE_LEN`] on each, as that expression states.
+pub const MAX_SINGLE_LOG_GROUP_NAME_PATTERN_LEN: usize = 512;
 
 /// The prefix anchor a `logGroupNamePattern` alternative may carry: "Use ^ to match log
 /// group names by prefix."

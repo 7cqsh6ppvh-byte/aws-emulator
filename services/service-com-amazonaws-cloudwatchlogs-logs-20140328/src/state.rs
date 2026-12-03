@@ -2588,9 +2588,10 @@ pub fn check_log_group_name_substring_pattern(pattern: &str) -> Result<(), Strin
 /// pattern of 3..512 characters, which is the form the service accepts for a pattern naming
 /// a whole log group name and which the model's `{3,24}` segments alone would exclude.
 ///
-/// It still includes the per-alternative 24-character maximum of the multi-pattern
-/// alternative, which the emulator does not enforce for the same reason the service does
-/// not (see [`check_log_group_name_pattern`]).
+/// It states each alternative's own bounds as the service applies them: a SINGLE alternative
+/// runs to the length of a log group name, while each alternative of a multi-pattern value is
+/// held to the 24 characters the member's documentation states
+/// ([`check_log_group_name_pattern`]).
 pub const LOG_GROUP_NAME_REGEX_PATTERN: &str = concat!(
     r"(\^?[\.\-_\/#A-Za-z0-9]{3,512})",
     r"|(\^?[\.\-_\/#A-Za-z0-9]{3,24})(\|\^?[\.\-_\/#A-Za-z0-9]{3,24}){0,4}"
@@ -2739,45 +2740,80 @@ fn log_stream_name_violation(value: &str) -> Option<::smithy_server_runtime::Vio
 /// state is enforced here, because the member carries `skip_validation` and the boundary
 /// walk no longer sees it:
 ///
-/// * the `@length(min: 3, max: 129)` on the whole value;
 /// * "as many as five different regular expression patterns in this field";
-/// * the minimum of "each of which must be between 3 and 24 characters";
-/// * the character class, plus the optional leading `^` anchor on each alternative.
+/// * "each of which must be between 3 and 24 characters", on a pattern carrying SEVERAL of
+///   them — the recorded refusal of such a value shows that maximum applied, while a pattern
+///   carrying a SINGLE alternative is answered 200 far past it;
+/// * the character class, plus the optional leading `^` anchor on each alternative;
+/// * the `@length(min: 3)` on the whole value.
+///
+/// The model's `@length` MAXIMUM is not what a request is held to: the expression the service
+/// PUBLISHES admits a SINGLE alternative of up to
+/// [`MAX_SINGLE_LOG_GROUP_NAME_PATTERN_LEN`] characters — which is what a pattern naming a
+/// whole log group name looks like, and the service answers 200 for one — while holding each
+/// alternative of a MULTI-pattern value to the 24 characters the documentation states. So the
+/// grammar below IS that published expression, which is also the expression a refusal states.
+///
+/// EVERY requirement the value fails is reported in one envelope, the `@pattern` clause
+/// before the length one, as the recorded refusals of a value that breaks both state them.
 pub fn check_log_group_name_pattern(pattern: &str) -> Result<(), String> {
     const MEMBER: &str = "logGroupNamePattern";
-    let refuse = |constraint: String| Err(validation_message(MEMBER, &constraint));
 
-    let length = pattern.chars().count();
-    if length < LOG_GROUP_NAME_PATTERN_MIN_LEN {
-        return refuse(format!(
+    // EVERY requirement the value fails is reported, which is what the recorded refusals of
+    // this member state: a value that is both too short and outside the grammar carries two
+    // clauses, the `@pattern` one FIRST and the length one after it.
+    let mut requirements: Vec<String> = Vec::new();
+    if !matches_pattern_grammar(pattern) {
+        requirements.push(pattern_constraint());
+    }
+    if pattern.chars().count() < LOG_GROUP_NAME_PATTERN_MIN_LEN {
+        requirements.push(format!(
             "Member must have length greater than or equal to {LOG_GROUP_NAME_PATTERN_MIN_LEN}"
         ));
     }
-    if length > LOG_GROUP_NAME_PATTERN_MAX_LEN {
-        return refuse(format!(
-            "Member must have length less than or equal to {LOG_GROUP_NAME_PATTERN_MAX_LEN}"
-        ));
+    let clauses: Vec<String> = requirements
+        .iter()
+        .map(|requirement| crate::service::clause_at(MEMBER, requirement))
+        .collect();
+    match ::service_common::validation_message::envelope_over(&clauses) {
+        Some(message) => Err(message),
+        None => Ok(()),
     }
-    let alternatives: Vec<&str> = pattern.split(LOG_GROUP_NAME_PATTERN_SEPARATOR).collect();
-    // Every shape the value can break beyond its length — more alternatives than the
-    // grammar admits, an alternative that is too short, and a character outside the
-    // class — is one expression it does not satisfy, so each is stated as the `@pattern`
-    // constraint it is, naming the expression itself rather than a prose rule of this
-    // emulator's own.
+}
+
+/// Whether a `logGroupNamePattern` satisfies the grammar the service publishes for one
+/// ([`LOG_GROUP_NAME_REGEX_PATTERN`]): either ONE alternative of
+/// [`MIN_LOG_GROUP_NAME_PATTERN_ALTERNATIVE_LEN`]..[`MAX_SINGLE_LOG_GROUP_NAME_PATTERN_LEN`]
+/// characters, or up to [`MAX_LOG_GROUP_NAME_PATTERN_ALTERNATIVES`] of them each within the
+/// documented 3..24 — every alternative built from the character class, with the optional
+/// leading `^` anchor.
+///
+/// The alternatives are collected under the ceiling the grammar itself states, so the number
+/// of separators a caller sends decides nothing about what this allocates: one past the
+/// ceiling is all it takes to know the value carries too many.
+fn matches_pattern_grammar(pattern: &str) -> bool {
+    let alternatives: Vec<&str> = pattern
+        .split(LOG_GROUP_NAME_PATTERN_SEPARATOR)
+        .take(MAX_LOG_GROUP_NAME_PATTERN_ALTERNATIVES + 1)
+        .collect();
     if alternatives.len() > MAX_LOG_GROUP_NAME_PATTERN_ALTERNATIVES {
-        return refuse(pattern_constraint());
+        return false;
     }
-    for alternative in alternatives {
+    // One alternative names a whole log group name, so it runs to the length of one; several
+    // are the short patterns the documentation bounds at 24 characters each.
+    let longest = if alternatives.len() == 1 {
+        MAX_SINGLE_LOG_GROUP_NAME_PATTERN_LEN
+    } else {
+        MAX_LOG_GROUP_NAME_PATTERN_ALTERNATIVE_LEN
+    };
+    alternatives.into_iter().all(|alternative| {
         let literal = alternative
             .strip_prefix(LOG_GROUP_NAME_PATTERN_ANCHOR)
             .unwrap_or(alternative);
-        let shaped = literal.chars().count() >= MIN_LOG_GROUP_NAME_PATTERN_ALTERNATIVE_LEN
-            && literal.chars().all(is_log_group_name_pattern_char);
-        if !shaped {
-            return refuse(pattern_constraint());
-        }
-    }
-    Ok(())
+        let characters = literal.chars().count();
+        (MIN_LOG_GROUP_NAME_PATTERN_ALTERNATIVE_LEN..=longest).contains(&characters)
+            && literal.chars().all(is_log_group_name_pattern_char)
+    })
 }
 
 /// The `@pattern` clause a `logGroupNamePattern` outside the accepted grammar is refused

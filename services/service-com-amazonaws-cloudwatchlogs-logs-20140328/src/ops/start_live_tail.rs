@@ -402,7 +402,7 @@ impl<Eng: Send + Sync + 'static> StartLiveTail<Eng> {
         }
         // The collections the request carried, read out of the input this operation holds —
         // the one place a clause about a collection member can state what was submitted
-        // there ([`crate::service::constraint_envelope_quoting`]).
+        // there ([`crate::service::constraint_envelope_stating`]).
         let submitted =
             service_common::validation::submitted_lists(&input, &StartLiveTailInput::SCHEMA);
         match refusal_message_quoting(&violations, &submitted) {
@@ -445,7 +445,7 @@ fn refusal_message(violations: &[Violation]) -> Option<String> {
 
 /// The same wording, with the COLLECTIONS the request submitted in hand, so a clause about
 /// a collection member states the collection rather than its position alone
-/// ([`crate::service::constraint_envelope_quoting`]).
+/// ([`crate::service::constraint_envelope_stating`]).
 fn refusal_message_quoting(
     violations: &[Violation],
     submitted: &crate::service::SubmittedCollections,
@@ -453,7 +453,12 @@ fn refusal_message_quoting(
     if violations.is_empty() {
         return None;
     }
-    crate::service::constraint_envelope_quoting(violations, submitted)
+    // This operation's own input shape, which the constraint set of a collection member's
+    // ELEMENTS is read off (`crate::service::element_constraints`), and the collections the
+    // request submitted, which a clause about one states.
+    let stated =
+        crate::service::StatedClauses::of(Some(&StartLiveTailInput::SCHEMA)).quoting(submitted);
+    crate::service::constraint_envelope_stating(violations, &stated)
         .or_else(|| aws_smithy_schema_server::constraints::envelope(violations))
 }
 

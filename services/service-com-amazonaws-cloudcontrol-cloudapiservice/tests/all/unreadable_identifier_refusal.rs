@@ -21,7 +21,11 @@
 //! domain the reference breaks (a character the class excludes, a length past the published
 //! bound), which character it is, which resource type is read — so which member of which
 //! downstream call carries the reference — and which of the two operations that resolve a
-//! reference through that read answers. The controls are the references that call DOES take:
+//! reference through that read answers. WHICH sentence the owning service states is its own
+//! rule, and it follows the member the handler submitted the reference on: a member carrying a
+//! NAME states the sentence CloudWatch Logs words for the pair of log names it holds to one
+//! bound, while a member carrying a PREFIX of one is held to that member's own bound and
+//! states the constraint clause. The controls are the references that call DOES take:
 //! a legal name nothing created, a name of exactly the longest the shape admits, and a
 //! resource that is really there.
 
@@ -78,12 +82,23 @@ fn stream_class_clause(member: &str) -> String {
     )
 }
 
-/// The sentence CloudWatch Logs refuses a name past the bound it holds both log names to
+/// The sentence CloudWatch Logs refuses a NAME past the bound it holds both log names to
 /// with, which names the pair and the bound rather than one member.
 fn length_sentence() -> String {
     format!(
         "Invalid LogGroup or LogStream, both must have length less than or equal to \
          {MAX_LOG_GROUP_NAME_CHARS}."
+    )
+}
+
+/// The clause CloudWatch Logs refuses a value past that same bound with when the handler
+/// submits it on a member carrying a PREFIX of a name rather than a name: a prefix is a filter
+/// held to its own member's modelled bound, so the refusal names that member and the bound
+/// rather than the pair of names.
+fn length_clause(member: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: Member \
+         must have length less than or equal to {MAX_LOG_GROUP_NAME_CHARS}"
     )
 }
 
@@ -161,7 +176,7 @@ async fn a_reference_the_read_handler_cannot_submit_is_refused_as_invalid_input(
             "a group name one character past the bound the shape publishes",
             LOG_GROUP,
             "g".repeat(MAX_LOG_GROUP_NAME_CHARS + 1),
-            length_sentence(),
+            length_clause("logGroupNamePrefix"),
         ),
         (
             "a stream whose group segment carries a colon",
@@ -191,7 +206,7 @@ async fn a_reference_the_read_handler_cannot_submit_is_refused_as_invalid_input(
             "a stream whose own name is past the bound both log names share",
             LOG_STREAM,
             format!("absent-orders-v1|{}", "s".repeat(MAX_LOG_GROUP_NAME_CHARS + 1)),
-            length_sentence(),
+            length_clause("logStreamNamePrefix"),
         ),
     ];
 

@@ -176,6 +176,9 @@ impl Cursor {
     }
 }
 
+/// The position a clause about the status filter is stated at: the member's own spelling.
+const STATUS_MEMBER: &str = "status";
+
 impl<Eng> DescribeQueries<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
@@ -230,6 +233,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A query runs asynchronously, so the status this call reports is the one the clock
         // has already made due — materialised before the read, never moved on because of it.
         store.materialize_due_query_transitions(crate::state::now_ms());
+
+        // "Limits the returned queries to only those that have the specified status. Valid
+        // values are Cancelled, Complete, Failed, Running, and Scheduled": the statuses this
+        // read takes as a FILTER are the ones the service publishes for `QueryStatus`, which
+        // are fewer than the model snapshot declares, so the member is judged here rather than
+        // at the boundary (`skip_validation` on `DescribeQueriesInput`), in the one sentence
+        // this service refuses an enumerated member with. Judged first, as the boundary walk
+        // would have been: a value the service does not accept is refused before anything is
+        // looked up.
+        if let Some(message) = input.status.as_deref().and_then(|status| {
+            crate::service::outside_published_enum_set(
+                STATUS_MEMBER,
+                status,
+                crate::ops::types::QUERY_STATUS_VALUES,
+            )
+        }) {
+            return Err(invalid(&message));
+        }
 
         // "Limits the returned queries to only those for the specified log group": a log
         // group this account does not hold is a missing resource rather than an empty page,

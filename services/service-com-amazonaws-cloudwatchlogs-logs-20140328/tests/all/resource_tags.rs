@@ -254,19 +254,21 @@ async fn the_tag_set_is_named_by_the_log_group_arn_the_member_admits() {
     // The OTHER ARN form a log group carries — `LogGroup$arn`, with the trailing `:*` — is
     // not a value this member admits: `AmazonResourceName`'s own `@pattern`
     // (`^[\w+=/:,.@-]*$`, from `smithy_query(query="shape", shape="AmazonResourceName")`)
-    // has no `*` in its character class, so the boundary refuses it before any resource is
-    // resolved.
+    // has no `*` in its character class. The tagging surface reads that member as an ARN
+    // before any resource is resolved, so it answers its own fixed sentence for an ARN it
+    // will not take rather than the clause naming the character class.
     for operation in [TAG, LIST] {
         let body = if operation == TAG {
             tag_body(&wildcard_arn, &[("Key".to_string(), "value".to_string())])
         } else {
             json!({"resourceArn": wildcard_arn})
         };
-        let code = logs.err(operation, &body).await;
+        let (code, message) = logs.refusal(operation, &body).await;
         assert_eq!(
-            code, "InvalidParameterException",
-            "case {wildcard_arn}: {operation} must refuse an ARN outside the member's pattern, \
-             got {code}"
+            (code.as_str(), message.as_str()),
+            ("ValidationException", "Invalid resourceArn"),
+            "case {wildcard_arn}: {operation} must refuse an ARN outside the member's form with \
+             the surface's own sentence, got {code} {message:?}"
         );
     }
 }
@@ -525,15 +527,17 @@ async fn an_arn_naming_no_stored_taggable_resource_is_refused() {
     let cases: Vec<(&str, &str)> = vec![
         (absent_group.as_str(), "ResourceNotFoundException"),
         // The `LogGroup$arn` form carries a trailing `:*`, which `AmazonResourceName`'s
-        // `@pattern` does not admit, so it is a bad parameter rather than a missing
-        // resource.
-        (absent_group_wildcard.as_str(), "InvalidParameterException"),
+        // `@pattern` does not admit: the tagging surface reads the member as an ARN before
+        // it resolves anything, so such a value is refused as the ARN it is not
+        // (`ValidationException`, "Invalid resourceArn") rather than as a missing resource.
+        (absent_group_wildcard.as_str(), "ValidationException"),
         // A destination is a taggable kind: this account was never put one under that
         // name, which is a missing resource rather than a bad parameter.
         (destination.as_str(), "ResourceNotFoundException"),
         (delivery.as_str(), "ResourceNotFoundException"),
         (log_stream.as_str(), "InvalidParameterException"),
-        (query_result.as_str(), "InvalidParameterException"),
+        // Another ARN carrying a `*`, which that same pre-flight refuses.
+        (query_result.as_str(), "ValidationException"),
         (
             "arn:aws:s3:::vended-logs-bucket",
             "InvalidParameterException",

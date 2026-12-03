@@ -209,11 +209,17 @@ fn rows() -> Vec<Row> {
             expected: INVALID_PARAMETER,
         },
         Row {
-            // `resourceArn` is `len 1..1011, pattern ^[\w+=/:,.@-]*$`.
-            case: "a resource ARN outside its pattern",
+            // `tags` is a map `@length(1, 50)`. The row names THAT member rather than
+            // `resourceArn`, because the tagging surface pre-flights the ARN itself and
+            // answers its own sentence for one it will not take (`crate::resource_tags`
+            // pins that rule), so an ARN outside the pattern states no clause at all.
+            case: "an empty tag map on the tagging surface",
             operation: "TagResource",
-            body: json!({"resourceArn": "not an arn!", "tags": {"team": "logs"}}),
-            member: "resourceArn",
+            body: json!({
+                "resourceArn": "arn:aws:logs:eu-west-2:000000000000:log-group:refusals",
+                "tags": {},
+            }),
+            member: "tags",
             expected: INVALID_PARAMETER,
         },
         // ---- operations that declare `ValidationException` and no
@@ -277,22 +283,22 @@ fn rows() -> Vec<Row> {
             member: "maxResults",
             expected: VALIDATION,
         },
-        // ---- operations that declare NEITHER refusal shape: the framework's own
-        // ---- wording stands, rather than this service naming an error the operation
-        // ---- cannot return
+        // ---- operations that declare NEITHER refusal shape: the code is not theirs to
+        // ---- declare, and their recorded refusals carry the service's own parameter error
+        //
         Row {
             case: "a deprecated tag operation that declares neither refusal shape",
             operation: "UntagLogGroup",
             body: json!({"logGroupName": "has spaces", "tags": ["team"]}),
             member: "logGroupName",
-            expected: VALIDATION,
+            expected: INVALID_PARAMETER,
         },
         Row {
             case: "a deprecated tag read that declares neither refusal shape",
             operation: "ListTagsLogGroup",
             body: json!({"logGroupName": ""}),
             member: "logGroupName",
-            expected: VALIDATION,
+            expected: INVALID_PARAMETER,
         },
     ]
 }

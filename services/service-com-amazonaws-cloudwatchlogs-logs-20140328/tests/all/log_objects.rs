@@ -173,8 +173,9 @@ async fn a_pointer_this_service_did_not_issue_is_refused_as_an_invalid_parameter
 }
 
 /// A `logObjectPointer` outside the model's own `@length` bound, and an absent one, are
-/// refused with the clause this service words a constraint failure with — on each published
-/// bound and one past it.
+/// refused with the clause this operation words a constraint failure with — the value the
+/// request submitted QUOTED, as its recorded refusals state it, and no value at all for a
+/// member the request did not carry — on each published bound and one past it.
 #[tokio::test]
 async fn a_pointer_outside_the_modelled_constraints_is_refused_with_the_constraint_clause() {
     let logs = Logs::new();
@@ -192,7 +193,7 @@ async fn a_pointer_outside_the_modelled_constraints_is_refused_with_the_constrai
         (
             "a pointer shorter than the minimum",
             json!({"logObjectPointer": ""}),
-            "1 validation error detected: Value at 'logObjectPointer' failed to satisfy \
+            "1 validation error detected: Value '' at 'logObjectPointer' failed to satisfy \
              constraint: Member must have length greater than or equal to 1"
                 .to_string(),
         ),
@@ -200,8 +201,9 @@ async fn a_pointer_outside_the_modelled_constraints_is_refused_with_the_constrai
             "a pointer one character past the maximum",
             json!({"logObjectPointer": past_max}),
             format!(
-                "1 validation error detected: Value at 'logObjectPointer' failed to satisfy \
-                 constraint: Member must have length less than or equal to {MAX_POINTER_CHARS}"
+                "1 validation error detected: Value '{past_max}' at 'logObjectPointer' failed \
+                 to satisfy constraint: Member must have length less than or equal to \
+                 {MAX_POINTER_CHARS}"
             ),
         ),
         (

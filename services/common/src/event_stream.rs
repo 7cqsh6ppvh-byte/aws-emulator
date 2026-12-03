@@ -136,6 +136,41 @@ pub fn read_request<T>(
 where
     T: DeserializableStruct + SerializableStruct,
 {
+    read_request_restoring(protocol, req, schema, false)
+}
+
+/// As [`read_request`], with every violation's value echo RESTORED to what the request
+/// submitted ([`crate::validation::with_submitted_values`]).
+///
+/// For a service whose clause about a refused member STATES the value submitted there: the
+/// framework's validating walk elides a long echo, so the value a clause would quote is the
+/// walk's rendering of it rather than the caller's own text, and the input the violations were
+/// collected from is the only place that text still exists. Reading it back here keeps one
+/// request reader for both dialects — the restoring is the only difference — and the bounds
+/// that module states (per value, per message) are what cap the echo.
+pub fn read_request_restoring_submitted_values<T>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &Request,
+    schema: &Schema,
+) -> Result<T, RequestRefusal>
+where
+    T: DeserializableStruct + SerializableStruct,
+{
+    read_request_restoring(protocol, req, schema, true)
+}
+
+/// The ONE request reader behind both entry points: deserialize through the service's own
+/// protocol, validate against the model, and hand the refusal back structurally — with the
+/// violations' echoes restored where the caller asked for it.
+fn read_request_restoring<T>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &Request,
+    schema: &Schema,
+    restore_submitted_values: bool,
+) -> Result<T, RequestRefusal>
+where
+    T: DeserializableStruct + SerializableStruct,
+{
     let mut deserializer = protocol.deserialize_input(req, schema).map_err(|error| {
         RequestRefusal::Unreadable(format!("the request could not be read: {error}"))
     })?;
@@ -143,10 +178,14 @@ where
     drop(deserializer);
     let violations = validate(&value, schema);
     if violations.is_empty() {
-        Ok(value)
-    } else {
-        Err(RequestRefusal::Invalid(violations))
+        return Ok(value);
     }
+    let violations = if restore_submitted_values {
+        crate::validation::with_submitted_values(violations, &value, schema)
+    } else {
+        violations
+    };
+    Err(RequestRefusal::Invalid(violations))
 }
 
 /// A deserialization failure as the framework's own boundary describes it: an absent

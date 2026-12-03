@@ -360,11 +360,15 @@ async fn a_value_outside_a_pattern_states_the_published_expression() {
                 );
             }
             None => {
-                let tail = format!("failed to satisfy constraint: {requirement}");
+                // A constraint one ELEMENT of a list broke is stated at the LIST member,
+                // with the element shape's whole declared set nested inside
+                // `Member must satisfy constraint: [ … ]` — so the requirement sits inside
+                // that set rather than closing the message.
                 assert!(
                     message.starts_with("1 validation error detected: Value at '")
-                        && message.ends_with(&tail),
-                    "case {name:?}: expected one clause stating {requirement:?}, got {message:?}"
+                        && message.contains("Member must satisfy constraint: [")
+                        && message.contains(&requirement),
+                    "case {name:?}: expected one clause nesting {requirement:?}, got {message:?}"
                 );
             }
         }
