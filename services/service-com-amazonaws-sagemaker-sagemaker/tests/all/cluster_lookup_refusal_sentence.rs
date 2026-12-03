@@ -4,14 +4,18 @@
 //! identifier a request addresses the cluster by resolves to no cluster of the account.
 //!
 //! RULE: a refusal of a HyperPod cluster this account does not hold carries the service's own
-//! sentence for the lookup that answered and NOTHING in front of it — never an exception
-//! class, an error code or any other framing, because the class of the failure travels in the
-//! response's error code (`ResourceNotFound`, HTTP 400, the only error these operations model:
-//! smithy_query query="operation" operation="DescribeCluster,AttachClusterNodeVolume"). Which
+//! sentence for the lookup that answered, and — for an account whose cluster directory holds
+//! clusters for the identifier to be resolved against, which every case below sets up — NOTHING
+//! in front of it: no exception class, no error code and no other framing, because the class of
+//! the failure travels in the response's error code (`ResourceNotFound`, HTTP 400, the only
+//! error these operations model: smithy_query query="operation"
+//! operation="DescribeCluster,AttachClusterNodeVolume"). Which
 //! lookup answered is decided by the FORM the identifier arrived in: an ARN, which carries the
 //! minted cluster id rather than a name anyone chose, is echoed nowhere and is answered the
 //! condition alone, `Specified cluster not found`; a NAME is answered
-//! `Cluster with name <identifier> not found`, the identifier as the request sent it.
+//! `Cluster with name <identifier> not found`, the identifier as the request sent it. What an
+//! account holding NO cluster at all is answered for the ARN form is the
+//! `cluster_directory_refusal_class` suite's table.
 //!
 //! Why it matters on the wire: SageMaker reuses the one code `ResourceNotFound` for every
 //! missing subject, so a client tells "no such cluster" from "no such node" by the MESSAGE. A

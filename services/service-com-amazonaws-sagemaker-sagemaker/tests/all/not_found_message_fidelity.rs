@@ -17,7 +17,9 @@
 //!    ` for this account`, and a DELETE relays the inner service's rendering of it;
 //! 3. the cluster reader and delete say `Cluster with name <identifier> not found` for a
 //!    NAME — no quoting, no closing period — and the condition's bare fixed sentence
-//!    `Specified cluster not found` for an ARN, which is echoed nowhere;
+//!    `Specified cluster not found` for an ARN, which is echoed nowhere, as long as the
+//!    account holds a cluster for that ARN to be resolved against (the
+//!    `cluster_directory_refusal_class` suite is the table for an account holding none);
 //! 4. the model-group policy read and delete say
 //!    `Cannot find resource policy for: <group arn>` — a bare ARN, no closing period.
 //!

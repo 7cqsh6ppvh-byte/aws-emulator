@@ -49,6 +49,31 @@ impl ComAmazonawsSagemakerSagemakerState {
             .filter(|cluster| !cluster.is_released(now))
     }
 
+    /// How a cluster reference that resolved to no cluster is worded, read off the directory
+    /// that answered it: [`cluster_not_found`] over `identifier`, with whether this account
+    /// holds a cluster at all taken from the store rather than from each handler.
+    ///
+    /// The one way a handler states this fact, so the cluster readers, the delete, the
+    /// node-inventory, the node-batch and the node-volume operations cannot disagree about
+    /// either half of the wording.
+    pub fn cluster_not_found(&self, identifier: &str) -> String {
+        cluster_not_found(identifier, self.holds_a_cluster())
+    }
+
+    /// Whether this account's HyperPod cluster directory holds a cluster at all: the fact
+    /// [`Self::cluster_not_found`] words an ARN-addressed refusal by.
+    ///
+    /// A cluster whose deletion the clock already completed is not held, exactly as it is
+    /// not resolved by [`Self::cluster_by_name_or_arn`] ([`Cluster::is_released`]), so a
+    /// directory whose every cluster has been released is as empty as one nothing was ever
+    /// created in.
+    pub fn holds_a_cluster(&self) -> bool {
+        let now = SystemTime::now();
+        self.clusters
+            .values()
+            .any(|cluster| !cluster.is_released(now))
+    }
+
     /// The partner app whose ARN is `value`.
     pub fn partner_app_by_arn_mut(&mut self, value: &str) -> Option<&mut PartnerApp> {
         self.partner_apps

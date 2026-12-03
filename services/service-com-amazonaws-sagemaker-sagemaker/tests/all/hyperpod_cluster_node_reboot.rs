@@ -55,11 +55,17 @@ const NONE_EXIST: &str = "All provided nodes do not exist. Please check the inpu
 
 /// How SageMaker words a cluster this account does not hold, for an operation that
 /// addresses the cluster itself: the identifier the request carried when that identifier
-/// is a NAME, and the condition's fixed sentence alone — no identifier, no error class in
-/// front of it — when it is an ARN, which is echoed back nowhere.
-fn cluster_not_found(identifier: &str) -> String {
+/// is a NAME, and the condition's fixed sentence when it is an ARN, which is echoed back
+/// nowhere — framed by the class the cluster directory states its own failure under while
+/// the account holds no cluster for the ARN to be resolved against
+/// (`directory_holds_a_cluster`, which the `cluster_directory_refusal_class` suite is the
+/// table for).
+fn cluster_not_found(identifier: &str, directory_holds_a_cluster: bool) -> String {
     if identifier.starts_with("arn:") {
-        return "Specified cluster not found".to_string();
+        if directory_holds_a_cluster {
+            return "Specified cluster not found".to_string();
+        }
+        return "ClusterNotExistsException: Specified cluster not found".to_string();
     }
     format!("Cluster with name {identifier} not found")
 }
@@ -117,7 +123,9 @@ async fn an_unknown_cluster_is_refused_at_the_top_level() {
         );
         assert_eq!(
             message(&body),
-            cluster_not_found(&identifier),
+            // No cluster was ever created on this emulator, so the directory the ARN form
+            // is resolved in holds none of the account's clusters.
+            cluster_not_found(&identifier, false),
             "case {case:?}: expected the cluster-not-found sentence, got {body}"
         );
         // Nothing was conjured on the way: the cluster the request named still does not

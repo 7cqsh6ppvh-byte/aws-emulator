@@ -429,7 +429,9 @@ async fn a_completed_teardown_leaves_nothing_to_address() {
                 );
                 assert_eq!(
                     message(&refused),
-                    sm::cluster_not_found(&identifier),
+                    // The torn-down cluster was the only one this account held, so the
+                    // directory an ARN is resolved in now holds none.
+                    sm::cluster_not_found(&identifier, false),
                     "case {:?} by_arn={by_arn} {target}: refusal message, got {refused}",
                     row.case
                 );

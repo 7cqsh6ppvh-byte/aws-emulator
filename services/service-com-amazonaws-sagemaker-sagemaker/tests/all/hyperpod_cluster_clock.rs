@@ -543,7 +543,9 @@ async fn a_delete_leaves_the_cluster_deleting_until_its_teardown_falls_due() {
                 );
                 assert_eq!(
                     message(&refused),
-                    sm::cluster_not_found(&identifier),
+                    // The torn-down cluster was the only one this account held, so the
+                    // directory an ARN is resolved in now holds none.
+                    sm::cluster_not_found(&identifier, false),
                     "case {case:?} by_arn={by_arn} {target}: refusal message, got {refused}"
                 );
             }
@@ -832,7 +834,8 @@ async fn the_whole_cluster_lifecycle_is_driveable_without_waiting() {
         );
         assert_eq!(
             message(&refused),
-            sm::cluster_not_found(cluster),
+            // The torn-down cluster was the only one this account held.
+            sm::cluster_not_found(cluster, false),
             "case {target}: refusal message, got {refused}"
         );
     }

@@ -275,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nodes of a cluster that exists.
         let Some(cluster) = store.cluster_by_name_or_arn_mut(&cluster_name) else {
             return Err(BatchRebootClusterNodesErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::cluster_not_found(&cluster_name)),
+                message: Some(store.cluster_not_found(&cluster_name)),
             })
             .into());
         };

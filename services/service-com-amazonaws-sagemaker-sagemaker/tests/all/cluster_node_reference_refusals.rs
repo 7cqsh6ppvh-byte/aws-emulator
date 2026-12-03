@@ -45,9 +45,11 @@ const REGION: &str = "us-east-1";
 const NODE_NOT_FOUND: &str = "Specified cluster node not found";
 
 /// The sentence an operation handed a cluster ARN states for a cluster this account does not
-/// hold: the condition alone, with no identifier echoed back and no error class in front of
-/// it. Spelled out here rather than read off the crate under test, so the rows assert the
-/// wording AWS uses.
+/// hold while it holds another cluster for that ARN to be resolved against, which this suite's
+/// fixture sets up: the condition alone, with no identifier echoed back and no error class in
+/// front of it. Spelled out here rather than read off the crate under test, so the rows assert
+/// the wording AWS uses. (An account holding no cluster at all is the
+/// `cluster_directory_refusal_class` suite's table.)
 const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
 /// A well-formed `ClusterArn` (pattern

@@ -4143,10 +4143,22 @@ pub fn tuning_job_not_found(name: &str) -> String {
 /// identifier: the cluster as a request PARAMETER of an operation whose subject hangs off
 /// the cluster and that models no not-found of its own — a scheduling policy's create,
 /// refused 400 `ValidationException` — and the cluster as the ARN-addressed SUBJECT of an
-/// operation that answers the modelled not-found ([`cluster_not_found`]). No error class,
-/// code or exception name is ever prefixed onto it: the class of the failure travels in the
-/// response's error code, never inside the sentence a caller reads.
+/// operation that answers the modelled not-found, for as long as the directory that lookup
+/// searched held a cluster of this account to search ([`cluster_not_found`]).
 pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+
+/// The class the HyperPod cluster DIRECTORY states its own failure under, which an
+/// ARN-addressed cluster lookup carries in front of [`CLUSTER_NOT_FOUND`] when the directory
+/// held no cluster of this account to resolve the ARN against.
+///
+/// The one condition of this service whose sentence is framed by the thing that stated it:
+/// the directory answers the ARN form (a cluster's ARN carries the id SageMaker minted, which
+/// only the directory holds), so a directory with nothing in it fails as a directory rather
+/// than resolving the ARN to none of the account's clusters. Which of the two the lookup did
+/// is what [`cluster_not_found`] words, and the class never reaches the other sentences: the
+/// name form names its identifier, the node lookup states [`CLUSTER_NODE_NOT_FOUND`], and a
+/// cluster that is a request PARAMETER is refused [`CLUSTER_NOT_FOUND`] alone.
+const CLUSTER_DIRECTORY_CLASS: &str = "ClusterNotExistsException";
 
 /// How SageMaker words a HyperPod cluster this account does not hold, for the operations
 /// that address the cluster ITSELF.
@@ -4161,20 +4173,30 @@ pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 ///   identifier nobody supplied;
 /// * an ARN names no cluster this account holds, and the ARN is not echoed back, so the
 ///   refusal is the condition alone \u2014 [`CLUSTER_NOT_FOUND`], the fixed sentence and
-///   nothing else.
+///   nothing else \u2014 as long as the directory held a cluster of this account to resolve
+///   that ARN against, which `directory_holds_a_cluster` is. A directory with no cluster of
+///   the account in it resolves nothing at all rather than resolving the ARN to none of
+///   them, and states that as its own class ([`CLUSTER_DIRECTORY_CLASS`]) in front of the
+///   same condition.
 ///
-/// Each half is the RECORDED wording for the form it answers: the name half is what the
-/// node-scaling path answers for a `ClusterName` nothing was created under, and the ARN half
-/// is the bare sentence the node-volume attachment answers for a well-formed `ClusterArn`
-/// naming no cluster. Neither half carries an exception class name, a code or any other
-/// framing in front of the sentence — an error class is carried by the response's error code,
-/// and a message that repeats one tells a caller matching the service's sentence nothing.
+/// Each arm is the RECORDED wording for what answered: the name arm is what the node-scaling
+/// path answers for a `ClusterName` nothing was created under; the condition alone is what
+/// the cluster readers and the node-volume attachment answer for a well-formed ARN naming
+/// none of the clusters the account holds; and the class-framed one is what the same lookups
+/// answer for a well-formed ARN in an account holding no cluster whatsoever. No OTHER arm is
+/// framed: the error class of a refusal travels in the response's error code, and the one
+/// place it reaches a sentence is where the directory itself is what failed.
 ///
 /// Stated once here so the cluster readers, the delete, the node-inventory, the node-batch
-/// and the node-volume operations cannot word the same fact differently.
-pub fn cluster_not_found(identifier: &str) -> String {
+/// and the node-volume operations cannot word the same fact differently; reached through
+/// [`ComAmazonawsSagemakerSagemakerState::cluster_not_found`], which reads
+/// `directory_holds_a_cluster` off the store rather than leaving each handler to decide it.
+pub fn cluster_not_found(identifier: &str, directory_holds_a_cluster: bool) -> String {
     if identifier.starts_with(ARN_PREFIX) {
-        return CLUSTER_NOT_FOUND.to_string();
+        if directory_holds_a_cluster {
+            return CLUSTER_NOT_FOUND.to_string();
+        }
+        return format!("{CLUSTER_DIRECTORY_CLASS}: {CLUSTER_NOT_FOUND}");
     }
     format!("Cluster with name {identifier} not found")
 }

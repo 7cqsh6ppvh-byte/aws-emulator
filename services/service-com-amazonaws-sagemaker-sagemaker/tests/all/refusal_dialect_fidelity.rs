@@ -31,8 +31,10 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 const REGION: &str = "us-east-1";
 
 /// The sentence an operation handed a cluster ARN states for a cluster this account does not
-/// hold: the condition alone — the ARN is not echoed back, and no error class is prefixed
-/// onto it. The cluster readers and the volume-attachment path word it alike.
+/// hold while it holds OTHER clusters for that ARN to be resolved against, which every case
+/// below sets up: the condition alone — the ARN is not echoed back, and no error class is
+/// prefixed onto it. The cluster readers and the volume-attachment path word it alike. (An
+/// account holding no cluster at all is the `cluster_directory_refusal_class` suite's table.)
 const BARE_CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
 /// The sentence the node lookup states for a `NodeId` naming no node of the cluster.

@@ -291,7 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cluster for is the modelled `ResourceNotFound` and no node is deleted.
         let Some(cluster) = store.cluster_by_name_or_arn_mut(&cluster_name) else {
             return Err(BatchDeleteClusterNodesErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::cluster_not_found(&cluster_name)),
+                message: Some(store.cluster_not_found(&cluster_name)),
             })
             .into());
         };
