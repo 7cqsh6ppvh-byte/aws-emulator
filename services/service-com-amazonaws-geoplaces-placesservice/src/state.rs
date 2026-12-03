@@ -408,6 +408,18 @@ pub fn normalize_tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `Id` this service reports for a food type whose localized name is `name`:
+/// the name's [tokens](normalize_tokens) joined with `_`, so the id is one
+/// punctuation-free, case-stable token however the catalog spells the name.
+///
+/// Minting an id and filtering on one go through this ONE function: a food-type
+/// filter compares ids as strings, so the id a result hands out has to be the id
+/// the filter derives for the same name — otherwise a client feeding back a
+/// reported `Id` would filter on a token nothing ever compares against.
+pub fn food_type_id(name: &str) -> String {
+    normalize_tokens(name).join("_")
+}
+
 /// The words of a piece of text AS IT SPELLS THEM: the same runs of alphanumeric
 /// characters [`normalize_tokens`] splits on, each keeping its own casing, so a
 /// word taken from the catalog is reported the way the catalog writes it.
@@ -1892,7 +1904,7 @@ impl PlaceRecord {
                 .iter()
                 .map(|name| FoodType {
                     localized_name: name.clone(),
-                    id: Some(normalize_tokens(name).join("_")),
+                    id: Some(food_type_id(name)),
                     primary: Some(true),
                 })
                 .collect(),
@@ -2162,16 +2174,23 @@ impl PlaceRecord {
         })
     }
 
-    /// Does this place offer one of the named food types?
+    /// Does this place offer one of the named food types (by id or by name)?
+    ///
+    /// A filter names a food type the way a result reports one: either the
+    /// `LocalizedName` or the [`FoodType::Id`](food_type_id) handed out beside it.
     pub fn has_food_type(&self, food_types: &[String]) -> bool {
-        food_types.iter().any(|wanted| {
-            self.food_types
-                .iter()
-                .any(|food_type| wanted.eq_ignore_ascii_case(food_type))
+        self.food_types.iter().any(|offered| {
+            let id = food_type_id(offered);
+            food_types.iter().any(|wanted| {
+                wanted.eq_ignore_ascii_case(offered) || wanted.eq_ignore_ascii_case(&id)
+            })
         })
     }
 
-    /// Does this place belong to one of the named business chains?
+    /// Does this place belong to one of the named business chains (by id or by
+    /// name)? A chain is reported with its stored identifier as both `Name` and
+    /// `Id` ([`PlaceRecord::business_chains_modeled`]), so the one comparison
+    /// accepts either reported form.
     pub fn has_business_chain(&self, chains: &[String]) -> bool {
         chains.iter().any(|wanted| {
             self.business_chains
@@ -3982,7 +4001,10 @@ fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             },
         )
         .with_categories(&[("restaurant", "Restaurant")])
-        .with_food_types(&["American"])
+        // A food type whose name is more than one word, so the catalog exercises
+        // the difference between a `FoodType`'s reported `LocalizedName` and the
+        // `Id` reported beside it ([`food_type_id`]).
+        .with_food_types(&["American", "Farm to Table"])
         .with_contacts(&["+1 202-822-8783"], &["https://www.wearefoundingfarmers.com"])
         .with_opening_hours(&["Mon-Fri: 11:00 - 22:00", "Sat-Sun: 09:00 - 22:00"])
         .with_time_zone(eastern.0, eastern.1, eastern.2),
