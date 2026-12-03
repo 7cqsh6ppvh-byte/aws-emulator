@@ -38,6 +38,16 @@
 //!   answers: a plan starts in the non-terminal status AWS reports for one and
 //!   reaches [`REPORT_PLAN_DEPLOYMENT_STATUS_COMPLETED`] when the clock makes
 //!   that due ([`ComAmazonawsBackupCryocontrollerusermanagerState::settle_report_plans`]);
+//! * a stored plan is REWRITTEN by the update of its name: each body member the
+//!   request names replaces the one the plan held, under the same rules the
+//!   create applies to that member ([`rejected_report_plan_body`],
+//!   [`stored_report_setting`], [`stored_report_delivery_channel`]), while a
+//!   member the request does not name is left as it was — the name, the ARN and
+//!   the creation instant are not members an update carries at all, so every
+//!   later read still reports the ones the create minted; the rewritten plan
+//!   re-enters [`REPORT_PLAN_DEPLOYMENT_STATUS_UPDATE_IN_PROGRESS`] and the same
+//!   clock settles it, and a repeat of the update's own `IdempotencyToken` takes
+//!   no action;
 //! * a report plan is REMOVED by the delete of its name, whatever stage that
 //!   plan's own deployment has reached — the model binds `DeleteReportPlan` as an
 //!   `@idempotent` `DELETE` answering 200 with an empty body, and the only
@@ -335,6 +345,11 @@ pub struct ReportPlanRecord {
     /// The `IdempotencyToken` of the create that stored this plan, if it carried
     /// one; a repeat of it replays this plan rather than storing a second.
     pub idempotency_token: Option<String>,
+    /// The `IdempotencyToken` of the update that last WROTE this plan, if it
+    /// carried one; a repeat of it takes no action and answers success, as the
+    /// member's doc states. Kept apart from the create's token above, since the
+    /// two name different calls and a create's token must not swallow an update.
+    pub update_idempotency_token: Option<String>,
     pub tags: BTreeMap<String, String>,
     /// When a report job of this plan last attempted to run, and when one last
     /// ran successfully; `None` until one has.
@@ -393,6 +408,18 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
     pub fn report_plan(&self, name: &str) -> Result<&ReportPlanRecord, ResourceNotFoundException> {
         self.report_plans
             .get(name)
+            .ok_or_else(|| report_plan_not_found(name))
+    }
+
+    /// The same resolution for a call that WRITES the report plan it names, so a
+    /// read-modify-write of one plan resolves it exactly as a read does and the
+    /// two cannot disagree about which names this account holds.
+    pub fn report_plan_mut(
+        &mut self,
+        name: &str,
+    ) -> Result<&mut ReportPlanRecord, ResourceNotFoundException> {
+        self.report_plans
+            .get_mut(name)
             .ok_or_else(|| report_plan_not_found(name))
     }
 

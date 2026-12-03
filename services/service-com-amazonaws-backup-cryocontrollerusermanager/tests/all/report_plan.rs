@@ -35,8 +35,8 @@ use crate::vault_and_backup_job::{call, error_code, reported_tags, router, strin
 /// The deployment statuses a report plan passes through, as the model lists them
 /// (`smithy_query` shape `ReportPlan`, member `DeploymentStatus`:
 /// `CREATE_IN_PROGRESS | UPDATE_IN_PROGRESS | DELETE_IN_PROGRESS | COMPLETED`).
-const STATUS_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
-const STATUS_COMPLETED: &str = "COMPLETED";
+pub(crate) const STATUS_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
+pub(crate) const STATUS_COMPLETED: &str = "COMPLETED";
 
 /// How long a poll loop looks for the deployment the CLOCK owes a fresh plan
 /// before failing the case.
@@ -45,15 +45,15 @@ const STATUS_COMPLETED: &str = "COMPLETED";
 /// each case waits for the STATUS and this deadline only bounds a plan whose
 /// deployment never finishes at all — a loaded or a slow host still sees one
 /// that does.
-const POLL_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const POLL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long a poll loop waits between two looks. A poll INTERVAL, not a budget:
 /// the loop gives up only at [`POLL_DEADLINE`].
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The report templates a report may be built from, as the model lists them
 /// (`smithy_query` shape `ReportSetting`, member `ReportTemplate`).
-const REPORT_TEMPLATES: [&str; 6] = [
+pub(crate) const REPORT_TEMPLATES: [&str; 6] = [
     "RESOURCE_COMPLIANCE_REPORT",
     "CONTROL_COMPLIANCE_REPORT",
     "BACKUP_JOB_REPORT",
@@ -64,29 +64,34 @@ const REPORT_TEMPLATES: [&str; 6] = [
 
 /// The format a plan delivers in when its create lists none: "If not specified,
 /// the default format is CSV" (model doc for `ReportDeliveryChannel$Formats`).
-const DEFAULT_FORMAT: &str = "CSV";
+pub(crate) const DEFAULT_FORMAT: &str = "CSV";
 
 /// The most characters a `ReportPlanName` may carry, from the member's own length
 /// bound (`smithy_query` operation `CreateReportPlan`: `len 1..256`).
 const MAX_NAME_LENGTH: usize = 256;
 
 /// `POST /audit/report-plans`, as the model binds the create.
-async fn create_plan(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
+///
+/// `pub(crate)` so a sibling suite in this test binary drives the same one wire
+/// path rather than growing a second copy of it.
+pub(crate) async fn create_plan(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
     call(router, "POST", "/audit/report-plans", Some(&body.to_string())).await
 }
 
 /// `GET /audit/report-plans/{ReportPlanName}`, as the model binds the read.
-async fn describe_plan(router: &MultiServiceRouter, name: &str) -> (u16, Value) {
+///
+/// `pub(crate)` for the reason given on [`create_plan`].
+pub(crate) async fn describe_plan(router: &MultiServiceRouter, name: &str) -> (u16, Value) {
     call(router, "GET", &format!("/audit/report-plans/{name}"), None).await
 }
 
 /// The plan body a read reports (`ReportPlan`), or `Value::Null`.
-fn read_plan(body: &Value) -> Value {
+pub(crate) fn read_plan(body: &Value) -> Value {
     body.get("ReportPlan").cloned().unwrap_or(Value::Null)
 }
 
 /// A member of a body as a JSON value, or `Value::Null` when it is absent.
-fn at(body: &Value, member: &str) -> Value {
+pub(crate) fn at(body: &Value, member: &str) -> Value {
     body.get(member).cloned().unwrap_or(Value::Null)
 }
 
@@ -109,7 +114,7 @@ fn plan_name_of_length(length: usize) -> String {
 /// The smallest create body the model admits: a name, a delivery channel naming
 /// the bucket the reports land in, and a setting naming the template they are
 /// built from.
-fn minimal_body(name: &str, template: &str) -> Value {
+pub(crate) fn minimal_body(name: &str, template: &str) -> Value {
     json!({
         "ReportPlanName": name,
         "ReportDeliveryChannel": {"S3BucketName": "audit-reports"},
@@ -120,7 +125,7 @@ fn minimal_body(name: &str, template: &str) -> Value {
 /// The ARN prefix this service mints a report plan's ARN from: the name, plus a
 /// uniquifier only the service knows, so a case asserts the prefix rather than
 /// the whole string.
-fn arn_prefix(name: &str) -> String {
+pub(crate) fn arn_prefix(name: &str) -> String {
     format!("arn:aws:backup:{REGION}:{ACCOUNT}:report-plan:{name}-")
 }
 

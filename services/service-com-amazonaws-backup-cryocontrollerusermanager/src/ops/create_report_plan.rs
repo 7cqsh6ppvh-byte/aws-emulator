@@ -291,6 +291,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .checked_add(crate::state::REPORT_PLAN_SETTLE_AFTER)
                 .unwrap_or(now),
             idempotency_token: input.idempotency_token,
+            // No update has written this plan yet, so there is no update token
+            // to replay.
+            update_idempotency_token: None,
             tags: tags.into_iter().collect(),
             // No report job of this plan has run yet, so neither execution
             // instant is there to report.

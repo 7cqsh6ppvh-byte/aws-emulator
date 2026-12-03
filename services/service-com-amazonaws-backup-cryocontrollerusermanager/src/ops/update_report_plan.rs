@@ -1,15 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateReportPlan
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateReportPlan`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateReportPlan::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Rewrites a stored report plan in place: each body member the request names
+//! replaces the one the plan held and a member it does not name is left as it
+//! was, so every later read reports the merged plan. The whole
+//! read-modify-write happens while this service's state lock is held, so two
+//! updates of one `ReportPlanName` serialize rather than blending.
+//!
+//! Three steps, in the order they are decided:
+//!
+//! * a body outside the published values is refused by the ONE reading of a
+//!   report plan body this service shares with the create
+//!   ([`crate::state::rejected_report_plan_body`]), so the two cannot answer a
+//!   different class or a different sentence for the same value;
+//! * the plan is resolved by the step every report-plan call shares
+//!   ([`crate::state::ComAmazonawsBackupCryocontrollerusermanagerState::report_plan_mut`]):
+//!   a name this account holds no plan under is the one not-found refusal;
+//! * an `IdempotencyToken` that repeats the update which last wrote the plan
+//!   takes no action and answers success, as the member's doc states; any other
+//!   update applies the members it names, and the plan re-enters the
+//!   non-terminal `UPDATE_IN_PROGRESS` deployment status that its own clock
+//!   settles ([`crate::state::REPORT_PLAN_SETTLE_AFTER`]).
+//!
+//! The name, the ARN and the creation instant are not members this operation
+//! carries, so they are what this answer and every later read still report.
+//!
+//! The modelled `ConflictException` states "Backup can't perform the action that
+//! you requested until it finishes performing a previous action", which is NOT
+//! the deployment span this service gives a stored plan: an update of a plan
+//! whose create or previous update is still deploying is applied, exactly as the
+//! delete of such a plan removes it — AWS does not hold a freshly created report
+//! plan against the next call made on it.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +194,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateReportPlan` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateReportPlanErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateReportPlan"))
+        let _ = ctx;
+        // `ReportPlanName` is `@required` and targets a patterned, length-bound
+        // shape, as is a supplied channel's `S3BucketName` and a supplied
+        // setting's `ReportTemplate`: an absent or malformed one is refused
+        // before this handler runs, and `crate::service` words that refusal as
+        // this service's own `MissingParameterValueException` /
+        // `InvalidParameterValueException`.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateReportPlanErrorModeled::ServiceUnavailableException(ServiceUnavailableException {
+                message: Some("the backup vault store is unavailable".to_string()),
+                ..Default::default()
+            })
+        })?;
+        let now = ::std::time::SystemTime::now();
+
+        // The body rules are `crate::state`'s, shared with the create and with
+        // every other operation that stores a report plan body, so the two
+        // cannot drift. A request-only check, so a refused update never takes
+        // the lock and writes nothing.
+        if let Some(refusal) = crate::state::rejected_report_plan_body(
+            input.report_setting.as_ref(),
+            input.report_delivery_channel.as_ref(),
+        ) {
+            return Err(
+                UpdateReportPlanErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
+        }
+
+        // ONE lock for the whole read-modify-write: resolving the plan and
+        // applying this update are a single critical section, so concurrent
+        // updates of one name serialize and each writes the body it carried
+        // rather than a blend of two.
+        let mut store = state.lock();
+        // The deployments the clock has already made due, materialised first, so
+        // the plan this update rewrites is not left reporting a status the clock
+        // has moved past.
+        store.settle_report_plans(now);
+
+        let plan = store
+            .report_plan_mut(&input.report_plan_name)
+            .map_err(UpdateReportPlanErrorModeled::ResourceNotFoundException)?;
+
+        // "Retrying a successful request with the same idempotency token results
+        // in a success message with no action taken" (model doc for the member):
+        // the retry of the update that last wrote this plan changes nothing.
+        let replays_last_update = input.idempotency_token.is_some()
+            && input.idempotency_token == plan.update_idempotency_token;
+        if replays_last_update {
+            return Ok(report_plan_updated(plan));
+        }
+
+        // The update writes the members it names; one it does not name is left
+        // as the plan already held it, and each written member is stored under
+        // the rule that member carries — the delivery formats default where the
+        // request lists none, and `NumberOfFrameworks` is counted from the
+        // frameworks the setting names.
+        if let Some(description) = input.report_plan_description {
+            plan.description = Some(description);
+        }
+        if let Some(channel) = input.report_delivery_channel {
+            plan.report_delivery_channel = crate::state::stored_report_delivery_channel(channel);
+        }
+        if let Some(setting) = input.report_setting {
+            plan.report_setting = crate::state::stored_report_setting(setting);
+        }
+        plan.update_idempotency_token = input.idempotency_token;
+        // Deploying the rewritten plan is not instant, so the plan re-enters the
+        // non-terminal status AWS reports for one and settles when the clock
+        // makes that due — the same span a create's deployment takes.
+        plan.deployment_status =
+            crate::state::REPORT_PLAN_DEPLOYMENT_STATUS_UPDATE_IN_PROGRESS.to_string();
+        plan.settles_at = now
+            .checked_add(crate::state::REPORT_PLAN_SETTLE_AFTER)
+            .unwrap_or(now);
+        Ok(report_plan_updated(plan))
+    }
+}
+
+/// What this operation answers for the report plan it wrote — the same answer a
+/// replayed `IdempotencyToken` gets, so a retry cannot report identifiers that
+/// differ from the ones the first call reported.
+///
+/// `CreationTime` is "the date and time that a report plan is created" (the
+/// member's own doc), so it is the instant the plan was STORED, which no update
+/// moves.
+fn report_plan_updated(record: &crate::state::ReportPlanRecord) -> UpdateReportPlanOutput {
+    UpdateReportPlanOutput {
+        report_plan_name: Some(record.name.clone()),
+        report_plan_arn: Some(record.arn.clone()),
+        creation_time: Some(crate::state::modelled_timestamp(record.creation_time)),
     }
 }
