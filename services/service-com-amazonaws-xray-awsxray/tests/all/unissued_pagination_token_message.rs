@@ -28,9 +28,10 @@
 //! query, so what it gets back would depend on how much time passed between two
 //! calls rather than on the rule.
 //!
-//! `BatchGetTraces` is not a row: it serves every id one call carries, so it
-//! hands out no cursor and refuses ANY token for being a token at all rather
-//! than for not being one it issued (see `trace_id_list_reads.rs`).
+//! `BatchGetTraces` and `GetTraceGraph` are not rows: each serves every id one
+//! call carries, so neither hands out a cursor, and both refuse ANY token for
+//! being a token at all rather than for not being one they issued (see
+//! `trace_id_list_reads.rs` and `trace_graph.rs`).
 
 use serde_json::{json, Value};
 
@@ -214,11 +215,6 @@ fn paginated_reads() -> Vec<(&'static str, &'static str, Box<dyn Fn(&str) -> Val
                     "NextToken": token,
                 })
             }),
-        ),
-        (
-            "GetTraceGraph",
-            "/TraceGraph",
-            Box::new(|token: &str| json!({"TraceIds": [trace_id(1)], "NextToken": token})),
         ),
     ]
 }

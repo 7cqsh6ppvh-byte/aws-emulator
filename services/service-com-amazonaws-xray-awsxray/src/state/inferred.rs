@@ -232,15 +232,16 @@ pub fn drop_inferred_under(trace: &mut TraceRecord, trace_id: &str, call_id: &st
         return;
     }
     trace.segments.remove(at);
-    // Every index past the removed one has shifted, so the whole index is
-    // rebuilt: a trace holds at most `MAX_SEGMENTS_PER_TRACE` segments, and this
-    // runs only when a node really was superseded.
-    trace.segment_index = trace
-        .segments
-        .iter()
-        .enumerate()
-        .map(|(index, segment)| (segment.id.clone(), index))
-        .collect();
+    trace.segment_index.remove(&id);
+    // The segments keep the order they were submitted in, so every index past
+    // the removed one has shifted by one and is adjusted IN PLACE: the entries
+    // of the index are re-pointed rather than re-keyed, so dropping one node
+    // neither rebuilds the map nor clones a single id, whatever the trace holds.
+    for (index, segment) in trace.segments.iter().enumerate().skip(at) {
+        if let Some(held) = trace.segment_index.get_mut(&segment.id) {
+            *held = index;
+        }
+    }
     trace.recompute_bounds();
 }
 

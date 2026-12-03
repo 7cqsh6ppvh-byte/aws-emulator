@@ -29,18 +29,16 @@
 //!   classified fault / throttle / error / ok by the flags their documents
 //!   declared, and a node the graph knows only through another service's
 //!   downstream subsegment is `passive` rather than `active` or `unknown`;
-//! * the graph covers exactly the requested traces, a `NextToken` is emitted
-//!   only while nodes are unread and resumes exactly once, and a request this
-//!   operation cannot serve — an unstored trace id, a token it never issued,
-//!   more ids than it accepts — is REFUSED with `InvalidRequestException`.
+//! * the graph covers exactly the requested traces and is answered WHOLE by one
+//!   read, which hands out no `NextToken`, and a request this operation cannot
+//!   serve — an unstored trace id, any `NextToken` at all, more ids than it
+//!   accepts — is REFUSED with `InvalidRequestException`.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_xray_awsxray::ops::get_trace_graph::{
-    TRACE_GRAPH_PAGE_SIZE, TRACE_ID_NOT_FOUND,
-};
+use service_com_amazonaws_xray_awsxray::ops::get_trace_graph::TRACE_ID_NOT_FOUND;
 use service_com_amazonaws_xray_awsxray::state::{
-    MAX_TRACE_IDS_PER_CALL, SERVICE_STATE_ACTIVE, SERVICE_STATE_PASSIVE, SERVICE_STATE_UNKNOWN,
-    SERVICE_TYPE_CLIENT,
+    MAX_TRACE_IDS_PER_CALL, PAGINATION_UNSUPPORTED_MESSAGE, SERVICE_STATE_ACTIVE,
+    SERVICE_STATE_PASSIVE, SERVICE_STATE_UNKNOWN, SERVICE_TYPE_CLIENT,
 };
 
 use super::trace_ingest_and_groups::{array, close, trace_id, Answer, Xray};
@@ -730,73 +728,117 @@ async fn a_nodes_statistics_count_what_its_segments_recorded() {
 }
 
 // =============================================================================
-// 3. Pagination and refusals
+// 3. One answer per read, and refusals
 // =============================================================================
 
 #[tokio::test]
-async fn a_next_token_appears_only_when_nodes_are_unread_and_resumes_exactly_once() {
+async fn one_read_holds_every_node_once_and_hands_out_no_token() {
     let xray = Xray::new();
-    let trace = trace_id(221);
-    // More nodes than one page carries: a root service, its client, and enough
-    // distinctly named downstream services to spill over.
-    let downstream = TRACE_GRAPH_PAGE_SIZE + 1;
-    let mut documents =
-        vec![segment(&trace, "2210000000000001", None, "frontend", 100.0, Some(101.0)).to_string()];
-    for index in 0..downstream {
-        documents.push(
-            segment(
-                &trace,
-                &format!("2211000000{index:06}"),
-                Some("2210000000000001"),
-                &format!("downstream-{index:02}"),
-                100.1,
-                Some(100.2),
-            )
-            .to_string(),
+    // Rows differ in how many nodes the graph holds: a trace of one service,
+    // and traces whose node count is well past any page a reader of this
+    // service cuts for a windowed map
+    // (`crate::ops::get_service_graph::SERVICE_GRAPH_PAGE_SIZE`), so a read
+    // that cut pages could not answer with all of them at once.
+    for (label, downstream) in [
+        ("one service", 0_usize),
+        ("a page's worth of downstream services", 100),
+        ("more than twice a page's worth", 250),
+    ] {
+        let trace = trace_id(u32::try_from(221 + downstream).expect("the id fits"));
+        let mut documents = vec![segment(
+            &trace,
+            "2210000000000001",
+            None,
+            "frontend",
+            100.0,
+            Some(101.0),
+        )
+        .to_string()];
+        for index in 0..downstream {
+            documents.push(
+                segment(
+                    &trace,
+                    &format!("2211000000{index:06}"),
+                    Some("2210000000000001"),
+                    &format!("downstream-{index:03}"),
+                    100.1,
+                    Some(100.2),
+                )
+                .to_string(),
+            );
+        }
+        let put = xray.put_segments(&documents).await;
+        assert_eq!(
+            put.status, 200,
+            "case {label:?}: the segments land: {}",
+            put.body
         );
-    }
-    let put = xray.put_segments(&documents).await;
-    assert_eq!(put.status, 200, "the segments land: {}", put.body);
 
-    let mut token: Option<String> = None;
-    let mut seen: Vec<i64> = Vec::new();
-    let mut pages = 0;
-    loop {
-        let answer = trace_graph(&xray, std::slice::from_ref(&trace), token.as_deref()).await;
+        let answer = trace_graph(&xray, std::slice::from_ref(&trace), None).await;
         assert_eq!(
             answer.status, 200,
-            "page {pages}: GetTraceGraph answered {} with {}",
+            "case {label:?}: GetTraceGraph answered {} with {}",
             answer.status, answer.body
         );
-        let services = array(&answer.body, "Services");
-        assert!(
-            services.len() <= TRACE_GRAPH_PAGE_SIZE,
-            "page {pages}: carried {} nodes, past the page size {TRACE_GRAPH_PAGE_SIZE}",
-            services.len()
+        // One node per reported service, plus the root's client, each carried
+        // once by the one read — and no cursor, because there is nothing left
+        // to resume.
+        let mut seen: Vec<i64> = array(&answer.body, "Services")
+            .iter()
+            .map(|service| service["ReferenceId"].as_i64().unwrap_or(-1))
+            .collect();
+        let total = i64::try_from(downstream + 2).expect("the count fits");
+        let expected: Vec<i64> = (0..total).collect();
+        seen.sort_unstable();
+        assert_eq!(
+            seen, expected,
+            "case {label:?}: expected every node exactly once ({} of them), got {seen:?}",
+            expected.len()
         );
-        seen.extend(
-            services
-                .iter()
-                .map(|service| service["ReferenceId"].as_i64().unwrap_or(-1)),
+        assert_eq!(
+            answer.get("NextToken").as_str(),
+            None,
+            "case {label:?}: this read hands out no cursor, got {}",
+            answer.body
         );
-        token = answer.get("NextToken").as_str().map(str::to_string);
-        pages += 1;
-        if token.is_none() {
-            break;
-        }
-        assert!(pages <= 8, "pagination did not terminate after {pages} pages");
     }
+}
 
-    // One node per reported service, plus the root's client, each read once.
-    let total = i64::try_from(downstream + 2).expect("the count fits");
-    let expected: Vec<i64> = (0..total).collect();
-    let mut distinct = seen.clone();
-    distinct.sort_unstable();
-    assert_eq!(
-        distinct, expected,
-        "expected every node exactly once ({expected:?}), got {seen:?} over {pages} pages"
-    );
-    assert!(pages >= 2, "expected the nodes to span pages, got {pages}");
+#[tokio::test]
+async fn any_next_token_is_refused_because_this_read_serves_no_paging() {
+    let xray = Xray::new();
+    let stored = trace_id(229);
+    let put = xray
+        .put_segments(&[
+            segment(&stored, "2290000000000001", None, "frontend", 100.0, Some(100.5)).to_string(),
+        ])
+        .await;
+    assert_eq!(put.status, 200, "the segment lands: {}", put.body);
+
+    // Rows differ in the FORM of the token: a word, a number that is a
+    // `ReferenceId` of the stored graph, one past its last node, and the empty
+    // string. None of them is a cursor, because this read issues none, so each
+    // is refused with the same fixed sentence — which carries nothing of the
+    // request, token included.
+    for (label, token) in [
+        ("a token that is not a number", "not-a-token"),
+        ("the first node's own reference id", "0"),
+        ("a number past the last node", "97"),
+        ("the empty string", ""),
+    ] {
+        let refused = trace_graph(&xray, std::slice::from_ref(&stored), Some(token)).await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("InvalidRequestException")),
+            "case {label:?}: expected 400 InvalidRequestException, got {refused:?}"
+        );
+        assert_eq!(
+            refused.get("Message").as_str(),
+            Some(PAGINATION_UNSUPPORTED_MESSAGE),
+            "case {label:?}: expected {PAGINATION_UNSUPPORTED_MESSAGE:?}, got {}",
+            refused.body
+        );
+    }
 }
 
 #[tokio::test]

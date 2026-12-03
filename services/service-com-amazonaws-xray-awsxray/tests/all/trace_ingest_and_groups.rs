@@ -39,6 +39,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_xray_awsxray::state::{
+    INVALID_ENTITY_MESSAGE_PREFIX, INVALID_SEGMENT_MESSAGE_PREFIX, SEGMENT_ERROR_PARSE,
+};
+
 // The wire harness lives ONCE, in `xray_wire`. Every item it owns is
 // re-exported here as well, so a suite that reaches the harness through this
 // module keeps finding that one definition instead of standing up a second copy
@@ -495,7 +499,10 @@ async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_land
     // Each row is a different way of being unreadable; the expected ErrorCode
     // is X-Ray's own (`ParseError`, or `Missing`/`Invalid` plus the member in
     // PascalCase), and the reported Id is the document's own `id` when it
-    // carried one.
+    // carried one. The `Message` beside it leads with the fixed text for WHAT
+    // could not be read — an entity for a document that is no segment object at
+    // all, a segment for one whose member is at fault — which
+    // `segment_document_rejections.rs` checks over the whole class.
     let rows: Vec<(&str, String, &str, Option<&str>)> = vec![
         (
             "not JSON at all",
@@ -620,9 +627,14 @@ async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_land
             "case {label:?}: expected the reported Id {expected_id:?}, got {:?}",
             unprocessed[0]
         );
+        let prefix = if expected_code == SEGMENT_ERROR_PARSE {
+            INVALID_ENTITY_MESSAGE_PREFIX
+        } else {
+            INVALID_SEGMENT_MESSAGE_PREFIX
+        };
         assert_eq!(
             unprocessed[0].get("Message").and_then(Value::as_str),
-            Some(format!("Invalid segment. ErrorCode: {expected_code}").as_str()),
+            Some(format!("{prefix}{expected_code}").as_str()),
             "case {label:?}: the rejection's Message restates its ErrorCode, got {:?}",
             unprocessed[0]
         );

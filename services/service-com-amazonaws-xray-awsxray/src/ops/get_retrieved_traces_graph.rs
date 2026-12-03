@@ -266,10 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// How many `RetrievedService` values one page carries.
 ///
 /// The model bounds `Services` at 1000 but declares no page size, so this is the
-/// emulator's — the same one the other graph readers page at, so one derived
-/// graph is cut the same way whichever reader answers it.
+/// emulator's — the same one the service map read pages at
+/// ([`crate::ops::get_service_graph::SERVICE_GRAPH_PAGE_SIZE`]), so one derived
+/// graph is cut the same way whichever PAGINATED reader answers it.
 pub const RETRIEVED_TRACES_GRAPH_PAGE_SIZE: usize =
-    crate::ops::get_trace_graph::TRACE_GRAPH_PAGE_SIZE;
+    crate::ops::get_service_graph::SERVICE_GRAPH_PAGE_SIZE;
 
 /// One derived graph node as the modelled `RetrievedService`.
 ///

@@ -655,7 +655,9 @@ async fn the_service_graph_pages_and_resumes_exactly_once() {
         for index in 1..count {
             documents.push(
                 child_document(
-                    &format!("f{index}f{index}f{index}f{index}f{index}f{index}f{index}f{index}"),
+                    // 16 hexadecimal digits, the form `PutTraceSegments`
+                    // documents for a segment's `id`, and distinct per child.
+                    &format!("{index:016x}"),
                     "f0f0f0f0f0f0f0f0",
                     &trace,
                     &format!("svc-{index:03}"),

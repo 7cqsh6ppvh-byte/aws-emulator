@@ -15,6 +15,11 @@
 //! this operation has nowhere to report an id it could not graph, so a graph
 //! that quietly left one out would claim the trace had no services.
 //!
+//! The pagination this operation MODELS is not available on it either: one call
+//! answers with the WHOLE graph of every trace it may name, so it hands out no
+//! `NextToken` and can resume from none — the same contract `BatchGetTraces`,
+//! the other read selected by an explicit list of trace ids, serves.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -158,6 +163,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The modelled pagination is not served: this read answers for every id
+        // one call may carry in one graph, so it issues no cursor and can resume
+        // from none. ANY token is refused — for being a token at all rather than
+        // for not being one this read recognises — and that is settled before
+        // the ids are read, because the request asks for paging this read does
+        // not serve whatever the ids name.
+        if input.next_token.is_some() {
+            return Err(refuse(
+                crate::state::PAGINATION_UNSUPPORTED_MESSAGE.to_string(),
+            ));
+        }
+
         // Everything the requested list itself has to satisfy is found by the
         // one reading every read of a `TraceIds` list makes
         // ([`crate::state::trace_ids_fault`]), and this read refuses every fault
@@ -174,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The derivation is linear in the stored segments of the named traces
         // and bounded in the subsegments it walks, and the store is held only
-        // for it: the page is cut after the lock is dropped.
+        // for it: the answer is assembled after the lock is dropped.
         let services = {
             let store = state.lock();
             let mut traces = Vec::with_capacity(input.trace_ids.len());
@@ -190,31 +207,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // released, before this response is assembled.
         ::tokio::task::yield_now().await;
 
-        let page = crate::state::page_service_graph(
-            &services,
-            input.next_token.as_deref(),
-            TRACE_GRAPH_PAGE_SIZE,
-        )
-        .map_err(refuse)?;
-
         Ok(GetTraceGraphOutput {
-            services: Some(page.services),
-            next_token: page.next_token,
+            // The whole graph of the named traces, in one answer: an `Edge`
+            // names its downstream node by a `ReferenceId`, so a graph is only
+            // useful complete, and this read is selected by an explicit list of
+            // at most [`crate::state::MAX_TRACE_IDS_PER_CALL`] traces rather
+            // than by a window. No cursor is handed out, which is what makes
+            // the refusal above the whole of this read's pagination.
+            //
+            // What the answer can grow to is bounded before it is built, not by
+            // the request: a derived graph holds at most
+            // [`crate::state::MAX_GRAPH_NODES`] nodes — the ceiling the
+            // derivation stops adding nodes at — however many documents a
+            // caller has ingested under the traces it names, and the derivation
+            // itself walks at most
+            // [`crate::state::MAX_GRAPH_SUBSEGMENT_VISITS`] entities.
+            services: Some(services),
+            next_token: None,
         })
     }
 }
-
-/// How many `Service` values one page carries.
-///
-/// The model declares no page size for `GetTraceGraph`, so this is the
-/// emulator's, and it is the one the service map read publishes
-/// ([`crate::ops::get_service_graph::SERVICE_GRAPH_PAGE_SIZE`]): both reads
-/// answer the SAME derivation, and a graph is only useful complete — an `Edge`
-/// names its downstream node by a `ReferenceId` that may land on any page — so
-/// a page carries a whole graph rather than a handful of its nodes. A
-/// `NextToken` is emitted only when the graph exceeded it, and resuming from
-/// that token returns the remainder.
-pub const TRACE_GRAPH_PAGE_SIZE: usize = crate::ops::get_service_graph::SERVICE_GRAPH_PAGE_SIZE;
 
 /// What a requested trace id that is not stored is refused with.
 pub const TRACE_ID_NOT_FOUND: &str = "Trace id not found";

@@ -8,11 +8,13 @@
 //! summary from it, together with the segments the service infers from it for
 //! the downstream services it only called
 //! (`crate::state::inferred_segments`). A document this handler cannot read —
-//! unparseable, missing a documented required member, or naming a `trace_id`
-//! that is not of the documented form — is reported as one
-//! `UnprocessedTraceSegment` instead of failing the whole call; a batch larger
-//! than `crate::state::MAX_SEGMENT_DOCUMENTS_PER_CALL`, and a segment past a
-//! trace's segment cap, are refused.
+//! one that is no entity at all, one missing a documented required member
+//! (`end_time` included, where nothing says the segment is in progress), or one
+//! whose `id` or `trace_id` is not of the form that member documents — is
+//! reported as one `UnprocessedTraceSegment` instead of failing the whole call;
+//! a batch larger than `crate::state::MAX_SEGMENT_DOCUMENTS_PER_CALL`, and a
+//! document past the cap on what ONE trace holds of a client's own documents
+//! (`crate::state::MAX_SEGMENTS_PER_TRACE`), are refused.
 //!
 //! WHERE an accepted span GOES is the account's trace segment destination: with
 //! it settled on CloudWatch Logs — the Transaction Search configuration — each

@@ -53,7 +53,29 @@ pub const SERVICE_TYPE_REMOTE: &str = "remote";
 /// capping each factor still leaves their product to grow; this caps the
 /// product. Past it a graph reports the services its segments named, which is
 /// the whole topology a trace whose services are instrumented has.
+///
+/// ONE budget is spent by every walk of a derivation — the nodes its
+/// subsegments name and the entity index its edges are resolved through
+/// ([`reporting_segments`]) — so the bound holds over the derivation rather than
+/// per trace of it.
 pub const MAX_GRAPH_SUBSEGMENT_VISITS: usize = 50_000;
+
+/// The most nodes one derived graph holds, which is what bounds the SIZE of the
+/// answer a graph read assembles from it.
+///
+/// A node is one service a trace's documents named, so the count is a caller's
+/// to grow — through the documents it submits and the calls out they record —
+/// and this is the ceiling on it, held independently of how much a caller has
+/// ingested. Past it a graph reports the nodes it already holds and no further
+/// one, the same way [`MAX_GRAPH_SUBSEGMENT_VISITS`] bounds the entities it
+/// walks; an edge left naming a node past the ceiling resolves to nothing and is
+/// dropped from the answer ([`NodeAccumulator::to_service`]).
+///
+/// Well above the topology of a realistically instrumented request — a handful
+/// of services each calling hundreds of hosts is some thousands of nodes — so
+/// what it bounds is the amplification of one small request into one large
+/// answer, not any graph a client reads.
+pub const MAX_GRAPH_NODES: usize = 10_000;
 
 /// One recorded call, as a graph counts it: a segment the service reported, or
 /// a subsegment it recorded inside that segment. The two carry the same timing
@@ -557,23 +579,24 @@ pub fn service_graph<'a>(
             // This segment's own node key, built once for the node, the client
             // edge into it and the edges its subsegments add.
             let reported = NodeKey::reported(segment, &origins);
-            nodes
-                .entry(reported.clone())
-                .or_default()
-                .record(segment);
+            let Some(node) = graph_node(&mut nodes, reported.clone()) else {
+                continue;
+            };
+            node.record(segment);
             if segment.parent_id.is_none() {
                 // The entry point of a trace was reached by a client the stored
                 // data names nowhere, which is exactly the node the model
                 // documents as `client`: it carries the root service's name,
                 // reports the requests it sent, and reaches that service by one
                 // edge.
-                let client = nodes.entry(NodeKey::client(&segment.name)).or_default();
-                client.record_call(call);
-                client
-                    .edges
-                    .entry(reported.clone())
-                    .or_default()
-                    .record(call);
+                if let Some(client) = graph_node(&mut nodes, NodeKey::client(&segment.name)) {
+                    client.record_call(call);
+                    client
+                        .edges
+                        .entry(reported.clone())
+                        .or_default()
+                        .record(call);
+                }
             }
             // The downstream services this segment's subsegments named: each is
             // one inferred node, reached by one edge from this service.
@@ -597,26 +620,28 @@ pub fn service_graph<'a>(
                     continue;
                 }
                 let subsegment_call = Call::of_subsegment(subsegment, segment);
-                nodes
-                    .entry(reported.clone())
-                    .or_default()
-                    .edges
-                    .entry(downstream.clone())
-                    .or_default()
-                    .record(subsegment_call);
-                nodes
-                    .entry(downstream)
-                    .or_default()
-                    .record_call(subsegment_call);
+                // The downstream node first: a graph at its node ceiling holds
+                // no node for this call, so there is no edge to it either.
+                let Some(node) = graph_node(&mut nodes, downstream.clone()) else {
+                    continue;
+                };
+                node.record_call(subsegment_call);
+                if let Some(caller) = graph_node(&mut nodes, reported.clone()) {
+                    caller
+                        .edges
+                        .entry(downstream)
+                        .or_default()
+                        .record(subsegment_call);
+                }
             }
         }
         // Edges need both ends, so they are walked once this trace's nodes are
         // known: a segment whose `parent_id` names nothing stored, or whose
         // parent is outside the window, is on no edge. Which service reported
-        // each stored id is resolved ONCE for the whole trace, so this pass is
-        // linear in the trace's segments however long a chain of subsegment
-        // documents is.
-        let reporting = reporting_segments(trace);
+        // each stored id is resolved ONCE for the whole trace, under the same
+        // budget the walk above spends, so this pass is linear in the trace's
+        // segments however long a chain of subsegment documents is.
+        let reporting = reporting_segments(trace, &mut subsegment_budget);
         for segment in &trace.segments {
             if !selects(segment) || segment.inferred {
                 continue;
@@ -663,9 +688,13 @@ pub fn service_graph<'a>(
                 .or_default()
                 .record(call);
             // A downstream service a subsegment named reported nothing itself,
-            // so the call is what the node knows about it.
+            // so the call is what the node knows about it. An edge whose node a
+            // graph at its ceiling holds none for is left unresolved, which is
+            // what [`NodeAccumulator::to_service`] already drops.
             if segment.is_subsegment() {
-                nodes.entry(downstream).or_default().record_call(call);
+                if let Some(node) = graph_node(&mut nodes, downstream) {
+                    node.record_call(call);
+                }
             }
         }
     }
@@ -687,17 +716,48 @@ pub fn service_graph<'a>(
         .collect()
 }
 
-/// Every stored id of one trace mapped to the segment that REPORTED the service
-/// it belongs to.
+/// The node `key` of a derivation in progress, or `None` once the graph holds
+/// the most nodes one derivation reports ([`MAX_GRAPH_NODES`]) and `key` is not
+/// one of them.
 ///
-/// A `type: "subsegment"` document records work inside its parent's service, so
-/// it belongs to whichever segment its `parent_id` chain reaches. Resolving that
-/// by walking the chain per segment would be quadratic in the trace's segments,
-/// so the map is built ONCE: the segments a service reported seed it, and the
+/// Every node of a derivation is reached through here, so the ceiling holds over
+/// both walks: the one that counts what each service reported and the one that
+/// resolves the edges between them.
+fn graph_node(
+    nodes: &mut BTreeMap<NodeKey, NodeAccumulator>,
+    key: NodeKey,
+) -> Option<&mut NodeAccumulator> {
+    if nodes.len() >= MAX_GRAPH_NODES && !nodes.contains_key(&key) {
+        return None;
+    }
+    Some(nodes.entry(key).or_default())
+}
+
+/// Every stored id of one trace mapped to the segment that REPORTED the service
+/// the entity it names belongs to.
+///
+/// A `parent_id` names an ENTITY, and an entity of a trace is recorded in one of
+/// three places: a segment a service reported, a `type: "subsegment"` document
+/// submitted on its own, or a subsegment carried INSIDE one of those documents.
+/// Whichever it is, the entity belongs to the service that reported the document
+/// holding it — a subsegment records work inside its segment's service — so each
+/// of its ids resolves here to that segment, and a `parent_id` naming any of
+/// them puts its segment downstream of that service.
+///
+/// Resolving that by walking the chain per segment would be quadratic in the
+/// trace's segments, so the map is built ONCE: the segments a service reported
+/// seed it with their own id and the ids they carry inside them, and the
 /// subsegment documents are attached by walking OUT from the ids already
 /// resolved, which visits each document at most twice and ends by itself on a
-/// chain that names itself (each parent's children are consumed once).
-fn reporting_segments(trace: &TraceRecord) -> BTreeMap<&str, &SegmentRecord> {
+/// chain that names itself (each parent's children are consumed once). The
+/// entities carried inside a document are walked under the DERIVATION's own
+/// budget, handed in by the caller ([`MAX_GRAPH_SUBSEGMENT_VISITS`], the one the
+/// node walk spends too), so neither the nesting a client submits nor the number
+/// of traces a read names makes this pass unbounded.
+fn reporting_segments<'a>(
+    trace: &'a TraceRecord,
+    budget: &mut usize,
+) -> BTreeMap<&'a str, &'a SegmentRecord> {
     let mut reporting: BTreeMap<&str, &SegmentRecord> = BTreeMap::new();
     let mut attached: BTreeMap<&str, Vec<&SegmentRecord>> = BTreeMap::new();
     for segment in &trace.segments {
@@ -707,6 +767,7 @@ fn reporting_segments(trace: &TraceRecord) -> BTreeMap<&str, &SegmentRecord> {
             }
         } else {
             reporting.insert(segment.id.as_str(), segment);
+            carried_entities(segment, segment, &mut reporting, budget);
         }
     }
     let mut frontier: Vec<&str> = reporting.keys().copied().collect();
@@ -720,9 +781,38 @@ fn reporting_segments(trace: &TraceRecord) -> BTreeMap<&str, &SegmentRecord> {
         for child in children {
             reporting.insert(child.id.as_str(), owner);
             frontier.push(child.id.as_str());
+            // The entities that document carries inside it belong to the same
+            // service, so they resolve to the same segment.
+            carried_entities(child, owner, &mut reporting, budget);
         }
     }
     reporting
+}
+
+/// Map every id the subsegments INSIDE `document` carry to `owner`, the segment
+/// that reported the service they belong to.
+///
+/// Walked with an explicit worklist rather than by recursion, so the nesting a
+/// submitted document carries costs heap and not call stack, and under the
+/// caller's `budget` so one trace's documents cannot multiply into unbounded
+/// work.
+fn carried_entities<'a>(
+    document: &'a SegmentRecord,
+    owner: &'a SegmentRecord,
+    reporting: &mut BTreeMap<&'a str, &'a SegmentRecord>,
+    budget: &mut usize,
+) {
+    let mut pending: Vec<&'a SubsegmentRecord> = document.subsegments.iter().collect();
+    while let Some(subsegment) = pending.pop() {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        if let Some(id) = subsegment.id.as_deref() {
+            reporting.insert(id, owner);
+        }
+        pending.extend(subsegment.subsegments.iter());
+    }
 }
 
 /// One page of a service graph: the `Service` values to answer with, and the
