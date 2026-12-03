@@ -1364,17 +1364,6 @@ pub struct UserImportJob {
     /// was created, so every read of the job reports the same locator. Absent
     /// when the create named no endpoint to build one from.
     pub pre_signed_url: Option<String>,
-    /// The instant a CSV file was uploaded to this job's
-    /// [`UserImportJob::pre_signed_url`], absent until one is: a job "imports
-    /// users from a CSV file" (`StartUserImportJob`), so a job whose upload
-    /// target was never written to has nothing to import.
-    pub csv_uploaded_at: Option<SystemTime>,
-    /// The CSV file that arrived at this job's upload target and has not been
-    /// imported yet: the file a start READS to create the pool's users
-    /// ([`run_user_import`]), which the start then RELEASES, since nothing
-    /// reads it again. Bounded by [`MAX_USER_IMPORT_CSV_BYTES`], which the upload
-    /// target enforces.
-    pub csv: Vec<u8>,
     pub creation_date: SystemTime,
     /// When `StartUserImportJob` accepted this job, absent until it does.
     pub start_date: Option<SystemTime>,
@@ -1412,8 +1401,6 @@ impl UserImportJob {
             cloud_watch_logs_role_arn,
             password_hashing_algorithm,
             pre_signed_url,
-            csv_uploaded_at: None,
-            csv: Vec::new(),
             creation_date: now,
             start_date: None,
             in_progress_at: None,
@@ -1464,37 +1451,6 @@ impl UserImportJob {
             self.status(now),
             JOB_STATUS_PENDING | JOB_STATUS_IN_PROGRESS
         )
-    }
-
-    /// Release the file this job holds once the clock has EXPIRED it: "you created
-    /// a job, but did not start the job within 24-48 hours. All data associated
-    /// with the job was deleted, and the job can't be started"
-    /// (`UserImportJobType.Status`), so an expired job holds no file to import.
-    ///
-    /// A change the clock already made due, materialised rather than decided here,
-    /// which is what bounds the bytes a pool retains for files no start will ever
-    /// read.
-    pub fn release_expired_csv(&mut self, now: SystemTime) {
-        if self.status(now) == JOB_STATUS_EXPIRED {
-            self.csv = Vec::new();
-        }
-    }
-
-    /// Record that a CSV of `body` arrived at this job's upload target at `now`.
-    /// The latest upload is what the job holds: a client that writes the target
-    /// twice has replaced the file the job is going to import.
-    pub fn record_csv_upload(&mut self, body: &[u8], now: SystemTime) {
-        self.csv_uploaded_at = Some(now);
-        self.csv = body.to_vec();
-    }
-
-    /// Whether a CSV file is waiting at this job's target for a start to import.
-    /// An EMPTY body uploads no CSV: a file of no bytes carries neither the header
-    /// row nor a user. A start CONSUMES the file, so this reports `false` for a job
-    /// whose import has already read it.
-    #[must_use]
-    pub fn has_uploaded_csv(&self) -> bool {
-        self.csv_uploaded_at.is_some() && !self.csv.is_empty()
     }
 
     /// Record that the import was started at `now`, which makes the job `Pending`,

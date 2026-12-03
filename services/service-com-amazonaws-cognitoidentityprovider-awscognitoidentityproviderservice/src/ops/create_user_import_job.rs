@@ -5,13 +5,28 @@
 //! `JobId`, and returns the STORED job, so a later `DescribeUserImportJob`
 //! renders the same resource. A new job is `Created`: it imports nothing until
 //! `StartUserImportJob` is called. The job is minted with the PRE-SIGNED locator
-//! a client uploads its CSV to ([`crate::state::user_import_csv_upload_url`]),
-//! query-signed for this emulator so the upload needs no credential of its own:
-//! a client follows it with a plain `PUT` of the file carrying the header that
-//! signature binds (`x-amz-content-sha256: UNSIGNED-PAYLOAD`, which the signer
-//! lists as a required header of a presigned write outside the S3 family), and
-//! the write is served — and its signature verified — by
-//! `crate::service::user_import_csv`. An unknown `UserPoolId` is refused with
+//! a client uploads its CSV to ([`crate::state::user_import_csv_upload_url`]) —
+//! "the Amazon S3 pre-signed URL for CSV upload", so it addresses the object
+//! store this emulator serves.
+//!
+//! That locator IS the credential of the write it admits, and the only one: it is
+//! SigV4 query-signed through the framework's own signer, so it arrives carrying
+//! `X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`,
+//! `X-Amz-SignedHeaders` and `X-Amz-Signature`, and the signature covers the
+//! `PUT`, the object path of THIS job, the host and the encryption header the
+//! upload carries ([`crate::state::CSV_UPLOAD_ENCRYPTION_HEADER`]). A client
+//! therefore presents no credential of its OWN — it presents that one — and the
+//! emulator's own front door VERIFIES it before the object store serves the
+//! write: a `PUT` carrying no signature, one altered in flight, one whose window
+//! has closed, one minted for another job's object, or one that leaves out the
+//! header the signature binds, stores nothing and is refused in the store's own
+//! REST error document (`tests/all/user_import_csv_presigned_target.rs` and
+//! `tests/all/user_import_csv_refusal_envelope.rs` pin those verdicts on an
+//! emulator that verifies every request signature). The write a verified `PUT`
+//! leaves behind is the object `StartUserImportJob` imports. The bucket that
+//! address names is stood up by this create
+//! ([`crate::state::create_user_import_csv_bucket`]), so the write the published
+//! address admits has somewhere to land. An unknown `UserPoolId` is refused with
 //! `ResourceNotFoundException`, and a pool already holding
 //! [`crate::state::MAX_USER_IMPORT_JOBS_PER_POOL`] jobs with
 //! `LimitExceededException`.
@@ -190,29 +205,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_error());
         };
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::object_store_region(ctx.parts());
 
-        let mut guard = state.lock();
-        let pool = guard
-            .pool_mut(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
-        let pool_id = pool.id.clone();
+        // The job's own id, minted under ONE short lock that also checks what a
+        // create has to meet, so the address published below is the address of a
+        // job this pool can really hold. The lock is released before the object
+        // store is called.
+        let (pool_id, job_id) = {
+            let mut guard = state.lock();
+            let pool = guard
+                .pool_mut(&input.user_pool_id)
+                .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
 
-        // "The limit for user pool import jobs is: 1000." — the quota Amazon
-        // Cognito refuses a further job with, stated by the refusal itself.
-        if pool.user_import_jobs.len() >= crate::state::MAX_USER_IMPORT_JOBS_PER_POOL {
-            return Err(limit_exceeded(crate::state::user_import_job_limit_message()));
-        }
+            // "The limit for user pool import jobs is: 1000." — the quota Amazon
+            // Cognito refuses a further job with, stated by the refusal itself.
+            if pool.user_import_jobs.len() >= crate::state::MAX_USER_IMPORT_JOBS_PER_POOL {
+                return Err(limit_exceeded(crate::state::user_import_job_limit_message()));
+            }
 
-        // A `JobId` is minted per job, so each create answers a job of its own
-        // rather than overwriting one the pool already holds. The mint is tried
-        // a bounded number of times, so a collision cannot make this request
-        // loop.
-        let Some(job_id) = (0..MINT_ATTEMPTS)
-            .map(|_| crate::state::new_user_import_job_id())
-            .find(|candidate| !pool.user_import_jobs.contains_key(candidate))
-        else {
-            return Err(mint_failed());
+            // A `JobId` is minted per job, so each create answers a job of its own
+            // rather than overwriting one the pool already holds. The mint is tried
+            // a bounded number of times, so a collision cannot make this request
+            // loop.
+            let Some(job_id) = (0..MINT_ATTEMPTS)
+                .map(|_| crate::state::new_user_import_job_id())
+                .find(|candidate| !pool.user_import_jobs.contains_key(candidate))
+            else {
+                return Err(mint_failed());
+            };
+            (pool.id.clone(), job_id)
         };
+
+        // The bucket the published address names, stood up before the address is
+        // handed out, so the `PUT` that address admits has somewhere to land.
+        // Awaited with no state guard held.
+        crate::state::create_user_import_csv_bucket(ctx, &region).await;
 
         // The role is kept exactly as submitted: the caller "must specify an IAM
         // role that has permission to log import-job results to Amazon
@@ -229,12 +256,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`UserImportJobType.PreSignedUrl`): minted here and stored, so
             // every later read of the job reports the locator the job was
             // created with.
-            crate::state::user_import_csv_upload_url(ctx, &pool_id, &job_id),
+            crate::state::user_import_csv_upload_url(ctx, &region, &pool_id, &job_id),
             now,
         );
 
         // Stored first, then rendered from the stored record, so the response is
-        // exactly what a later read sees.
+        // exactly what a later read sees. The pool is resolved again, and the
+        // quota asked again, because the store was released while the bucket was
+        // stood up: the check and the commit are one critical section, so two
+        // creates in flight at once cannot take a pool past the quota between
+        // them.
+        let mut guard = state.lock();
+        let pool = guard
+            .pool_mut(&input.user_pool_id)
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        if pool.user_import_jobs.len() >= crate::state::MAX_USER_IMPORT_JOBS_PER_POOL {
+            return Err(limit_exceeded(crate::state::user_import_job_limit_message()));
+        }
         let stored = pool.user_import_jobs.entry(job_id).or_insert(job);
         Ok(CreateUserImportJobOutput {
             user_import_job: Some(stored.to_user_import_job_type(now)),

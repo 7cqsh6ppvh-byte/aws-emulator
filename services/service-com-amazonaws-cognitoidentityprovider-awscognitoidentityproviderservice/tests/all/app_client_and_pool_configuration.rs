@@ -52,11 +52,17 @@ const PRIMARY_REGION: &str = "us-east-1";
 /// A CloudWatch Logs role a user import job logs its results to.
 const IMPORT_ROLE: &str = "arn:aws:iam::000000000000:role/cognito-import";
 
-/// One emulator with just this service mounted.
+/// One emulator with this service and the OBJECT STORE its pre-signed CSV upload
+/// addresses name, which is the service that serves those uploads
+/// (`UserImportJobType.PreSignedUrl` is "the Amazon S3 pre-signed URL for CSV
+/// upload").
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
-    router.register_service(cognito_idp::EmulatedService::new(engine));
+    router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        engine,
+    ));
     router.set_request_authentication(false);
     router
 }
@@ -1151,15 +1157,18 @@ async fn propagating_user_context_data_needs_the_app_clients_secret() {
 // ---------------------------------------------------------------------------
 
 /// Upload `csv` to `url` — the ANONYMOUS `PUT` a client writes a pre-signed
-/// target with, carrying no credential and no `X-Amz-Target`, only the path of
-/// the locator this service handed out — and answer its HTTP status.
+/// target with, carrying no credential of its own and only the header that
+/// target's signature binds — and answer its HTTP status.
 async fn upload(router: &MultiServiceRouter, url: &str, csv: &[u8]) -> u16 {
     let path = crate::user_import_csv_presigned_target::locator_target("an upload", url);
+    let (encryption_header, encryption) =
+        crate::user_import_csv_presigned_target::ENCRYPTION_HEADER;
     let request = http::Request::builder()
         .method("PUT")
         .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
+        .header(encryption_header, encryption)
         .body(Bytes::from(csv.to_vec()))
         .expect("the request is well formed");
     router.dispatch(request).await.status().as_u16()

@@ -1,73 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The locators this service publishes for a client to fetch or write later: the
-//! pre-signed upload target of a user import job's CSV file, and the hosted UI
+//! The locators this service publishes for a client to fetch later: the hosted UI
 //! (classic) logo and style sheet of a level of a user pool.
 //!
 //! Each one is a URL that leads back to THIS emulator, and each one is paired
 //! with the route that serves it (`crate::service`), so a locator this service
-//! hands out and the request a client then makes with it cannot drift.
-
-use super::*;
-
-/// The first path segment of the locator a user import job's CSV is uploaded to.
-/// Shared by the locator [`user_import_csv_upload_url`] hands out and by the
-/// route that accepts the upload (`crate::service`), so the two cannot drift.
-pub const USER_IMPORT_CSV_ROUTE: &str = "user-import-jobs";
-
-/// How long the upload target of a user import job's CSV file stays signed.
-///
-/// The file is uploaded so that the job can import it, and a job that is not
-/// started "within 24-48 hours" holds nothing to import any more
-/// ([`JOB_EXPIRY_SPAN`], whose documented sentence this reads), so the target a
-/// create hands out verifies for exactly as long as the job it belongs to can
-/// still be started.
-pub const USER_IMPORT_CSV_UPLOAD_URL_EXPIRY: Duration = JOB_EXPIRY_SPAN;
-
-/// Where a client uploads the CSV file of the import job `job_id`:
-/// `UserImportJobType.PreSignedUrl`, "The pre-signed URL target for uploading
-/// the CSV file".
-///
-/// A PRE-SIGNED URL, which is what the member carries: it is query-signed with
-/// SigV4 through the framework's own signer, so the URL arrives carrying
-/// `X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`,
-/// `X-Amz-SignedHeaders` and `X-Amz-Signature`, and a client can PUT the file to
-/// it with no credential of its own — the whole point of the member. The
-/// signature names the `PUT` and the path it was minted for, and the host is the
-/// endpoint this emulator is reachable at rather than one only the real service
-/// answers at, so the upload this service accepts on that same path (see
-/// `crate::service`) is the upload the locator describes.
-///
-/// `None` for a request whose target cannot be signed, so no job reports a
-/// locator that was never minted.
-///
-/// A client that follows the address sends the header the signature binds into
-/// itself (`x-amz-content-sha256: UNSIGNED-PAYLOAD`, which the framework's signer
-/// lists as a required header of a presigned write to a service outside the S3
-/// family) and nothing else of its own; the write is served, and its signature
-/// verified, by `crate::service::user_import_csv`.
-pub fn user_import_csv_upload_url(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    user_pool_id: &str,
-    job_id: &str,
-) -> Option<String> {
-    let path = format!("/{USER_IMPORT_CSV_ROUTE}/{user_pool_id}/{job_id}");
-    let request = smithy_server_runtime::SignedUrlRequest::new(
-        ::http::Method::PUT,
-        SIGNING_NAME,
-        &path,
-    );
-    match ctx
-        .url_signer()
-        .sign(request, USER_IMPORT_CSV_UPLOAD_URL_EXPIRY)
-    {
-        Ok(signed) => Some(signed.as_str().to_string()),
-        Err(error) => {
-            ::tracing::warn!(%error, "a user import CSV upload target could not be signed");
-            None
-        }
-    }
-}
+//! hands out and the request a client then makes with it cannot drift. The
+//! pre-signed upload address of a user import job's CSV file is a locator of the
+//! OBJECT STORE rather than of this endpoint, so it lives beside the file it
+//! addresses (`crate::state::user_import_upload`).
 
 /// The path segment under a user pool's level that the classic hosted UI serves
 /// its logo image on. Shared by the locator [`hosted_logo_url`] hands out and by

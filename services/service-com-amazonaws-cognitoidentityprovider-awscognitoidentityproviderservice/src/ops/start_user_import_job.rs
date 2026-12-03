@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartUserImportJob
-//! Starts the STORED user import job the request names: it CONSUMES the CSV file
-//! uploaded to the job's `PreSignedUrl`, creating one user of the pool per row it
-//! can place, and returns the stored job, so a later `DescribeUserImportJob`
-//! renders the same resource. A started job is `Pending`, the clock makes its
+//! Starts the STORED user import job the request names: it IMPORTS the CSV file
+//! uploaded to the job's `PreSignedUrl` — the object this service reads back from
+//! the store that address names ([`crate::state::uploaded_user_import_csv`]) —
+//! creating one user of the pool per row it can place, and returns the stored job,
+//! so a later `DescribeUserImportJob` renders the same resource. A started job is
+//! `Pending`, the clock makes its
 //! `InProgress` move due a moment later and its terminal status (`Succeeded`, or
 //! `Failed` for a file this pool's import cannot read) due a moment after that,
 //! with `ImportedUsers`, `SkippedUsers`, `FailedUsers` and `CompletionMessage`
@@ -171,6 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        let object_store_region = crate::state::object_store_region(ctx.parts());
 
         // The role this job logs its import through, read off the STORED job: the
         // precondition below is about the role the job carries, not one this
@@ -200,12 +203,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The file the job's published address holds, read back from the object
+        // store before the start is accepted ([`crate::state::uploaded_user_import_csv`]).
+        // Awaited with no state guard held; it reads the object and changes
+        // nothing, so a start the preconditions below refuse leaves it where it is.
+        let uploaded = crate::state::uploaded_user_import_csv(
+            ctx,
+            &object_store_region,
+            &input.user_pool_id,
+            &input.job_id,
+        )
+        .await;
+
         // The start is ACCEPTED under one short lock, which checks the rest of the
-        // preconditions, takes the uploaded file out of the job and moves the job
-        // to `Pending` so a second start cannot begin a second import
-        // ([`crate::state::begin_user_import`]).
-        let accepted = crate::state::begin_user_import(&state, &input.user_pool_id, &input.job_id, now)
-            .map_err(|refusal| refused(&input, refusal))?;
+        // preconditions and moves the job to `Pending` so a second start cannot
+        // begin a second import ([`crate::state::begin_user_import`]).
+        let accepted = crate::state::begin_user_import(
+            &state,
+            &input.user_pool_id,
+            &input.job_id,
+            uploaded,
+            now,
+        )
+        .map_err(|refusal| refused(&input, refusal))?;
         // The import itself: the file is parsed and its rows placed in passes that
         // release this service's store between them, and the job records what the
         // run did ([`crate::state::run_user_import`]). Rendered from the stored
@@ -238,6 +258,9 @@ fn refused(
         ),
         crate::state::ImportRefusal::NoCsvUploaded => {
             precondition_not_met(crate::state::no_csv_uploaded_message(&input.job_id))
+        }
+        crate::state::ImportRefusal::CsvTooLarge => {
+            precondition_not_met(crate::state::csv_upload_too_large_message())
         }
     }
 }

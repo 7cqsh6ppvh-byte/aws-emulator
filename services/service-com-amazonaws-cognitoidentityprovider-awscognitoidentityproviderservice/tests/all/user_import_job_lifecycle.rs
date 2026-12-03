@@ -62,12 +62,15 @@ const FOREIGN_ROLE: &str = "arn:aws:iam::123456789012:role/service-role/untruste
 /// hands out has to name.
 const ENDPOINT_HOST: &str = "cognito-idp.us-east-1.amazonaws.com";
 
-/// One emulator with just this service mounted, beside the engine its state
-/// lives in.
+/// One emulator with this service and the OBJECT STORE its pre-signed CSV upload
+/// addresses name, beside the engine their state lives in.
 fn router_and_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
     router.set_request_authentication(false);
     (router, engine)
 }
@@ -187,8 +190,8 @@ async fn poll_until_status(
 const CSV_FILE: &str = "cognito:username,email\nalice,alice@example.com\n";
 
 /// Upload [`CSV_FILE`] to `job`'s `PreSignedUrl` — the ANONYMOUS `PUT` a client
-/// writes the file with, carrying no credential and no `X-Amz-Target`, only the
-/// path of the locator this service handed out — and require it to be accepted.
+/// writes the file with, carrying no credential of its own and only the header the
+/// address's signature binds — and require it to be accepted.
 ///
 /// "Starts importing users from a CSV file" (`StartUserImportJob`), so a job has
 /// nothing to import until its upload target carries one.
@@ -197,11 +200,14 @@ async fn upload_csv(router: &MultiServiceRouter, case: &str, job: &Value) {
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: a created job carries its locator: {job}"));
     let path = crate::user_import_csv_presigned_target::locator_target(case, url);
+    let (encryption_header, encryption) =
+        crate::user_import_csv_presigned_target::ENCRYPTION_HEADER;
     let request = http::Request::builder()
         .method("PUT")
         .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
+        .header(encryption_header, encryption)
         .body(Bytes::from(CSV_FILE))
         .expect("the request is well formed");
     let response = router.dispatch(request).await;
@@ -392,9 +398,14 @@ async fn a_created_job_is_stored_and_read_back_as_created() {
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: a created job publishes its target: {job}"));
         let target = crate::user_import_csv_presigned_target::locator_target(case, url);
+        let object = crate::user_import_csv_presigned_target::upload_object_path(
+            &user_pool_id,
+            &job_id,
+        );
         assert!(
-            target.starts_with(&format!("/user-import-jobs/{user_pool_id}/{job_id}?")),
-            "case {case:?}: the pre-signed target must address this job's upload, got {target}"
+            target.starts_with(&format!("{object}?")),
+            "case {case:?}: the pre-signed target must address this job's upload object \
+             {object}, got {target}"
         );
         for absent in ["StartDate", "CompletionDate", "CompletionMessage"] {
             assert!(

@@ -5,19 +5,24 @@
 //! (`POST /` with `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`, then an
 //! anonymous `PUT` of the CSV file to the locator the create answered).
 //!
-//! The rule under test: the member carries a PRE-SIGNED URL — an https URL whose
-//! path addresses THIS job's CSV upload and whose query carries the SigV4
-//! presigning parameters `X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`,
-//! `X-Amz-Expires`, `X-Amz-SignedHeaders` and `X-Amz-Signature` — so a client can
-//! write the file to it with no credential of its own, and can read `X-Amz-Expires`
-//! to learn how long it may. The locator is minted once and stored with the job, so
-//! every later read reports the same one, and each job gets a target of its own.
+//! The rule under test: the member carries "the Amazon S3 pre-signed URL for CSV
+//! upload" — an https URL whose path addresses THIS job's file in the OBJECT STORE
+//! and whose query carries the SigV4 presigning parameters `X-Amz-Algorithm`,
+//! `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders` and
+//! `X-Amz-Signature`, signed for that store and binding the encryption header the
+//! upload carries — so a client can write the file to it with no credential of its
+//! own, and can read `X-Amz-Expires` to learn how long it may. The locator is minted
+//! once and stored with the job, so every later read reports the same one, and each
+//! job gets a target of its own. A `PUT` of the file to the address exactly as
+//! published, carrying that header, is taken and becomes the file the job imports;
+//! one that rewrites any part the signature covers, or leaves that header out, is
+//! refused and stores nothing.
 //!
 //! Each table row names the case it asserts and every assertion reports the value
 //! it actually saw. A row that writes to a target writes to a job of its OWN, because
-//! the only operation that reads an uploaded file also consumes it and moves the job on:
-//! sharing one job between rows would leave each row's answer resting on how far earlier
-//! rows had already moved that job, and so on how fast the host ran.
+//! the only operation that reads an uploaded file also moves the job on: sharing one
+//! job between rows would leave each row's answer resting on how far earlier rows had
+//! already moved that job, and so on how fast the host ran.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -50,10 +55,27 @@ pub(crate) const PRESIGNING_PARAMETERS: [&str; 6] = [
     "X-Amz-Signature",
 ];
 
-/// The header a client must send with a presigned write to a service outside the
-/// S3 family, which the framework's signer binds into the signature and lists as
-/// a required header of the URL it minted.
-pub(crate) const PAYLOAD_HEADER: (&str, &str) = ("x-amz-content-sha256", "UNSIGNED-PAYLOAD");
+/// The header a client must send with the CSV upload, which the published address
+/// binds into its own signature: the import bucket holds the file under an Amazon
+/// Web Services KMS key, which Amazon S3 names `aws:kms`, and AWS's own import
+/// procedure is a `PUT` carrying exactly this header.
+pub(crate) const ENCRYPTION_HEADER: (&str, &str) = ("x-amz-server-side-encryption", "aws:kms");
+
+/// The object path the upload address of the job `job_id` of `user_pool_id`
+/// addresses: the import bucket of this account and Region, and the key of that
+/// one job's file.
+///
+/// Written out here rather than read off the service, so what the suite requires of
+/// a published address is stated independently of how the address is built. The
+/// bucket name satisfies Amazon S3's own naming
+/// (`::service_common::s3_bucket_name::is_well_formed`), which is what makes it a
+/// bucket a client can really write to.
+pub(crate) fn upload_object_path(user_pool_id: &str, job_id: &str) -> String {
+    format!(
+        "/cognito-idp-user-import-{account}-us-east-1/{user_pool_id}/{job_id}.csv",
+        account = ::engine::emulator_account_id(),
+    )
+}
 
 /// The path and query of `url`, which is what a client sends when it follows the
 /// locator: everything after the `https://<authority>` the URL is rooted at. The
@@ -89,11 +111,16 @@ fn query_fields(case: &str, url: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// One emulator with just this service mounted.
+/// One emulator with this service and the OBJECT STORE its pre-signed CSV upload
+/// addresses name: `UserImportJobType.PreSignedUrl` is "the Amazon S3 pre-signed URL
+/// for CSV upload", so the store is the service that serves and holds those uploads.
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
-    router.register_service(cognito_idp::EmulatedService::new(engine));
+    router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        engine,
+    ));
     router.set_request_authentication(false);
     router
 }
@@ -264,8 +291,8 @@ async fn every_created_job_publishes_a_pre_signed_upload_target() {
             .unwrap_or_else(|| panic!("case {case:?}: {url} must carry a query string"));
         assert_eq!(
             path,
-            format!("/user-import-jobs/{user_pool_id}/{job_id}"),
-            "case {case:?}: the target must address this job's upload, got {path}"
+            upload_object_path(&user_pool_id, &job_id),
+            "case {case:?}: the target must address this job's upload object, got {path}"
         );
 
         // Every presigning parameter is there, each with a value.
@@ -307,18 +334,20 @@ async fn every_created_job_publishes_a_pre_signed_upload_target() {
             .map(|(_, value)| value.clone())
             .unwrap_or_default();
         assert!(
-            credential.contains("/cognito-idp/aws4_request"),
-            "case {case:?}: the credential names this service's scope, got {credential:?}"
+            credential.contains("/s3/aws4_request"),
+            "case {case:?}: the credential names the object store's scope, got {credential:?}"
         );
         let signed_headers = fields
             .iter()
             .find(|(field, _)| field == "X-Amz-SignedHeaders")
             .map(|(_, value)| value.clone())
             .unwrap_or_default();
-        assert!(
-            signed_headers.split(';').any(|header| header == "host"),
-            "case {case:?}: the signature covers the host, got {signed_headers:?}"
-        );
+        for bound in ["host", ENCRYPTION_HEADER.0] {
+            assert!(
+                signed_headers.split(';').any(|header| header == bound),
+                "case {case:?}: the signature covers {bound}, got {signed_headers:?}"
+            );
+        }
 
         // Each job gets a target of its own.
         assert!(
@@ -393,7 +422,7 @@ async fn the_published_target_accepts_the_csv_the_job_then_imports() {
             .uri(locator_target(case, &url))
             .header("host", ENDPOINT_HOST)
             .header("content-type", "text/csv")
-            .header(PAYLOAD_HEADER.0, PAYLOAD_HEADER.1)
+            .header(ENCRYPTION_HEADER.0, ENCRYPTION_HEADER.1)
             .body(Bytes::from(file))
             .expect("the request is well formed");
         let response = router.dispatch(request).await;
@@ -453,7 +482,10 @@ pub(crate) fn authenticating_router() -> MultiServiceRouter {
     router.set_url_base(
         smithy_server_runtime::EndpointUrl::parse(SIGNED_BASE).expect("the base URL parses"),
     );
-    router.register_service(cognito_idp::EmulatedService::new(engine));
+    router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        engine,
+    ));
     router
 }
 
@@ -498,19 +530,27 @@ pub(crate) async fn signed_call(
 }
 
 /// Follow `url` with a `PUT` of `file`, the way a client follows a pre-signed address: at
-/// the address it names, carrying no credential of its own beyond the presigned query the
-/// URL already holds.
-async fn follow(router: &MultiServiceRouter, url: &str, file: &str) -> (u16, String) {
+/// the address it names, carrying `headers` and no credential of its own beyond the
+/// presigned query the URL already holds.
+async fn follow(
+    router: &MultiServiceRouter,
+    url: &str,
+    file: &str,
+    headers: &[(&str, &str)],
+) -> (u16, String) {
     let authority = url
         .split_once("://")
         .and_then(|(_, rest)| rest.split('/').next())
         .unwrap_or_default()
         .to_string();
-    let request = http::Request::builder()
+    let mut builder = http::Request::builder()
         .method("PUT")
         .uri(url)
-        .header("host", authority)
-        .header(PAYLOAD_HEADER.0, PAYLOAD_HEADER.1)
+        .header("host", authority);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder
         .body(Bytes::from(file.to_string()))
         .expect("the request is well formed");
     let response = router.dispatch(request).await;
@@ -599,6 +639,9 @@ enum Presented {
     AlteredSignature,
     /// The whole presigned query of ANOTHER target, put on this job's path.
     AnotherTargetsQuery,
+    /// The published address exactly as it was handed out, written WITHOUT the header its
+    /// signature binds: a request the published signature was not made over.
+    WithoutTheSignedHeader,
 }
 
 impl Presented {
@@ -613,6 +656,16 @@ impl Presented {
                 let (_, donor_query) = donor.parts(case);
                 format!("{path}?{donor_query}")
             }
+            Self::WithoutTheSignedHeader => target.url.clone(),
+        }
+    }
+
+    /// The headers such a write carries: the ones the published address binds, except where
+    /// the row is about leaving one of them out.
+    fn headers(&self) -> Vec<(&'static str, &'static str)> {
+        match self {
+            Self::WithoutTheSignedHeader => Vec::new(),
+            _ => vec![ENCRYPTION_HEADER],
         }
     }
 }
@@ -677,9 +730,10 @@ async fn only_a_write_presenting_the_published_signature_reaches_the_job() {
     let donor = signed_job(&router, &user_pool_id, "signed-job-donor").await;
 
     // The rows differ along what the write presents: nothing of the signature at all, a
-    // signature altered in flight, and the signature of ANOTHER target put on this job's
-    // path. None of them may store a byte.
-    let rows: [(&str, Presented); 3] = [
+    // signature altered in flight, the signature of ANOTHER target put on this job's path,
+    // and the published address followed without the header its signature binds. None of
+    // them may store a byte.
+    let rows: [(&str, Presented); 4] = [
         (
             "a write presenting no signature at all",
             Presented::NoSignature,
@@ -692,12 +746,25 @@ async fn only_a_write_presenting_the_published_signature_reaches_the_job() {
             "a write presenting another target's signature",
             Presented::AnotherTargetsQuery,
         ),
+        (
+            "a write omitting the header the published signature binds",
+            Presented::WithoutTheSignedHeader,
+        ),
     ];
-    let mut refusals: Vec<(&str, String, u16)> = Vec::new();
+    /// One refused write, kept so the same address can be presented again once the clock has
+    /// moved another job on.
+    struct Refused {
+        case: &'static str,
+        address: String,
+        headers: Vec<(&'static str, &'static str)>,
+        status: u16,
+    }
+    let mut refusals: Vec<Refused> = Vec::new();
     for (index, (case, presented)) in rows.into_iter().enumerate() {
         let target = signed_job(&router, &user_pool_id, &format!("signed-job-{index}")).await;
         let address = presented.address(case, &target, &donor);
-        let (status, body) = follow(&router, &address, file).await;
+        let headers = presented.headers();
+        let (status, body) = follow(&router, &address, file, &headers).await;
         assert!(
             (400..500).contains(&status),
             "case {case:?}: the emulator must refuse it, got {status} with {body}"
@@ -706,16 +773,20 @@ async fn only_a_write_presenting_the_published_signature_reaches_the_job() {
             !can_start(&router, &user_pool_id, &target.job_id).await,
             "case {case:?}: a refused write must leave the job with nothing to import"
         );
-        refusals.push((case, address, status));
+        refusals.push(Refused {
+            case,
+            address,
+            headers,
+            status,
+        });
     }
 
     // The address as it was handed out is honoured, and the file it carried is the one the
     // job then imports.
     let honoured = signed_job(&router, &user_pool_id, "signed-job-honoured").await;
-    let (status, body) = follow(&router, &honoured.url, file).await;
+    let (status, body) = follow(&router, &honoured.url, file, &[ENCRYPTION_HEADER]).await;
     assert_eq!(
-        (status, body.as_str()),
-        (200, ""),
+        status, 200,
         "the published target must accept the write it was minted for, got {status} with {body}"
     );
     assert!(
@@ -732,15 +803,20 @@ async fn only_a_write_presenting_the_published_signature_reaches_the_job() {
     // job onto whichever of the statuses the clock owes a started import it has reached by
     // now, and the very same address is still honoured; and each refused address, presented
     // again, is refused with exactly the status it was refused with the first time.
-    let (again, body) = follow(&router, &honoured.url, file).await;
+    let (again, body) = follow(&router, &honoured.url, file, &[ENCRYPTION_HEADER]).await;
     assert_eq!(
-        (again, body.as_str()),
-        (200, ""),
+        again, 200,
         "the published target stays honoured however far the clock has moved its job, \
          got {again} with {body}"
     );
-    for (case, address, first) in refusals {
-        let (again, body) = follow(&router, &address, file).await;
+    for refused in refusals {
+        let Refused {
+            case,
+            address,
+            headers,
+            status: first,
+        } = refused;
+        let (again, body) = follow(&router, &address, file, &headers).await;
         assert_eq!(
             again, first,
             "case {case:?}: the same address must earn the same refusal as before, \

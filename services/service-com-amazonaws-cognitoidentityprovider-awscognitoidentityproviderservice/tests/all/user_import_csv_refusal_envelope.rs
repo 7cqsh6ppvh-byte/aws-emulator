@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The ENVELOPE a refusal of the pre-signed CSV upload target is answered in:
-//! `UserImportJobType.PreSignedUrl` is an object store's address, so what follows it is an
-//! object store's client, and such a client classifies a failure by PARSING the REST error
-//! document — an XML body whose root element is `<Error>` carrying `<Code>` and `<Message>`.
+//! `UserImportJobType.PreSignedUrl` is "the Amazon S3 pre-signed URL for CSV upload", so
+//! what follows it is an object store's client, and such a client classifies a failure by
+//! PARSING the REST error document — an XML body whose root element is `<Error>` carrying
+//! `<Code>` and `<Message>`.
 //!
 //! The rule under test: every refusal of a write to that published target is answered as
 //! that document, with the class of the condition that refused it and that class's own
@@ -14,25 +15,22 @@
 //! nothing was stored.
 //!
 //! The rows differ along the CONDITION that refuses the write — what the write presents
-//! instead of the published credential, and what the plane itself then refuses it for — and
-//! each is driven through an emulator that VERIFIES every request signature, which is what
-//! lets the front door's own verdicts reach the plane at all. The control rows are the
-//! address as it was handed out, which is still honoured, and a refusal of this service's
-//! MODELLED surface, which still answers in the service's own JSON envelope.
+//! instead of the published credential, and which part of what that credential covers it
+//! leaves out — and each is driven through an emulator that VERIFIES every request
+//! signature, which is what lets those verdicts be reached at all. The control rows are the
+//! address as it was handed out, which is honoured, and a refusal of this service's MODELLED
+//! surface, which answers in the service's own JSON envelope.
 //!
-//! Every row writes to a job of its OWN: the only operation that reads an uploaded file also
-//! consumes it, so sharing one job between rows would leave a row's answer resting on how
-//! far earlier rows had moved that job.
+//! Every row writes to a job of its OWN, so no row's answer rests on how far an earlier row
+//! had moved a shared job.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
-
 use crate::user_import_csv_presigned_target::{
     altered_signature, authenticating_router, can_start, signed_call, signed_job, Target,
-    PAYLOAD_HEADER,
+    ENCRYPTION_HEADER,
 };
 
 /// The file a row writes: the pool's own import header row and one user.
@@ -46,11 +44,7 @@ const REQUEST_ID_HEADER: &str = "x-amz-request-id";
 
 /// The header a refused write may never report: nothing was stored, so nothing was
 /// encrypted.
-const ENCRYPTION_HEADER: &str = "x-amz-server-side-encryption";
-
-/// The code an object store answers a caller it declines to serve with, and the fixed
-/// sentence that class carries.
-const ACCESS_DENIED: (&str, &str) = ("AccessDenied", "Access Denied");
+const ENCRYPTION_RESPONSE_HEADER: &str = "x-amz-server-side-encryption";
 
 /// The code it answers a signature that does not verify under the presented credential's
 /// secret with, and the fixed sentence its signing layer words that one condition with.
@@ -59,12 +53,6 @@ const SIGNATURE_DOES_NOT_MATCH: (&str, &str) = (
     "The request signature we calculated does not match the signature you provided. Check \
      your key and signing method.",
 );
-
-/// The code it answers an upload larger than it accepts with.
-const ENTITY_TOO_LARGE: &str = "EntityTooLarge";
-
-/// The code it answers an address naming nothing it holds with.
-const NO_SUCH_KEY: &str = "NoSuchKey";
 
 /// One answer the plane gave, read the way a client following the address reads one.
 struct Answer {
@@ -117,15 +105,15 @@ async fn put(
         status: response.status().as_u16(),
         content_type: header("content-type"),
         request_id: header(REQUEST_ID_HEADER),
-        encryption: header(ENCRYPTION_HEADER),
+        encryption: header(ENCRYPTION_RESPONSE_HEADER),
         body: response.body().to_vec(),
     }
 }
 
 /// The headers a client sends with a write to the published target: the content type of the
-/// file, and the payload marker the published signature binds into itself.
+/// file, and the encryption header the published signature binds into itself.
 fn published_headers() -> Vec<(&'static str, &'static str)> {
-    vec![("content-type", "text/csv"), PAYLOAD_HEADER]
+    vec![("content-type", "text/csv"), ENCRYPTION_HEADER]
 }
 
 /// The `<Code>` and `<Message>` of the REST error document `answer` carries, with the
@@ -187,8 +175,9 @@ fn store_error(case: &str, answer: &Answer) -> (String, String) {
 
 /// What one row of the table presents to the published upload target.
 enum Presented {
-    /// The address with no presigned query at all.
-    NoSignature,
+    /// The published query with its signed window widened, so the address asks to stay
+    /// writable longer than the one that was handed out.
+    WidenedWindow,
     /// The published query with one digit of its signature changed.
     AlteredSignature,
     /// The whole presigned query of ANOTHER target, on this job's path.
@@ -196,10 +185,6 @@ enum Presented {
     /// The address exactly as it was handed out, but WITHOUT the header its signature binds
     /// into itself — the write a client makes that sends only the file's content type.
     WithoutTheSignedHeader,
-    /// The address as handed out, carrying a file one byte past the bound the plane holds.
-    FilePastTheBound,
-    /// The address as handed out, for a job whose POOL this emulator no longer holds.
-    TargetOfADeletedPool,
 }
 
 impl Presented {
@@ -208,13 +193,13 @@ impl Presented {
     fn address(&self, case: &str, target: &Target, donor: &Target) -> String {
         let (path, query) = target.parts(case);
         match self {
-            Self::NoSignature => path,
+            Self::WidenedWindow => format!("{path}?{}", widened_window(&query)),
             Self::AlteredSignature => format!("{path}?{}", altered_signature(&query)),
             Self::AnotherTargetsQuery => {
                 let (_, donor_query) = donor.parts(case);
                 format!("{path}?{donor_query}")
             }
-            _ => target.url.clone(),
+            Self::WithoutTheSignedHeader => target.url.clone(),
         }
     }
 
@@ -227,23 +212,24 @@ impl Presented {
             _ => published_headers(),
         }
     }
+}
 
-    /// The file this row writes.
-    fn file(&self) -> Vec<u8> {
-        match self {
-            Self::FilePastTheBound => {
-                let mut file = b"cognito:username\n".to_vec();
-                file.resize(cognito_idp::state::MAX_USER_IMPORT_CSV_BYTES + 1, b'a');
-                file
-            }
-            _ => CSV_FILE.as_bytes().to_vec(),
-        }
-    }
+/// The longest window AWS signs a pre-signed URL for, in seconds (seven days), which is what
+/// a tampered address asks for in place of the window it was handed.
+const MAX_SIGNED_WINDOW_SECONDS: &str = "604800";
 
-    /// Whether the row needs the job's POOL to be gone before it writes.
-    fn deletes_the_pool(&self) -> bool {
-        matches!(self, Self::TargetOfADeletedPool)
-    }
+/// `query` with its `X-Amz-Expires` rewritten to [`MAX_SIGNED_WINDOW_SECONDS`]: a field the
+/// signature covers, changed in flight, so the address presents a window the service never
+/// signed for it.
+fn widened_window(query: &str) -> String {
+    query
+        .split('&')
+        .map(|field| match field.starts_with("X-Amz-Expires=") {
+            true => format!("X-Amz-Expires={MAX_SIGNED_WINDOW_SECONDS}"),
+            false => field.to_string(),
+        })
+        .collect::<Vec<String>>()
+        .join("&")
 }
 
 /// Every refusal of a write to a published upload target is the REST error document of the
@@ -258,50 +244,35 @@ async fn every_refusal_of_the_upload_target_is_an_s3_rest_error_document() {
     let donor = signed_job(&router, &user_pool_id, "envelope-job-donor").await;
 
     // Each row: what the write presents, and the status, `<Code>` and `<Message>` the store
-    // answers that condition with. A message of `None` is one that states a value of the
-    // request or of this plane's own bounds rather than a fixed sentence, pinned below.
-    let rows: [(&str, Presented, u16, &str, Option<&str>); 6] = [
+    // answers that condition with.
+    let rows: [(&str, Presented, u16, &str, &str); 4] = [
         (
-            "a write presenting no signature at all",
-            Presented::NoSignature,
+            "a write whose signed window was widened in flight",
+            Presented::WidenedWindow,
             403,
-            ACCESS_DENIED.0,
-            Some(ACCESS_DENIED.1),
+            SIGNATURE_DOES_NOT_MATCH.0,
+            SIGNATURE_DOES_NOT_MATCH.1,
         ),
         (
             "a write whose signature was altered in flight",
             Presented::AlteredSignature,
             403,
             SIGNATURE_DOES_NOT_MATCH.0,
-            Some(SIGNATURE_DOES_NOT_MATCH.1),
+            SIGNATURE_DOES_NOT_MATCH.1,
         ),
         (
             "a write presenting another target's signature",
             Presented::AnotherTargetsQuery,
             403,
             SIGNATURE_DOES_NOT_MATCH.0,
-            Some(SIGNATURE_DOES_NOT_MATCH.1),
+            SIGNATURE_DOES_NOT_MATCH.1,
         ),
         (
             "a write omitting the header the published target signs",
             Presented::WithoutTheSignedHeader,
             403,
             SIGNATURE_DOES_NOT_MATCH.0,
-            Some(SIGNATURE_DOES_NOT_MATCH.1),
-        ),
-        (
-            "a write one byte past the file bound the plane holds",
-            Presented::FilePastTheBound,
-            400,
-            ENTITY_TOO_LARGE,
-            None,
-        ),
-        (
-            "a write to the target of a pool this emulator no longer holds",
-            Presented::TargetOfADeletedPool,
-            404,
-            NO_SUCH_KEY,
-            None,
+            SIGNATURE_DOES_NOT_MATCH.1,
         ),
     ];
 
@@ -309,29 +280,18 @@ async fn every_refusal_of_the_upload_target_is_an_s3_rest_error_document() {
     for (index, (case, presented, status, expected_code, expected_message)) in
         rows.into_iter().enumerate()
     {
-        // Each row writes to a job of its own, on a pool of its own where the row needs that
-        // pool gone, so no row's answer rests on what another row did.
-        let pool_of_the_row = if presented.deletes_the_pool() {
-            created_pool(&router, &format!("refusal-envelope-{index}-pool")).await
-        } else {
-            user_pool_id.clone()
-        };
-        let target = signed_job(&router, &pool_of_the_row, &format!("envelope-job-{index}")).await;
-        if presented.deletes_the_pool() {
-            let (deleted, payload) = signed_call(
-                &router,
-                "DeleteUserPool",
-                &json!({ "UserPoolId": pool_of_the_row }),
-            )
-            .await;
-            assert_eq!(
-                deleted, 200,
-                "case {case:?}: the pool must be deletable, got {deleted} with {payload}"
-            );
-        }
+        // Each row writes to a job of its own, so no row's answer rests on what another row
+        // did.
+        let target = signed_job(&router, &user_pool_id, &format!("envelope-job-{index}")).await;
 
         let address = presented.address(case, &target, &donor);
-        let answer = put(&router, &address, &presented.headers(), presented.file()).await;
+        let answer = put(
+            &router,
+            &address,
+            &presented.headers(),
+            CSV_FILE.as_bytes().to_vec(),
+        )
+        .await;
         assert_eq!(
             answer.status, status,
             "case {case:?}: expected HTTP {status}, got {} with {:?}",
@@ -344,41 +304,21 @@ async fn every_refusal_of_the_upload_target_is_an_s3_rest_error_document() {
             "case {case:?}: expected <Code>{expected_code}</Code>, got {code:?} with \
              {message:?}"
         );
-        match expected_message {
-            Some(expected) => assert_eq!(
-                message, expected,
-                "case {case:?}: expected the fixed sentence {expected:?}, got {message:?}"
-            ),
-            // The two refusals this plane decides itself state the bound they broke and the
-            // resource the address named, so each is pinned against the sentence the service
-            // itself holds rather than against a copy of it here.
-            None => {
-                let stated = if matches!(presented, Presented::FilePastTheBound) {
-                    cognito_idp::state::csv_upload_too_large_message()
-                } else {
-                    cognito_idp::state::user_pool_not_found_message(&pool_of_the_row)
-                };
-                assert_eq!(
-                    message, stated,
-                    "case {case:?}: expected the refusal to state {stated:?}, got {message:?}"
-                );
-            }
-        }
+        assert_eq!(
+            message, expected_message,
+            "case {case:?}: expected the fixed sentence {expected_message:?}, got {message:?}"
+        );
         request_ids.push(
             answer
                 .request_id
                 .unwrap_or_else(|| panic!("case {case:?}: the refusal names its request")),
         );
 
-        // Nothing was stored: the job the address named still has no file to import. A row
-        // whose pool is gone has no job to ask about any more, and the pool's absence is
-        // what the refusal already stated.
-        if !presented.deletes_the_pool() {
-            assert!(
-                !can_start(&router, &pool_of_the_row, &target.job_id).await,
-                "case {case:?}: a refused write must leave the job with nothing to import"
-            );
-        }
+        // Nothing was stored: the job the address named still has no file to import.
+        assert!(
+            !can_start(&router, &user_pool_id, &target.job_id).await,
+            "case {case:?}: a refused write must leave the job with nothing to import"
+        );
     }
 
     // An id "uniquely identifies the request", so no two of these refusals carry the same

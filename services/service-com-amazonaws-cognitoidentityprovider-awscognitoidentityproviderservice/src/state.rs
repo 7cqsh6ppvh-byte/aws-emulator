@@ -54,6 +54,9 @@ mod user_import;
 /// The CloudWatch Logs role a user import job runs under, and whether this
 /// service can take it on.
 mod user_import_role;
+/// The object store address a user import job publishes its CSV file to, and the
+/// file an import reads back out of it.
+mod user_import_upload;
 /// The tokens a pool issues, and the key its JWTs are signed with.
 mod tokens;
 /// The X.509 certificate a pool signs its SAML 2.0 federation traffic with, and
@@ -163,6 +166,7 @@ pub use token_validity::*;
 pub use tokens::*;
 pub use user_import::*;
 pub use user_import_role::*;
+pub use user_import_upload::*;
 pub use user_pool::*;
 pub use user_srp_auth::*;
 pub use users::*;
@@ -1472,37 +1476,21 @@ pub const JOB_START_SPAN: Duration = Duration::from_millis(500);
 /// starting it still sees a transient status.
 pub const JOB_IMPORT_SPAN: Duration = Duration::from_secs(3);
 
-/// The most bytes of one upload a user import job holds, so the file this
-/// emulator keeps in memory for a job is bounded. A larger body is not a file a
-/// job can hold, so the upload target refuses it rather than keeping part of it.
+/// The most bytes of an uploaded CSV file one import READS, so the file this
+/// emulator buffers for a job is bounded.
 ///
 /// One import places at most [`MAX_USERS_PER_POOL`] users, and a CSV row naming
 /// one user is a few hundred bytes of the pool's columns, so a file past this
-/// bound cannot name more users than the pool can hold anyway. The job RELEASES
-/// the file once the import has read it ([`run_user_import`]), so the bound is
-/// what one job holds between its upload and its start.
+/// bound cannot name more users than the pool can hold anyway. The file itself
+/// lives in the object store the job's `PreSignedUrl` addresses
+/// ([`uploaded_user_import_csv`]), and a larger object is reported rather than
+/// buffered whole.
 pub const MAX_USER_IMPORT_CSV_BYTES: usize = 4 * 1024 * 1024;
 
-/// The sentence the CSV upload target answers a body larger than
-/// [`MAX_USER_IMPORT_CSV_BYTES`] with, which states the bound it broke.
+/// The sentence a start refused because the uploaded file is past what one import
+/// reads carries, which states the bound it broke.
 pub fn csv_upload_too_large_message() -> String {
-    format!("A user import job holds a CSV file of at most {MAX_USER_IMPORT_CSV_BYTES} bytes.")
-}
-
-/// The most bytes of UNIMPORTED CSV one user pool retains across all of its
-/// import jobs, which bounds what the pool holds rather than only what one
-/// upload carries: a pool's jobs are started one at a time, so one maximal file
-/// waiting to be imported is what a pool needs to hold, and an upload that would
-/// take it past this is refused rather than kept beside the files already there.
-pub const MAX_USER_IMPORT_CSV_BYTES_PER_POOL: usize = MAX_USER_IMPORT_CSV_BYTES;
-
-/// The sentence the CSV upload target answers a body that would take the pool
-/// past [`MAX_USER_IMPORT_CSV_BYTES_PER_POOL`] with, which states that bound.
-pub fn pool_csv_retention_exceeded_message() -> String {
-    format!(
-        "A user pool holds at most {MAX_USER_IMPORT_CSV_BYTES_PER_POOL} bytes of uploaded CSV \
-         across its user import jobs; start or let expire a job before uploading another file."
-    )
+    format!("A user import job imports a CSV file of at most {MAX_USER_IMPORT_CSV_BYTES} bytes.")
 }
 
 /// The sentence a start refused because the job's CSV file was never uploaded

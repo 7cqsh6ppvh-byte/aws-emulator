@@ -33,12 +33,7 @@
 //!   for is served only to a caller IAM allows to perform it — and, outermost, through
 //!   [`service_common::query_error_envelope::RequestIdReportingOperation::header`], so every
 //!   response an operation produced names
-//!   the request it answers (see "Naming the request a response answers"). The one request
-//!   served from OUTSIDE that table is the write to a user import job's published CSV
-//!   upload target: it names no modelled operation, and naming it here is what puts the
-//!   write behind the emulator's own authentication, so the signature in the query of the
-//!   pre-signed URL this service handed out is verified before a byte is stored (see
-//!   [`user_import_csv`]).
+//!   the request it answers (see "Naming the request a response answers").
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -74,10 +69,7 @@
 //!   Declaring SigV4 for them instead would refuse every OAuth2 client, which presents no
 //!   SigV4 signature and never will.
 //!
-//!   A request a SigV4 principal makes is therefore never served here, and neither is the
-//!   one non-modelled WRITE this endpoint serves whose address IS a SigV4 credential — a
-//!   user import job's CSV upload, served as an operation the router authenticates (see
-//!   `override_operation` above).
+//!   A request a SigV4 principal makes is therefore never served here.
 //! - `override_framework_error` — how this service words a transport-level
 //!   failure the orchestrator detects up front (e.g. a malformed `aws-chunked`
 //!   body). The default returns `None`, keeping the entry's protocol-correct
@@ -118,11 +110,6 @@
 //!
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! the body stay as the renderer wrote them.
-//!
-//! The one response that does not pass through it is a refusal of the pre-signed CSV upload
-//! target a user import job publishes: that plane answers in the envelope of the object
-//! store it belongs to rather than in this service's, and names its request the way such a
-//! store does ([`user_import_csv::UploadPlaneRefusals`], the outermost definition wrapper).
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
@@ -166,9 +153,9 @@ mod cors_preflight;
 /// endpoints — which the pool's own discovery document announces ([`oauth2::answer`]).
 mod oauth2;
 
-/// The CSV upload target a user import job publishes, served as one operation the router
-/// AUTHENTICATES — the pre-signed URL's own signature — before it stores anything
-/// ([`user_import_csv::UserImportCsvUpload`]).
+/// Where the CSV upload target of a user import job is served — the OBJECT STORE this
+/// emulator serves, not this endpoint — and the claim boundary that keeps it there
+/// ([`user_import_csv`]).
 mod user_import_csv;
 
 /// Whether IAM lets a request perform the action it names, which is decided in front of
@@ -308,13 +295,8 @@ const RESOURCE_ARN_MEMBER_PATH: &str = "resourceArn";
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its three framework-level error renderers wrapped so a
     /// response no operation produced still names the request it answers (see the module
-    /// docs), and, outside that, so a refusal of the pre-signed CSV upload target is
-    /// answered in that plane's own envelope rather than in this service's
-    /// ([`user_import_csv::UploadPlaneRefusals`]). Identity, the protocol and the operations
-    /// are the generated entry's untouched.
-    entry: user_import_csv::UploadPlaneRefusals<
-        RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
-    >,
+    /// docs). Identity, the protocol and the operations are the generated entry's untouched.
+    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
     /// The shared engine, so the non-API routes a user-pool endpoint serves
     /// (the pool's JSON Web Key Set and a level's hosted logo image, see
     /// [`EmulatedService::override_routing_error`]) can be answered from this
@@ -333,11 +315,6 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// model declares, answering an error the way this endpoint is recorded answering one
     /// (see [`error_wire`]).
     protocol: error_wire::ErrorWireProtocol,
-    /// The upload target a user import job publishes, as one operation this service names
-    /// from [`EmulatedService::override_operation`] so the router VERIFIES the pre-signed
-    /// URL's own signature before the file is stored ([`user_import_csv`]). Built from the
-    /// SAME shared engine, so the file lands in the store `StartUserImportJob` reads.
-    csv_upload: user_import_csv::UserImportCsvUpload<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -350,12 +327,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // read/write kind of each call are stated once, in [`management_events`].
         let audited = management_events::audited_table(&engine);
         Self {
-            entry: user_import_csv::UploadPlaneRefusals::new(
-                RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
-                    Arc::clone(&engine),
-                )),
-            ),
-            csv_upload: user_import_csv::UserImportCsvUpload::new(Arc::clone(&engine)),
+            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
+                Arc::clone(&engine),
+            )),
             engine,
             audited,
             protocol: error_wire::ErrorWireProtocol::new(),
@@ -1023,10 +997,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The router reads it through this one accessor. Do not edit the entry: what is
         // handed back is the shared `RequestIdEnvelopeDefinition`, which reads identity,
         // protocol and the routing table straight off that entry and adds the request-id
-        // header to the three error renderers (see the module docs), under
-        // `user_import_csv::UploadPlaneRefusals`, which answers a refusal of the pre-signed
-        // CSV upload target in that plane's own envelope and leaves every other request to
-        // the renderers below it.
+        // header to the three error renderers (see the module docs).
         &self.entry
     }
 
@@ -1087,16 +1058,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             || (parts.method == http::Method::GET
                 && well_known_route(&parts.uri.to_string()).is_some())
             // The CSV upload target of a user import job
-            // (`UserImportJobType.PreSignedUrl`) is written by whatever client
-            // holds the locator this service handed out, with no `X-Amz-Target`
-            // and no credential of its own — exactly as a pre-signed S3 URL is
-            // written: the presigned query IS its credential. A PUT of exactly
-            // that path is therefore claimed here, so the file can really be
-            // uploaded to the URL this service reported; the write is then served
-            // as an operation the router VERIFIES that signature against
-            // ([`user_import_csv`], named from [`EmulatedService::override_operation`]).
-            || (parts.method == http::Method::PUT
-                && user_import_csv_route(&parts.uri.to_string()).is_some())
+            // (`UserImportJobType.PreSignedUrl`) is NOT claimed here: it is "the
+            // Amazon S3 pre-signed URL for CSV upload", an address of the OBJECT
+            // STORE this emulator serves, so the store claims and verifies that
+            // write and holds the object the import then reads
+            // (`crate::state::user_import_upload`).
             // A CORS PREFLIGHT of this API is sent by a browser before it makes any
             // call to the endpoint: unsigned, with no `X-Amz-Target` to name this
             // service by (it is asking whether that very header may be SENT), and
@@ -1137,17 +1103,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // name resolves to `None` here exactly as it does in the generated table (the two
         // non-modelled GET routes below are among them), so the router's routing-error
         // path is unchanged.
-        //
-        // The one request served from OUTSIDE that table is the write to a user import
-        // job's published CSV upload target: it names no modelled operation, so the key
-        // below resolves nothing for it, and naming the plane HERE is what puts the write
-        // behind the emulator's own authentication — the router verifies the request
-        // against the schemes that operation declares before running it, which is the
-        // signature in the query of the pre-signed URL this service handed out
-        // ([`user_import_csv`]).
-        if user_import_csv::UserImportCsvUpload::<Eng>::serves(req) {
-            return Some(&self.csv_upload);
-        }
         let key = self.entry.protocol().routing_key(req).ok()?;
         self.audited.get(key)
     }
@@ -1256,10 +1211,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if let Some(answered) = oauth2::answer(&*self.engine, req) {
             return Some(answered);
         }
-        // The CSV upload target of a user import job is NOT answered here: its caller holds
-        // a SigV4 credential — the presigned query of the address this service handed out —
-        // so it is served as an operation the router VERIFIES that signature against
-        // ([`user_import_csv`], named from `override_operation`), and a request that reaches
+        // The CSV upload target of a user import job is NOT answered here: it is an
+        // address of the OBJECT STORE this emulator serves, which claims and verifies that
+        // write itself (`crate::state::user_import_upload`), so a request that reaches
         // this seam named no route of this endpoint at all.
         if req.method() != "GET" {
             return None;
@@ -1427,33 +1381,6 @@ fn hosted_css_route(uri: &str) -> Option<(&str, &str, &str)> {
         && is_client_id_shaped(client_id)
         && crate::state::is_css_version_shaped(css_version))
     .then_some((user_pool_id, client_id, css_version))
-}
-
-/// The pool and the job whose user-import CSV upload target `uri` addresses, for
-/// a request path of the form `/user-import-jobs/<UserPoolId>/<JobId>`, and
-/// `None` for every other path.
-///
-/// This is the path [`crate::state::user_import_csv_upload_url`] builds — the two
-/// read the same [`crate::state::USER_IMPORT_CSV_ROUTE`], so a locator this
-/// service hands out and the route that accepts the upload cannot drift. Both
-/// ids have to have the FORM this service mints them in, so a path of the same
-/// shape addressed to another mounted service is not mistaken for a locator this
-/// service published.
-///
-/// The PATH is read the one way the seams of this endpoint read one
-/// ([`request_path::of`]), so an address followed over HTTP/1 — where the request
-/// carries the path alone — and the same address followed through the in-process
-/// front door — where it carries the absolute URI the locator states — name one
-/// upload target.
-fn user_import_csv_route(uri: &str) -> Option<(&str, &str)> {
-    let path = request_path::of(uri);
-    let (prefix, tail) = path.strip_prefix('/')?.split_once('/')?;
-    if prefix != crate::state::USER_IMPORT_CSV_ROUTE {
-        return None;
-    }
-    let (user_pool_id, job_id) = tail.split_once('/')?;
-    (is_user_pool_id_shaped(user_pool_id) && crate::state::is_user_import_job_id_shaped(job_id))
-        .then_some((user_pool_id, job_id))
 }
 
 /// Whether `candidate` has the form of a `UserPoolIdType`: the modelled pattern

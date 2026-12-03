@@ -28,9 +28,10 @@
 //!   whatever that document says, and the identical start succeeds once the SAME
 //!   role's trust policy is corrected in place.
 //!
-//! The upload target's own bound is pinned beside them: a job holds a file up to
-//! `MAX_USER_IMPORT_CSV_BYTES` and the target refuses a larger body rather than
-//! keeping part of it.
+//! The upload target's own bound is pinned beside them: what a job's upload
+//! address HOLDS decides the start — nothing an import can read is the file that
+//! never arrived, a file up to `MAX_USER_IMPORT_CSV_BYTES` is imported, and one
+//! past that states the bound it broke rather than being buffered whole.
 //!
 //! The roles and their trust documents are IAM's OWN records, written through
 //! IAM's own `CreateRole` and `UpdateAssumeRolePolicy` over the same engine, so
@@ -77,23 +78,31 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 /// How long one look at the stored job waits before the next one.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// This service alone, on its own engine: there is no IAM to ask about any role,
-/// which is what the import rule's rows are driven against.
+/// This service and the OBJECT STORE its pre-signed CSV upload addresses name, on
+/// one engine: there is no IAM to ask about any role, which is what the import
+/// rule's rows are driven against.
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(cognito_idp::EmulatedService::new(engine));
+    router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        engine,
+    ));
     router
 }
 
-/// This service over the SAME engine as IAM, so a role resolves in the service
-/// that owns it — exactly what `core/router` assembles.
+/// This service over the SAME engine as IAM and the object store, so a role and an
+/// uploaded file each resolve in the service that owns it — exactly what
+/// `core/router` assembles.
 fn router_with_iam() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
     router.register_service(
         service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
     );
@@ -209,11 +218,14 @@ async fn put_csv(router: &MultiServiceRouter, case: &str, job: &Value, body: Vec
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the job carries a PreSignedUrl, got {job}"));
     let path = crate::user_import_csv_presigned_target::locator_target(case, url);
+    let (encryption_header, encryption) =
+        crate::user_import_csv_presigned_target::ENCRYPTION_HEADER;
     let request = http::Request::builder()
         .method("PUT")
         .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
+        .header(encryption_header, encryption)
         .body(Bytes::from(body))
         .expect("the request is well formed");
     let response = router.dispatch(request).await;
@@ -233,54 +245,81 @@ async fn upload_csv(router: &MultiServiceRouter, case: &str, job: &Value, file: 
     );
 }
 
-/// The file a job holds is bounded, so the upload target takes a body up to the
-/// bound and refuses one past it rather than keeping part of it — and a refused
-/// upload leaves the job with nothing to import, so the start is still refused for
-/// the file that never arrived.
+/// What a start finds at the job's upload address decides whether the import runs,
+/// and a refusal states what was wrong with the FILE: an address holding nothing
+/// an import can read — no object at all, or one of no bytes — is the file that
+/// never arrived, and one holding a file past what an import reads states the
+/// bound it broke rather than claiming nothing was uploaded.
+///
+/// The rows differ along what the address holds: nothing, an empty object, a file
+/// exactly at the bound, and a file one byte past it. The object store takes every
+/// one of those writes, because the bound is this import's, not the store's.
 #[tokio::test]
-async fn the_upload_target_refuses_a_body_past_the_bound_it_holds() {
+async fn what_the_upload_address_holds_decides_the_start_and_its_refusal() {
     let bound = cognito_idp::state::MAX_USER_IMPORT_CSV_BYTES;
-    // Each row: how big the body is relative to the bound, and the status the
-    // target answers. The padding is CSV comment-free filler behind a header row
-    // the pool can read, so only the SIZE differs between the rows.
+    // The padding is filler behind a header row the pool can read, so only the SIZE
+    // differs between the rows that carry a file.
     let header = "cognito:username\n";
-    for (case, size, expected) in [
-        ("a body exactly at the bound", bound, 200_u16),
-        ("a body one byte past the bound", bound + 1, 400_u16),
-    ] {
+    let file_of = |size: usize| {
+        let mut body = header.as_bytes().to_vec();
+        body.resize(size, b'a');
+        body
+    };
+    let rows: [(&str, Option<Vec<u8>>, bool); 4] = [
+        ("no upload at all", None, false),
+        ("an object of no bytes", Some(Vec::new()), false),
+        ("a file exactly at the bound", Some(file_of(bound)), true),
+        ("a file one byte past the bound", Some(file_of(bound + 1)), false),
+    ];
+    for (case, uploaded, starts) in rows {
         let router = router();
         let user_pool_id = pool(&router, "import-bound-pool", Vec::new()).await;
         let job = create_job(&router, &user_pool_id, "bound-job", UNRESOLVED_ROLE).await;
         let job_id = job["JobId"].as_str().expect("a minted job id").to_string();
-        let mut body = header.as_bytes().to_vec();
-        body.resize(size, b'a');
-        let (status, answer) = put_csv(&router, case, &job, body).await;
-        assert_eq!(
-            status, expected,
-            "case {case:?}: expected HTTP {expected} for {size} bytes, got {status} with {answer}"
-        );
-        if expected != 200 {
-            // The refusal states the bound it broke, and nothing was kept: the job
-            // has no file to import, so the start is refused for that.
-            assert!(
-                answer.contains(&bound.to_string()),
-                "case {case:?}: the refusal states the bound, got {answer}"
-            );
-            let (start_status, payload) = call(
-                &router,
-                "StartUserImportJob",
-                &json!({ "UserPoolId": user_pool_id, "JobId": job_id }),
-            )
-            .await;
+        let size = uploaded.as_ref().map(Vec::len);
+        if let Some(body) = uploaded {
+            let (status, answer) = put_csv(&router, case, &job, body).await;
             assert_eq!(
-                start_status, 400,
-                "case {case:?}: a job with no uploaded file cannot be started, got {start_status} with {payload}"
-            );
-            assert!(
-                error_code(&payload).ends_with("PreconditionNotMetException"),
-                "case {case:?}: expected PreconditionNotMetException, got {payload}"
+                status, 200,
+                "case {case:?}: the object store takes the write of {size:?} bytes, got \
+                 {status} with {answer}"
             );
         }
+        let (start_status, payload) = call(
+            &router,
+            "StartUserImportJob",
+            &json!({ "UserPoolId": user_pool_id, "JobId": job_id }),
+        )
+        .await;
+        if starts {
+            assert_eq!(
+                start_status, 200,
+                "case {case:?}: a file within the bound is imported, got {start_status} with \
+                 {payload}"
+            );
+            continue;
+        }
+        assert_eq!(
+            start_status, 400,
+            "case {case:?}: the import cannot read that upload, got {start_status} with \
+             {payload}"
+        );
+        assert!(
+            error_code(&payload).ends_with("PreconditionNotMetException"),
+            "case {case:?}: expected PreconditionNotMetException, got {payload}"
+        );
+        // The refusal states what was wrong with the file: the bound only where the
+        // file broke one, and otherwise that no file arrived.
+        let stated = if size.is_some_and(|size| size > bound) {
+            cognito_idp::state::csv_upload_too_large_message()
+        } else {
+            cognito_idp::state::no_csv_uploaded_message(&job_id)
+        };
+        assert_eq!(
+            message_of(&payload),
+            stated,
+            "case {case:?}: expected the refusal to state {stated:?}, got {payload}"
+        );
     }
 }
 
@@ -996,39 +1035,41 @@ async fn an_upper_case_verified_flag_imports_a_user_that_signs_in() {
     );
 }
 
-/// The bytes one POOL retains across its jobs are bounded too, not just the bytes
-/// of one upload: a second job's file is refused while another job of the same
-/// pool still holds a maximal one, so the pool cannot be made to hold a file per
-/// job it can have.
+/// Each job's file is its OWN: a write to one job's published address leaves every
+/// other job of the same pool with nothing to import, and each job imports the file
+/// written to its own address.
 #[tokio::test]
-async fn a_pool_holds_a_bounded_amount_of_uploaded_csv_across_its_jobs() {
-    let case = "a second job's file while the first still holds the bound";
-    let bound = cognito_idp::state::MAX_USER_IMPORT_CSV_BYTES_PER_POOL;
+async fn each_jobs_file_is_the_one_written_to_its_own_address() {
+    let case = "two jobs of one pool, each with its own file";
     let router = router();
-    let user_pool_id = pool(&router, "import-pool-bound-pool", Vec::new()).await;
-    let first = create_job(&router, &user_pool_id, "bound-job-one", UNRESOLVED_ROLE).await;
-    let second = create_job(&router, &user_pool_id, "bound-job-two", UNRESOLVED_ROLE).await;
+    let user_pool_id = pool(&router, "import-pool-per-job-pool", Vec::new()).await;
+    let first = create_job(&router, &user_pool_id, "per-job-one", UNRESOLVED_ROLE).await;
+    let second = create_job(&router, &user_pool_id, "per-job-two", UNRESOLVED_ROLE).await;
 
-    let mut body = b"cognito:username\n".to_vec();
-    body.resize(bound, b'a');
-    let (status, answer) = put_csv(&router, case, &first, body.clone()).await;
+    // Only the first job's address is written to.
+    upload_csv(
+        &router,
+        case,
+        &first,
+        "cognito:username\nalice\n",
+    )
+    .await;
+
+    // The job whose address was written to imports its file; the other has none.
+    let (status, payload) = call(
+        &router,
+        "StartUserImportJob",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "JobId": first["JobId"].as_str().expect("a minted job id"),
+        }),
+    )
+    .await;
     assert_eq!(
         status, 200,
-        "case {case:?}: the first job's file is within the pool's bound, got {status} with {answer}"
+        "case {case:?}: the job whose file arrived is started, got {status} with {payload}"
     );
-
-    let (status, answer) = put_csv(&router, case, &second, body).await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: expected HTTP 400 once the pool already holds the bound, got {status} with {answer}"
-    );
-    assert!(
-        answer.contains(&bound.to_string()),
-        "case {case:?}: the refusal states the pool's bound, got {answer}"
-    );
-    // The refused upload kept nothing, so the second job still has no file to
-    // import while the first one does.
-    let (start_status, payload) = call(
+    let (status, payload) = call(
         &router,
         "StartUserImportJob",
         &json!({
@@ -1038,12 +1079,20 @@ async fn a_pool_holds_a_bounded_amount_of_uploaded_csv_across_its_jobs() {
     )
     .await;
     assert_eq!(
-        start_status, 400,
-        "case {case:?}: the job whose upload was refused cannot be started, got {start_status} with {payload}"
+        status, 400,
+        "case {case:?}: the job nothing was written to has no file to import, got {status} \
+         with {payload}"
     );
     assert!(
         error_code(&payload).ends_with("PreconditionNotMetException"),
         "case {case:?}: expected PreconditionNotMetException, got {payload}"
+    );
+    assert_eq!(
+        message_of(&payload),
+        cognito_idp::state::no_csv_uploaded_message(
+            second["JobId"].as_str().expect("a minted job id")
+        ),
+        "case {case:?}: the refusal names the job that has no file, got {payload}"
     );
 }
 

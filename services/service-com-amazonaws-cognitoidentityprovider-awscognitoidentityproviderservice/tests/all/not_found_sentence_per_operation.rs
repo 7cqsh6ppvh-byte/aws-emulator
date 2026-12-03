@@ -75,11 +75,15 @@ const ABSENT_POOLS: [&str; 3] = [
     "us-west-2_ZZZZZZZZZ",
 ];
 
-/// One emulator with just this service mounted.
+/// One emulator with this service and the OBJECT STORE its pre-signed CSV upload
+/// addresses name, which is the service that serves those uploads.
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
-    router.register_service(cognito_idp::EmulatedService::new(engine));
+    router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        engine,
+    ));
     router.set_request_authentication(false);
     router
 }
@@ -220,13 +224,16 @@ async fn import_job(
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: a created job carries its locator: {job}"));
     let path = crate::user_import_csv_presigned_target::locator_target(case, url);
-    // The ANONYMOUS `PUT` a client writes the CSV file with: no credential and
-    // no `X-Amz-Target`, only the locator this service handed out.
+    let (encryption_header, encryption) =
+        crate::user_import_csv_presigned_target::ENCRYPTION_HEADER;
+    // The ANONYMOUS `PUT` a client writes the CSV file with: no credential of its
+    // own and only the header the address's signature binds.
     let request = http::Request::builder()
         .method("PUT")
         .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
+        .header(encryption_header, encryption)
         .body(Bytes::from(CSV_FILE))
         .expect("the request is well formed");
     let response = router.dispatch(request).await;

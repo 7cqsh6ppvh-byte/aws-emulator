@@ -114,11 +114,15 @@ struct Emulator {
     router: MultiServiceRouter,
 }
 
-/// One emulator with just this service mounted.
+/// One emulator with this service and the OBJECT STORE its pre-signed CSV upload
+/// addresses name, which is the service that serves those uploads.
 fn emulator() -> Emulator {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
     router.set_request_authentication(false);
     Emulator { engine, router }
 }
@@ -1323,11 +1327,14 @@ async fn job_with_file(
         .as_str()
         .unwrap_or_else(|| panic!("a created job carries its locator, got {job}"));
     let path = crate::user_import_csv_presigned_target::locator_target("an upload", url);
+    let (encryption_header, encryption) =
+        crate::user_import_csv_presigned_target::ENCRYPTION_HEADER;
     let request = http::Request::builder()
         .method("PUT")
         .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
+        .header(encryption_header, encryption)
         .body(Bytes::from(file))
         .expect("the request is well formed");
     let response = instance.router.dispatch(request).await;

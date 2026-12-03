@@ -136,31 +136,34 @@ pub enum ImportRefusal {
     NotWaiting(&'static str),
     /// No CSV file is waiting at the job's upload target.
     NoCsvUploaded,
+    /// A file is waiting there and it carries more than one import reads
+    /// ([`MAX_USER_IMPORT_CSV_BYTES`]).
+    CsvTooLarge,
 }
 
-/// The file one accepted start will read, taken out of the job by the same lock
-/// that recorded the start.
+/// The file one accepted start will read, paired with the template it is judged
+/// against by the same lock that recorded the start.
 #[derive(Debug)]
 pub struct AcceptedImport {
     /// The pool's own import template, read while the pool was locked, which the
     /// file's header row is judged against.
     template: Vec<String>,
-    /// The file itself, which the job no longer holds.
+    /// The file itself, as it was read back from the job's upload target.
     csv: Vec<u8>,
 }
 
-/// Accept the start of the user import job `job_id` of `user_pool_id` at `now`,
-/// under ONE short lock: check the preconditions a start has to meet, take the
-/// uploaded file out of the job and record the start ([`UserImportJob::start`]),
-/// so the job is `Pending` — and no longer startable — before the import runs.
+/// Accept the start of the user import job `job_id` of `user_pool_id` at `now`
+/// with `uploaded`, the file read back from the address the job published
+/// ([`uploaded_user_import_csv`]), under ONE short lock: check the preconditions a
+/// start has to meet and record the start ([`UserImportJob::start`]), so the job
+/// is `Pending` — and no longer startable — before the import runs.
 ///
-/// The file leaves the job here because the import reads it once and nothing reads
-/// it again, so a job does not hold its upload for the rest of its life.
-/// [`run_user_import`] then places its rows.
+/// [`run_user_import`] then places the file's rows.
 pub fn begin_user_import(
     state: &ServiceStore,
     user_pool_id: &str,
     job_id: &str,
+    uploaded: UploadedCsv,
     now: SystemTime,
 ) -> Result<AcceptedImport, ImportRefusal> {
     let mut guard = state.lock();
@@ -183,13 +186,16 @@ pub fn begin_user_import(
     }
     // "Instructs your user pool to start importing users from a CSV file"
     // (`StartUserImportJob`), and the file is the one uploaded to the job's
-    // `PreSignedUrl` — so a job whose upload target was never written to has
-    // nothing to import. Asked before the status move is stored, so a refused start
-    // leaves the job `Created` and startable once its CSV arrives.
-    if !job.has_uploaded_csv() {
-        return Err(ImportRefusal::NoCsvUploaded);
-    }
-    let csv = ::std::mem::take(&mut job.csv);
+    // `PreSignedUrl` — so a job whose upload address holds nothing an import can
+    // read (no object, or one of no bytes, which carries neither the header row nor
+    // a user) has nothing to import, and one holding a file past what an import
+    // reads has none it can read. Asked before the status move is stored, so a
+    // refused start leaves the job `Created` and startable once its CSV arrives.
+    let csv = match uploaded {
+        UploadedCsv::Served(csv) => csv,
+        UploadedCsv::Absent => return Err(ImportRefusal::NoCsvUploaded),
+        UploadedCsv::TooLarge => return Err(ImportRefusal::CsvTooLarge),
+    };
     job.start(now);
     Ok(AcceptedImport { template, csv })
 }
