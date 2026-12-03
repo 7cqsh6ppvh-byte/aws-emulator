@@ -23,7 +23,9 @@
 //! A replaced element is the element the request supplied and nothing more: a
 //! sub-attribute the `AttributeValue` does not name is absent from the stored element,
 //! and so from every later response, rather than being merged in from the element it
-//! replaced or taken from the model's `@default`.
+//! replaced or taken from the model's `@default`. The entries of one multi-valued
+//! attribute are also held to the rule BETWEEN them: at most one of them may designate
+//! itself the user's primary one (`crate::state::single_primary_designation`).
 //!
 //! The operations apply in request order, so a later one naming the same path wins.
 //! Paths and the member names inside an `AttributeValue` are matched without regard to
@@ -701,7 +703,11 @@ fn set_name_part(
 /// and the model gives each of them a MINIMUM of 1, so an array must carry between one
 /// and `max` entries: an empty one is refused, and removal is what the valueless
 /// operation is for.
-fn entries<T>(
+///
+/// The entries are also held to the rule BETWEEN them: at most one of them may designate
+/// itself the user's primary one ([`crate::state::single_primary_designation`]), which
+/// every multi-valued attribute this reads is subject to.
+fn entries<T: crate::state::PrimaryDesignation>(
     value: Option<&::aws_smithy_types::Document>,
     path: &str,
     max: usize,
@@ -732,10 +738,12 @@ fn entries<T>(
             items.len()
         ));
     }
-    items
+    let decoded = items
         .iter()
         .map(|item| decode(&object(item, path, shape, members)?, path))
-        .collect()
+        .collect::<Result<Vec<T>, String>>()?;
+    crate::state::single_primary_designation(&decoded)?;
+    Ok(decoded)
 }
 
 /// One `Email` entry.

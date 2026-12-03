@@ -6,6 +6,10 @@
 //! `UserArn` and first `Revision` and persisting every profile member it was given, so
 //! a later `DescribeUser` reports exactly what was stored.
 //!
+//! A multi-valued attribute the request carries designates at most ONE of its entries
+//! the user's primary one, so a create that would store two primaries is refused rather
+//! than persisted (`crate::state::single_primary_designation`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -230,6 +234,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A multi-valued attribute designates at most ONE of its entries the user's
+        // primary one, so a create that would store two is refused with the modelled
+        // `ValidationException` and stores nothing. Asked of the REQUEST alone, like the
+        // reserved-name rule above, so it is answered before any store is resolved.
+        single_primary_designations(&input).map_err(|message| {
+            CreateUserErrorModeled::ValidationException(crate::state::validation(message))
+        })?;
         // Who is creating this user: recorded on the record as its `CreatedBy`, which a
         // later `DescribeUser` reports.
         let created_by = crate::state::caller_principal(&*self.engine, ctx);
@@ -336,4 +347,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.users.insert(user_id, user);
         Ok(output)
     }
+}
+
+/// Why this create cannot be stored, or `Ok(())` when every multi-valued attribute it
+/// carries designates at most one of its entries the user's primary one
+/// ([`crate::state::single_primary_designation`], the one statement of that rule, which
+/// `UpdateUser` holds the same attributes to).
+///
+/// EVERY multi-valued member of the request is asked, not only the one the model states
+/// the rule's example on: each of these element shapes carries the `Primary`
+/// sub-attribute that makes the designation, so each is subject to it.
+fn single_primary_designations(input: &CreateUserInput) -> Result<(), String> {
+    fn designations<T: crate::state::PrimaryDesignation>(
+        entries: Option<&Vec<T>>,
+    ) -> Result<(), String> {
+        crate::state::single_primary_designation(entries.map_or(&[][..], |entries| &entries[..]))
+    }
+
+    designations(input.emails.as_ref())?;
+    designations(input.addresses.as_ref())?;
+    designations(input.phone_numbers.as_ref())?;
+    designations(input.photos.as_ref())?;
+    designations(input.roles.as_ref())
 }

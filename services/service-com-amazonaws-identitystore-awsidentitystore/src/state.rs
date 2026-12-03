@@ -1360,6 +1360,87 @@ pub fn reserved_identity_name_message() -> String {
     )
 }
 
+// ---------------------------------------------------------------------------
+// The primary designation inside a user's multi-valued attribute, shared by the two
+// doors that WRITE one: `CreateUser`'s members and `UpdateUser`'s attribute operations.
+// ---------------------------------------------------------------------------
+
+/// How many entries of ONE multi-valued attribute of a user may be designated the
+/// primary one.
+///
+/// The model states the rule on the sub-attribute that makes the designation: "Only one
+/// photo can be designated as primary per user"
+/// (`smithy_query(query="shape",shape="Photo")`, member `Primary`), and gives every
+/// element of a multi-valued attribute the same `Primary` sub-attribute — "whether this
+/// is the primary … for the associated resource" — so an attribute of a user has at most
+/// one primary entry whichever attribute it is. A list carrying two is not a state a user
+/// can be in, so the request that would store one is refused rather than persisted.
+pub const MAX_PRIMARY_DESIGNATIONS: usize = 1;
+
+/// One element of a multi-valued attribute of a user, as the primary-designation rule
+/// sees it.
+pub trait PrimaryDesignation {
+    /// What one entry of this attribute is CALLED in the refusal the rule raises, as the
+    /// model's own wording for that element names it (`Photo` is "photo", `Email` is an
+    /// "email address"). One catalog, so both write doors word the refusal alike.
+    const ENTRY: &'static str;
+
+    /// Whether this entry designates itself the user's primary one — its `Primary` is
+    /// present and set. An entry that carries no `Primary` designates nothing: the
+    /// model's `@default` for the sub-attribute is `false`.
+    fn designates_primary(&self) -> bool;
+}
+
+/// Implement the rule's view of each element shape that carries a `Primary`
+/// sub-attribute (`smithy_query(query="shape",shape="Email,Address,PhoneNumber,Photo,Role")`).
+macro_rules! primary_designation {
+    ($($element:ty => $entry:literal),+ $(,)?) => {
+        $(
+            impl PrimaryDesignation for $element {
+                const ENTRY: &'static str = $entry;
+
+                fn designates_primary(&self) -> bool {
+                    self.primary == Some(true)
+                }
+            }
+        )+
+    };
+}
+
+primary_designation! {
+    Email => "email address",
+    Address => "address",
+    PhoneNumber => "phone number",
+    Photo => "photo",
+    Role => "role",
+}
+
+/// Why the entries a request gives one multi-valued attribute cannot be stored, or
+/// `Ok(())` when at most [`MAX_PRIMARY_DESIGNATIONS`] of them designates the primary one.
+///
+/// Asked of the entries the attribute is being SET to, which is the whole attribute: both
+/// doors write such an attribute wholesale, so the list in hand is the list the user would
+/// then have.
+pub fn single_primary_designation<T: PrimaryDesignation>(entries: &[T]) -> Result<(), String> {
+    let designated = entries
+        .iter()
+        .filter(|entry| entry.designates_primary())
+        .count();
+    if designated > MAX_PRIMARY_DESIGNATIONS {
+        return Err(multiple_primary_designations_message(T::ENTRY));
+    }
+    Ok(())
+}
+
+/// The message a request designating more than one entry of an attribute as primary is
+/// refused with: the rule as the model words it, naming the kind of entry it is about.
+///
+/// It echoes nothing the caller sent — every value sub-attribute of these elements is
+/// `@sensitive` — and no count, so the sentence states the rule and not one request.
+pub fn multiple_primary_designations_message(entry: &str) -> String {
+    format!("Only one {entry} can be designated as primary per user")
+}
+
 /// The modelled `InternalServerException` a handler answers when it cannot reach this
 /// service's store at all.
 ///

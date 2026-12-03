@@ -22,6 +22,10 @@
 //! rather than copied: every call still goes through the production
 //! [`MultiServiceRouter`] front door and nothing reaches into the state struct.
 //!
+//! One suite — [`a_multi_valued_attribute_designates_at_most_one_primary_entry`] — also
+//! drives `CreateUser`'s own multi-valued members, because the rule it asserts is a rule
+//! about the ENTRIES of such an attribute and so belongs to both doors that write one.
+//!
 //! One suite — [`a_released_user_name_claim_is_only_ever_this_users_own`] — SEEDS a
 //! store state the API itself cannot reach (an index entry recording a user other than
 //! the one holding the name) before driving the operation; everything it then asserts
@@ -2271,5 +2275,279 @@ async fn both_update_operations_refuse_an_unowned_path_against_an_id_no_create_m
                 "case {path:?}: expected both updates to refuse the path alike, got {message:?}"
             );
         }
+    }
+}
+
+/// The sentence a request designating more than one of a user's photos primary is
+/// refused with: the rule as the model states it on the sub-attribute that makes the
+/// designation — "Only one photo can be designated as primary per user"
+/// (`smithy_query(query="shape",shape="Photo")`, member `Primary`).
+const ONE_PRIMARY_PHOTO: &str = "Only one photo can be designated as primary per user";
+
+/// A photo entry for one row: `Photo$Value` is the shape's only required member, so each
+/// entry carries one, and `primary` says which `Primary` sub-attribute it sends — `None`
+/// for an entry that names none at all.
+fn photo(index: usize, primary: Option<bool>) -> Value {
+    let mut entry = json!({ "Value": format!("https://example.invalid/{index}.png") });
+    if let Some(primary) = primary {
+        entry["Primary"] = json!(primary);
+    }
+    entry
+}
+
+/// The photo lists a request may NOT store: more than one entry designating itself the
+/// user's primary photo.
+///
+/// The rows differ along what the rule generalises over — how many entries the list
+/// carries (two and three, the modelled maximum), WHICH of them designate primary
+/// (adjacent, the first and the last, every one), and whether a non-primary entry sits
+/// between them (absent `Primary` and an explicit `false`).
+fn more_than_one_primary_photo() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "two photos, both designating primary",
+            json!([photo(1, Some(true)), photo(2, Some(true))]),
+        ),
+        (
+            "three photos, the first and the last designating primary",
+            json!([photo(1, Some(true)), photo(2, None), photo(3, Some(true))]),
+        ),
+        (
+            "three photos, the first two designating primary",
+            json!([photo(1, Some(true)), photo(2, Some(true)), photo(3, None)]),
+        ),
+        (
+            "three photos, all designating primary",
+            json!([
+                photo(1, Some(true)),
+                photo(2, Some(true)),
+                photo(3, Some(true))
+            ]),
+        ),
+        (
+            "two primaries with an explicitly non-primary photo between them",
+            json!([
+                photo(1, Some(true)),
+                photo(2, Some(false)),
+                photo(3, Some(true))
+            ]),
+        ),
+    ]
+}
+
+/// The photo lists a request MAY store: at most one entry designates primary.
+///
+/// The rows span the other side of the same bound — exactly one designation, none at
+/// all, and every entry explicitly not primary — over one, two and three entries.
+fn at_most_one_primary_photo() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "one photo designating primary",
+            json!([photo(1, Some(true))]),
+        ),
+        (
+            "three photos, exactly one designating primary",
+            json!([photo(1, Some(true)), photo(2, None), photo(3, None)]),
+        ),
+        (
+            "three photos, the last designating primary",
+            json!([photo(1, None), photo(2, Some(false)), photo(3, Some(true))]),
+        ),
+        (
+            "three photos, none designating primary",
+            json!([photo(1, None), photo(2, None), photo(3, None)]),
+        ),
+        (
+            "two photos, each explicitly not primary",
+            json!([photo(1, Some(false)), photo(2, Some(false))]),
+        ),
+    ]
+}
+
+/// At most ONE entry of a multi-valued attribute of a user designates itself the primary
+/// one, at BOTH doors that write such an attribute: `UpdateUser`'s `photos` operation and
+/// `CreateUser$Photos`.
+///
+/// The rule: the entries of one multi-valued attribute of a user designate at most one
+/// primary, so a request supplying two is refused with `ValidationException` and stores
+/// nothing, while a list designating one or none is stored and reported. `Photos` is the
+/// attribute the rows are driven over because it is the only one the model lets carry
+/// more than one entry (`length 1..3`; the others are `length 1..1`), and those
+/// single-entry attributes are driven too — one primary each, which is still accepted.
+#[tokio::test]
+async fn a_multi_valued_attribute_designates_at_most_one_primary_entry() {
+    let router = emulator();
+    let case = "one primary per attribute";
+
+    // The update door, against a user that already holds a photo of its own, so a
+    // refused update is shown to have changed nothing.
+    let held = json!([{ "Value": "https://example.invalid/held.png", "Primary": true }]);
+    let user = create_user(&router, json!({ "UserName": user_name(case, 0) }), case).await;
+    update(&router, &user, set("photos", held.clone()), case).await;
+    let before = describe(&router, &user, case).await;
+
+    for (row, photos) in &more_than_one_primary_photo() {
+        let refusal = refused(
+            &router,
+            "UpdateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserId": user,
+                "Operations": set("photos", photos.clone()),
+            }),
+            400,
+            "ValidationException",
+            row,
+        )
+        .await;
+        let message = error_message(&refusal);
+        assert_eq!(
+            message, ONE_PRIMARY_PHOTO,
+            "case {row:?}: expected the refusal to state the rule, got {message:?}"
+        );
+        let after = describe(&router, &user, row).await;
+        assert_eq!(
+            after, before,
+            "case {row:?}: expected a refused update to leave the user unchanged"
+        );
+    }
+
+    // The members inside an `AttributeValue` are matched without regard to case, so a
+    // designation spelled `primary` is the same designation and is counted as one.
+    let lower_case = refused(
+        &router,
+        "UpdateUser",
+        json!({
+            "IdentityStoreId": STORE,
+            "UserId": user,
+            "Operations": set(
+                "photos",
+                json!([
+                    { "value": "https://example.invalid/1.png", "primary": true },
+                    { "value": "https://example.invalid/2.png", "primary": true },
+                ]),
+            ),
+        }),
+        400,
+        "ValidationException",
+        case,
+    )
+    .await;
+    assert_eq!(
+        error_message(&lower_case),
+        ONE_PRIMARY_PHOTO,
+        "case {case:?}: expected a lower-cased Primary to designate a primary photo too"
+    );
+
+    // The create door refuses the same lists — and stores nothing: the `UserName` the
+    // refused create would have claimed is still free, so a later create takes it.
+    for (index, (row, photos)) in more_than_one_primary_photo().iter().enumerate() {
+        let claimed = user_name(row, index);
+        let refusal = refused(
+            &router,
+            "CreateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserName": claimed.clone(),
+                "Photos": photos.clone(),
+            }),
+            400,
+            "ValidationException",
+            row,
+        )
+        .await;
+        let message = error_message(&refusal);
+        assert_eq!(
+            message, ONE_PRIMARY_PHOTO,
+            "case {row:?}: expected the create door to state the same rule, got {message:?}"
+        );
+        let created = create_user(&router, json!({ "UserName": claimed }), row).await;
+        assert_absent(&describe(&router, &created, row).await, "Photos", row);
+    }
+
+    // A list designating at most one primary is stored by both doors and reported as it
+    // was sent.
+    for (index, (row, photos)) in at_most_one_primary_photo().iter().enumerate() {
+        let updated = create_user(
+            &router,
+            json!({ "UserName": user_name(row, 100 + index) }),
+            row,
+        )
+        .await;
+        update(&router, &updated, set("photos", photos.clone()), row).await;
+        assert_member(
+            &describe(&router, &updated, row).await,
+            "Photos",
+            photos,
+            row,
+        );
+
+        let created = create_user(
+            &router,
+            json!({ "UserName": user_name(row, 200 + index), "Photos": photos.clone() }),
+            row,
+        )
+        .await;
+        assert_member(
+            &describe(&router, &created, row).await,
+            "Photos",
+            photos,
+            row,
+        );
+    }
+
+    // Every other multi-valued attribute of a user is modelled `length 1..1`, so one
+    // designation is the most it can carry — and that one is still stored by both doors.
+    // (case, the AttributePath, the member DescribeUser reports it as, the entries)
+    let single_entry: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "one primary email address",
+            "emails",
+            "Emails",
+            json!([{ "Value": "ada@example.invalid", "Primary": true }]),
+        ),
+        (
+            "one primary phone number",
+            "phoneNumbers",
+            "PhoneNumbers",
+            json!([{ "Value": "+1 (555) 0100", "Primary": true }]),
+        ),
+        (
+            "one primary address",
+            "addresses",
+            "Addresses",
+            json!([{ "Locality": "London", "Primary": true }]),
+        ),
+        (
+            "one primary role",
+            "roles",
+            "Roles",
+            json!([{ "Value": "Researcher", "Primary": true }]),
+        ),
+    ];
+    for (index, (row, path, member, entries)) in single_entry.iter().enumerate() {
+        let updated = create_user(
+            &router,
+            json!({ "UserName": user_name(row, 300 + index) }),
+            row,
+        )
+        .await;
+        update(&router, &updated, set(path, entries.clone()), row).await;
+        assert_member(
+            &describe(&router, &updated, row).await,
+            member,
+            entries,
+            row,
+        );
+
+        let mut body = json!({ "UserName": user_name(row, 400 + index) });
+        body[member] = entries.clone();
+        let created = create_user(&router, body, row).await;
+        assert_member(
+            &describe(&router, &created, row).await,
+            member,
+            entries,
+            row,
+        );
     }
 }
