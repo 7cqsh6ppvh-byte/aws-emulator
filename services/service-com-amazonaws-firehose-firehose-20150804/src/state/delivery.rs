@@ -16,9 +16,10 @@
 //!
 //! * WHEN — `BufferingHints`, whose `SizeInMBs` and `IntervalInSeconds` decide when a
 //!   buffer is flushed ([`delivery_window`]): the interval a destination asks for is the
-//!   WHOLE wait its records get, counted from the instant the buffer opened, and a record
-//!   that arrives while the buffer is already filling rides the flush that buffer is waiting
-//!   for ([`due_at`]). A buffer that has reached `SizeInMBs` is flushed before the interval
+//!   longest its records are held, which is the PERIOD of the stream's own flush cadence
+//!   rather than a wait charged to an arrival, so a record that arrives while an interval is
+//!   already running rides the flush that interval ends in and waits only what is left of it
+//!   ([`due_at`]). A buffer that has reached `SizeInMBs` is flushed before the interval
 //!   it is still inside, because the first of the two conditions satisfied is what flushes a
 //!   buffer.
 //! * WHERE — the bucket of `BucketARN`, under `Prefix` with the automatic
@@ -911,8 +912,8 @@ fn buffer_limits(hints: Option<&BufferingHints>) -> (usize, Duration) {
     (size, interval)
 }
 
-/// How long a buffer holding `buffered_bytes` under these hints is held before its delivery
-/// comes due, counted from the instant that buffer opened ([`due_at`]).
+/// How long a buffer holding `buffered_bytes` under these hints is held at the longest —
+/// the PERIOD of the cadence its destination is flushed on ([`destination_due`]).
 ///
 /// The configured `IntervalInSeconds` is the wait the destination asked for — "buffer
 /// incoming data for the specified period of time, in seconds, before delivering it to the
@@ -1458,10 +1459,10 @@ fn stream_icebergs(stream: &DeliveryStream) -> Vec<iceberg::IcebergTarget> {
 /// to.
 ///
 /// A buffer that has reached the destination's size threshold is due straight away; every
-/// other one is due the interval its hints state after the buffer OPENED — the instant the
-/// oldest record it holds landed — so a record that arrives while that window is running
-/// rides the flush the buffer is already waiting for, waits what is LEFT of the interval,
-/// and never a second one.
+/// other one is due at the next TURN of this stream's own flush cadence
+/// ([`destination_due`]), the interval its hints state being the PERIOD of that cadence.
+/// So a record that arrives while an interval is already running rides the flush that
+/// interval ends in, waits only what is LEFT of it, and never a second one.
 #[must_use]
 pub fn due_at(stream: &DeliveryStream) -> Option<SystemTime> {
     let opened_at = stream.records.first()?.received_at;
@@ -1469,42 +1470,104 @@ pub fn due_at(stream: &DeliveryStream) -> Option<SystemTime> {
     // records themselves rather than off `buffered_bytes`, which also carries the bytes of
     // a delivery that is in flight and are no longer in this buffer (see [`take_due`]).
     let buffered: usize = stream.records.iter().map(|record| record.data.len()).sum();
+    // Where this stream's flush cadence is anchored: the stream's own creation, the instant
+    // its destination began taking data ([`destination_due`]).
+    let anchor = stream.create_timestamp;
     // The destinations are a few kinds with one buffering rule between them, and the FIRST
     // buffer to come due decides when the flush happens.
-    let window = stream_targets(stream)
+    let due = stream_targets(stream)
         .iter()
-        .map(|target| delivery_window(target.hints.as_ref(), buffered))
+        .map(|target| destination_due(anchor, opened_at, target.hints.as_ref(), buffered))
         .chain(
-            stream_endpoints(stream)
-                .iter()
-                .map(|endpoint| delivery_window(endpoint.hints.as_ref(), buffered)),
+            stream_endpoints(stream).iter().map(|endpoint| {
+                destination_due(anchor, opened_at, endpoint.hints.as_ref(), buffered)
+            }),
         )
         .chain(
-            stream_searches(stream)
-                .iter()
-                .map(|search| delivery_window(search.hints.as_ref(), buffered)),
+            stream_searches(stream).iter().map(|search| {
+                destination_due(anchor, opened_at, search.hints.as_ref(), buffered)
+            }),
         )
         .chain(
-            stream_splunks(stream)
-                .iter()
-                .map(|splunk| delivery_window(splunk.hints.as_ref(), buffered)),
+            stream_splunks(stream).iter().map(|splunk| {
+                destination_due(anchor, opened_at, splunk.hints.as_ref(), buffered)
+            }),
         )
         .chain(
-            stream_icebergs(stream)
-                .iter()
-                .map(|iceberg| delivery_window(iceberg.hints.as_ref(), buffered)),
+            stream_icebergs(stream).iter().map(|iceberg| {
+                destination_due(anchor, opened_at, iceberg.hints.as_ref(), buffered)
+            }),
         )
         .min()?;
-    // The window runs from the instant the buffer opened, whichever of the two conditions
-    // laid it: a destination's records are held for the interval it asked for and are
-    // written no earlier, and a buffer that has reached its SIZE is flushed inside
-    // [`FULL_BUFFER_DELIVERY_SPAN`] of that instant instead ("whichever condition is
-    // satisfied first").
-    let due = opened_at + window;
     Some(match stream.delivery_retry_at {
         Some(retry_at) if retry_at > due => retry_at,
         _ => due,
     })
+}
+
+/// When the buffer that opened at `opened_at` — holding `buffered` bytes — comes due for
+/// ONE destination buffering as `hints` ask, on a cadence anchored at `anchor`.
+///
+/// The interval a destination asks for is the PERIOD of the stream's flush cadence and not
+/// a delay charged to an arrival: it is "the longest" its data is held, with the pair stated
+/// as "Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied
+/// first" (`CreateDeliveryStream`). So the cadence turns on the STREAM's own clock, anchored
+/// at the instant the stream was created, and the buffer is flushed at its next turn
+/// ([`flush_turn_at_or_after`]): a record that arrives while an interval is already running
+/// is written by the flush that ends it, whether that interval began with the previous flush
+/// or with the stream itself, so what a record waits is what is LEFT of the running interval
+/// and never more than one of them.
+///
+/// The ANCHOR is what the stream's own clock means here, and it is not a simplification to
+/// undo: a cadence re-laid by the arrival that opens each buffer follows the PRODUCER, so
+/// under a steady producer the newest record of every flush is held for that producer's whole
+/// spacing — for ever, whatever interval was configured — while the recorded behaviour of a
+/// stream buffering for a minute under one small record every twenty to thirty seconds has a
+/// record readable well inside that spacing. The turns of a cadence anchored outside the
+/// arrivals fall where the arrivals did not put them, which is what that observation says.
+///
+/// A buffer that has reached this destination's `SizeInMBs` is due within
+/// [`FULL_BUFFER_DELIVERY_SPAN`] of the instant it opened whatever the cadence says, because
+/// the first of the two conditions satisfied is what flushes a buffer — which is also the
+/// floor under every window ([`delivery_window`]), so no delivery is ever owed before the
+/// put that fed it has been answered. That floor is why a record is held for the interval and
+/// AT MOST that span longer: a buffer opened inside the span before a turn is flushed on the
+/// following one, since the turn it would otherwise ride comes before the put that opened it
+/// has been answered.
+fn destination_due(
+    anchor: SystemTime,
+    opened_at: SystemTime,
+    hints: Option<&BufferingHints>,
+    buffered: usize,
+) -> SystemTime {
+    let window = delivery_window(hints, buffered);
+    let earliest = opened_at + FULL_BUFFER_DELIVERY_SPAN;
+    if window <= FULL_BUFFER_DELIVERY_SPAN {
+        return earliest;
+    }
+    flush_turn_at_or_after(anchor, window, earliest)
+}
+
+/// The first turn of a cadence of period `period` anchored at `anchor` that falls at or
+/// after `at`.
+///
+/// The anchor itself for an `at` the cadence has not begun by, since the anchor is its first
+/// turn — and `at` itself only when no turn can be worked out at all, which keeps the answer a
+/// usable due instant whatever the arithmetic says.
+fn flush_turn_at_or_after(anchor: SystemTime, period: Duration, at: SystemTime) -> SystemTime {
+    let period_nanos = period.as_nanos();
+    if period_nanos == 0 {
+        return at;
+    }
+    let elapsed = at.duration_since(anchor).unwrap_or_default().as_nanos();
+    let turn = u64::try_from(elapsed.div_ceil(period_nanos).saturating_mul(period_nanos))
+        .ok()
+        .map(Duration::from_nanos)
+        .and_then(|offset| anchor.checked_add(offset));
+    match turn {
+        Some(turn) if turn >= at => turn,
+        _ => at,
+    }
 }
 
 /// The earliest instant this store owes a delivery at, if any.
@@ -4275,17 +4338,17 @@ fn next_due_or_poll(
 
 #[cfg(test)]
 mod tests {
-    //! Two things decided without a destination to deliver to: WHEN a buffer is flushed
-    //! ([`delivery_window`]), and the text accounting a client-supplied
-    //! `MetadataExtractionQuery` has to pass before any engine sees it — what
+    //! Three things decided without a destination to deliver to: WHEN a buffer is flushed
+    //! ([`delivery_window`] and [`flush_turn_at_or_after`]), and the text accounting a
+    //! client-supplied `MetadataExtractionQuery` has to pass before any engine sees it — what
     //! [`admissible_program`] admits, and what it refuses so that the memory and step bound
     //! that function documents actually holds.
 
     use std::time::Duration;
 
     use super::{
-        admissible_program, delivery_window, hadoop_snappy, snappy, BufferingHints,
-        BYTES_PER_MIB, DEFAULT_BUFFER_INTERVAL, DEFAULT_BUFFER_SIZE_IN_MIB,
+        admissible_program, delivery_window, flush_turn_at_or_after, hadoop_snappy, snappy,
+        BufferingHints, BYTES_PER_MIB, DEFAULT_BUFFER_INTERVAL, DEFAULT_BUFFER_SIZE_IN_MIB,
         FULL_BUFFER_DELIVERY_SPAN, MAX_PROGRAM_CONSTRUCTIONS,
         MAX_PROGRAM_ITERATIONS, SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC,
     };
@@ -4362,6 +4425,65 @@ mod tests {
                 "case {case:?}: no window is shorter than the delivery span, got {window:?}"
             );
         }
+    }
+
+    /// RULE: a destination's flush cadence TURNS on its stream's own clock, every window from
+    /// the anchor, so the turn a buffer is flushed on is the first one at or after the instant
+    /// that buffer may be delivered — an instant already ON a turn being that turn itself,
+    /// which is what makes the cadence independent of where in it a record arrived, and an
+    /// instant the cadence has not begun by being answered with its first turn.
+    #[test]
+    fn a_flush_turn_is_the_first_one_at_or_after_the_instant_it_is_wanted() {
+        let anchor = ::std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let period = Duration::from_secs(60);
+        // (case, how far past the anchor the buffer may be delivered, the turn the rule gives
+        // it as a span past the anchor). The rows span what the rule generalises over: the
+        // anchor itself, a fraction of one period, each side of a turn, a turn exactly, and
+        // several periods out — beside an instant BEFORE the anchor, which no turn precedes.
+        let rows: Vec<(&str, Duration, Duration)> = vec![
+            ("the anchor itself", Duration::ZERO, Duration::ZERO),
+            (
+                "a moment into the first period",
+                Duration::from_millis(1),
+                period,
+            ),
+            ("halfway through a period", Duration::from_secs(30), period),
+            (
+                "just short of a turn",
+                Duration::from_millis(59_999),
+                period,
+            ),
+            ("a turn exactly", period, period),
+            (
+                "just past a turn",
+                period + Duration::from_millis(1),
+                period * 2,
+            ),
+            (
+                "several periods and a bit out",
+                period * 7 + Duration::from_secs(5),
+                period * 8,
+            ),
+        ];
+
+        for (case, past_the_anchor, expected) in rows {
+            let turn = flush_turn_at_or_after(anchor, period, anchor + past_the_anchor);
+            assert_eq!(
+                turn,
+                anchor + expected,
+                "case {case:?}: expected the turn {expected:?} past the anchor, got \
+                 {:?} past it",
+                turn.duration_since(anchor)
+            );
+        }
+        // An instant the cadence has not begun by is answered with its first turn, the anchor
+        // itself: no turn precedes a cadence.
+        let before = anchor - Duration::from_secs(1);
+        let turn = flush_turn_at_or_after(anchor, period, before);
+        assert_eq!(
+            turn, anchor,
+            "case \"an instant before the anchor\": expected the anchor itself, got {turn:?}"
+        );
     }
 
     #[test]

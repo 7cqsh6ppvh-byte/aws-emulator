@@ -330,7 +330,10 @@ fn runs(leg: &Leg) -> Vec<Vec<usize>> {
 ///
 /// A marker found twice is reported twice, so an object holding one record of a buffer more
 /// than once fails the reading rather than being counted once.
-fn held(body: &str, markers: &[String]) -> Vec<usize> {
+///
+/// `pub(crate)` for the sibling suite that reads the same objects the same way
+/// (`events_rule_firehose_flush_cadence_is_the_streams`), so there is one copy of it.
+pub(crate) fn held(body: &str, markers: &[String]) -> Vec<usize> {
     let mut found: Vec<(usize, usize)> = Vec::new();
     for (index, marker) in markers.iter().enumerate() {
         let mut from = 0;
