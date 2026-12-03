@@ -81,6 +81,9 @@ csv = "1.4"
 # Escapes the HTML rendering of that same text, so a document whose words carry markup is
 # reported as text rather than as markup.
 html-escape = "0.2"
+# The calendar, for the date an identity document states: which days a month really holds
+# (leap years included) and the ISO 8601 instant a normalized date is reported as.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # The Amazon S3 client this service reads a `Document.S3Object` / `DocumentLocation`
 # through, over the in-process callback into this same emulator (no network client
 # feature: the transport is the emulator's own).

@@ -114,6 +114,8 @@
 
 /// The completion status an asynchronous job publishes to its `NotificationChannel`.
 pub mod completion_notification;
+/// What an IDENTITY document says: the normalized fields `AnalyzeID` reports.
+pub mod identity;
 /// The document-intelligence control plane: projects, blueprints and the document
 /// insights jobs that run under them.
 pub mod intelligence;
@@ -2383,6 +2385,74 @@ fn words_of(line: &str) -> Vec<(usize, String)> {
     words
 }
 
+/// Whether `label` NAMES a field of this service's own catalogues: an identity document's
+/// normalized fields ([`identity::identity_field_type`]) or the invoice and receipt fields
+/// ([`summary_field_type`]).
+///
+/// What makes a line labelled is that it NAMES the thing it reports, so this is the ONE
+/// reading of "these words are a label" every path shares: the column break of a two-column
+/// row ([`labels_its_value`]) and the unpunctuated line's own split ([`named_label_end`])
+/// both ask it, and a label the catalogues do not know labels nothing.
+fn names_a_field(label: &str) -> bool {
+    let label = label.trim().trim_end_matches(':');
+    identity::identity_field_type(label).is_some()
+        || summary_field_type(label) != UNRECOGNISED_FIELD_TYPE
+}
+
+/// How many leading words of a line may together name a field.
+///
+/// The longest label either catalogue holds is three words (`DATE OF BIRTH`,
+/// `DATE OF EXPIRATION`, `SHIPPING AND HANDLING`), and one more than that bounds the work
+/// a caller's line can cause: a line of a thousand words costs this many catalogue lookups
+/// and no more.
+const MAX_LABEL_WORDS: usize = 4;
+
+/// The character column a line's LABEL ends at, where that label is the longest run of its
+/// leading words that NAMES a field ([`names_a_field`]) and at least one word is left to
+/// carry the value.
+///
+/// A line that names what it reports labels its value whether or not that value carries a
+/// figure: a name, a place, a class or an endorsement is a value as much as an amount is,
+/// and an identity document writes most of its fields that way.
+///
+/// What the line goes on to say decides it, though: a line that opens with a field's name
+/// and RUNS ON into a phrase ([`PHRASE_WORDS`]) reports no field — `STATE WA` labels a
+/// value, `STATE OF CALIFORNIA` says something about a state — so the words after the name
+/// have to read as a value for the name to be a label at all.
+fn named_label_end(words: &[WordLayout]) -> Option<usize> {
+    let longest = words.len().saturating_sub(1).min(MAX_LABEL_WORDS);
+    for taken in (1..=longest).rev() {
+        let label = words[..taken]
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect::<Vec<&str>>()
+            .join(" ");
+        if names_a_field(&label) && !opens_a_phrase(&words[taken].text) {
+            return words[taken].column.checked_sub(1);
+        }
+    }
+    None
+}
+
+/// The words a line RUNS ON with, which no value of a labelled line begins at.
+///
+/// NOT an AWS list: it is the English function words — the articles, the conjunctions and
+/// the prepositions — that carry a phrase on rather than state a value, and it is what tells
+/// a line that NAMES what it reports from one that happens to open with the same word. It
+/// bears only on the UNPUNCTUATED case ([`named_label_end`]): a page that punctuates its
+/// label, or sets it in its own column, has said where the label ends itself.
+const PHRASE_WORDS: &[&str] = &[
+    "A", "AN", "AND", "AS", "AT", "BY", "FOR", "FROM", "IN", "OF", "ON", "OR", "THE", "TO", "WITH",
+];
+
+/// Whether `word` carries a line on as a phrase rather than opening the value of a label.
+fn opens_a_phrase(word: &str) -> bool {
+    let word = word.trim_matches(|character: char| !character.is_alphanumeric());
+    PHRASE_WORDS
+        .iter()
+        .any(|phrase_word| word.eq_ignore_ascii_case(phrase_word))
+}
+
 /// Whether `word` carries a FIGURE: a token with a digit anywhere in it.
 ///
 /// What tells the value of a labelled line from the words that label it, on a line that
@@ -2455,11 +2525,12 @@ fn layout_page(
             // * on a line laid out in TWO columns, the break between them, since a label
             //   standing in one column and its value in the next is how a form is set out
             //   whether or not the label is punctuated;
-            // * on a plain line, the space before its FIRST token that carries a figure:
-            //   a line of words followed by figures labels those figures, which is how a
-            //   receipt sets out its total, a statement its balance and an invoice its
-            //   number. The value is the whole run from that token to the end of the line,
-            //   not its last token alone, so a value written as several tokens — an
+            // * on a plain line, the words that NAME a field of this service's catalogues
+            //   ([`named_label_end`]), or else the space before its FIRST token that
+            //   carries a figure: a line of words followed by figures labels those figures,
+            //   which is how a receipt sets out its total, a statement its balance and an
+            //   invoice its number. The value is the whole run from that token to the end of
+            //   the line, not its last token alone, so a value written as several tokens — an
             //   identifier the page spaces out, an amount with its currency beside it — is
             //   labelled whole rather than from part way through.
             //
@@ -2481,6 +2552,7 @@ fn layout_page(
                 0 => None,
                 1 => punctuated
                     .filter(|at| labelled(*at))
+                    .or_else(|| named_label_end(&words).filter(|at| labelled(*at)))
                     .or_else(|| figures.filter(|at| labelled(*at))),
                 2 => punctuated
                     .or_else(|| line.chars().position(|c| c == '\t'))
@@ -2559,9 +2631,9 @@ fn layout_page(
 /// fields.
 ///
 /// A first cell is a LABEL when the page punctuates it as one (the colon the label
-/// punctuation puts after it) or when it names a field in this service's own catalogue of
-/// invoice and receipt labels ([`summary_field_type`]); a cell naming neither is a data cell,
-/// so a run of such rows stays the table it is.
+/// punctuation puts after it) or when it NAMES a field of this service's own catalogues
+/// ([`names_a_field`]); a cell naming neither is a data cell, so a run of such rows stays
+/// the table it is.
 fn labels_its_value(line: &LineLayout) -> bool {
     let cells = cell_texts(line);
     let [label, value] = cells.as_slice() else {
@@ -2571,8 +2643,7 @@ fn labels_its_value(line: &LineLayout) -> bool {
         return false;
     }
     let label = label.trim();
-    label.ends_with(':')
-        || summary_field_type(label.trim_end_matches(':')) != UNRECOGNISED_FIELD_TYPE
+    label.ends_with(':') || names_a_field(label)
 }
 
 /// Every `Block` for a document's stored text, for the requested features.

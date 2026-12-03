@@ -26,7 +26,10 @@
 //! * a document nothing can be read out of — bytes that only open like a PDF, a broken
 //!   cross-reference table, a page tree with no page in it, or a document whose content is
 //!   locked away — establishes no text, and is answered with the one refusal the service
-//!   states for a document it cannot read ([`super::Unreadable::UnsupportedFormat`]).
+//!   states for a document it cannot read ([`super::Unreadable::UnsupportedFormat`]);
+//! * a document holding a page LARGER than the published page extent
+//!   ([`MAX_PAGE_SIDE_POINTS`]) is a document this service does not process, and gets that
+//!   same refusal before any page of it is extracted.
 //!
 //! ## What bounds the parse
 //!
@@ -46,7 +49,8 @@
 //!   a parse keeps its slot until it really ends, so a document abandoned by its request
 //!   costs one slot and never a thread every other caller needs;
 //! * the page tree is read before any content stream is decoded, and a document of more
-//!   pages than `super::MAX_DOCUMENT_PAGES` is refused there;
+//!   pages than `super::MAX_DOCUMENT_PAGES` is refused there, as is one holding a page
+//!   larger than Amazon Textract's published page extent ([`MAX_PAGE_SIDE_POINTS`]);
 //! * how far the document's own streams EXPAND is then measured, against
 //!   [`expansion::MAX_INFLATED_STREAM_BYTES`] and without performing the expansion, so a
 //!   document whose compressed streams would inflate past that budget is refused before the
@@ -103,6 +107,27 @@ pub const PDF_MAGIC: &[u8] = b"%PDF-";
 /// `Percent`'s `0..=100` range — and a page read off PIXELS reports the mean score its
 /// glyphs really matched at instead (`super::ocr`), never this.
 pub const STATED_TEXT_CONFIDENCE: f32 = 100.0;
+
+/// The largest a page of a document may be, on either side, in PDF points (1/72 inch) — the
+/// unit a PDF states its own page box in.
+///
+/// AWS's Textract hard limits cap the dimensions of a PDF page at 9,000 points on a side. A
+/// page larger than that is a page this service does not process, so a document holding one
+/// is refused with the one sentence Amazon Textract states for a document it does not
+/// process ([`over_page_extent`]) rather than read — whichever operation submitted it, since
+/// the extent of a page is a fact about the document and one document answers alike on every
+/// path.
+pub const MAX_PAGE_SIDE_POINTS: f64 = 9_000.0;
+
+/// How far the page tree is walked for the page box a page INHERITS, and how many indirect
+/// objects a number stated through them is followed through.
+///
+/// A page's `/MediaBox` may be stated on the page itself or on any node above it, which the
+/// page inherits it from (the PDF page tree's inheritable attributes). NOT an AWS limit: it
+/// bounds the walk a caller-supplied page tree can cause per page, which a tree whose
+/// `/Parent` links — or whose references — form a chain or a cycle would otherwise make
+/// endless.
+const MAX_PAGE_TREE_WALK: usize = 64;
 
 /// How much text one document may yield.
 ///
@@ -256,6 +281,77 @@ fn over_budget() -> Unreadable {
     ))
 }
 
+/// The reason a document holding a page over [`MAX_PAGE_SIDE_POINTS`] is refused with.
+///
+/// A page larger than the published extent is a page this service does not process, so the
+/// document gets the ONE refusal Amazon Textract states for a document it does not process
+/// (`super::UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE`) — the same refusal a synchronous read of a
+/// multi-page document gets. The extent that was read is logged for the emulator's operator
+/// instead of answered, so no part of the request reaches the error surface.
+fn over_page_extent() -> Unreadable {
+    Unreadable::UnsupportedFormat
+}
+
+/// The `(width, height)` of a page, in PDF points, as its own `/MediaBox` states it or as it
+/// INHERITS one from the page tree above it.
+///
+/// `None` when the document states no page box this reader can place for the page, in which
+/// case the page's extent is not established and nothing is refused for it: a page is
+/// refused for being over the published extent, never for a box that could not be read.
+fn page_extent(document: &::lopdf::Document, page_id: (u32, u16)) -> Option<(f64, f64)> {
+    let mut node = page_id;
+    for _ in 0..MAX_PAGE_TREE_WALK {
+        let dictionary = document.get_dictionary(node).ok()?;
+        if let Ok(media_box) = dictionary.get(b"MediaBox") {
+            return extent_of(document, media_box);
+        }
+        // Not stated here, so it is inherited from the node above this one.
+        node = dictionary.get(b"Parent").ok()?.as_reference().ok()?;
+    }
+    None
+}
+
+/// The `(width, height)` the rectangle `media_box` spans: `[llx lly urx ury]`, in the order
+/// the document states them, whichever corner each pair names.
+fn extent_of(document: &::lopdf::Document, media_box: &::lopdf::Object) -> Option<(f64, f64)> {
+    let array = match media_box {
+        ::lopdf::Object::Array(array) => array,
+        other => document
+            .get_object(other.as_reference().ok()?)
+            .ok()?
+            .as_array()
+            .ok()?,
+    };
+    let [left, bottom, right, top] = array.as_slice() else {
+        return None;
+    };
+    let (left, bottom, right, top) = (
+        number(document, left)?,
+        number(document, bottom)?,
+        number(document, right)?,
+        number(document, top)?,
+    );
+    Some(((right - left).abs(), (top - bottom).abs()))
+}
+
+/// The number `object` states, dereferenced when the document states it indirectly.
+///
+/// The walk through indirect objects is BOUNDED ([`MAX_PAGE_TREE_WALK`]): a document whose
+/// references point at one another in a chain or a cycle is answered as a page box this
+/// reader cannot place, rather than followed without end.
+fn number(document: &::lopdf::Document, object: &::lopdf::Object) -> Option<f64> {
+    let mut object = object;
+    for _ in 0..MAX_PAGE_TREE_WALK {
+        match object {
+            ::lopdf::Object::Integer(value) => return Some(*value as f64),
+            ::lopdf::Object::Real(value) => return Some(f64::from(*value)),
+            ::lopdf::Object::Reference(id) => object = document.get_object(*id).ok()?,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// The text of each page, with a panic in the parse answered as a document that could not be
 /// read.
 ///
@@ -346,6 +442,22 @@ fn extract(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, Unreadable> {
             numbered.len(),
             super::MAX_DOCUMENT_PAGES
         )));
+    }
+    // The EXTENT of each page, read off the page tree beside the page count and before any
+    // content stream is decoded: a page larger than the published limit is a fact about the
+    // document, so a document holding one costs this check and nothing more.
+    for (number, page_id) in &numbered {
+        if let Some((width, height)) = page_extent(&document, *page_id) {
+            if width > MAX_PAGE_SIDE_POINTS || height > MAX_PAGE_SIDE_POINTS {
+                ::tracing::debug!(
+                    page = number,
+                    width,
+                    height,
+                    "a page of the submitted PDF document is over the published page extent"
+                );
+                return Err(over_page_extent());
+            }
+        }
     }
     // What the pages will COST to decode, measured before the first of them is extracted: a
     // content stream is inflated in one piece by the extractor below, so the budget on that

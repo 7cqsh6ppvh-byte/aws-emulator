@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AnalyzeID
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AnalyzeID`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Derives its answer from stored state; see the modelled contract below.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AnalyzeID::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Synchronous identity-document analysis. Each page of `DocumentPages` is read exactly as
+//! every other synchronous path reads a `Document` — from the request's own `Bytes` or from
+//! the Amazon S3 object it named — and one `IdentityDocument` is derived per submitted page:
+//! the labelled lines of the text really read off it, reported under the normalized identity
+//! field each label names, with the page's own `PAGE`/`LINE`/`WORD` blocks. The derivation
+//! lives in [`crate::state::identity`], beside the block model the other read paths share.
 //!
 //! ## Shape of an operation
 //!
@@ -170,21 +171,141 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AnalyzeID` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AnalyzeIDErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AnalyzeID"))
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // looking at the request's input, so a caller whose identity-based policies do not
+        // allow this action is refused before the document is touched. Identity analysis
+        // addresses no resource of its own, so it is judged against the resource IAM
+        // writes for such a request.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::ANY_RESOURCE,
+        )
+        .map_err(AnalyzeIDErrorModeled::AccessDeniedException)?;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(AnalyzeIDErrorModeled::InternalServerError(InternalServerError {
+                message: Some("Textract state is unavailable".to_string()),
+                code: None,
+            })
+            .into());
+        };
+
+        // One `IdentityDocument` per submitted page, in the order the request lists them:
+        // `IdentityDocument$DocumentIndex` "[d]enotes the placement of a document in the
+        // IdentityDocument list. The first document is marked 1, the second 2 and so on",
+        // so the pages are read in order and numbered by their place in `DocumentPages`
+        // (whose 1..2 length the boundary already enforced).
+        let mut identity_documents = Vec::with_capacity(input.document_pages.len());
+        let mut pages = 0usize;
+        for (index, page) in input.document_pages.iter_mut().enumerate() {
+            // Exactly one of `Document.Bytes` / `Document.S3Object` must be set; the model
+            // cannot express that, so it is refused here with the error this operation
+            // documents for it.
+            let reference = match crate::state::reference_for_document(page) {
+                Ok(reference) => reference,
+                Err(message) => {
+                    return Err(AnalyzeIDErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(message),
+                            code: None,
+                        },
+                    )
+                    .into())
+                }
+            };
+            // One document is read ONE way, so this answer and every other read path's
+            // answer for the same document describe the same text. The read happens OUTSIDE
+            // the state lock, and the decoding on the blocking pool.
+            let key = reference.identity_key();
+            let inline = page.bytes.take();
+            let content =
+                match crate::state::read_submitted_document(&state, ctx, &reference, inline).await
+                {
+                    crate::state::DocumentRead::Read(content) => content,
+                    // A synchronous operation has no result to give either way, so both
+                    // refusals are the modelled error for the reason.
+                    crate::state::DocumentRead::NotTakenOn(reason)
+                    | crate::state::DocumentRead::Unreadable(reason) => {
+                        return Err(unreadable_error(&reason))
+                    }
+                    crate::state::DocumentRead::DidNotComplete => {
+                        return Err(AnalyzeIDErrorModeled::InternalServerError(
+                            InternalServerError {
+                                message: Some("reading the document did not complete".to_string()),
+                                code: None,
+                            },
+                        )
+                        .into())
+                    }
+                };
+            // Each entry of `DocumentPages` is ONE page of an identity document, so a
+            // document of more pages is refused with the same error a document this service
+            // does not process gets.
+            crate::state::synchronously_readable(&content)
+                .map_err(|reason| unreadable_error(&reason))?;
+            pages = pages.saturating_add(content.pages.len());
+            identity_documents.push(crate::state::identity::identity_document(
+                &key,
+                &content,
+                i32::try_from(index + 1).unwrap_or(i32::MAX),
+            ));
+        }
+
+        Ok(AnalyzeIDOutput {
+            // "Information about the input document": the pages of the document that was
+            // submitted, which for this operation is every page of `DocumentPages`.
+            document_metadata: Some(DocumentMetadata {
+                pages: Some(i32::try_from(pages).unwrap_or(i32::MAX)),
+            }),
+            identity_documents: Some(identity_documents),
+            analyze_id_model_version: Some(
+                crate::state::identity::ANALYZE_ID_MODEL_VERSION.to_string(),
+            ),
+        })
     }
+}
+
+/// The modelled answer for a document whose text cannot be read.
+///
+/// A document no page can be read out of is answered `UnsupportedDocumentException` — the
+/// error this operation documents as "The format of the input document isn't supported" —
+/// whether the bytes are in no format this service reads or in an accepted one the decoder
+/// cannot read: the service draws no distinction between the two, so `BadDocumentException`
+/// is not an answer either of them gets.
+fn unreadable_error(reason: &crate::state::Unreadable) -> AnalyzeIDError {
+    let message = Some(reason.message().to_string());
+    match reason {
+        crate::state::Unreadable::UnsupportedFormat => {
+            AnalyzeIDErrorModeled::UnsupportedDocumentException(UnsupportedDocumentException {
+                message,
+                code: None,
+            })
+        }
+        crate::state::Unreadable::S3Unreadable(_) => {
+            AnalyzeIDErrorModeled::InvalidS3ObjectException(InvalidS3ObjectException {
+                message,
+                code: None,
+            })
+        }
+        crate::state::Unreadable::TooLarge(_) => {
+            AnalyzeIDErrorModeled::DocumentTooLargeException(DocumentTooLargeException {
+                message,
+                code: None,
+            })
+        }
+        // The bytes violate the constraint on the member that carried them, which is an
+        // input-parameter refusal rather than a statement about the document.
+        crate::state::Unreadable::InvalidInput => {
+            AnalyzeIDErrorModeled::InvalidParameterException(InvalidParameterException {
+                message,
+                code: None,
+            })
+        }
+    }
+    .into()
 }

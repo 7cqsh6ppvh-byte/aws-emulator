@@ -65,14 +65,26 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// `pub(crate)`: `crate::completion_notifications` stages the same documents to assert the
 /// completion status a job over one publishes.
 pub(crate) fn pdf_document(pages: &[&[&str]]) -> Vec<u8> {
-    use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
-
     /// The ISO 216 A4 page box in PDF points (1/72 inch).
     const A4: [f32; 4] = [0.0, 0.0, 595.28, 841.89];
+
+    pdf_document_with_page_box(pages, A4)
+}
+
+/// The same document, with each page's `/MediaBox` set to `page_box` — `[llx lly urx ury]`
+/// in PDF points (1/72 inch).
+///
+/// `pub(crate)`: `crate::identity_documents` writes pages of a chosen EXTENT with it, to
+/// assert the published page extent a document is held to.
+pub(crate) fn pdf_document_with_page_box(pages: &[&[&str]], page_box: [f32; 4]) -> Vec<u8> {
+    use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
+
     /// Point size of the body text, and the baseline-to-baseline distance with it.
     const FONT_SIZE: f32 = 12.0;
     /// See [`FONT_SIZE`].
     const LEADING: f32 = 16.0;
+    /// Blank points between the text and the left and top edges of the page box.
+    const MARGIN: f32 = 56.0;
 
     let catalog_id = Ref::new(1);
     let page_tree_id = Ref::new(2);
@@ -96,7 +108,9 @@ pub(crate) fn pdf_document(pages: &[&[&str]]) -> Vec<u8> {
         content.begin_text();
         content.set_font(font_name, FONT_SIZE);
         content.set_leading(LEADING);
-        content.next_line(56.0, 785.0);
+        // The first baseline sits a margin below the TOP of the page box — the same margin
+        // as the left one — so the text is on the page however large that box is.
+        content.next_line(MARGIN, page_box[3] - MARGIN);
         for line in lines.iter() {
             content.show(Str(line.as_bytes()));
             content.next_line(0.0, -LEADING);
@@ -106,7 +120,12 @@ pub(crate) fn pdf_document(pages: &[&[&str]]) -> Vec<u8> {
 
         let mut page = pdf.page(*page_id);
         page.parent(page_tree_id);
-        page.media_box(Rect::new(A4[0], A4[1], A4[2], A4[3]));
+        page.media_box(Rect::new(
+            page_box[0],
+            page_box[1],
+            page_box[2],
+            page_box[3],
+        ));
         page.contents(*content_id);
         page.resources().fonts().pair(font_name, font_id);
         page.finish();
