@@ -4402,12 +4402,22 @@ pub const ID_KIND_MAINTENANCE_WINDOW_EXECUTION_TASK_INVOCATION: &str =
 /// ones are unrelated, and the value is not a count a caller can read off the wire.
 /// Nothing of the request is in it.
 pub fn minted_uuid(kind: &str, seed_nanos: u128, counter: u64) -> String {
+    minted_uuid_in_scope(kind, &seed_nanos.to_be_bytes(), counter)
+}
+
+/// The same minter, over a scope that is not an instant: `scope` is whatever the counter is
+/// counted WITHIN — a store's creation instant for the store's own minters, and one
+/// execution's id for the step executions an automation materialises as it runs
+/// ([`automation::AutomationExecutionRecord`]), which the walk mints under this store's lock
+/// where the store's own counters are out of reach. Two ids of one scope differ, and two
+/// scopes' ids are disjoint because the scope is part of the digest.
+pub fn minted_uuid_in_scope(kind: &str, scope: &[u8], counter: u64) -> String {
     use ::sha2::Digest;
 
     let mut digest = ::sha2::Sha256::new();
     digest.update(kind.as_bytes());
     digest.update([0u8]);
-    digest.update(seed_nanos.to_be_bytes());
+    digest.update(scope);
     digest.update(counter.to_be_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest.finalize()[..16]);

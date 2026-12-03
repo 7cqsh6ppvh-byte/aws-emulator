@@ -535,10 +535,12 @@ async fn an_execution_reports_what_the_start_supplied_and_what_it_resolved() {
 /// A step whose action runs where this emulator does not reach runs NOTHING: the step is
 /// reported failed, naming the action, and the execution fails with it.
 ///
-/// The two actions this emulator DOES perform — `aws:executeAwsApi` and `aws:executeScript`
-/// — are the subject of their own suite (`tests/all/automation_step_actions.rs`), so the
-/// rows here are the actions that still run nowhere: a managed node's agent, a function
-/// invocation, another orchestration service and a loop over other steps.
+/// The actions this emulator DOES perform are the subject of their own suites
+/// (`tests/all/automation_step_actions.rs` for the two it dispatches and the script it runs,
+/// `tests/all/automation_property_steps.rs` for the property assertion and the wait,
+/// `tests/all/automation_loop_steps.rs` for the loop), so the rows here are the actions that
+/// still run nowhere: a managed node's agent, a function invocation, another orchestration
+/// service and a stack deployment.
 #[tokio::test]
 async fn a_step_whose_action_this_emulator_does_not_run_fails_the_execution() {
     let (router, engine) = service();
@@ -562,9 +564,9 @@ async fn a_step_whose_action_this_emulator_does_not_run_fails_the_execution() {
             json!({"stateMachineArn": "arn:aws:states:us-west-2:000000000000:stateMachine:s"}),
         ),
         (
-            "a loop over other steps",
-            "aws:loop",
-            json!({"Iterators": ["first", "second"], "Steps": []}),
+            "a stack deployment",
+            "aws:createStack",
+            json!({"StackName": "a-stack", "TemplateBody": "{}"}),
         ),
     ];
 
@@ -661,8 +663,14 @@ async fn a_failed_steps_on_failure_and_criticality_decide_the_walk() {
             steps: vec![("first", "Failed"), ("second", "Pending")],
         },
         FlowRow {
-            case: "a critical failure the walk continues past",
+            case: "a failure the walk continues past, which the runbook has not called critical",
             flow: json!({"onFailure": "Continue"}),
+            status: "Success",
+            steps: vec![("first", "Failed"), ("second", "Success")],
+        },
+        FlowRow {
+            case: "a failure the walk continues past that the runbook DOES call critical",
+            flow: json!({"onFailure": "Continue", "isCritical": true}),
             status: "Failed",
             steps: vec![("first", "Failed"), ("second", "Success")],
         },

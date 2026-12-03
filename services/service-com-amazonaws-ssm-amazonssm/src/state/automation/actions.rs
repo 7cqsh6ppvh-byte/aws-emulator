@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The step actions a HOST run performs: the one Amazon Web Services API call an
-//! `aws:executeAwsApi` step makes, and the script an `aws:executeScript` step runs.
+//! The step actions a HOST run performs: the Amazon Web Services API call an
+//! `aws:executeAwsApi` step makes, the property an `aws:assertAwsResourceProperty` step
+//! asserts and an `aws:waitForAwsResourceProperty` step waits for, and the script an
+//! `aws:executeScript` step runs.
 //!
-//! The walk in [`super`] is pure computation under this store's lock, so the two actions
-//! whose work is neither — one dispatches a request into this emulator, the other runs
+//! The walk in [`super`] is pure computation under this store's lock, so the actions whose
+//! work is neither — three of them dispatch a request into this emulator, one runs
 //! caller-supplied code — cannot happen there. The walk resolves such a step's inputs and
 //! PARKS at it ([`super::HostAction`]); this module is what then runs it, with no guard
 //! held, and records what it came to ([`super::AutomationExecutionRecord::record_host_action`]).
@@ -20,7 +22,9 @@
 //! cost does not grow with what the Region holds: it performs the owed runs of the execution
 //! the request is ABOUT (and of the children a rate-controlled one runs, whose outcome is
 //! that parent's own status), at most [`MAX_ACTIONS_PER_CALL`] of them, and only while it has
-//! [`ACTIONS_CALL_CEILING`] left; the rest stay owed for the next call. A step one call TOOK
+//! [`ACTIONS_CALL_CEILING`] left; the rest stay owed for the next call. One action's own run
+//! is bounded beside those by what is LEFT of the step's own `timeoutSeconds` window
+//! ([`within`]): a step is not run past the window the runbook gave it. A step one call TOOK
 //! is not taken by another until that caller has recorded it or its claim has lapsed
 //! ([`super::ACTION_CLAIM_LEASE`]), so one step's action runs once.
 //!
@@ -37,7 +41,9 @@
 //!   workspace has (the Lambda service crate's `state::execution::aws_api`), which builds
 //!   the request the called service's own protocol describes, signs it as the role the
 //!   automation runs as, and hands it to this same emulator over the framework's in-process
-//!   callback. No socket is opened and nothing outside this process is reachable from it;
+//!   callback. No socket is opened and nothing outside this process is reachable from it —
+//!   and the property an assertion and a wait read is read through the same seam, by the API
+//!   the step itself names ([`property_step`]);
 //! * the script is run by the ONE contained Python interpreter this workspace embeds (that
 //!   same crate's `state::execution::python`), on a thread of its own, with the AWS SDK
 //!   modules that runtime supplies on the import path.
@@ -80,6 +86,10 @@ const AUTOMATION_SESSION_NAME_PREFIX: &str = "Automation-";
 
 /// The API call an `aws:executeAwsApi` step makes.
 pub mod aws_api_step;
+
+/// The property an `aws:assertAwsResourceProperty` step asserts and an
+/// `aws:waitForAwsResourceProperty` step waits for.
+pub mod property_step;
 
 /// The script an `aws:executeScript` step runs.
 pub mod script_step;
@@ -265,6 +275,37 @@ pub struct ClaimedAction {
     /// identity its call is signed as and its script's own calls are made as; `None` where
     /// the runbook declares none.
     pub assume_role: Option<String>,
+    /// The instant the step's own `timeoutSeconds` window closes at, for a step that
+    /// declares one: what is LEFT of it is all the time this run is given
+    /// ([`within`]), because a step is not run past the window the runbook gave
+    /// it. `None` for a step that declares no timeout, which is given the action's own
+    /// ceiling.
+    pub closes_at: Option<SystemTime>,
+}
+
+/// How long a host run of one step is given: the action's own ceiling, cut short by what is
+/// left of the step's own `timeoutSeconds` window.
+///
+/// A step the runbook gave a window is not run past it: the call answers at the window's end
+/// and the step is reported as having outlived it
+/// ([`super::AutomationExecutionRecord::time_out_step`]) rather than the request being held
+/// open for the whole of what one action may take.
+pub(crate) fn within(claimed: &ClaimedAction, ceiling: Duration) -> Duration {
+    match claimed.closes_at {
+        None => ceiling,
+        Some(closes) => closes
+            .duration_since(SystemTime::now())
+            .unwrap_or_default()
+            .min(ceiling),
+    }
+}
+
+/// Whether the step's own `timeoutSeconds` window has already closed, which is what tells a
+/// run that did not finish in the span it was given from one that outlived the step itself.
+pub(crate) fn window_closed(claimed: &ClaimedAction) -> bool {
+    claimed
+        .closes_at
+        .is_some_and(|closes| closes <= SystemTime::now())
 }
 
 /// What one host run came to.
@@ -275,9 +316,17 @@ pub enum ActionOutcome {
     /// The action did not run, or ran and failed: this is why, as the step's
     /// `FailureMessage`.
     Failed(String),
+    /// What failed the step was the VERIFYING of the call it made: the API the step invoked
+    /// REFUSED the call, or the property the step asserted was not at a value it accepts.
+    /// This is what the call came to, as the called service worded it or as the mismatch
+    /// reads; the step failed at the INVOCATION of that call rather than at an action of its
+    /// own, which is what its `FailureDetails` then report
+    /// (`super::StepFailure::verification`).
+    Verification(String),
     /// Nothing about the action was established: this emulator had no interpreter free for
-    /// it. The step stays PARKED and a later call runs it, so no outcome is recorded for
-    /// work nothing performed; the string is what that was, for the log.
+    /// it, or the property a wait is waiting for is not there yet. The step stays PARKED and
+    /// a later call runs it, so no outcome is recorded for work nothing performed; the
+    /// string is what that was, for the log.
     NotRun(String),
 }
 
@@ -333,6 +382,7 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
             outcome = match &outcome {
                 ActionOutcome::Succeeded(_) => "succeeded",
                 ActionOutcome::Failed(_) => "failed",
+                ActionOutcome::Verification(_) => "came to a verification failure",
                 ActionOutcome::NotRun(_) => "stays owed its run",
             },
             "an automation step's action was performed"
@@ -358,6 +408,12 @@ async fn run_action<Eng: Send + Sync + 'static>(
     match claimed.action.as_str() {
         super::ACTION_EXECUTE_AWS_API => aws_api_step::run(claimed, access.as_ref()).await,
         super::ACTION_EXECUTE_SCRIPT => script_step::run(claimed, access).await,
+        super::ACTION_ASSERT_PROPERTY => {
+            property_step::run(claimed, access.as_ref(), false).await
+        }
+        super::ACTION_WAIT_FOR_PROPERTY => {
+            property_step::run(claimed, access.as_ref(), true).await
+        }
         // Nothing else is parked, so nothing else can reach this; a step that did would be
         // reported as the step whose action nothing ran, as the walk reports every other
         // action it does not run.

@@ -585,6 +585,15 @@ pub fn parse_supplied_document_content(
             member,
         )));
     }
+    // A runbook's own steps are validated against the actions they declare: a loop asking
+    // for more iterations than the `aws:loop` action runs is a step the service would never
+    // run, so the body is refused rather than stored
+    // ([`super::automation::runbook::loop_rejection`]).
+    if STEP_DOCUMENT_TYPES.contains(&document_type) {
+        if let Some(why) = super::automation::runbook::loop_rejection(content) {
+            return Err(ContentRejection::Content(why));
+        }
+    }
     Ok(parsed)
 }
 

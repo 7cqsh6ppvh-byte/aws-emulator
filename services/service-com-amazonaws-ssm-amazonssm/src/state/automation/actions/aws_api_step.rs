@@ -65,17 +65,28 @@ pub async fn run(claimed: &ClaimedAction, access: Option<&AwsAccess>) -> ActionO
         }
     }
     let body = Value::Object(parameters).to_string();
+    // The span this call is given: the action's own ceiling, cut short by what is left of the
+    // step's own `timeoutSeconds` window ([`super::within`]).
+    let within_span = super::within(claimed, ACTION_CEILING);
     match access
-        .call_within(&service, &api, &claimed.region, &body, ACTION_CEILING)
+        .call_within(&service, &api, &claimed.region, &body, within_span)
         .await
     {
         Ok(answer) if (200..300).contains(&answer.status) => served(claimed, &answer),
-        Ok(answer) => ActionOutcome::Failed(client_error(&api, &answer)),
+        Ok(answer) => ActionOutcome::Verification(client_error(&api, &answer)),
+        // A call that did not finish inside the step's OWN window established nothing: the
+        // step stays parked and is reported as having outlived that window rather than as a
+        // call this emulator refused.
+        Err(_) if super::window_closed(claimed) => ActionOutcome::NotRun(format!(
+            "the {} action of step {} did not finish inside the window its timeoutSeconds gave \
+             it",
+            claimed.action, claimed.step_name
+        )),
         Err(refusal) => ActionOutcome::Failed(format!(
             "The {} action of step {} could not call {service}:{api}: {}",
             claimed.action,
             claimed.step_name,
-            not_made(&refusal, ACTION_CEILING)
+            not_made(&refusal, within_span)
         )),
     }
 }

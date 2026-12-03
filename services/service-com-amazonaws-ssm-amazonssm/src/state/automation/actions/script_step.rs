@@ -203,8 +203,14 @@ pub async fn run(claimed: &ClaimedAction, access: Option<AwsAccess>) -> ActionOu
         if spawned.is_err() {
             return ActionOutcome::NotRun(not_run(claimed));
         }
-        match ::tokio::time::timeout(SCRIPT_HOST_WAIT, receiver).await {
+        match ::tokio::time::timeout(super::within(claimed, SCRIPT_HOST_WAIT), receiver).await {
             Ok(Ok(finished)) => finished,
+            // The run did not answer inside the step's OWN window, so nothing about it was
+            // established: the step stays parked and the window is what ends it
+            // (`super::super::AutomationExecutionRecord::time_out_step`).
+            _ if super::window_closed(claimed) => {
+                return ActionOutcome::NotRun(outlived(claimed))
+            }
             // The thread has still not answered a grace period past the host time one run
             // may take — which the engine has by then stopped the run on — so this emulator
             // gave up on it, and the step reports exactly that.
@@ -278,6 +284,16 @@ fn gave_up(claimed: &ClaimedAction) -> String {
          emulator waits for one run",
         claimed.step_name,
         SCRIPT_HOST_WAIT.as_secs()
+    )
+}
+
+/// What the log says for a run the step's own `timeoutSeconds` window closed under: nothing
+/// about the script was established, so the step is left to the window that ended it.
+fn outlived(claimed: &ClaimedAction) -> String {
+    format!(
+        "the script of step {} had not answered when the window its timeoutSeconds gave it \
+         closed",
+        claimed.step_name
     )
 }
 

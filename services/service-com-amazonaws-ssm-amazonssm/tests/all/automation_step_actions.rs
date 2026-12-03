@@ -521,6 +521,34 @@ async fn an_api_that_refuses_the_call_fails_the_step_with_its_own_refusal() {
             "case {case:?}: expected the failure to carry the {expected_code} refusal of \
              {api}, got {failure:?}"
         );
+        // A step the called API refused failed at the INVOCATION of that call, so the refusal
+        // that service worded is what the step's details report and what its own message
+        // wraps.
+        let called = step(&execution, "call");
+        let details = called["FailureDetails"].clone();
+        let detail = details["Details"]["VerificationErrorMessage"][0]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            (text(&details, "FailureStage"), text(&details, "FailureType")),
+            ("Invocation".to_string(), "Verification".to_string()),
+            "case {case:?}: expected the refusal reported as a verification failure of the \
+             invocation, got {called}"
+        );
+        assert!(
+            detail.contains(expected_code) && detail.contains(api),
+            "case {case:?}: expected the details to carry the {expected_code} refusal of \
+             {api}, got {called}"
+        );
+        assert_eq!(
+            text(&called, "FailureMessage"),
+            format!(
+                "Step fails when it is Execute/Cancelling action. {detail}. Please refer to \
+                 Automation Service Troubleshooting Guide for more diagnosis details."
+            ),
+            "case {case:?}: expected the step's message to wrap the refusal, got {called}"
+        );
         assert_eq!(
             (
                 &execution["Outputs"],

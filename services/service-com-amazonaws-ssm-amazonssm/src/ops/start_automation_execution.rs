@@ -309,7 +309,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target_parameter_name,
             &target_maps,
         );
-        if let Some(why) = crate::state::commands::parameter_rejection(
+        if let Some(why) = crate::state::automation::parameter_rejection(
             &document.name,
             &version.parsed,
             &named,
@@ -479,9 +479,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             document_name: document.name.clone(),
             document_version,
             mode,
-            resolved_parameters: crate::state::automation::resolved_parameters(
-                &version.parsed.parameters,
-                &supplied,
+            // "To reference a parameter you created in Parameter Store, you can reference
+            // the parameter using {{ssm:parameter-name}}": such a reference is resolved
+            // before the runbook runs, so the values this execution walks with are the
+            // resolved ones (`crate::state::automation`).
+            resolved_parameters: store.resolve_parameter_store_references(
+                &region,
+                crate::state::automation::resolved_parameters(
+                    &version.parsed.parameters,
+                    &supplied,
+                ),
             ),
             supplied_parameters: supplied,
             targets,
@@ -510,6 +517,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             runnable_at: Some(now + crate::state::automation::PICKUP_DELAY),
             status: crate::state::automation::STATUS_PENDING.to_string(),
             failure_message: None,
+            timed_out: false,
             // Where the walk stands: at the first step for an execution that walks the
             // runbook itself, and nowhere for a rate-controlled parent, whose walk is its
             // children's.

@@ -308,8 +308,9 @@ pub(super) async fn create_synthetics_group(
 /// reason it reported rather than waiting the window out.
 ///
 /// `StartCanaryAfterCreation` is no member of `CreateCanary`: it is the `StartCanary` call a
-/// client makes once the canary is `READY`, which is what this makes — a refusal of it is the
-/// provider's failure, reported as the refusal it is.
+/// client makes once the canary is `READY`, which is what this makes — made ONCE, whichever
+/// pass of the walk gets there first, because that service refuses the second start of a
+/// canary that is already running.
 pub(super) async fn canary_readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -330,7 +331,27 @@ pub(super) async fn canary_readiness(
         CANARY_READY => {
             if starts_after_creation(declared) {
                 if let Err(refusal) = start_canary(ctx, region, physical_resource_id).await {
-                    return Ok(Readiness::Refused(refusal));
+                    // The start a creation owes a canary is owed ONCE, and this readiness
+                    // question is asked again on every pass of the stabilisation walk — two
+                    // passes that both find the canary `READY` therefore both ask for the
+                    // start, and that service resolves concurrent starts of one canary to a
+                    // single winner, refusing the loser the conflict of a canary that is
+                    // already running. So what a refused start means is read off the canary
+                    // itself: one that service now reports RUNNING (or STOPPED, having
+                    // finished the run) was started, by this pass or by the one beside it, and
+                    // the resource is up. Every other refusal is the provider's failure and is
+                    // reported as the refusal it is.
+                    let state = held_canary(ctx, region, physical_resource_id)
+                        .await?
+                        .map(|canary| {
+                            reported_text(&canary.get("Status").cloned().unwrap_or(Value::Null), "State")
+                                .unwrap_or_default()
+                        })
+                        .unwrap_or_default();
+                    return match state.as_str() {
+                        CANARY_RUNNING | CANARY_STOPPED => Ok(Readiness::Ready),
+                        _ => Ok(Readiness::Refused(refusal)),
+                    };
                 }
             }
             Ok(Readiness::Ready)

@@ -34,17 +34,30 @@
 //!   (`crate::ops::send_automation_signal`), and `aws:approve` waits the same way for the
 //!   `Approve` or `Reject` signal its approvers send. An `Interactive` execution waits the
 //!   same way, before each step, for the `StartStep` signal that mode requires;
-//! * `aws:executeAwsApi` and `aws:executeScript` are RUN, but not here: the walk resolves
-//!   their inputs and PARKS at the step, because one of them dispatches a call into this
-//!   emulator and the other runs caller-supplied code, and neither can be done under this
-//!   store's lock. The step is reported `InProgress` until the host has run it
-//!   ([`actions`]), which is what records its `Outputs` and moves the walk on.
+//! * `aws:loop` runs the steps its own `Steps` declares once per iteration — once per value
+//!   of its `Iterators`, or for as long as its `LoopCondition` holds, and never more than its
+//!   `MaxIterations` ([`runbook::loop_of`]). The iterations are walked HERE: every step of a
+//!   loop's body is a step of this same runbook, materialised as a step execution of its own
+//!   that reports the loop step as its `ParentStepDetails`;
+//! * `aws:executeAwsApi`, `aws:executeScript`, `aws:assertAwsResourceProperty` and
+//!   `aws:waitForAwsResourceProperty` are RUN, but not here: the walk resolves their inputs
+//!   and PARKS at the step, because three of them dispatch a call into this emulator and one
+//!   runs caller-supplied code, and neither can be done under this store's lock. The step is
+//!   reported `InProgress` until the host has run it ([`actions`]), which is what records its
+//!   `Outputs` and moves the walk on — and a wait for a resource property stays parked, read
+//!   again by each call, until the property is at a value the step accepts or the step
+//!   outlives its own `timeoutSeconds`.
 //!
 //! Every other action runs somewhere this emulator does not reach — a managed node's agent,
 //! another orchestration service — so the walk runs NOTHING for it and reports the step
 //! `Failed` with a failure message naming the action it did not run. Nothing here reports a
 //! step as having succeeded, produced output or taken time unless the walk above, or the
 //! host run it parked for, did that work.
+//!
+//! A step that declares a `timeoutSeconds` is held to it whatever it is waiting for: the
+//! window opens when the step does and a step still running when it closes ends `TimedOut`,
+//! which ends the execution `TimedOut` when that step is critical
+//! ([`AutomationExecutionRecord::time_out_step`]).
 //!
 //! # Rate control
 //!
@@ -64,8 +77,10 @@
 //! [`MAX_EXECUTIONS_RETAINED`] executions are held at all and [`MAX_CONCURRENT_EXECUTIONS`]
 //! of one Region's are walkable, each walks at most [`MAX_STEP_ENTRIES`] steps of a runbook
 //! whose whole content was admitted within the document-content limit
-//! ([`super::MAX_DOCUMENT_CONTENT`]), each branch condition is bounded in depth
-//! ([`runbook`]), and what resolving those steps' references may EXPAND that content into
+//! ([`super::MAX_DOCUMENT_CONTENT`]), an execution holds at most [`MAX_STEP_RECORDS`] step
+//! executions however many iterations its loops run, each branch condition is bounded in
+//! depth ([`runbook`]), and what resolving those steps' references may EXPAND that content
+//! into
 //! is bounded per execution by [`runbook::MAX_RESOLVED_INPUT_BYTES`] — the one cap on the
 //! product of how many references a runbook carries and how long each of them resolves to.
 //! Nothing in it sleeps, reads a clock twice, allocates from a size the request chose or
@@ -77,8 +92,8 @@ use std::time::{Duration, SystemTime};
 use ::serde_json::{Map, Value};
 
 use crate::ops::types::{
-    AlarmConfiguration, AutomationExecution, FailureDetails, ResolvedTargets, StepExecution, Target,
-    TargetLocation, TargetsSummary,
+    AlarmConfiguration, AutomationExecution, FailureDetails, ParentStepDetails, ResolvedTargets,
+    StepExecution, Target, TargetLocation, TargetsSummary,
 };
 
 use super::ComAmazonawsSsmAmazonssmState;
@@ -122,6 +137,16 @@ pub const STATUS_FAILED: &str = "Failed";
 /// enum).
 pub const STATUS_CANCELLED: &str = "Cancelled";
 
+/// The `AutomationExecutionStatus` of an execution a step outlived its own
+/// `timeoutSeconds` in (same enum): the step ran out of the window the runbook gave it, so
+/// the automation ended at that window rather than at an outcome its action reached.
+pub const STATUS_TIMED_OUT: &str = "TimedOut";
+
+/// The `AutomationExecutionStatus` of a step the walk LEFT before it was finished with it
+/// (same enum): the step an `aws:loop` runs its iterations under, once a step inside the
+/// loop has sent the walk somewhere outside it.
+pub const STATUS_EXITED: &str = "Exited";
+
 /// The `StopType` that CANCELS the automation: "The stop request type … The default type
 /// is Cancel" (`StopAutomationExecutionRequest$Type`). From the modelled `StopType` enum.
 pub const STOP_TYPE_CANCEL: &str = "Cancel";
@@ -134,7 +159,13 @@ pub const STOP_TYPE_COMPLETE: &str = "Complete";
 
 /// The `AutomationExecutionStatus` values an execution never leaves again: a read of one
 /// reports it unchanged however long after it ended.
-pub const TERMINAL_STATUSES: &[&str] = &[STATUS_SUCCESS, STATUS_FAILED, STATUS_CANCELLED];
+pub const TERMINAL_STATUSES: &[&str] = &[
+    STATUS_SUCCESS,
+    STATUS_FAILED,
+    STATUS_CANCELLED,
+    STATUS_TIMED_OUT,
+    STATUS_EXITED,
+];
 
 /// Whether `status` is one an execution or a step never leaves ([`TERMINAL_STATUSES`]).
 pub fn is_terminal(status: &str) -> bool {
@@ -198,11 +229,27 @@ pub const PICKUP_DELAY: Duration = Duration::from_secs(3);
 pub const TARGET_KEY_PARAMETER_VALUES: &str = "ParameterValues";
 
 /// The `FailureDetails$FailureStage` of a step that failed while it was running, from the
-/// stages Automation reports a failure in (`Validation`, `Execution`, `Verification`).
+/// stages Automation reports a failure in ("InputValidation, PreVerification, Invocation,
+/// PostVerification", `FailureDetails$FailureStage`).
 pub const FAILURE_STAGE_EXECUTION: &str = "Execution";
 
-/// The `FailureDetails$FailureType` of a step whose action could not be run at all.
+/// The `FailureDetails$FailureStage` of a step whose failure is the REFUSAL of the one API
+/// call it invoked: the step failed making the call rather than running an action of its
+/// own (same stages).
+pub const FAILURE_STAGE_INVOCATION: &str = "Invocation";
+
+/// The `FailureDetails$FailureType` of a step whose action could not be run at all ("Action,
+/// Permission, Throttling, Verification, Internal", `FailureDetails$FailureType`).
 pub const FAILURE_TYPE_ACTION: &str = "Action";
+
+/// The `FailureDetails$FailureType` of a step the API it invoked refused, or whose asserted
+/// property was not at a value the step accepts: what the step came to was the VERIFYING of
+/// the call it made (same types).
+pub const FAILURE_TYPE_VERIFICATION: &str = "Verification";
+
+/// The `FailureDetails$Details` key the refusal text of a verification failure is reported
+/// under.
+pub const DETAIL_VERIFICATION_ERROR_MESSAGE: &str = "VerificationErrorMessage";
 
 /// The `aws:branch` action: "aws:branch" runs a conditional branch over the execution's
 /// own values, from the Systems Manager Automation action reference.
@@ -230,9 +277,36 @@ pub const ACTION_EXECUTE_AWS_API: &str = "aws:executeAwsApi";
 /// it.
 pub const ACTION_EXECUTE_SCRIPT: &str = "aws:executeScript";
 
+/// The `aws:assertAwsResourceProperty` action: it "determines whether a specific resource
+/// is in the state you specify" — it reads one property of one resource through that
+/// service's own API and the step succeeds only if the value it holds is among the step's
+/// `DesiredValues` (same reference), which is what [`actions`] performs for it.
+pub const ACTION_ASSERT_PROPERTY: &str = "aws:assertAwsResourceProperty";
+
+/// The `aws:waitForAwsResourceProperty` action: the same read, POLLED — it "enables your
+/// automation to wait for a specific resource state or event state before continuing"
+/// (same reference), so the step is `InProgress` until the property is at one of its
+/// `DesiredValues` or the step outlives its own `timeoutSeconds`.
+pub const ACTION_WAIT_FOR_PROPERTY: &str = "aws:waitForAwsResourceProperty";
+
+/// The `aws:loop` action: it runs the steps its own `Steps` declares once per iteration,
+/// while the loop's `Iterators` have values left or its `LoopCondition` holds and within
+/// its `MaxIterations` (same reference). The iterations are walked HERE, by this walk,
+/// because every step inside a loop is a step of this same runbook.
+pub const ACTION_LOOP: &str = "aws:loop";
+
 /// The actions whose work a HOST run performs rather than the walk: the walk resolves the
 /// step's inputs and parks at it ([`Walked::Pending`]), and [`actions`] runs it.
-pub const HOST_RUN_ACTIONS: &[&str] = &[ACTION_EXECUTE_AWS_API, ACTION_EXECUTE_SCRIPT];
+///
+/// The four of them are the actions that reach outside this store: two dispatch a call into
+/// this emulator, one runs caller-supplied code, and one polls a call until the property it
+/// reads is where the step wants it.
+pub const HOST_RUN_ACTIONS: &[&str] = &[
+    ACTION_EXECUTE_AWS_API,
+    ACTION_EXECUTE_SCRIPT,
+    ACTION_ASSERT_PROPERTY,
+    ACTION_WAIT_FOR_PROPERTY,
+];
 
 /// The runbook parameter an automation names the role its steps act as: "The ARN of the
 /// role that allows Automation to perform the actions on your behalf" is the
@@ -256,8 +330,51 @@ pub const ACTION_CLAIM_LEASE: Duration = Duration::from_secs(120);
 /// `nextStep` and the `step:` form of `onFailure` both name a step by name, so a runbook
 /// can name a step the walk has already run. The walk refuses to re-enter a step that has
 /// already ended (that is the loop), and this is the second bound: whatever the content
-/// says, one call walks a bounded number of steps.
-pub const MAX_STEP_ENTRIES: usize = runbook::MAX_RUNBOOK_STEPS * 2;
+/// says, one call walks a bounded number of steps. An `aws:loop` re-enters its own step
+/// once per iteration and enters each step it materialises for the iteration, so the bound
+/// allows for every record an execution may hold ([`MAX_STEP_RECORDS`]) beside the entries
+/// a runbook's own steps make.
+pub const MAX_STEP_ENTRIES: usize = MAX_STEP_RECORDS + runbook::MAX_RUNBOOK_STEPS * 2;
+
+/// How many step execution records ONE execution holds.///
+/// A runbook declares at most [`runbook::MAX_RUNBOOK_STEPS`] steps, and an `aws:loop`
+/// MATERIALISES one record per step of its body per iteration — so the records an execution
+/// holds are a product of what the content declares and how many times it is iterated.
+/// This is the cap on that product: an iteration that would take an execution past it is
+/// not started, and the loop step that asked for it fails.
+pub const MAX_STEP_RECORDS: usize = runbook::MAX_RUNBOOK_STEPS * 10;
+
+/// How deep one `aws:loop` may be nested inside another before the walk stops reading the
+/// chain of loops a step is inside.
+///
+/// The nesting comes from caller-supplied content and the readings that walk UP it
+/// ([`AutomationExecutionRecord::close_loops_left`]) descend as far as the content does, so
+/// the descent carries its own bound.
+pub const MAX_LOOP_NESTING: usize = 16;
+
+/// How this service states that a step's ACTION came to a failure.
+///
+/// Systems Manager wraps what the action came to in its own sentence and points the reader
+/// at the service's troubleshooting guide: the two sentences around it are fixed text, and
+/// the one variable part is `detail`, which is whatever failed the action — the refusal the
+/// called API worded, or the property that was not at a value the step accepts. The detail
+/// keeps its own punctuation, so a detail that is itself a sentence is followed by the stop
+/// that belongs to this one.
+pub fn step_action_failure_message(detail: &str) -> String {
+    format!(
+        "Step fails when it is Execute/Cancelling action. {detail}. Please refer to Automation \
+         Service Troubleshooting Guide for more diagnosis details."
+    )
+}
+
+/// How this service states that a step outlived the window its own declaration gave it.
+///
+/// The step's name is the one variable part and it comes from the runbook; the rest is
+/// fixed text naming the member the window was declared in
+/// (`StepExecution$TimeoutSeconds`).
+pub fn step_timed_out_message(step_name: &str) -> String {
+    format!("Step timed out while step is in progress: {step_name} ran past its timeoutSeconds.")
+}
 
 /// The `StepExecutionFilterKey` that selects the steps that started before an instant.
 pub const STEP_FILTER_KEY_START_TIME_BEFORE: &str = "StartTimeBefore";
@@ -382,6 +499,116 @@ enum Walked {
     Moved(Option<usize>),
 }
 
+/// Why one step failed: the message `StepExecution$FailureMessage` reports and the
+/// `StepExecution$FailureDetails` that go with it.
+///
+/// "Information about the Automation failure" is reported as a STAGE the failure happened
+/// in, a TYPE of failure and the details of it, so the three are decided together — by
+/// whatever failed the step — rather than filled in from the fact that a step failed.
+#[derive(Debug, Clone)]
+pub struct StepFailure {
+    /// "If a step failed, this message explains why the execution failed"
+    /// (`StepExecution$FailureMessage`).
+    pub message: String,
+    /// "The stage of the Automation execution when the failure occurred"
+    /// (`FailureDetails$FailureStage`).
+    pub stage: String,
+    /// "The type of Automation failure" (`FailureDetails$FailureType`).
+    pub failure_type: String,
+    /// "Detailed information about the Automation step failure" (`FailureDetails$Details`),
+    /// empty for a failure that has none of its own.
+    pub details: BTreeMap<String, Vec<String>>,
+}
+
+impl StepFailure {
+    /// A step whose own ACTION failed, or that the walk could not run at all: the failure
+    /// happened where the step was running and it is a failure of the action
+    /// ([`FAILURE_STAGE_EXECUTION`], [`FAILURE_TYPE_ACTION`]), with no details beyond the
+    /// message.
+    pub fn acted(message: String) -> Self {
+        Self {
+            message,
+            stage: FAILURE_STAGE_EXECUTION.to_string(),
+            failure_type: FAILURE_TYPE_ACTION.to_string(),
+            details: BTreeMap::new(),
+        }
+    }
+
+    /// A step the API it INVOKED refused, or whose asserted property was not at a value the
+    /// step accepts: the failure happened invoking that call and what it came to is the
+    /// verifying of it ([`FAILURE_STAGE_INVOCATION`], [`FAILURE_TYPE_VERIFICATION`]), so what
+    /// the call came to is reported as the detail of the failure beside being wrapped into
+    /// its message.
+    pub fn verification(detail: String) -> Self {
+        Self {
+            details: BTreeMap::from([(
+                DETAIL_VERIFICATION_ERROR_MESSAGE.to_string(),
+                vec![detail.clone()],
+            )]),
+            message: step_action_failure_message(&detail),
+            stage: FAILURE_STAGE_INVOCATION.to_string(),
+            failure_type: FAILURE_TYPE_VERIFICATION.to_string(),
+        }
+    }
+
+    /// The modelled `FailureDetails` this failure reports.
+    pub fn to_failure_details(&self) -> FailureDetails {
+        FailureDetails {
+            failure_stage: Some(self.stage.clone()),
+            failure_type: Some(self.failure_type.clone()),
+            details: (!self.details.is_empty()).then(|| {
+                self.details
+                    .iter()
+                    .map(|(name, values)| (name.clone(), values.clone()))
+                    .collect()
+            }),
+        }
+    }
+}
+
+/// The step an `aws:loop` ran this step execution INSIDE, which is what/// `StepExecution$ParentStepDetails` reports ("Information about the parent step").
+#[derive(Debug, Clone)]
+pub struct ParentStep {
+    /// Where the parent step's own record is in [`AutomationExecutionRecord::steps`], so
+    /// the walk reaches it without searching. Not on the wire.
+    pub step_index: usize,
+    /// "The unique ID of a step execution" of the parent step.
+    pub step_execution_id: String,
+    /// "The name of the step" the parent is declared under.
+    pub step_name: String,
+    /// "The name of the automation action" the parent step performs.
+    pub action: String,
+    /// "The current repetition of the loop represented by an integer", counted from one.
+    pub iteration: i32,
+    /// "The current value of the specified iterator in the loop", for a loop that iterates
+    /// over values; `None` for one that iterates on a condition.
+    pub iterator_value: Option<String>,
+}
+
+impl ParentStep {
+    /// The modelled `ParentStepDetails` this parent reports.
+    pub fn to_parent_step_details(&self) -> ParentStepDetails {
+        ParentStepDetails {
+            step_execution_id: Some(self.step_execution_id.clone()),
+            step_name: Some(self.step_name.clone()),
+            action: Some(self.action.clone()),
+            iteration: Some(self.iteration),
+            iterator_value: self.iterator_value.clone(),
+        }
+    }
+}
+
+/// The loop one `aws:loop` step is running: what one iteration runs, what decides whether
+/// another one does, and how many have been started.
+#[derive(Debug, Clone)]
+pub struct LoopRun {
+    /// The loop as the step's inputs declare it ([`runbook::loop_of`]).
+    pub declared: runbook::Loop,
+    /// How many iterations have been STARTED, which is the iteration number the records of
+    /// the newest one carry.
+    pub started: usize,
+}
+
 /// ONE step execution of an automation: the step as the runbook declares it, and what the
 /// walk has done with it.
 #[derive(Debug, Clone)]
@@ -429,6 +656,26 @@ pub struct StepExecutionRecord {
     /// ([`instance_state`]); `None` for every other step. The step is running until that
     /// service reports the instances at the state it asked for.
     pub instance_state: Option<instance_state::InstanceStateChange>,
+    /// The instant this step's own `timeoutSeconds` window closes at, written when the step
+    /// opens; `None` for a step whose declaration names no timeout. A step still running at
+    /// that instant has outlived the window the runbook gave it
+    /// ([`AutomationExecutionRecord::time_out_step`]).
+    pub timeout_at: Option<SystemTime>,
+    /// Why this step failed, where it did: the stage, the type and the details
+    /// `StepExecution$FailureDetails` reports beside the message. `None` for a step that has
+    /// not failed.
+    pub failure: Option<StepFailure>,
+    /// The `aws:loop` step this step execution was materialised INSIDE, for a step of a
+    /// loop's body; `None` for a step the runbook declares at top level.
+    pub parent: Option<ParentStep>,
+    /// The loop THIS step is running, for an `aws:loop` step the walk has opened; `None` for
+    /// every other step and for a loop that has finished iterating.
+    pub loop_run: Option<LoopRun>,
+    /// Where the walk goes after this step when nothing NAMES a successor, overriding the
+    /// runbook's own ordering: the loop step a materialised iteration's LAST step returns
+    /// to, so the loop decides whether another iteration runs. `None` for every step the
+    /// runbook's own order answers for.
+    pub returns_to: Option<usize>,
 }
 
 /// The host run one step is parked for: what to run it with, and whether a call is running
@@ -462,6 +709,11 @@ impl StepExecutionRecord {
             host_action: None,
             signalled: false,
             instance_state: None,
+            timeout_at: None,
+            failure: None,
+            parent: None,
+            loop_run: None,
+            returns_to: None,
         }
     }
 
@@ -479,9 +731,9 @@ impl StepExecutionRecord {
     /// Whether this step execution meets the filter key `key` at the single value `value`.
     ///
     /// The three parent keys filter `StepExecution$ParentStepDetails` — the step an action
-    /// that runs other steps ran this one inside of. Nothing in this emulator runs a step
-    /// inside another step, so no step execution carries those details and such a filter
-    /// selects no step.
+    /// that runs other steps ran this one inside of ([`ParentStep`]), which is what an
+    /// `aws:loop` materialises its body under; a step the runbook declares at top level
+    /// carries no such details, so no parent filter selects it.
     fn matches_filter_value(&self, key: &str, value: &str) -> bool {
         let started_at_satisfies = |ordering: ::std::cmp::Ordering| {
             match (
@@ -502,6 +754,17 @@ impl StepExecutionRecord {
             STEP_FILTER_KEY_STEP_EXECUTION_STATUS => self.status == value,
             STEP_FILTER_KEY_START_TIME_BEFORE => started_at_satisfies(::std::cmp::Ordering::Less),
             STEP_FILTER_KEY_START_TIME_AFTER => started_at_satisfies(::std::cmp::Ordering::Greater),
+            STEP_FILTER_KEY_PARENT_STEP_EXECUTION_ID => self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.step_execution_id == value),
+            STEP_FILTER_KEY_PARENT_STEP_ITERATION => self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.iteration.to_string() == value),
+            STEP_FILTER_KEY_PARENT_STEP_ITERATOR_VALUE => self.parent.as_ref().is_some_and(
+                |parent| parent.iterator_value.as_deref() == Some(value),
+            ),
             _ => false,
         }
     }
@@ -513,11 +776,12 @@ impl StepExecutionRecord {
     /// `IsCritical`) is absent rather than carrying the default the walk runs the step
     /// with: what the declaration left out is not on the wire.
     ///
-    /// The two PARAMETER MAPS a step carries are the exception: `Outputs` and
-    /// `OverriddenParameters` are on the wire for every step a read reports, empty for a
-    /// step that produced no output and for one nothing overrode a parameter of, rather
-    /// than being left out — so a client that indexes either map finds it on every step of
-    /// every read.
+    /// The PARAMETER MAP a step always carries is `OverriddenParameters`, which is on the
+    /// wire for every step a read reports, empty for a step nothing overrode a parameter of,
+    /// rather than being left out — so a client that indexes it finds it on every step of
+    /// every read. `Outputs` is not such a map: it reports what the step PRODUCED, so a step
+    /// the walk has not started reports no map at all, as it reports no window and no
+    /// resolved inputs.
     ///
     /// `valid_next_steps` is where the runbook's graph may take the walk after this step
     /// ([`AutomationExecutionRecord::valid_next_steps`]), which only the whole runbook
@@ -541,20 +805,22 @@ impl StepExecutionRecord {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect()
             }),
-            outputs: Some(
+            // "Returned values from the execution of the step": what the step's own action
+            // produced, reported for every step the walk has STARTED — empty for a step that
+            // declared no output and for one whose action produced nothing — and left out
+            // for a step the walk has not reached, which has produced nothing at all. The
+            // same reading as the step's `Inputs` and its window, neither of which a step in
+            // `Pending` carries either.
+            outputs: self.started_at.map(|_| {
                 self.outputs
                     .iter()
                     .map(|(name, values)| (name.clone(), values.clone()))
-                    .collect(),
-            ),
+                    .collect()
+            }),
             response: None,
             failure_message: self.failure_message.clone(),
             warning_message: None,
-            failure_details: self.failure_message.as_ref().map(|_| FailureDetails {
-                failure_stage: Some(FAILURE_STAGE_EXECUTION.to_string()),
-                failure_type: Some(FAILURE_TYPE_ACTION.to_string()),
-                details: None,
-            }),
+            failure_details: self.failure.as_ref().map(StepFailure::to_failure_details),
             step_execution_id: Some(self.step_execution_id.clone()),
             // "A user-specified list of parameters to override when running a step": the
             // runbook's own steps are what this walk runs, and nothing overrides a
@@ -570,7 +836,7 @@ impl StepExecutionRecord {
             targets: None,
             target_location: None,
             triggered_alarms: None,
-            parent_step_details: None,
+            parent_step_details: self.parent.as_ref().map(ParentStep::to_parent_step_details),
         }
     }
 }
@@ -647,6 +913,11 @@ pub struct AutomationExecutionRecord {
     /// "A message describing why an execution has failed, if the status is set to Failed",
     /// written by the walk from the step that failed it.
     pub failure_message: Option<String>,
+    /// Whether what failed this execution was a step OUTLIVING its own `timeoutSeconds`
+    /// rather than an outcome its action reached: such an execution ends
+    /// [`STATUS_TIMED_OUT`] rather than [`STATUS_FAILED`]. Written beside
+    /// [`Self::failure_message`], by the same step, so the two cannot disagree.
+    pub timed_out: bool,
     /// The outputs the RUNBOOK declares at document level, read out of the version this
     /// execution runs when it started ([`runbook::declared_outputs`]): each names one
     /// step's output as `<step>.<output>`, and what the steps produced for them is what
@@ -751,15 +1022,44 @@ impl AutomationExecutionRecord {
     }
 
     /// The step the walk enters after the step at `index` when nothing NAMES one: the step
-    /// that step's own `nextStep` names, or the step the runbook declares after it — the
-    /// ordering [`Self::step_after`] resolves for the walk, read here as a step NAME so the
-    /// projection below can report it. `None` for the last step of a runbook that names none.
+    /// that step's own `nextStep` names, or the step the runbook declares after it at the
+    /// same level — the ordering [`Self::step_after`] resolves for the walk, read here as a
+    /// step NAME so the projection below can report it. `None` for the last step of a
+    /// runbook that names none.
     fn unnamed_successor(&self, index: usize, definition: &runbook::RunbookStep) -> Option<String> {
         definition.next_step.clone().or_else(|| {
-            self.steps
-                .get(index.saturating_add(1))
+            self.falls_through_to(index)
+                .and_then(|next| self.steps.get(next))
                 .map(|next| next.definition.name.clone())
         })
+    }
+
+    /// The step the runbook declares AFTER the step at `index` at the same level: the next
+    /// record of the same scope, where a scope is the runbook's own steps or ONE iteration of
+    /// one loop ([`Self::scope_of`]).
+    ///
+    /// A loop materialises its body as records of its own, appended after every step the
+    /// runbook declares, so "the next record" is not "the next step" for the last step of a
+    /// scope: the last step of a runbook is followed by the first step of whatever iteration
+    /// ran, and the last step of an iteration by the first step of the next one. Neither is
+    /// where the walk falls through to, so neither is answered here — an iteration's last
+    /// step returns to its loop ([`StepExecutionRecord::returns_to`]) and a runbook's last
+    /// step ends the walk.
+    fn falls_through_to(&self, index: usize) -> Option<usize> {
+        let scope = self.scope_of(index);
+        let next = index.saturating_add(1);
+        (next < self.steps.len() && self.scope_of(next) == scope).then_some(next)
+    }
+
+    /// Which scope the step at `index` belongs to: `None` for a step the runbook declares
+    /// itself, and the loop step and repetition for a step one iteration of a loop
+    /// materialised.
+    fn scope_of(&self, index: usize) -> Option<(usize, i32)> {
+        self.steps
+            .get(index)?
+            .parent
+            .as_ref()
+            .map(|parent| (parent.step_index, parent.iteration))
     }
 
     /// The steps the walk may enter after the step at `index`, by name, in the order the
@@ -877,7 +1177,13 @@ impl AutomationExecutionRecord {
             }
         }
         self.status = if self.failure_message.is_some() {
-            STATUS_FAILED.to_string()
+            // A step that outlived its own window is what `TimedOut` reports, and an
+            // outcome a step's action reached is what `Failed` does.
+            if self.timed_out {
+                STATUS_TIMED_OUT.to_string()
+            } else {
+                STATUS_FAILED.to_string()
+            }
         } else {
             STATUS_SUCCESS.to_string()
         };
@@ -905,6 +1211,18 @@ impl AutomationExecutionRecord {
         }
         if step.status == STATUS_PENDING {
             return self.start_step(index, now);
+        }
+        // "The timeout seconds of the step" (`StepExecution$TimeoutSeconds`) is the window
+        // the runbook gave this step, and the step has outlived it: whatever it was waiting
+        // for, it is not going to be reported as having reached it.
+        if step.timeout_at.is_some_and(|closes| closes <= now) {
+            let why = step_timed_out_message(&step.definition.name);
+            return self.time_out_step(index, now, why);
+        }
+        // An `aws:loop` step is entered again after each iteration of its own body, which
+        // is what decides whether another iteration runs.
+        if step.loop_run.is_some() {
+            return self.continue_loop(index, now);
         }
         // A step whose action a host run performs is parked until that run has been
         // recorded: nothing about it is decided here.
@@ -963,6 +1281,7 @@ impl AutomationExecutionRecord {
         match definition.action.as_str() {
             ACTION_BRANCH => self.run_branch(index, now, &resolved),
             ACTION_SLEEP => self.run_sleep(index, now, &definition.name, &resolved),
+            ACTION_LOOP => self.run_loop(index, now, &resolved),
             instance_state::ACTION_CHANGE_INSTANCE_STATE => {
                 self.run_change_instance_state(index, now, &definition.name, &resolved)
             }
@@ -1010,12 +1329,39 @@ impl AutomationExecutionRecord {
         let Some(definition) = self.steps.get(index).map(|step| step.definition.clone()) else {
             return Err(Walked::Moved(None));
         };
+        // The two members of an `aws:loop` that are read PER ITERATION are not resolved
+        // here: resolving them at the loop's own opening would freeze the body's inputs and
+        // the loop's condition at the values of this one instant
+        // ([`runbook::LOOP_DEFERRED_INPUTS`]).
+        let deferred: &[&str] = if definition.action == ACTION_LOOP {
+            runbook::LOOP_DEFERRED_INPUTS
+        } else {
+            &[]
+        };
+        let mut to_resolve = Map::new();
+        for (member, declared) in &definition.inputs {
+            if !deferred.contains(&member.as_str()) {
+                to_resolve.insert(member.clone(), declared.clone());
+            }
+        }
         let mut budget = self.resolved_input_budget;
-        let resolved = match runbook::resolve_inputs(&definition.inputs, &variables, &mut budget) {
+        let mut resolved = match runbook::resolve_inputs(&to_resolve, &variables, &mut budget) {
             Ok(resolved) => resolved,
             Err(why) => return Err(self.fail_step(index, now, why)),
         };
         self.resolved_input_budget = budget;
+        for member in deferred {
+            if let Some(declared) = definition.inputs.get(*member) {
+                resolved.insert((*member).to_string(), declared.clone());
+            }
+        }
+        // "The timeout seconds of the step": the window opens when the step does, so a step
+        // that declares one is held to it from this instant.
+        let timeout_at = definition
+            .timeout_seconds
+            .filter(|seconds| *seconds > 0)
+            .and_then(|seconds| u64::try_from(seconds).ok())
+            .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)));
         if let Some(step) = self.steps.get_mut(index) {
             step.inputs = resolved
                 .iter()
@@ -1023,6 +1369,7 @@ impl AutomationExecutionRecord {
                 .collect();
             step.status = STATUS_IN_PROGRESS.to_string();
             step.started_at = Some(now);
+            step.timeout_at = timeout_at;
         }
         Ok(resolved)
     }
@@ -1199,6 +1546,7 @@ impl AutomationExecutionRecord {
             step.status = status.to_string();
             step.ended_at = Some(now);
             step.due_at = None;
+            step.timeout_at = None;
         }
     }
 
@@ -1210,55 +1558,340 @@ impl AutomationExecutionRecord {
             return Walked::Moved(None);
         };
         if definition.is_end.unwrap_or(false) {
-            return Walked::Moved(None);
+            return self.step_after(index, None, now, true);
         }
         let next = named.or(definition.next_step);
-        self.step_after(index, next)
+        self.step_after(index, next, now, false)
     }
 
     /// The step failed: the execution fails with it when the step is critical, and the
     /// walk does what the step's `onFailure` says.
     fn fail_step(&mut self, index: usize, now: SystemTime, why: String) -> Walked {
-        self.end_step(index, now, STATUS_FAILED);
+        self.end_failed_step(index, now, STATUS_FAILED, StepFailure::acted(why), false)
+    }
+
+    /// The same, for a step whose failure carries its own stage, type and details
+    /// ([`StepFailure`]) — the refusal of the API call the step invoked.
+    fn fail_step_with(&mut self, index: usize, now: SystemTime, failure: StepFailure) -> Walked {
+        self.end_failed_step(index, now, STATUS_FAILED, failure, false)
+    }
+
+    /// The step outlived its own `timeoutSeconds`: the step ends `TimedOut` and, when it is
+    /// critical, so does the execution — the automation ran out of the window the runbook
+    /// gave that step rather than reaching an outcome.
+    ///
+    /// Where the walk goes next is the step's own `onFailure`, exactly as for a failure its
+    /// action reached: a non-critical step the runbook continues past leaves the automation
+    /// running.
+    fn time_out_step(&mut self, index: usize, now: SystemTime, why: String) -> Walked {
+        self.end_failed_step(index, now, STATUS_TIMED_OUT, StepFailure::acted(why), true)
+    }
+
+    /// End the step at `index` unsuccessfully at `status` and route the walk on.
+    ///
+    /// The one place a step's failure is recorded and the execution's own outcome decided
+    /// from it: the step keeps the message and the details of what failed it, a CRITICAL
+    /// step's failure becomes the execution's (and `timed_out` says which outcome that is),
+    /// and the walk then does what the step's `onFailure` says — abort, continue past it, or
+    /// go to the step it names.
+    ///
+    /// A step INSIDE a loop is a step like any other: the loop is not failed by it — how
+    /// many iterations a loop runs is what its `Iterators`, its `LoopCondition` and its
+    /// `MaxIterations` say — and what its failure does to the automation is what its own
+    /// `onFailure` and `isCritical` say, so a non-critical failure the runbook continues past
+    /// leaves the loop iterating and the automation running.
+    fn end_failed_step(
+        &mut self,
+        index: usize,
+        now: SystemTime,
+        status: &str,
+        failure: StepFailure,
+        timed_out: bool,
+    ) -> Walked {
+        self.end_step(index, now, status);
         let Some(step) = self.steps.get_mut(index) else {
             return Walked::Moved(None);
         };
-        step.failure_message = Some(why.clone());
+        step.failure_message = Some(failure.message.clone());
+        step.failure = Some(failure.clone());
         let definition = step.definition.clone();
         if definition.critical() && self.failure_message.is_none() {
-            self.failure_message = Some(why);
+            self.failure_message = Some(failure.message);
+            self.timed_out = timed_out;
         }
         if definition.is_end.unwrap_or(false) {
-            return Walked::Moved(None);
+            return self.step_after(index, None, now, true);
         }
         let on_failure = definition.on_failure();
         if let Some(named) = on_failure.strip_prefix(runbook::ON_FAILURE_STEP_PREFIX) {
-            return self.step_after(index, Some(named.to_string()));
+            let named = named.to_string();
+            return self.step_after(index, Some(named), now, false);
         }
         if on_failure == runbook::ON_FAILURE_CONTINUE {
-            return self.step_after(index, definition.next_step.clone());
+            let next = definition.next_step.clone();
+            return self.step_after(index, next, now, false);
         }
         // "Abort will fail the automation when the step fails", which is the default.
-        Walked::Moved(None)
+        self.step_after(index, None, now, true)
     }
 
     /// Where the walk goes after the step at `index`: the step `named` names, or the one
     /// the runbook declares after it. A name the runbook holds no step of ends the
     /// execution with that as its failure.
-    fn step_after(&mut self, index: usize, named: Option<String>) -> Walked {
-        match named {
-            None => Walked::Moved(Some(index.saturating_add(1)).filter(|next| *next < self.steps.len())),
-            Some(name) => match self.steps.iter().position(|step| step.definition.name == name) {
-                Some(next) => Walked::Moved(Some(next)),
+    ///
+    /// `ends` is a step the walk goes NOWHERE from — a step that aborted the automation or
+    /// one whose `isEnd` ends it — which is still a move, because leaving a step is what
+    /// tells a loop the walk has left it ([`Self::close_loops_left`]).
+    fn step_after(
+        &mut self,
+        index: usize,
+        named: Option<String>,
+        now: SystemTime,
+        ends: bool,
+    ) -> Walked {
+        let next = match (ends, named) {
+            (true, _) => None,
+            // A step the LOOP materialised returns to the loop step when nothing names a
+            // successor, so the loop decides whether another iteration runs; every other
+            // step falls through to the step the runbook declares after it at its own level
+            // ([`Self::falls_through_to`]).
+            (false, None) => self
+                .steps
+                .get(index)
+                .and_then(|step| step.returns_to)
+                .or_else(|| self.falls_through_to(index)),
+            (false, Some(name)) => match self.step_named(&name) {
+                Some(next) => Some(next),
                 None => {
                     if self.failure_message.is_none() {
                         self.failure_message =
                             Some(format!("The runbook declares no step named {name}"));
                     }
-                    Walked::Moved(None)
+                    None
                 }
             },
+        };
+        self.close_loops_left(index, next, now);
+        Walked::Moved(next)
+    }
+
+    /// The step `name` names, by index: the first step of that name the walk could still
+    /// enter, and otherwise the first step that carries it.
+    ///
+    /// A step an `aws:loop` materialises carries the name its declaration gives it in every
+    /// iteration, so one name may be held by several records; the one a flow member names is
+    /// the one that has not ended — the iteration being walked — and a name whose every
+    /// record has ended is left to the walk's own "a step cannot be reached twice" reading.
+    fn step_named(&self, name: &str) -> Option<usize> {
+        self.steps
+            .iter()
+            .position(|step| step.definition.name == name && !is_terminal(&step.status))
+            .or_else(|| {
+                self.steps
+                    .iter()
+                    .position(|step| step.definition.name == name)
+            })
+    }
+
+    /// End every loop step the walk has just LEFT, from the step at `from` to `to`.
+    ///
+    /// A step inside a loop may send the walk outside it — an `aws:branch` naming a step of
+    /// the runbook itself, a failure that aborts the automation — and the loop step is then
+    /// finished with without its own iterations having run out: that is what `Exited` says
+    /// (`AutomationExecutionStatus`). A move that stays inside the loop, or that goes to the
+    /// loop step itself, leaves it running.
+    fn close_loops_left(&mut self, from: usize, to: Option<usize>, now: SystemTime) {
+        let mut left = self.loop_of(from);
+        let mut depth = 0usize;
+        while let Some(loop_index) = left {
+            depth += 1;
+            if depth > MAX_LOOP_NESTING {
+                return;
+            }
+            let inside = to.is_some_and(|to| {
+                to == loop_index || self.loops_containing(to).contains(&loop_index)
+            });
+            if inside {
+                return;
+            }
+            self.end_step(loop_index, now, STATUS_EXITED);
+            if let Some(step) = self.steps.get_mut(loop_index) {
+                step.loop_run = None;
+            }
+            left = self.loop_of(loop_index);
         }
+    }
+
+    /// The loop step the step at `index` was materialised inside, if any.
+    fn loop_of(&self, index: usize) -> Option<usize> {
+        self.steps
+            .get(index)?
+            .parent
+            .as_ref()
+            .map(|parent| parent.step_index)
+    }
+
+    /// Every loop step the step at `index` is inside, innermost first.
+    fn loops_containing(&self, index: usize) -> Vec<usize> {
+        let mut holding: Vec<usize> = Vec::new();
+        let mut at = Some(index);
+        while let Some(held) = at.and_then(|held| self.loop_of(held)) {
+            if holding.len() >= MAX_LOOP_NESTING || holding.contains(&held) {
+                break;
+            }
+            holding.push(held);
+            at = Some(held);
+        }
+        holding
+    }
+
+    /// Open the loop the step at `index` declares and begin its first iteration.
+    ///
+    /// Nothing of the loop is RUN here: what a loop does is run the steps its `Steps`
+    /// declares, and those are steps of this same runbook — so the iteration is
+    /// materialised as step executions of its own and the walk enters them
+    /// ([`Self::begin_iteration`]).
+    fn run_loop(&mut self, index: usize, now: SystemTime, inputs: &Map<String, Value>) -> Walked {
+        let Some(definition) = self.steps.get(index).map(|step| step.definition.clone()) else {
+            return Walked::Moved(None);
+        };
+        let declared = match runbook::loop_of(inputs, &definition.inputs, &definition.name) {
+            Ok(declared) => declared,
+            Err(why) => return self.fail_step(index, now, why),
+        };
+        if let Some(step) = self.steps.get_mut(index) {
+            step.loop_run = Some(LoopRun {
+                declared,
+                started: 0,
+            });
+        }
+        self.continue_loop(index, now)
+    }
+
+    /// Decide whether the loop at `index` runs another iteration, and run it when it does.
+    ///
+    /// Entered when the loop opens and again after each iteration's last step, so the
+    /// decision is made in one place: a loop iterating over values has one iteration per
+    /// value, a loop iterating on a condition has one for as long as that condition holds
+    /// — read again here, against the values the previous iteration produced — and either
+    /// is held to its own `MaxIterations`. A loop with no iteration left SUCCEEDS, and the
+    /// walk goes where the loop step's own flow members say.
+    fn continue_loop(&mut self, index: usize, now: SystemTime) -> Walked {
+        let Some(run) = self
+            .steps
+            .get(index)
+            .and_then(|step| step.loop_run.clone())
+        else {
+            return self.succeed_step(index, now, None);
+        };
+        let iterator_value = match &run.declared.iterator_values {
+            Some(values) => match values.get(run.started) {
+                Some(value) => Some(value.clone()),
+                // Every value has had its iteration.
+                None => return self.finish_loop(index, now),
+            },
+            None => None,
+        };
+        if run.started >= run.declared.max_iterations {
+            return self.finish_loop(index, now);
+        }
+        if let Some(condition) = &run.declared.condition {
+            let variables = self.variables(now);
+            let resolved = match runbook::resolve(&Value::Object(condition.clone()), &variables) {
+                Ok(resolved) => resolved,
+                Err(why) => return self.fail_step(index, now, why),
+            };
+            let holds = resolved
+                .as_object()
+                .map(|condition| runbook::holds(condition, 0))
+                .unwrap_or_else(|| {
+                    Err(format!(
+                        "The {} of a loop step must be a condition",
+                        runbook::LOOP_CONDITION_INPUT
+                    ))
+                });
+            match holds {
+                Ok(true) => {}
+                Ok(false) => return self.finish_loop(index, now),
+                Err(why) => return self.fail_step(index, now, why),
+            }
+        }
+        self.begin_iteration(index, now, run, iterator_value)
+    }
+
+    /// The loop has no iteration left: the loop step succeeds and the walk carries on past
+    /// it.
+    fn finish_loop(&mut self, index: usize, now: SystemTime) -> Walked {
+        if let Some(step) = self.steps.get_mut(index) {
+            step.loop_run = None;
+        }
+        self.succeed_step(index, now, None)
+    }
+
+    /// Materialise the next iteration of the loop at `index` and enter its first step.
+    ///
+    /// One step execution per step the loop's `Steps` declares, each carrying the loop step
+    /// as its [`ParentStep`] — "Information about the parent step", with the repetition and
+    /// the iterator value this iteration runs for — and the LAST of them returning to the
+    /// loop step, which is what makes the loop iterate rather than fall through.
+    fn begin_iteration(
+        &mut self,
+        index: usize,
+        now: SystemTime,
+        run: LoopRun,
+        iterator_value: Option<String>,
+    ) -> Walked {
+        let body = run.declared.body.clone();
+        let iteration = run.started.saturating_add(1);
+        if self.steps.len().saturating_add(body.len()) > MAX_STEP_RECORDS {
+            let why = format!(
+                "This automation's steps would run past the {MAX_STEP_RECORDS} step executions \
+                 one execution holds"
+            );
+            return self.fail_step(index, now, why);
+        }
+        let Some(parent) = self.steps.get(index).map(|step| ParentStep {
+            step_index: index,
+            step_execution_id: step.step_execution_id.clone(),
+            step_name: step.definition.name.clone(),
+            action: step.definition.action.clone(),
+            iteration: i32::try_from(iteration).unwrap_or(i32::MAX),
+            iterator_value: iterator_value.clone(),
+        }) else {
+            return Walked::Moved(None);
+        };
+        let first = self.steps.len();
+        let last = first.saturating_add(body.len()).saturating_sub(1);
+        for definition in body {
+            let step_execution_id = self.mint_step_execution_id();
+            let mut record = StepExecutionRecord::pending(definition, step_execution_id);
+            record.parent = Some(parent.clone());
+            self.steps.push(record);
+        }
+        if let Some(step) = self.steps.get_mut(last) {
+            step.returns_to = Some(index);
+        }
+        if let Some(step) = self.steps.get_mut(index) {
+            if let Some(run) = step.loop_run.as_mut() {
+                run.started = iteration;
+            }
+        }
+        Walked::Moved(Some(first))
+    }
+
+    /// The id of a step execution this execution materialises for a loop's iteration.
+    ///
+    /// "The unique ID of a step execution" is minted by the store when an execution starts;
+    /// a step a loop materialises is minted from the EXECUTION's own id and the number of
+    /// records it already holds, which is unique within the execution and stable for the
+    /// record it names — the walk runs under the store lock and may not reach the store's
+    /// own minter from here.
+    fn mint_step_execution_id(&self) -> String {
+        super::minted_uuid_in_scope(
+            super::ID_KIND_AUTOMATION_EXECUTION,
+            self.execution_id.as_bytes(),
+            self.steps.len() as u64,
+        )
     }
 
     /// The step the walk is RUNNING, which is what "the step that is currently running"
@@ -1292,6 +1925,7 @@ impl AutomationExecutionRecord {
         let assume_role = self.assume_role();
         let step = self.steps.get_mut(index)?;
         let definition = step.definition.clone();
+        let closes_at = step.timeout_at;
         let pending = step.host_action.as_mut()?;
         if pending
             .claimed_at
@@ -1309,6 +1943,7 @@ impl AutomationExecutionRecord {
             inputs: pending.inputs.clone(),
             outputs: definition.outputs,
             assume_role,
+            closes_at,
         })
     }
 
@@ -1365,7 +2000,18 @@ impl AutomationExecutionRecord {
                 }
                 self.succeed_step(index, now, None)
             }
-            actions::ActionOutcome::Failed(why) => self.fail_step(index, now, why),
+            // The step's own action came to a failure, which Systems Manager words in its
+            // own sentence around what the action came to
+            // ([`step_action_failure_message`]).
+            actions::ActionOutcome::Failed(why) => {
+                self.fail_step(index, now, step_action_failure_message(&why))
+            }
+            // What failed the step was the VERIFYING of the call it made: the API refused it,
+            // or the property it asserted was not at a value the step accepts
+            // ([`StepFailure::verification`]).
+            actions::ActionOutcome::Verification(detail) => {
+                self.fail_step_with(index, now, StepFailure::verification(detail))
+            }
             // Answered above.
             actions::ActionOutcome::NotRun(_) => return,
         };
@@ -1725,7 +2371,9 @@ struct SummarizedStep {
 /// every child succeeded at that step.
 const SUMMARIZED_STEP_STATUSES: &[&str] = &[
     STATUS_FAILED,
+    STATUS_TIMED_OUT,
     STATUS_CANCELLED,
+    STATUS_EXITED,
     STATUS_WAITING,
     STATUS_IN_PROGRESS,
     STATUS_PENDING,
@@ -2247,7 +2895,112 @@ impl ComAmazonawsSsmAmazonssmState {
         }
         Ok(resolved)
     }
+
+    /// `values` with every Parameter Store reference in them resolved to the value this
+    /// Region's Parameter Store holds ([`PARAMETER_STORE_REFERENCE_PREFIX`]).
+    ///
+    /// "To reference a parameter you created in Parameter Store, you can reference the
+    /// parameter using `{{ssm:parameter-name}}`": such a reference is resolved by Systems
+    /// Manager BEFORE the document runs, so what a step is handed is the parameter's value
+    /// and not the reference — which is why it is resolved here, when the execution's
+    /// parameters are being worked out, rather than by the walk.
+    ///
+    /// Only a reference this store can answer is resolved: a name no parameter of the Region
+    /// carries, and a `SecureString` — which that form does not read, the secure form being
+    /// its own — are left standing exactly as the runbook wrote them, so nothing is
+    /// substituted for a value this store does not hold. Every other `{{ … }}` reference is
+    /// left standing too: they are the execution's own, resolved by the walk against the
+    /// values the execution holds.
+    pub fn resolve_parameter_store_references(
+        &self,
+        region: &str,
+        values: BTreeMap<String, Vec<String>>,
+    ) -> BTreeMap<String, Vec<String>> {
+        let held = |name: &str| -> Option<String> {
+            let parameter = name.strip_prefix(PARAMETER_STORE_REFERENCE_PREFIX)?;
+            let version = self.parameter(region, parameter)?.latest()?;
+            (version.type_ != super::TYPE_SECURE_STRING).then(|| version.value.clone())
+        };
+        let mut budget = runbook::MAX_RESOLVED_INPUT_BYTES;
+        values
+            .into_iter()
+            .map(|(name, values)| {
+                let resolved = values
+                    .into_iter()
+                    .map(|value| {
+                        super::document_references::resolved_leaving_unheld(
+                            &value,
+                            &held,
+                            &mut budget,
+                        )
+                        .unwrap_or(value)
+                    })
+                    .collect();
+                (name, resolved)
+            })
+            .collect()
+    }
 }
+
+/// How an Automation start words the refusal of parameters that are not the ones the
+/// runbook declares, or `None` when they are.
+///
+/// The reading is the one every document-running operation applies
+/// ([`super::commands::parameter_mismatch`]); what belongs to the Automation plane is the
+/// WORDING of a value outside a parameter's own `allowedValues`, which states the parameter,
+/// the value that was refused and the values the runbook enumerates — so a caller sees which
+/// value was refused and what the document accepts
+/// ([`parameter_not_allowed_message`]). Every other mismatch is worded the one way this
+/// service words it.
+pub fn parameter_rejection(
+    document_name: &str,
+    document: &super::ParsedDocumentContent,
+    supplied: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    let mismatch = super::commands::parameter_mismatch(document, supplied)?;
+    Some(match &mismatch {
+        super::commands::ParameterMismatch::NotAllowed {
+            name,
+            value,
+            allowed,
+        } => parameter_not_allowed_message(name, value, allowed),
+        super::commands::ParameterMismatch::NotOfType {
+            name,
+            declared_type,
+            ..
+        } => parameter_type_message(name, declared_type),
+        held => super::commands::parameter_mismatch_message(document_name, held),
+    })
+}
+
+/// How the Automation plane states that a value supplied for a parameter is not of the type
+/// the runbook declares for it.
+///
+/// The parameter's name and the type it declares are the variable parts, the first from the
+/// request and the second from the runbook; the rest is fixed text, two sentences each ended
+/// by its own full stop.
+pub fn parameter_type_message(name: &str, declared_type: &str) -> String {
+    format!("Parameter type error. The value supplied for {name} is not a valid {declared_type}.")
+}
+
+/// How the Automation plane states that a value is outside the `allowedValues` the runbook
+/// enumerates for that parameter.
+///
+/// The parameter's name, the value the start supplied and the values the document admits are
+/// the variable parts — the first two from the request, the third from the runbook — and the
+/// rest is fixed text: the quoted name, the quoted value and the enumeration in brackets,
+/// separated by commas, ended by a full stop.
+pub fn parameter_not_allowed_message(name: &str, value: &str, allowed: &[String]) -> String {
+    format!(
+        "Parameter \"{name}\" has value \"{value}\" not found in [{}].",
+        allowed.join(", ")
+    )
+}
+
+/// The prefix a reference to a Parameter Store parameter carries inside a document:
+/// `{{ssm:<parameter name>}}` ("you can reference the parameter using
+/// `{{ssm:parameter-name}}`").
+pub const PARAMETER_STORE_REFERENCE_PREFIX: &str = "ssm:";
 
 /// The parameter values an execution runs with: the ones the start supplied, plus the
 /// default of every parameter the runbook declares that the start named no value for.

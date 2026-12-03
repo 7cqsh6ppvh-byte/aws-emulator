@@ -1231,7 +1231,7 @@ pub fn parameters_are_rejected(
 ///   parameter admits — the enumeration, the pattern, the lengths and the counts its own
 ///   declaration states ([`super::DeclaredParameterConstraints`]) — since a value outside
 ///   them is not a value the document defined that parameter to take.
-fn parameter_mismatch<'a>(
+pub fn parameter_mismatch<'a>(
     document: &'a super::ParsedDocumentContent,
     supplied: &'a BTreeMap<String, Vec<String>>,
 ) -> Option<ParameterMismatch<'a>> {
@@ -1256,11 +1256,69 @@ fn parameter_mismatch<'a>(
         let Some(values) = supplied.get(&constraints.name) else {
             continue;
         };
+        // The TYPE is read first: a value that is not of the type the parameter declares is
+        // not a value that could be compared with the enumeration or the pattern either.
+        if let Some(declared_type) = constraints.r#type.as_deref() {
+            if let Some(mistyped) = values
+                .iter()
+                .find(|value| !value_is_of_type(declared_type, value))
+            {
+                return Some(ParameterMismatch::NotOfType {
+                    name: constraints.name.as_str(),
+                    value: mistyped.as_str(),
+                    declared_type,
+                });
+            }
+        }
+        // The enumeration is read next and on its own, because the value outside it and
+        // the set it is outside of are what a refusal of an enumerated parameter states.
+        if !constraints.allowed_values.is_empty() {
+            if let Some(outside) = values.iter().find(|value| {
+                !constraints
+                    .allowed_values
+                    .iter()
+                    .any(|allowed| allowed == *value)
+            }) {
+                return Some(ParameterMismatch::NotAllowed {
+                    name: constraints.name.as_str(),
+                    value: outside.as_str(),
+                    allowed: &constraints.allowed_values,
+                });
+            }
+        }
         if !values_a_parameter_admits(constraints, values) {
             return Some(ParameterMismatch::Value(constraints.name.as_str()));
         }
     }
     None
+}
+
+/// Whether `value` is a value of the parameter type `declared_type`.
+///
+/// A document's parameter values arrive as TEXT, so the type a parameter declares is what
+/// says how that text is read: an `Integer` is a whole number, a `Boolean` is one of the two
+/// truth values, a `StringMap` is one mapping and a `MapList` a list of mappings. The type
+/// NAMES are the ones a runbook's own outputs are declared with
+/// ([`super::automation::runbook::OUTPUT_TYPE_INTEGER`] and its siblings), read here against
+/// a supplied value as [`super::automation::actions::selectors`] reads them against a
+/// produced one. `String` and `StringList` are text as it stands, and a type this service
+/// does not know restricts nothing — a document is never unusable because of one.
+fn value_is_of_type(declared_type: &str, value: &str) -> bool {
+    use super::automation::runbook::{
+        OUTPUT_TYPE_BOOLEAN, OUTPUT_TYPE_INTEGER, OUTPUT_TYPE_MAP_LIST, OUTPUT_TYPE_STRING_MAP,
+    };
+
+    let json = || ::serde_json::from_str::<::serde_json::Value>(value);
+    match declared_type {
+        OUTPUT_TYPE_INTEGER => value.trim().parse::<i64>().is_ok(),
+        OUTPUT_TYPE_BOOLEAN => matches!(value.trim(), "true" | "false" | "True" | "False"),
+        OUTPUT_TYPE_STRING_MAP => json().is_ok_and(|held| held.is_object()),
+        OUTPUT_TYPE_MAP_LIST => json().is_ok_and(|held| {
+            held.as_array()
+                .is_some_and(|items| items.iter().all(::serde_json::Value::is_object))
+        }),
+        _ => true,
+    }
 }
 
 /// Whether `values` are values the parameter `constraints` describes admits.
@@ -1317,14 +1375,30 @@ fn values_a_parameter_admits(
 }
 
 /// One way the parameter values a call supplied are not the ones the document declares.
-enum ParameterMismatch<'a> {
+pub enum ParameterMismatch<'a> {
     /// A value was supplied for a parameter the document declares none of.
     Undeclared(&'a str),
     /// A parameter the document declares no default for was left without a value — the
     /// FIRST such parameter in the order the document declares them, which is the one a
     /// refusal names.
     Missing(&'a str),
-    /// A declared parameter was supplied values its own declaration does not admit.
+    /// A declared parameter was supplied a value that is not of the TYPE its declaration
+    /// states: the parameter, the FIRST value that is not, and the type it declares.
+    NotOfType {
+        name: &'a str,
+        value: &'a str,
+        declared_type: &'a str,
+    },
+    /// A declared parameter was supplied a value its own `allowedValues` does not
+    /// enumerate: the parameter, the FIRST value outside the enumeration, and the values the
+    /// declaration admits.
+    NotAllowed {
+        name: &'a str,
+        value: &'a str,
+        allowed: &'a [String],
+    },
+    /// A declared parameter was supplied values its own declaration does not admit for
+    /// another reason: its pattern, the lengths it bounds, or how many values it takes.
     Value(&'a str),
 }
 
@@ -1334,27 +1408,38 @@ enum ParameterMismatch<'a> {
 ///
 /// Read by the operations whose own error class words such a refusal that way; the ones that
 /// answer `InvalidParameters` answer [`INVALID_PARAMETERS`] instead, on the same reading
-/// ([`parameters_are_rejected`]).
-///
-/// A required parameter left without a value is stated as the Automation plane states it —
-/// "Missing required parameter: <name> in user inputs.", fixed text around the name of the
-/// parameter that was omitted — and names ONE parameter, because the sentence is about one:
-/// the first the document declares that the call left out.
+/// ([`parameters_are_rejected`]), and an Automation start words the same mismatch its own
+/// way ([`super::automation::parameter_rejection`]).
 pub fn parameter_rejection(
     document_name: &str,
     document: &super::ParsedDocumentContent,
     supplied: &BTreeMap<String, Vec<String>>,
 ) -> Option<String> {
-    match parameter_mismatch(document, supplied)? {
-        ParameterMismatch::Undeclared(name) => Some(format!(
-            "Document {document_name} doesn't support a parameter named {name}"
-        )),
-        ParameterMismatch::Missing(name) => Some(format!(
-            "Missing required parameter: {name} in user inputs."
-        )),
-        ParameterMismatch::Value(name) => Some(format!(
+    Some(parameter_mismatch_message(
+        document_name,
+        &parameter_mismatch(document, supplied)?,
+    ))
+}
+
+/// How this service states ONE parameter mismatch, naming the document it was read against.
+///
+/// A required parameter left without a value is stated as the Automation plane states it —
+/// "Missing required parameter: <name> in user inputs.", fixed text around the name of the
+/// parameter that was omitted — and names ONE parameter, because the sentence is about one:
+/// the first the document declares that the call left out.
+pub fn parameter_mismatch_message(document_name: &str, mismatch: &ParameterMismatch<'_>) -> String {
+    match mismatch {
+        ParameterMismatch::Undeclared(name) => {
+            format!("Document {document_name} doesn't support a parameter named {name}")
+        }
+        ParameterMismatch::Missing(name) => {
+            format!("Missing required parameter: {name} in user inputs.")
+        }
+        ParameterMismatch::NotAllowed { name, .. }
+        | ParameterMismatch::NotOfType { name, .. }
+        | ParameterMismatch::Value(name) => format!(
             "Document {document_name} doesn't support the values supplied for parameter {name}"
-        )),
+        ),
     }
 }
 

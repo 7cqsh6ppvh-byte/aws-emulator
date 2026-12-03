@@ -17,7 +17,7 @@
 //! parameters — so the walk in [`super`] is the only place that moves a status, and the
 //! reading of a runbook is pinned by this module's own tests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ::serde_json::{Map, Value};
 
@@ -118,9 +118,19 @@ pub const OUTPUT_TYPE_MAP_LIST: &str = "MapList";
 
 impl RunbookStep {
     /// Whether a failure of this step fails the whole execution: `isCritical` as the step
-    /// declares it, and the critical default a step that declares none carries.
+    /// declares it, and the default a step that declares none carries.
+    ///
+    /// "The flag which can be used to help decide whether the failure of current step leads
+    /// to the Automation failure" (`StepExecution$IsCritical`) is decided by the step's own
+    /// `onFailure` where the step declares no flag of its own: a step the runbook asks the
+    /// walk to CONTINUE past is one whose failure the runbook has already said to ignore
+    /// ("Continue will ignore the failure of current step and allow automation to run the
+    /// next step", `StepExecution$ValidNextSteps`), so such a failure is not the automation's;
+    /// every other `onFailure` — `Abort`, which is the default, and the `step:` form that
+    /// routes the walk — leaves the failure critical.
     pub fn critical(&self) -> bool {
-        self.is_critical.unwrap_or(true)
+        self.is_critical
+            .unwrap_or(self.on_failure() != ON_FAILURE_CONTINUE)
     }
 
     /// What a failure of this step does to the walk: `onFailure` as the step declares it,
@@ -149,6 +159,25 @@ pub fn steps_of(content: &str) -> Result<Vec<RunbookStep>, String> {
         .get("mainSteps")
         .and_then(Value::as_array)
         .ok_or_else(|| "Content declares no mainSteps, so it declares no steps to run".to_string())?;
+    let steps = steps_declared(declared)?;
+    if steps.is_empty() {
+        return Err("Content declares no steps to run".to_string());
+    }
+    Ok(steps)
+}
+
+/// The steps a LIST of step declarations declares, in its own order, or why that list
+/// declares no steps this service can walk.
+///
+/// The one reading of a step declaration: a runbook's own `mainSteps` and the `Steps` an
+/// `aws:loop` runs each iteration ([`loop_of`]) are declared the same way, so both are read
+/// here and neither can read a flow member the other does not — and both are held to
+/// [`MAX_RUNBOOK_STEPS`] HERE, where every reader of a step list goes through, so a list
+/// nested inside a step is bounded like the runbook's own. What the ITERATIONS of those
+/// steps may come to is bounded beside it, by the records one execution may hold
+/// ([`super::MAX_STEP_RECORDS`]), so the product of body size, iteration count and nesting
+/// cannot grow this store without bound.
+pub fn steps_declared(declared: &[Value]) -> Result<Vec<RunbookStep>, String> {
     if declared.len() > MAX_RUNBOOK_STEPS {
         return Err(format!(
             "Content declares {} steps; a runbook this emulator runs declares at most \
@@ -157,6 +186,7 @@ pub fn steps_of(content: &str) -> Result<Vec<RunbookStep>, String> {
         ));
     }
     let mut steps: Vec<RunbookStep> = Vec::with_capacity(declared.len());
+    let mut named: BTreeSet<String> = BTreeSet::new();
     for step in declared {
         let Some(declaration) = step.as_object() else {
             return Err("Every step of mainSteps must be a mapping".to_string());
@@ -167,7 +197,7 @@ pub fn steps_of(content: &str) -> Result<Vec<RunbookStep>, String> {
         let Some(action) = text_of(declaration, "action") else {
             return Err(format!("Step {name} declares no action"));
         };
-        if steps.iter().any(|held| held.name == name) {
+        if !named.insert(name.clone()) {
             return Err(format!(
                 "Step {name} is declared twice; a step name is unique within a runbook"
             ));
@@ -191,9 +221,6 @@ pub fn steps_of(content: &str) -> Result<Vec<RunbookStep>, String> {
             timeout_seconds: declaration.get("timeoutSeconds").and_then(Value::as_i64),
             outputs: step_outputs(declaration),
         });
-    }
-    if steps.is_empty() {
-        return Err("Content declares no steps to run".to_string());
     }
     Ok(steps)
 }
@@ -443,6 +470,194 @@ pub fn branch_of(inputs: &Map<String, Value>) -> Result<Branch, String> {
         choices,
         default: text_of(inputs, "Default"),
     })
+}
+
+/// The step input of an `aws:loop` step naming the steps ONE iteration runs: "Steps — The
+/// steps to run in the loop" (`aws:loop` inputs).
+pub const LOOP_STEPS_INPUT: &str = "Steps";
+
+/// The step input naming the values a loop iterates over, one iteration each: "Iterators —
+/// The list of values to iterate over" (same inputs).
+pub const LOOP_ITERATORS_INPUT: &str = "Iterators";
+
+/// The step input carrying the condition a loop iterates WHILE it holds: "LoopCondition —
+/// The condition that must be true for the loop to continue" (same inputs), stated in the
+/// same grammar a branch choice's condition is ([`holds`]).
+pub const LOOP_CONDITION_INPUT: &str = "LoopCondition";
+
+/// The step input bounding how many iterations a loop runs: "MaxIterations — The maximum
+/// number of times the loop can run" (same inputs).
+pub const LOOP_MAX_ITERATIONS_INPUT: &str = "MaxIterations";
+
+/// The largest `MaxIterations` an `aws:loop` step may declare: "Maximum value: 100" (the
+/// `aws:loop` input reference). A runbook declaring more than this declares a loop the
+/// service does not run, so the document is refused when it is created rather than when it
+/// is started.
+pub const LOOP_MAX_ITERATIONS: usize = 100;
+
+/// The smallest `MaxIterations` an `aws:loop` step may declare (same reference, "Minimum
+/// value: 1"): a loop that may run no iteration at all runs nothing.
+pub const LOOP_MIN_ITERATIONS: usize = 1;
+
+/// The inputs an `aws:loop` step carries that are NOT resolved when the step opens: the
+/// steps one iteration runs and the condition the loop is iterated while.
+///
+/// Both are read ONCE PER ITERATION rather than once per step: an inner step's own `inputs`
+/// are resolved when that step opens, against the values the execution holds by then, and
+/// the condition is what the values the previous iteration produced are judged by — so
+/// resolving either at the loop's own opening would freeze them at the values of the
+/// instant the loop began.
+pub const LOOP_DEFERRED_INPUTS: &[&str] = &[LOOP_STEPS_INPUT, LOOP_CONDITION_INPUT];
+
+/// The loop an `aws:loop` step's inputs declare: the steps one iteration runs, and what
+/// decides whether another iteration runs.
+#[derive(Debug, Clone)]
+pub struct Loop {
+    /// The steps ONE iteration runs, in the content's own order.
+    pub body: Vec<RunbookStep>,
+    /// The values the loop iterates over, one iteration each, where `Iterators` names them;
+    /// `None` for a loop that iterates on a condition instead.
+    pub iterator_values: Option<Vec<String>>,
+    /// The condition the loop iterates WHILE it holds, as the content DECLARES it: read
+    /// again before each iteration; `None` for a loop that iterates over values.
+    pub condition: Option<Map<String, Value>>,
+    /// How many iterations this loop runs at most: what `MaxIterations` declares, and
+    /// [`LOOP_MAX_ITERATIONS`] for a loop that declares none.
+    pub max_iterations: usize,
+}
+
+/// The loop `inputs` declares, or why those inputs are not a loop this service can run.
+///
+/// `declared` is the step's inputs as the CONTENT declares them, because the two members
+/// [`LOOP_DEFERRED_INPUTS`] names are read per iteration rather than at the step's own
+/// opening; everything else is read off `inputs`, which the walk has already resolved.
+pub fn loop_of(
+    inputs: &Map<String, Value>,
+    declared: &Map<String, Value>,
+    step_name: &str,
+) -> Result<Loop, String> {
+    let steps = declared
+        .get(LOOP_STEPS_INPUT)
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            format!("The {LOOP_STEPS_INPUT} of a loop step must be a list of steps")
+        })?;
+    let body = steps_declared(steps)?;
+    if body.is_empty() {
+        return Err(format!(
+            "The {LOOP_STEPS_INPUT} of a loop step must declare at least one step to run"
+        ));
+    }
+    let iterator_values = inputs.get(LOOP_ITERATORS_INPUT).map(listed);
+    let condition = declared
+        .get(LOOP_CONDITION_INPUT)
+        .and_then(Value::as_object)
+        .cloned();
+    if iterator_values.is_some() && condition.is_some() {
+        return Err(format!(
+            "A loop step declares either {LOOP_ITERATORS_INPUT} or {LOOP_CONDITION_INPUT}, not \
+             both"
+        ));
+    }
+    let max_iterations = match inputs.get(LOOP_MAX_ITERATIONS_INPUT) {
+        None => LOOP_MAX_ITERATIONS,
+        Some(declared) => {
+            declared_iterations(declared).map_err(|provided| max_iterations_message(step_name, &provided))?
+        }
+    };
+    Ok(Loop {
+        body,
+        iterator_values,
+        condition,
+        max_iterations,
+    })
+}
+
+/// The values a step input that names SEVERAL of them carries: the elements of a list, and
+/// the comma-separated values of one text, which is what a `StringList` parameter resolves
+/// to when it is referenced ([`super::AutomationExecutionRecord::variables`]).
+///
+/// Read by a loop's own `Iterators` and by the `DesiredValues` of a property assertion
+/// ([`super::actions::property_step`]), so a list a runbook declares inline and one it
+/// references are the same values either way.
+pub fn listed(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items.iter().map(rendered).collect(),
+        Value::String(text) if text.is_empty() => Vec::new(),
+        Value::String(text) => text.split(',').map(str::to_string).collect(),
+        other => vec![rendered(other)],
+    }
+}
+
+/// The iteration count a `MaxIterations` value names, or `Err` with the value as the
+/// content wrote it when it names none this action runs.
+fn declared_iterations(value: &Value) -> Result<usize, String> {
+    let read = match value {
+        Value::Number(number) => number.as_u64().and_then(|held| usize::try_from(held).ok()),
+        Value::String(text) => text.parse::<usize>().ok(),
+        _ => None,
+    };
+    match read.filter(|held| (LOOP_MIN_ITERATIONS..=LOOP_MAX_ITERATIONS).contains(held)) {
+        Some(declared) => Ok(declared),
+        None => Err(rendered(value)),
+    }
+}
+
+/// How Systems Manager states that a runbook declares a loop of more iterations than the
+/// `aws:loop` action runs, or of fewer than one.
+///
+/// The step's name and the value the content declared are the variable parts — both the
+/// content's own — and the bounds are the published ones ([`LOOP_MIN_ITERATIONS`],
+/// [`LOOP_MAX_ITERATIONS`]); everything else is fixed text, including the quotes around the
+/// input's name and the full stop that ends each of the two sentences.
+pub fn max_iterations_message(step_name: &str, provided: &str) -> String {
+    format!(
+        "In step {step_name}, the '{LOOP_MAX_ITERATIONS_INPUT}' input must be at least \
+         {LOOP_MIN_ITERATIONS} and not greater than {LOOP_MAX_ITERATIONS}. Provided value was \
+         {provided}."
+    )
+}
+
+/// Why `content` declares an `aws:loop` step this service does not run, or `None` when
+/// every loop it declares is one it does.
+///
+/// Read when a document is SUPPLIED rather than when it is started: a runbook whose loop
+/// declares more iterations than the action admits is refused at the create, so a document
+/// nothing would run is never stored. Content this reading cannot make sense of at all is
+/// left to the readings that are about the content as a whole, so this adds no refusal of
+/// its own for it.
+pub fn loop_rejection(content: &str) -> Option<String> {
+    let tree = super::super::load_single_document(content).ok()?;
+    let document = super::super::document_as_json(&tree, super::super::MAX_DOCUMENT_DEPTH)?;
+    let declared = document.get("mainSteps").and_then(Value::as_array)?;
+    for step in declared.iter().take(MAX_RUNBOOK_STEPS) {
+        if let Some(why) = loop_step_rejection(step) {
+            return Some(why);
+        }
+    }
+    None
+}
+
+/// The same reading of ONE step declaration, including the steps a loop runs inside it.
+fn loop_step_rejection(step: &Value) -> Option<String> {
+    let declaration = step.as_object()?;
+    let inputs = declaration.get("inputs").and_then(Value::as_object);
+    if declaration.get("action").and_then(Value::as_str) == Some(super::ACTION_LOOP) {
+        if let Some(declared) = inputs.and_then(|inputs| inputs.get(LOOP_MAX_ITERATIONS_INPUT)) {
+            if let Err(provided) = declared_iterations(declared) {
+                let step_name = text_of(declaration, "name").unwrap_or_default();
+                return Some(max_iterations_message(&step_name, &provided));
+            }
+        }
+    }
+    let body = inputs
+        .and_then(|inputs| inputs.get(LOOP_STEPS_INPUT))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    body.iter()
+        .take(MAX_RUNBOOK_STEPS)
+        .find_map(loop_step_rejection)
 }
 
 /// How deep a choice's conditions may nest through `And`, `Or` and `Not`.
