@@ -591,9 +591,12 @@ async fn a_refused_start_records_the_tasks_own_failure() {
             "StepFunctions.StateMachineDoesNotExistException",
         ),
         (
+            // An empty ARN member states no ARN at all, which the service answers as the
+            // malformed ARN it is rather than by the member's own length bound
+            // (`crate::arn_validation`).
             "a request whose child ARN is empty",
             json!({ "StateMachineArn": "", "Input": {} }),
-            "StepFunctions.ValidationException",
+            "StepFunctions.InvalidArnException",
         ),
     ];
 

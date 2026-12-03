@@ -25,8 +25,17 @@
 //! a model that documents the sentence on one more member. The bound comes from the
 //! same place — the `@length` maximum the member's target shape declares — so the
 //! number a refusal states and the number it checked are one value.
+//!
+//! The sentence is documented on a MEMBER, and what it says is a property of the SHAPE
+//! that member carries: the bound on the document a run carries is a size in bytes
+//! wherever that document is submitted, not only at the member whose documentation
+//! happens to repeat the sentence. So the reading is in two stages — the shapes this
+//! model documents that way, and then every member carrying one of them
+//! ([`PayloadMembers::from_model`]) — which is what makes a tested state's `context`,
+//! `variables` and mocked `result` the same bound as an execution's `input`, all four
+//! being the one document shape the model declares.
 
-use ::std::collections::BTreeMap;
+use ::std::collections::{BTreeMap, BTreeSet};
 use ::std::sync::LazyLock;
 
 use ::serde_json::Value;
@@ -40,7 +49,9 @@ const MODEL_JSON: &str = include_str!("../../smithy-model/com-amazonaws-sfn-awss
 ///
 /// This model documents the sentence on the data a caller submits for a run: an
 /// execution's `input` (`StartExecution`, `StartSyncExecution`) and a task's `output`
-/// (`SendTaskSuccess`).
+/// (`SendTaskSuccess`) — so the SHAPE those members carry is the model's document shape,
+/// and every member carrying it is bounded the same way (a tested state's `input`,
+/// `variables`, `context` and its mock's `result`).
 pub static PAYLOAD_MEMBERS: LazyLock<PayloadMembers> =
     LazyLock::new(|| PayloadMembers::from_model(MODEL_JSON));
 
@@ -72,19 +83,31 @@ impl PayloadMembers {
     /// A model that cannot be read yields an empty set, which measures nothing in
     /// bytes and states no requirement of its own — the fail-safe direction, since
     /// that leaves the framework's own character-length wording exactly as it is.
+    ///
+    /// Two stages, because the documented sentence states a property of the SHAPE the
+    /// member carries: the shapes any member of the model documents that way, and then
+    /// every member carrying one of them. A member that documents the sentence itself is
+    /// a payload member whatever it targets, so a model stating it on a shape nothing
+    /// else carries is read exactly as before.
     #[must_use]
     pub fn from_model(model_json: &str) -> Self {
         let model: Value = ::serde_json::from_str(model_json).unwrap_or(Value::Null);
         let Some(shapes) = model.get("shapes").and_then(Value::as_object) else {
             return Self::default();
         };
+        let documented = payload_shapes(shapes);
         let mut limits: BTreeMap<String, usize> = BTreeMap::new();
         for shape in shapes.values() {
             let Some(members) = shape.get("members").and_then(Value::as_object) else {
                 continue;
             };
             for (name, member) in members {
-                if !documents_byte_size(member) {
+                let carries_a_payload = documents_byte_size(member)
+                    || member
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .is_some_and(|target| documented.contains(target));
+                if !carries_a_payload {
                     continue;
                 }
                 let Some(max) = length_maximum(member, shapes) else {
@@ -115,6 +138,30 @@ impl PayloadMembers {
     pub fn limits(&self) -> &BTreeMap<String, usize> {
         &self.limits
     }
+}
+
+/// The shapes of `shapes` this model documents as a payload SIZE in UTF-8 bytes: the
+/// target of every member whose own documentation carries the sentence.
+///
+/// The sentence is written on a member and is about the document that member carries, so
+/// it is the SHAPE that is bounded in bytes — which is what makes every other member
+/// carrying that shape bounded in bytes too, wherever the model declares it.
+fn payload_shapes(shapes: &::serde_json::Map<String, Value>) -> BTreeSet<String> {
+    let mut documented: BTreeSet<String> = BTreeSet::new();
+    for shape in shapes.values() {
+        let Some(members) = shape.get("members").and_then(Value::as_object) else {
+            continue;
+        };
+        for member in members.values() {
+            if !documents_byte_size(member) {
+                continue;
+            }
+            if let Some(target) = member.get("target").and_then(Value::as_str) {
+                documented.insert(target.to_string());
+            }
+        }
+    }
+    documented
 }
 
 /// Whether `member` documents its `@length` as a payload size in UTF-8 bytes.

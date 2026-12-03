@@ -73,7 +73,7 @@
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::service_common::validation_message::quoting_the_whole_submitted_value;
 use ::smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Service, Violation,
+    BoxFuture, ErasedOperation, Operation, OperationContext, Service, Violation,
 };
 
 use super::submitted_collections::{quoting_the_collection, MAX_ECHO_POSITIONS};
@@ -109,6 +109,13 @@ type Restate =
 struct Refusing {
     violations: Vec<Violation>,
     restated: bool,
+    /// The clauses this service's OWN readers found for a modelled constraint the walk
+    /// cannot enforce ([`super::unenforced_patterns`]), stated after the walk's own.
+    stated_here: Vec<Violation>,
+    /// The lists the request carried, which a clause stated at a COLLECTION member quotes
+    /// ([`super::validation::SubmittedLists`]) — collected only for a refusal whose
+    /// clauses include one about a collection's ELEMENTS.
+    lists: super::validation::SubmittedLists,
 }
 
 impl<Op: Operation> QuotingSubmittedValues<Op> {
@@ -159,7 +166,7 @@ where
                 Some(protocol) => (self.restate)(protocol, req),
                 None => (self.restate)(svc.definition().protocol(), req),
             };
-            if let Some(Refusing { violations, restated }) = restated {
+            if let Some(Refusing { violations, restated, stated_here, lists }) = restated {
                 // The ARN screen first: a member this operation names an ARN in that is
                 // not a well-formed ARN of this service is the modelled `InvalidArn`,
                 // whatever modelled bound the same value also falls outside of
@@ -170,11 +177,13 @@ where
                 let stated =
                     super::arn_syntax::invalid_arn_refusal(self.operation_name, &violations)
                         .or_else(|| {
-                            restated
+                            (restated || !stated_here.is_empty() || !lists.is_empty())
                                 .then(|| {
-                                    super::validation::refused(&Refusal::Invalid(
-                                        violations.clone(),
-                                    ))
+                                    super::validation::refused_including(
+                                        &violations,
+                                        &stated_here,
+                                        &lists,
+                                    )
                                 })
                                 .flatten()
                         });
@@ -230,8 +239,28 @@ fn quoting_submitted_values<Op: Operation>(
         }
         violations.push(quoted);
     }
+    // Whether any clause is about a collection's ELEMENT, which is the one clause that
+    // quotes a value no violation carries (the whole list) — asked by the spelling the
+    // framework's own walk reports such a position with
+    // ([`::service_common::validation::list_of_element`]), so a refusal with no such
+    // clause reads the request no second time.
+    let collection_elements_reported = violations.iter().any(|violation| {
+        ::service_common::validation::list_of_element(&violation.path).is_some()
+    });
     Some(Refusing {
         violations,
         restated,
+        // A constraint the walk cannot enforce is still a constraint of the request, and
+        // this is the layer that can judge it: the clause is stated here so a member
+        // outside both its bound and such a pattern is refused with both clauses
+        // ([`super::unenforced_patterns`]).
+        stated_here: super::unenforced_patterns::violations_of::<Op>(protocol, req),
+        // A clause about a collection's ELEMENTS is stated at the collection member and
+        // quotes the list the request carried, which no violation holds: it is read from
+        // the request here, and only where such a clause is in the refusal at all.
+        lists: match collection_elements_reported {
+            true => ::service_common::validation::submitted_request_lists::<Op>(protocol, req),
+            false => super::validation::SubmittedLists::new(),
+        },
     })
 }

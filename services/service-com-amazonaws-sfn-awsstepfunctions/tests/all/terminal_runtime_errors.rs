@@ -102,10 +102,13 @@ fn cases() -> Vec<FailureCase> {
         },
         FailureCase {
             case: "a path this service does not follow",
-            failing: json!({ "Type": "Pass", "InputPath": "$..a..b..c", "Next": "Boom" }),
+            // A SLICE: it selects a list whose length neither the path text nor the
+            // document bounds, so it is no selector this service evaluates — where the
+            // deep scan and the wildcard are.
+            failing: json!({ "Type": "Pass", "InputPath": "$.a[0:2]", "Next": "Boom" }),
             input: r#"{"a":{"b":{"c":1}}}"#,
             terminal_error: Some("States.Runtime"),
-            cause_names: "$..a..b..c",
+            cause_names: "$.a[0:2]",
             caught_error: "",
         },
         FailureCase {

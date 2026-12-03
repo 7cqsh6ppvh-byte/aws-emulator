@@ -981,6 +981,20 @@ const fn at_least(member: &'static str, minimum: f64, stated: &'static str) -> B
     }
 }
 
+/// A figure the language documents a CEILING for as well as a floor, each end stated as
+/// the language writes it.
+const fn between(
+    member: &'static str,
+    minimum: (f64, &'static str),
+    maximum: (f64, &'static str),
+) -> Bounded {
+    Bounded {
+        member,
+        minimum: Some(minimum),
+        maximum: Some(maximum),
+    }
+}
+
 /// A WINDOW the language documents as a whole number of seconds, bounded at both ends:
 /// the smallest window that admits any work ([`MIN_WINDOW_SECONDS`]) and the largest the
 /// language publishes for one ([`MAX_WINDOW_SECONDS`]).
@@ -1070,12 +1084,57 @@ const MACHINE_FIGURES: &[Bounded] = &[window_seconds("TimeoutSeconds")];
 /// and "BackoffRate [...] The value must be greater than or equal to 1.0", a rate below
 /// which would SHRINK the interval it is documented to grow — the one figure here whose
 /// own bound the language states as something other than "not negative".
+///
+/// Each of the three second/attempt figures is bounded ABOVE as well: the language
+/// publishes a maximum for each ("IntervalSeconds [...] has a maximum value of 99999999",
+/// "MaxAttempts [...] has a maximum value of 99999999", "MaxDelaySeconds [...] has a
+/// maximum value of 31622400"), so a retrier asking for a wait or an attempt count past
+/// it declares work the service can never perform and is refused where it is submitted —
+/// exactly as a figure below its floor is. `BackoffRate` is bounded below only, which is
+/// all the language publishes for it.
 const RETRIER_FIGURES: &[Bounded] = &[
-    at_least("IntervalSeconds", 0.0, "0"),
-    at_least("MaxAttempts", 0.0, "0"),
-    at_least("MaxDelaySeconds", 0.0, "0"),
+    between(
+        "IntervalSeconds",
+        (0.0, "0"),
+        (MAX_RETRY_SECONDS, MAX_RETRY_SECONDS_STATED),
+    ),
+    between(
+        "MaxAttempts",
+        (0.0, "0"),
+        (MAX_RETRY_ATTEMPTS, MAX_RETRY_ATTEMPTS_STATED),
+    ),
+    between(
+        "MaxDelaySeconds",
+        (0.0, "0"),
+        (MAX_RETRY_DELAY_SECONDS, MAX_RETRY_DELAY_SECONDS_STATED),
+    ),
     at_least(BACKOFF_RATE_MEMBER, MIN_BACKOFF_RATE, MIN_BACKOFF_RATE_STATED),
 ];
+
+/// The largest `IntervalSeconds` a retrier declares: "IntervalSeconds (Optional) [...] has
+/// a maximum value of 99999999", which is the maximum the language publishes for a whole
+/// number of seconds anywhere ([`super::MAX_WINDOW_SECONDS`]).
+const MAX_RETRY_SECONDS: f64 = super::MAX_WINDOW_SECONDS as f64;
+
+/// That bound as the language writes it, which is what the diagnostic about it states.
+const MAX_RETRY_SECONDS_STATED: &str = MAX_WINDOW_SECONDS_STATED;
+
+/// The largest `MaxAttempts` a retrier declares: "MaxAttempts (Optional) [...] has a
+/// maximum value of 99999999" — a count rather than a number of seconds, and the same
+/// published ceiling.
+const MAX_RETRY_ATTEMPTS: f64 = super::MAX_WINDOW_SECONDS as f64;
+
+/// That bound as the language writes it: a count, so it is stated as the whole number it
+/// is.
+const MAX_RETRY_ATTEMPTS_STATED: &str = MAX_WINDOW_SECONDS_STATED;
+
+/// The largest `MaxDelaySeconds` a retrier declares: "MaxDelaySeconds (Optional) [...]
+/// has a maximum value of 31622400" — the cap on how far a retrier's interval may grow,
+/// which the language publishes a ceiling of its own for.
+const MAX_RETRY_DELAY_SECONDS: f64 = 31_622_400.0;
+
+/// That bound as the language writes it, which is what the diagnostic about it states.
+const MAX_RETRY_DELAY_SECONDS_STATED: &str = "31622400";
 
 /// Which figures an object of this kind of state declares, for the one checker below:
 /// a type the language does not define declares none, exactly as it declares no fields.
@@ -1383,10 +1442,12 @@ const NAMED_VALUE_FIELDS: &[NamedValues] = &[
     },
     // A retrier spreads its waits by one of the two strategies the language names:
     // "If you choose FULL ... If you choose NONE" (`super::JITTER_STRATEGY_FULL` is the
-    // one this emulator spreads by).
+    // one this emulator spreads by). The set is ADVERTISED in the order the service
+    // states it, which is not the order the member's documentation introduces the two in
+    // — the same reason `CSVDelimiter`'s set is written in its own order here.
     NamedValues {
         field: "JitterStrategy",
-        values: &[super::JITTER_STRATEGY_FULL, "NONE"],
+        values: &["NONE", super::JITTER_STRATEGY_FULL],
     },
 ];
 
@@ -1429,6 +1490,68 @@ fn diagnose_named_values(
             SCHEMA_VALIDATION_FAILED,
             at(&nested_at(here, format_args!("/{}", echoed(field))), ""),
             field_values_message(values),
+        ));
+    }
+}
+
+/// The fields the Amazon States Language declares as a REFERENCE PATH, which "is a Path
+/// with syntax limited so that it can identify only a single node in a JSON structure":
+/// `ResultPath`, which "tells the state where to place the result" — the one a state and
+/// one of its catchers each write.
+///
+/// A SUBSCRIPT of such a path names a member or a position and never a selector over the
+/// members of a value, so a definition writing one declares a placement no run could
+/// make. It is refused where it is submitted ([`diagnose_reference_paths`]), for the
+/// reason a figure outside its bound is ([`Bounded`]).
+const REFERENCE_PATH_FIELDS: &[&str] = &[RESULT_PATH_MEMBER];
+
+/// The field a state, and each of its catchers, places its result at.
+const RESULT_PATH_MEMBER: &str = "ResultPath";
+
+/// What a schema diagnostic says about such a field whose value is not a reference path:
+/// that it is not one, and the reading's own diagnosis of it.
+///
+/// RECORDED text — the sentence the refusal states around that diagnosis, word for word.
+/// The diagnosis is the reading of the path's subscripts
+/// ([`super::reference_path_subscript`]), so what the two say together is which character
+/// of the submitted path could not be read as part of one. WHICH field carried it is what
+/// the diagnostic's own location names.
+fn reference_path_message(diagnosis: &str) -> String {
+    format!("Value is not a Reference Path: {diagnosis}")
+}
+
+/// The REFERENCE-PATH rules of ONE object of the definition: each field it writes that
+/// the language declares as a reference path and whose value is not one, reported at the
+/// field itself.
+///
+/// A field is judged only where the object DECLARES it (`declared`, the object's own
+/// closed field set), exactly as a bounded figure and a named value are, so a field an
+/// object cannot carry is reported as the unsupported field it is rather than twice. A
+/// value that is not a string carries no path (a `ResultPath` of `null` is how the
+/// language says the result is DISCARDED).
+fn diagnose_reference_paths(
+    object: &Map<String, Value>,
+    declared: &[&str],
+    here: &str,
+    into: &mut Diagnosis,
+) {
+    for field in into.order().names(here, object) {
+        if !declared.contains(&field.as_str()) || !REFERENCE_PATH_FIELDS.contains(&field.as_str()) {
+            continue;
+        }
+        let Some(written) = object.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        // The ONE reading of a reference path's subscripts this service has
+        // ([`super::reference_path_subscript`]), so the syntax judged here and the syntax
+        // a run places a result through are one reading.
+        let Some(diagnosis) = super::reference_path_subscript(written) else {
+            continue;
+        };
+        into.push(error(
+            SCHEMA_VALIDATION_FAILED,
+            at(&nested_at(here, format_args!("/{}", echoed(field))), ""),
+            reference_path_message(diagnosis),
         ));
     }
 }
@@ -2262,6 +2385,10 @@ fn diagnose_state<'a>(
         &here,
         into,
     );
+    // And the fields it writes that the language declares as a REFERENCE PATH, judged
+    // the same way: only where the state's own type declares the field
+    // ([`REFERENCE_PATH_FIELDS`]).
+    diagnose_reference_paths(state, state_fields(state_type), &here, into);
     // What a `Task` state's work IS, judged against the workflow type the definition
     // is being created as: an integration PATTERN this workflow type cannot perform is
     // work no execution of it could ever do.
@@ -3247,6 +3374,11 @@ fn diagnose_error_handlers(
             // ([`NAMED_VALUE_FIELDS`]) and only where the entry declares it — a catcher
             // declares none of these fields.
             diagnose_named_values(entry, fields, &at_entry, into);
+            // And the REFERENCE PATH a catcher places the error output at, judged by the
+            // one checker every such field of a definition is judged by
+            // ([`REFERENCE_PATH_FIELDS`]) and only where the entry declares it — a
+            // retrier declares none of these fields.
+            diagnose_reference_paths(entry, fields, &at_entry, into);
         }
     }
 }

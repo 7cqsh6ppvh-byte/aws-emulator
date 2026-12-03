@@ -19,6 +19,15 @@
 //! readings are cited). Inside its bound it reaches the handler, whose own reader states
 //! the prefix diagnosis.
 //!
+//! An EMPTY member is the one value with no bound left to report: it carries no ARN and
+//! no text to measure either, so what the service states about it is the ARN it could not
+//! read — the prefix diagnosis, over the value the request sent. RECORDED
+//! (`describe-execution-arn-length-bounds` answers `executionArn: ""` with `InvalidArn`,
+//! "Invalid Arn: 'Invalid ARN prefix: '", where an over-long value that is no ARN is
+//! answered with the `@length` clause), and it is the same sentence the handlers' own
+//! readers state for an empty ARN that reaches them ([`crate::state::states_arn_syntax`]),
+//! so the boundary and the handler cannot judge one empty ARN differently.
+//!
 //! Every handler of this service already reads its ARN member that way before it
 //! resolves anything ([`crate::state::read_execution_arn`] and its siblings), so the
 //! only requests the rule was not stated for are the ones that never reach a handler:
@@ -35,9 +44,6 @@
 //! through the framework's refusal channel because the stage runs in front of the
 //! operation that owns the error enum — the same way every other pre-handler refusal of
 //! this service is worded ([`super::validation`]).
-//!
-//! An EMPTY member is left to that wording: it states no ARN to read, so what is wrong
-//! with it is the member's own bound.
 
 use ::smithy_server_runtime::{Refused, Violation};
 
@@ -68,11 +74,7 @@ pub(super) fn invalid_arn_refusal(operation: &str, violations: &[Violation]) -> 
             // another member is this stage's business.
             .find(|violation| violation.path == *member)?
             .value
-            .as_deref()
-            // An EMPTY member states no ARN for this stage to read — the request named
-            // no resource at all — so what is wrong with it is the member's own bound,
-            // which is the clause the constraint walk already states.
-            .filter(|value| !value.is_empty())?;
+            .as_deref()?;
         crate::state::states_arn_syntax(value).map(|message| Refused {
             code: INVALID_ARN_CODE.to_string(),
             message,

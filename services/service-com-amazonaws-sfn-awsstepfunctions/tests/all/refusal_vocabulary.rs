@@ -173,10 +173,12 @@ async fn a_sensitive_members_rejected_value_is_not_echoed() {
             envelope_without_value("input", &at_most_bytes(MAX_SENSITIVE_DATA_CHARS)),
         ),
         (
+            // `variables` carries the same document shape `input` does, so its bound is
+            // the same payload SIZE in UTF-8 bytes.
             "TestState with variables past their maximum",
             "TestState",
             json!({ "definition": HELLO_DEFINITION, "variables": &oversized_data }),
-            envelope_without_value("variables", &at_most(MAX_SENSITIVE_DATA_CHARS)),
+            envelope_without_value("variables", &at_most_bytes(MAX_SENSITIVE_DATA_CHARS)),
         ),
         (
             "TestState with a stateName under its minimum",
@@ -193,7 +195,7 @@ async fn a_sensitive_members_rejected_value_is_not_echoed() {
                 "definition": HELLO_DEFINITION,
                 "mock": { "result": &oversized_data },
             }),
-            envelope_without_value("mock.result", &at_most(MAX_SENSITIVE_DATA_CHARS)),
+            envelope_without_value("mock.result", &at_most_bytes(MAX_SENSITIVE_DATA_CHARS)),
         ),
         (
             "CreateStateMachineAlias with a description past its maximum",

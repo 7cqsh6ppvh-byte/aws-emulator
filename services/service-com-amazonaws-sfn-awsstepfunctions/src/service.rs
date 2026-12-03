@@ -162,6 +162,10 @@ pub(crate) mod submitted_collections;
 /// [`Service::override_refusal`] is never handed.
 pub(crate) mod submitted_values;
 
+/// The modelled `@pattern` the centralized walk cannot compile, stated in the refusal it
+/// does report: the one constraint of this model a refusal would otherwise leave unsaid.
+pub(crate) mod unenforced_patterns;
+
 /// How this service serializes a response body's NESTED structures — the SWF
 /// type discriminator every awsJson recording of this API shows on them.
 /// Public: its catalog of discriminated shapes is checked against the Smithy

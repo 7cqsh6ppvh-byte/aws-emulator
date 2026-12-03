@@ -2852,6 +2852,34 @@ pub fn submitted_request_leaves<O: Operation>(
         .unwrap_or_default()
 }
 
+/// [`submitted_lists`] read off the REQUEST, for the operation `O`: every list of scalar
+/// elements the request carried, keyed by the member path the validating walk reports that
+/// list at and rendered as the value AWS states there.
+///
+/// The sibling of [`submitted_request_leaves`], for the OTHER thing a service needs the
+/// request for: a constraint on a list's element shape is reported by the framework at the
+/// element and by AWS at the LIST, whose clause quotes the whole list — which no violation
+/// carries. A service whose refusal seam is handed violations alone, and which collects its
+/// echoes through a walk that offers no lists, reads them here.
+///
+/// The same deserializer the violations came from, so the input read here is the input they
+/// were found in; every bound [`submitted_lists`] states applies, the fail-safe for a walk
+/// that could not collect the leaves in full included, so a clause can never state a list
+/// the caller did not send. A body the codec cannot read at all yields nothing.
+#[must_use]
+pub fn submitted_request_lists<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> HashMap<String, String> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
+        return HashMap::new();
+    };
+    let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
+    drop(deserializer);
+    read.map(|input| submitted_lists(&input, O::INPUT_SCHEMA))
+        .unwrap_or_default()
+}
+
 /// Every list of SCALAR elements `input` carried, keyed by the member path the validating
 /// walk reports that list at, and rendered as the value AWS states AT that member: the
 /// elements in position order, comma-separated, in brackets ([`rendered_list`]).

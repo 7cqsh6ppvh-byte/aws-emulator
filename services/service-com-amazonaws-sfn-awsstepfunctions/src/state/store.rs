@@ -209,17 +209,17 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 still_deleting.push(arn);
                 continue;
             }
-            // "A state machine is deleted only when all its executions are completed":
-            // a state machine still running one is not removed at the instant above,
-            // so it keeps reporting `DELETING` — and every call on it keeps answering
-            // the refusal for that state — until the last of them is done. The wait is
-            // bounded by the executions' OWN outcomes, which the walk already dated
-            // (`pending_executions`), so an execution nothing will finish by itself —
-            // one suspended at a task somebody else has to answer — holds nothing up.
-            if self.runs_an_unfinished_execution(&arn) {
-                still_deleting.push(arn);
-                continue;
-            }
+            // "A state machine is deleted only when all its executions are completed. On
+            // the next state transition, the state machine's executions are terminated":
+            // an execution that has not finished by the time the deletion comes due is
+            // TERMINATED here, which is the transition the deletion owes it, and the
+            // record then goes because every execution of it is completed. So the span
+            // the deletion takes is its workflow type's own and never the longest wait
+            // one of its runs happens to declare — a run waiting out an interval of its
+            // own, or one suspended at a task somebody else has to answer, would
+            // otherwise keep the record reporting `DELETING` with no instant at which it
+            // could go.
+            self.terminate_executions_of(&arn, now);
             self.remove_state_machine(&arn);
         }
         self.deleting_state_machines = still_deleting;
@@ -2333,23 +2333,37 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         true
     }
 
-    /// Whether the state machine `arn` names still runs an execution that will finish
-    /// by itself.
+    /// Terminate every execution of the state machine `arn` names that has not reached a
+    /// terminal status: "on the next state transition, the state machine's executions are
+    /// terminated".
     ///
-    /// This is what "a state machine is deleted only when all its executions are
-    /// completed" is read as: an execution whose outcome the clock still owes
-    /// ([`PendingOutcome`]) is one the deletion waits for, so the record keeps
-    /// reporting `DELETING` — and every call on it keeps answering that refusal — until
-    /// the last of them is done. An execution that is waiting for somebody ELSE (a
-    /// worker's reply, a token) is owed no outcome of its own, so it is not one the
-    /// deletion waits for: the deletion would otherwise never go through.
-    fn runs_an_unfinished_execution(&self, arn: &str) -> bool {
-        self.executions_by_sm
+    /// Read as the transition the DELETION owes them, which is why it is done where the
+    /// deletion comes due: a run of a state machine that is being removed is not left
+    /// waiting for an outcome the record would have to outlive — an interval of its own,
+    /// a `Wait` longer than the deletion, a reply nobody will send — so the deletion goes
+    /// through on the span its workflow type takes rather than on the longest wait one of
+    /// its runs happens to declare.
+    ///
+    /// Each is terminated through the ONE path a stop of an execution takes
+    /// ([`Self::stop_execution`]), so a run this ends carries the status, the stop date,
+    /// the history event and the observations a stopped run carries, and nothing about
+    /// ending a run is stated twice.
+    fn terminate_executions_of(&mut self, arn: &str, now: SystemTime) {
+        let running: Vec<String> = self
+            .executions_by_sm
             .get(arn)
             .into_iter()
             .flatten()
-            .filter_map(|execution_arn| self.executions.get(execution_arn))
-            .any(|execution| !execution.is_terminal() && execution.pending.is_some())
+            .filter(|execution_arn| {
+                self.executions
+                    .get(*execution_arn)
+                    .is_some_and(|execution| !execution.is_terminal())
+            })
+            .cloned()
+            .collect();
+        for execution_arn in running {
+            self.stop_execution(&execution_arn, now, None, None);
+        }
     }
 
     /// Remove a state machine, its versions, its aliases and its executions.

@@ -1108,8 +1108,10 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
         ),
         (
             "a path with more descendant segments than this service evaluates",
-            r#"{"StartAt":"A","States":{"A":{"Type":"Pass","InputPath":"$..a..b..c","End":true}}}"#
-                .to_string(),
+            format!(
+                r#"{{"StartAt":"A","States":{{"A":{{"Type":"Pass","InputPath":"${}","End":true}}}}}}"#,
+                "..a".repeat(40)
+            ),
             r#"{"a":{"b":{"c":1}}}"#.to_string(),
             "States.Runtime",
         ),
@@ -1167,7 +1169,7 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
         ),
         (
             "a path this service refuses under an IsPresent test",
-            r#"{"StartAt":"C","States":{"C":{"Type":"Choice","Choices":[{"Variable":"$..deep","IsPresent":true,"Next":"D"}],"Default":"D"},"D":{"Type":"Succeed"}}}"#
+            r#"{"StartAt":"C","States":{"C":{"Type":"Choice","Choices":[{"Variable":"$['a','deep']","IsPresent":true,"Next":"D"}],"Default":"D"},"D":{"Type":"Succeed"}}}"#
                 .to_string(),
             r#"{"a":{"deep":1}}"#.to_string(),
             "States.Runtime",
@@ -1220,6 +1222,8 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
     }
 
     for ((case, _, _, expected), execution) in cases.iter().zip(started) {
+        // The wait is for the OUTCOME, never for a span: the shared reader looks again
+        // until the execution has left `RUNNING`.
         let described = settled_execution(&emulator, case, &execution).await;
         assert_eq!(
             described.get("status").and_then(Value::as_str),

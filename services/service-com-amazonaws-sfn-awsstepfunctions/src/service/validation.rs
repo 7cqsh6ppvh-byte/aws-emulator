@@ -246,6 +246,60 @@ const STATED_ENUM_VALUE_SETS: &::service_common::validation_message::StatedEnumV
 /// only the quoting differs.
 const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[crate::state::ALIAS_NAME_PATTERN];
 
+/// Every INPUT shape of this service, as the generated schema statics.
+///
+/// What they are read for: the ELEMENT constraint set a clause states at a COLLECTION
+/// member, which codegen attaches to that member's schema and no violation carries — a
+/// refusal reports only the constraints that FAILED, so a set read off the violations
+/// would be missing the ones the elements satisfied.
+///
+/// ALL of them, not the ones one refusal happens to cite: an element constraint is a
+/// property of an input shape, so leaving an operation out would silently word its
+/// collection clauses with the framework's per-element clause instead. Regenerate with
+/// `grep -h 'const INPUT_SCHEMA' src/ops/*.rs`, which names exactly these statics.
+const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = {
+    use crate::ops::types as t;
+    &[
+        t::CREATE_ACTIVITY_INPUT_SCHEMA,
+        t::CREATE_STATE_MACHINE_INPUT_SCHEMA,
+        t::CREATE_STATE_MACHINE_ALIAS_INPUT_SCHEMA,
+        t::DELETE_ACTIVITY_INPUT_SCHEMA,
+        t::DELETE_STATE_MACHINE_INPUT_SCHEMA,
+        t::DELETE_STATE_MACHINE_ALIAS_INPUT_SCHEMA,
+        t::DELETE_STATE_MACHINE_VERSION_INPUT_SCHEMA,
+        t::DESCRIBE_ACTIVITY_INPUT_SCHEMA,
+        t::DESCRIBE_EXECUTION_INPUT_SCHEMA,
+        t::DESCRIBE_MAP_RUN_INPUT_SCHEMA,
+        t::DESCRIBE_STATE_MACHINE_INPUT_SCHEMA,
+        t::DESCRIBE_STATE_MACHINE_ALIAS_INPUT_SCHEMA,
+        t::DESCRIBE_STATE_MACHINE_FOR_EXECUTION_INPUT_SCHEMA,
+        t::GET_ACTIVITY_TASK_INPUT_SCHEMA,
+        t::GET_EXECUTION_HISTORY_INPUT_SCHEMA,
+        t::LIST_ACTIVITIES_INPUT_SCHEMA,
+        t::LIST_EXECUTIONS_INPUT_SCHEMA,
+        t::LIST_MAP_RUNS_INPUT_SCHEMA,
+        t::LIST_STATE_MACHINE_ALIASES_INPUT_SCHEMA,
+        t::LIST_STATE_MACHINE_VERSIONS_INPUT_SCHEMA,
+        t::LIST_STATE_MACHINES_INPUT_SCHEMA,
+        t::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+        t::PUBLISH_STATE_MACHINE_VERSION_INPUT_SCHEMA,
+        t::REDRIVE_EXECUTION_INPUT_SCHEMA,
+        t::SEND_TASK_FAILURE_INPUT_SCHEMA,
+        t::SEND_TASK_HEARTBEAT_INPUT_SCHEMA,
+        t::SEND_TASK_SUCCESS_INPUT_SCHEMA,
+        t::START_EXECUTION_INPUT_SCHEMA,
+        t::START_SYNC_EXECUTION_INPUT_SCHEMA,
+        t::STOP_EXECUTION_INPUT_SCHEMA,
+        t::TAG_RESOURCE_INPUT_SCHEMA,
+        t::TEST_STATE_INPUT_SCHEMA,
+        t::UNTAG_RESOURCE_INPUT_SCHEMA,
+        t::UPDATE_MAP_RUN_INPUT_SCHEMA,
+        t::UPDATE_STATE_MACHINE_INPUT_SCHEMA,
+        t::UPDATE_STATE_MACHINE_ALIAS_INPUT_SCHEMA,
+        t::VALIDATE_STATE_MACHINE_DEFINITION_INPUT_SCHEMA,
+    ]
+};
+
 /// `violation` as THIS SERVICE states it: its value in the member's modelled type
 /// ([`in_modelled_type`]), the COLLECTION it submitted quoted where that collection is
 /// determined by the walk's own summary of it, and its enum value set in the order the
@@ -275,34 +329,72 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    // The clauses of ONE member are stated with its `@pattern` requirement first: the
-    // expression is the shape of the value and every other requirement is a bound on
-    // it, which is the order this service's recordings show for a member breaking
-    // several constraints. The MEMBERS stay where the walk found them.
+    refused_including(violations, &[], &SubmittedLists::new())
+}
+
+/// The lists a REQUEST carried, keyed by the member path the walk reports each at and
+/// rendered as the value a clause stated there quotes
+/// ([`::service_common::validation::submitted_request_lists`]).
+///
+/// Empty for a refusal worded without the request in hand, where a clause about a
+/// collection's elements states no value — the fail-safe direction, since a clause can
+/// then never quote a list the caller did not send.
+pub(crate) type SubmittedLists = ::std::collections::HashMap<String, String>;
+
+/// How this service states the violations the WALK found together with the ones this
+/// service's own readers found for a constraint the walk could not enforce
+/// ([`super::unenforced_patterns`]).
+///
+/// The walk's clauses come first, in the order this service states the clauses of one
+/// member ([`::service_common::validation_message::in_pattern_first_order`]: the
+/// `@pattern` requirement is the shape of the value and every other requirement is a
+/// bound on it), and a clause the walk could not state follows them — which is the order
+/// this service's recordings show for a member outside both its length bound and a
+/// pattern the walk cannot compile. The MEMBERS stay where each reader found them.
+///
+/// Everything else is the one wording below: the envelope, the clauses, the member paths,
+/// the requirements and the withholding.
+pub(crate) fn refused_including(
+    walked: &[Violation],
+    stated_here: &[Violation],
+    lists: &SubmittedLists,
+) -> Option<Refused> {
     let in_modelled_types: Vec<Violation> =
-        ::service_common::validation_message::in_pattern_first_order(violations)
+        ::service_common::validation_message::in_pattern_first_order(walked)
             .into_iter()
+            .chain(stated_here)
             .map(as_this_service_states_it)
             .collect();
-    let mut stated = shared_wording(&in_modelled_types)?;
+    let mut stated = shared_wording(&in_modelled_types, lists)?;
     // A member whose bound is a payload SIZE states the requirement about that size
     // rather than the character-length sentence the framework states for every other
     // member, so a refusal carrying one is restated clause by clause: each clause by
     // the rule its own member's bound follows, inside the one envelope.
     if in_modelled_types.iter().any(|violation| payload_limit(violation).is_some()) {
-        let clauses: Vec<String> = in_modelled_types.iter().map(stated_clause).collect();
+        let clauses: Vec<String> =
+            in_modelled_types.iter().map(|violation| stated_clause(violation, lists)).collect();
         stated.message = ::service_common::validation_message::envelope_over(&clauses)?;
     }
     Some(stated)
 }
 
 /// The shared wording's statement of `violations`: the framework's envelope over the
-/// framework's clauses, with this service's two differences — the `@pattern`
-/// expression as the model writes it, and the value half dropped from a `@sensitive`
-/// member's clause.
-fn shared_wording(violations: &[Violation]) -> Option<Refused> {
-    ::service_common::validation_message::aws_validation_refusal_withholding_with(
+/// framework's clauses, with this service's differences — the `@pattern` expression as
+/// the model writes it, the value half dropped from a `@sensitive` member's clause, and a
+/// constraint one of a LIST's ELEMENTS broke stated at the list member itself, quoting the
+/// list the request carried and listing the element shape's whole declared set.
+///
+/// That last one is the shared grouping
+/// ([`::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding`]):
+/// the framework checks a list's element shape on each ELEMENT and reports it there
+/// (`tagKeys.2.member`) with the one constraint that failed, where AWS reports it at the
+/// member the caller sent and states the set the elements have to satisfy. The SET is read
+/// off this service's own generated input schemas ([`INPUT_SCHEMAS`]), so it is the model's
+/// and not a transcription, and the list is the request's own ([`SubmittedLists`]).
+fn shared_wording(violations: &[Violation], lists: &SubmittedLists) -> Option<Refused> {
+    ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding(
         &Refusal::Invalid(violations.to_vec()),
+        INPUT_SCHEMAS,
         // The expression a `@pattern` clause advertises is the one the whole value
         // must match, which is the model's text without the whole-value anchors it
         // writes around it — except for the shapes this service publishes as
@@ -313,6 +405,7 @@ fn shared_wording(violations: &[Violation]) -> Option<Refused> {
                 PATTERNS_PUBLISHED_AS_DECLARED,
             )
         },
+        |collection| lists.get(collection).cloned(),
         |path| WITHHELD_MEMBERS.withholds_value(path),
     )
 }
@@ -338,8 +431,8 @@ fn payload_limit(violation: &Violation) -> Option<usize> {
 /// only the requirement sentence differs, and it is swapped for the one the model's
 /// own documentation states ("Length constraints apply to the payload size, and are
 /// expressed as bytes in UTF-8 encoding").
-fn stated_clause(violation: &Violation) -> String {
-    let shared = shared_clause(violation);
+fn stated_clause(violation: &Violation, lists: &SubmittedLists) -> String {
+    let shared = shared_clause(violation, lists);
     let Some(max_bytes) = payload_limit(violation) else {
         return shared;
     };
@@ -358,8 +451,8 @@ fn stated_clause(violation: &Violation) -> String {
 /// The envelope's own opening is read back out of the shared wording
 /// ([`::service_common::validation_message::envelope_over`] over one empty clause)
 /// rather than spelled here, so nothing about the envelope is stated twice.
-fn shared_clause(violation: &Violation) -> String {
-    let stated = shared_wording(::std::slice::from_ref(violation))
+fn shared_clause(violation: &Violation, lists: &SubmittedLists) -> String {
+    let stated = shared_wording(::std::slice::from_ref(violation), lists)
         .map(|refused| refused.message)
         .unwrap_or_default();
     let opening = ::service_common::validation_message::envelope_over(&[String::new()])

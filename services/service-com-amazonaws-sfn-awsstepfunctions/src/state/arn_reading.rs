@@ -218,6 +218,14 @@ pub(super) fn resource_path(arn: &str, resource: &str) -> Result<(), String> {
 /// Inside its bound such a value still reaches the handler, whose own reader states the
 /// prefix diagnosis ([`states_arn_fields`]).
 ///
+/// The EMPTY value is the one exception, and for the same reason: it carries no text to
+/// measure either, so the only thing a refusal can state about it is the ARN it is not —
+/// which is the prefix diagnosis [`states_arn_fields`] states for it, read here so the
+/// request boundary and the handler answer one empty ARN alike (RECORDED:
+/// `describe-execution-arn-length-bounds` answers an empty `executionArn` with
+/// `InvalidArn`, "Invalid Arn: 'Invalid ARN prefix: '", rather than with the clause about
+/// its modelled minimum).
+///
 /// The ARN's REGION is deliberately not part of it: RECORDED
 /// (`describe-state-machine-for-execution-arn-length-bound#task#8` answers an
 /// over-long, well-shaped `executionArn` of ANOTHER region with the `@length` clause,
@@ -226,7 +234,7 @@ pub(super) fn resource_path(arn: &str, resource: &str) -> Result<(), String> {
 /// the region stays the reader's own question ([`arn_within_region`]), asked once the
 /// request has reached the handler.
 pub fn states_arn_syntax(arn: &str) -> Option<String> {
-    if !arn.starts_with(ARN_PREFIX) {
+    if !arn.is_empty() && !arn.starts_with(ARN_PREFIX) {
         return None;
     }
     let (_region, resource) = match states_arn_fields(arn) {

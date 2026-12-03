@@ -448,16 +448,16 @@ pub const EXECUTION_SETTLE_DELAY: Duration = Duration::from_millis(500);
 /// machine straight after asking for its deletion still observes the `DELETING` status the
 /// operation documents, and the refusals every call on it answers while that lasts.
 ///
-/// It is a FLOOR rather than the whole span: "a state machine is deleted only when all
-/// its executions are completed", so one whose executions are still running is removed
-/// once the last of them is done and not at this instant
-/// ([`ComAmazonawsSfnAwsstepfunctionsState::settle`]) — which is what makes those
-/// refusals readable for as long as the deletion really is in progress.
+/// It is the WHOLE span: "a state machine is deleted only when all its executions are
+/// completed. On the next state transition, the state machine's executions are
+/// terminated", so one whose executions are still running has them terminated when this
+/// instant arrives and the record goes with them
+/// ([`ComAmazonawsSfnAwsstepfunctionsState::settle`]) — the deletion is not held open by a
+/// run waiting out an interval of its own, which no instant would end.
 ///
-/// It is also what everything WAITING for the deletion of an IDLE state machine waits
-/// out, because every waiter waits for the RECORD to go: a caller polling
-/// `DescribeStateMachine`, and another service's provisioner polling that same read for
-/// a resource it deleted.
+/// It is what everything WAITING for the deletion waits out, because every waiter waits
+/// for the RECORD to go: a caller polling `DescribeStateMachine`, and another service's
+/// provisioner polling that same read for a resource it deleted.
 pub const DELETE_SETTLE_DELAY: Duration = Duration::from_millis(500);
 
 /// How long after `DeleteStateMachine` an EXPRESS state machine's record is removed.
@@ -471,14 +471,14 @@ pub const DELETE_SETTLE_DELAY: Duration = Duration::from_millis(500);
 /// A client cannot tell "still deleting" from "gone" unless the status it reports outlasts
 /// one poll interval, so this is long enough that a caller polling a deleted EXPRESS
 /// machine reads the in-progress refusal several times over before it changes — which is
-/// what lets a teardown wait for the right one. Whoever WAITS for the record to go waits
-/// this out ([`DELETE_SETTLE_DELAY`]), so a waiter in another service follows the DELETING
-/// status instead.
+/// what lets a teardown wait for the right one. It is well inside the published figure,
+/// because the span is what every waiter waits out ([`DELETE_SETTLE_DELAY`] states that
+/// rule).
 pub const EXPRESS_DELETE_SETTLE_DELAY: Duration = Duration::from_secs(10);
 
 /// How long after `DeleteStateMachine` the record of a state machine of `machine_type` is
 /// removed: the span the service publishes for the EXPRESS workflow type
-/// ([`EXPRESS_DELETE_SETTLE_DELAY`]), and the floor every other deletion is held to
+/// ([`EXPRESS_DELETE_SETTLE_DELAY`]), and the span every other deletion takes
 /// ([`DELETE_SETTLE_DELAY`]).
 #[must_use]
 pub fn delete_settle_delay(machine_type: &str) -> Duration {
@@ -4057,6 +4057,23 @@ pub fn is_valid_name(name: &str) -> bool {
 /// resource error of this service's own.
 pub fn is_valid_alias_name(name: &str) -> bool {
     (MIN_ALIAS_NAME_CHARS..=MAX_ALIAS_NAME_CHARS).contains(&name.chars().count())
+        && alias_name_matches_pattern(name)
+}
+
+/// Whether `name` satisfies the modelled `@pattern` of `CharacterRestrictedName`
+/// ([`ALIAS_NAME_PATTERN`]) — the half of [`is_valid_alias_name`] that is the EXPRESSION
+/// rather than the length bound beside it.
+///
+/// Read without a regex engine, exactly as the expression is written: `+` admits no empty
+/// value, the character class admits ASCII letters, digits, `_`, `-` and `.`, and the
+/// lookahead requires at least one character that is not a digit.
+///
+/// Told apart from the length bound because the two are DIFFERENT constraints of the
+/// member: a value outside both is refused with a clause for each, and the one the
+/// centralized walk cannot compile is the one this reader answers
+/// (`crate::service::unenforced_patterns`).
+pub fn alias_name_matches_pattern(name: &str) -> bool {
+    !name.is_empty()
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))

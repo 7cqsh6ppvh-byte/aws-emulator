@@ -619,13 +619,16 @@ async fn a_refused_value_renders_in_the_members_modelled_type() {
             ),
         ),
         // A `@length` bound and an absent required member: the rest of the
-        // envelope is unchanged by the value rendering above.
+        // envelope is unchanged by the value rendering above. The member probed
+        // is a pagination token rather than the ARN beside it, because an ARN
+        // member states no ARN when it is empty and the ARN screen answers it
+        // (`crate::arn_validation`).
         (
             "a string member under its minimum length",
-            "UpdateMapRun",
-            json!({ "mapRunArn": "" }),
+            "GetExecutionHistory",
+            json!({ "executionArn": execution_arn("msg-any", "run"), "nextToken": "" }),
             Some(
-                "1 validation error detected: Value '' at 'mapRunArn' failed to satisfy \
+                "1 validation error detected: Value '' at 'nextToken' failed to satisfy \
                  constraint: Member must have length greater than or equal to 1"
                     .to_string(),
             ),

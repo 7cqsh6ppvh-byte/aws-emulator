@@ -220,11 +220,13 @@ async fn a_value_outside_the_set_its_field_admits_is_refused_at_the_field() {
         ),
         (
             // "JitterStrategy ... If you choose FULL ... If you choose NONE", the two
-            // strategies a retrier spreads its waits by.
+            // strategies a retrier spreads its waits by. The set is ADVERTISED in the
+            // order the service states it, which is not the order the member's
+            // documentation introduces the two in.
             "a jitter strategy neither name of the pair stands for",
             retrier(json!({ "JitterStrategy": "HALF" })),
             "/States/T/Retry[0]/JitterStrategy",
-            vec!["FULL", "NONE"],
+            vec!["NONE", "FULL"],
         ),
     ];
 

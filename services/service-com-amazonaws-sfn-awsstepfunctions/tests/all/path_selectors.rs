@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_sfn_awsstepfunctions::state::asl::RESULT_PATH_ERROR;
 
 use crate::state_machine_lifecycle::{
-    create_machine, describe_execution, start_execution, Emulator,
+    create_machine, describe_execution, error_code, start_execution, Emulator, ROLE_ARN,
 };
 
 /// How long a row waits for its execution to leave `RUNNING`: generous, because what is
@@ -261,17 +261,150 @@ async fn a_path_of_single_node_segments_selects_the_one_node_it_names() {
 }
 
 /// A `ResultPath` is a REFERENCE path — "a Path with syntax limited so that it can
-/// identify only a single node" — so a selector over the members of a value names no place
-/// to put a result and the state fails with the language's own error for it.
+/// identify only a single node" — so a SUBSCRIPT of one names a member or a position and
+/// never a selector over the members of a value: a definition writing one is refused where
+/// it is SUBMITTED, with the reading's own diagnosis of the character it could not read,
+/// rather than failing every execution it would have created.
 ///
-/// The rows differ along the selector and the form it is written in.
+/// The rows differ along the selector the subscript carries — the wildcard, a filter, a
+/// union of names, a slice — and each is asserted at the state's own `ResultPath` and at a
+/// `Catch` catcher's, which is the other place the language declares the field.
 #[tokio::test]
 async fn a_selector_over_many_nodes_is_no_reference_path() {
+    /// The whole subject a refusal of such a path states: that the value is not a
+    /// reference path, and which characters a subscript of one may open with.
+    const DIAGNOSIS: &str = "Value is not a Reference Path: '[' must be followed by ' or '['";
+
     // (case, the ResultPath)
     let rows: &[(&str, &str)] = &[
         ("the wildcard subscript", "$.items[*]"),
-        ("the wildcard in the dot form", "$.items.*"),
         ("a filter", "$.items[?(@.key == 'a')]"),
+        ("a slice of a list", "$.items[0:2]"),
+        ("a selector nested under a member", "$.only[*].one"),
+    ];
+
+    let emulator = Emulator::new();
+    for (index, (case, path)) in rows.iter().enumerate() {
+        // (where the field is written, the definition, the location a diagnostic names)
+        let written: [(&str, Value, String); 2] = [
+            (
+                "a state's own ResultPath",
+                json!({
+                    "StartAt": "Place",
+                    "States": {
+                        "Place": {
+                            "Type": "Pass",
+                            "Result": { "placed": true },
+                            "ResultPath": path,
+                            "End": true,
+                        },
+                    },
+                }),
+                "/States/Place/ResultPath".to_string(),
+            ),
+            (
+                "a catcher's ResultPath",
+                json!({
+                    "StartAt": "Work",
+                    "States": {
+                        "Work": {
+                            "Type": "Task",
+                            "Resource": "arn:aws:states:::aws-sdk:s3:listBuckets",
+                            "Catch": [{
+                                "ErrorEquals": ["States.ALL"],
+                                "ResultPath": path,
+                                "Next": "Done",
+                            }],
+                            "End": true,
+                        },
+                        "Done": { "Type": "Succeed" },
+                    },
+                }),
+                "/States/Work/Catch[0]/ResultPath".to_string(),
+            ),
+        ];
+        for (position, definition, location) in written {
+            let case = format!("{case} at {position}");
+            let (status, answer) = emulator
+                .call(
+                    "CreateStateMachine",
+                    &json!({
+                        "name": format!("result-path-{index}-{}", location.len()),
+                        "definition": definition.to_string(),
+                        "roleArn": ROLE_ARN,
+                    }),
+                )
+                .await;
+            assert_eq!(
+                (status, error_code(&answer).as_str()),
+                (400, "InvalidDefinition"),
+                "case {case:?}: expected the definition to be refused, got {status} with \
+                 {answer:?}"
+            );
+            let message = answer
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let expected =
+                format!("Invalid State Machine Definition: 'SCHEMA_VALIDATION_FAILED: {DIAGNOSIS} at {location}'");
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            // The same definition is refused by the validation API, at the same place: one
+            // walk answers both.
+            let validated = emulator
+                .ok(
+                    "ValidateStateMachineDefinition",
+                    &json!({ "definition": definition.to_string() }),
+                )
+                .await;
+            assert_eq!(
+                validated.get("result").and_then(Value::as_str),
+                Some("FAIL"),
+                "case {case:?}: expected a failing validation, got {validated:?}"
+            );
+            let located: Vec<&str> = validated
+                .get("diagnostics")
+                .and_then(Value::as_array)
+                .map(|diagnostics| {
+                    diagnostics
+                        .iter()
+                        .filter_map(|diagnostic| {
+                            diagnostic.get("location").and_then(Value::as_str)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert!(
+                located.contains(&location.as_str()),
+                "case {case:?}: expected a diagnostic at {location}, got {validated:?}"
+            );
+        }
+    }
+}
+
+/// A `ResultPath` whose text carries no such subscript is left to the state that APPLIES
+/// it: the definition is created and the state reports the language's own reference-path
+/// failure.
+///
+/// The counterpart of the rule above, and the reason it is stated over the SUBSCRIPTS: the
+/// diagnosis is about the `[` that could not be read, so a text carrying none — one that
+/// is no path at all, a subscript nothing closes, the wildcard written in the dot form, the
+/// deep scan — says nothing to the schema and is reported by the run that could not place a
+/// result through it.
+#[tokio::test]
+async fn a_result_path_carrying_no_such_subscript_fails_the_state_that_applies_it() {
+    // (case, the ResultPath)
+    let rows: &[(&str, &str)] = &[
+        ("text that does not begin at the root", "a.b"),
+        ("a subscript nothing closes", "$.a[0"),
+        ("the wildcard written in the dot form", "$.items.*"),
+        ("the deep scan", "$..items"),
+        // A subscript that OPENS with a quoted name is one a reference path may carry,
+        // so what is wrong with a union of them is what the run could not do with it.
+        ("a union of quoted member names", "$['items','only']"),
     ];
 
     let emulator = Emulator::new();
@@ -288,7 +421,7 @@ async fn a_selector_over_many_nodes_is_no_reference_path() {
             },
         })
         .to_string();
-        let machine = create_machine(&emulator, &format!("result-path-{index}"), &definition).await;
+        let machine = create_machine(&emulator, &format!("unreadable-path-{index}"), &definition).await;
         let execution = start_execution(&emulator, &machine, "only", INPUT).await;
         let described = settled(&emulator, &execution, case).await;
         assert_eq!(

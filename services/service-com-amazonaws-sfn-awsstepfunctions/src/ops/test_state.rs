@@ -546,6 +546,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refuse(REVEAL_SECRETS_WITH_A_MOCK.to_string()));
         }
 
+        // The documents this call carries are bounded by their SIZE: "Length constraints
+        // apply to the payload size, and are expressed as bytes in UTF-8 encoding" is
+        // documented of the shape every one of them carries
+        // (`crate::state::payload_size`), so the half of that bound the centralized walk
+        // cannot enforce — a document of fewer CHARACTERS than the bound whose UTF-8
+        // encoding is past it — is enforced here, in the same envelope and with the same
+        // requirement the walk states. The member each is reported at is the one the
+        // request wrote it in, a mocked result nested in its own structure included.
+        for (member, value) in [
+            ("input", input.input.as_deref()),
+            ("variables", input.variables.as_deref()),
+            ("context", input.context.as_deref()),
+            (
+                "mock.result",
+                input.mock.as_ref().and_then(|mock| mock.result.as_deref()),
+            ),
+        ] {
+            let Some(value) = value else {
+                continue;
+            };
+            if let Some(message) = crate::state::payload_size::payload_refusal(member, value) {
+                return Err(refuse(message));
+            }
+        }
+
         // The modelled lengths (`definition` 1..1048576, `input`/`variables`/`context`
         // 0..262144, `stateName` 1..80, `roleArn` 1..256) and the `InspectionLevel`
         // enum are refused by the centralized walk before this handler runs; the level

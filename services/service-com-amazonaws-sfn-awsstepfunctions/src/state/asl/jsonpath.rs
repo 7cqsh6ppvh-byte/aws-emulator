@@ -181,10 +181,9 @@ pub(super) fn is_context_path(path: &str) -> bool {
 ///
 /// The expression is a CALLER's, so what it may ask for is bounded BEFORE the engine
 /// evaluates it: it must be no longer than [`MAX_PATH_CHARS`] and it must be a path this
-/// service follows — `$`, `.name`, `['name']`, `[index]`, `[*]`, at most
-/// [`MAX_PATH_SEGMENTS`] of them ([`path_segments`]). A descendant (`..`), a union, a
-/// slice or a filter would walk the whole document, or multiply the node list by its own
-/// length, and is refused.
+/// service follows — `$`, `.name`, `['name']`, `[index]`, `[*]`, and at most
+/// [`MAX_DEEP_SCANS`] `..`, at most [`MAX_PATH_SEGMENTS`] of them ([`path_segments`]). A
+/// union or a slice would multiply the node list by its own length and is refused.
 ///
 /// What such a path SELECTS is one node or several, and which of the two is the path's
 /// own shape: a path of single-node segments alone is a REFERENCE path ("a Path with
@@ -199,10 +198,13 @@ pub(super) fn is_context_path(path: &str) -> bool {
 /// The guard is STRUCTURAL, not textual: the engine is handed [`canonical_path`]'s
 /// rendering of the segments the parse produced, never the caller's own text, so no
 /// syntax the parse does not produce can reach the engine however the caller's text would
-/// otherwise have parsed. A wildcard's node list is bounded by the document it is
-/// evaluated against — a state's data, which this service bounds at
-/// [`MAX_PAYLOAD_BYTES`] — and the nodes it really built are charged as the work they
-/// were ([`work_meter`]).
+/// otherwise have parsed. The node list such a path builds is bounded by the document it
+/// is evaluated against — a state's data, which this service bounds at
+/// [`MAX_PAYLOAD_BYTES`] — because a selecting segment names at most one node per value
+/// that document carries and at most [`MAX_DEEP_SCANS`] of its segments is a deep scan.
+/// What the evaluation may cost is therefore charged BEFORE the engine runs it, from that
+/// document's own size, and the nodes it really built are charged after as well
+/// ([`work_meter`]).
 pub(super) fn select_path(expression: &str, root: &Value) -> Result<Option<Value>, Failure> {
     if expression.len() > MAX_PATH_CHARS {
         return Err(runtime(format!(
@@ -212,7 +214,7 @@ pub(super) fn select_path(expression: &str, root: &Value) -> Result<Option<Value
     }
     // Parsing the path and following its segments is work the definition asked for, and
     // a single-node path identifies one node, so what it costs is the length of the path
-    // itself ([`work_meter`]); a wildcard's own nodes are charged below.
+    // itself ([`work_meter`]); a selecting path's own nodes are charged below.
     if !spend_work(u64::try_from(expression.len()).unwrap_or(u64::MAX)) {
         return Err(out_of_work());
     }
@@ -221,6 +223,22 @@ pub(super) fn select_path(expression: &str, root: &Value) -> Result<Option<Value
             "'{expression}' is not a path this service evaluates: {why}"
         ))
     })?;
+    // A path that selects a LIST is charged what it MAY cost before the engine is asked
+    // for anything: a selecting segment names at most one node per value the document
+    // carries, which its byte count bounds, so the work the whole evaluation may do is
+    // that count once per selecting segment. An oversized or too deeply nested document
+    // is charged the ceiling this service bounds one at, so the charge is never lower
+    // than what the engine could build from it.
+    if selects_many(&segments) {
+        let document = counted_bytes(root, MAX_PAYLOAD_BYTES).unwrap_or(MAX_PAYLOAD_BYTES);
+        let selecting = segments.iter().filter(|segment| selects_many(::std::slice::from_ref(segment))).count();
+        let may_cost = u64::try_from(document)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(u64::try_from(selecting).unwrap_or(u64::MAX));
+        if !spend_work(may_cost) {
+            return Err(out_of_work());
+        }
+    }
     let canonical = canonical_path(&segments);
     let parsed = JsonPath::parse(&canonical).map_err(|error| {
         runtime(format!(
@@ -252,10 +270,17 @@ pub(super) fn select_path(expression: &str, root: &Value) -> Result<Option<Value
 
 /// Whether `segments` name a list of nodes rather than one node: a path carrying the
 /// wildcard or a filter does, and a path of single-node segments alone does not.
-fn selects_many(segments: &[Segment]) -> bool {
-    segments
-        .iter()
-        .any(|segment| matches!(segment, Segment::Wildcard | Segment::Filter(_)))
+///
+/// Read by the definition's own validation as well as by the evaluation here
+/// ([`super::diagnose`]): a field the language declares as a REFERENCE PATH may not carry
+/// such a selector, which is judged where the definition is submitted.
+pub(super) fn selects_many(segments: &[Segment]) -> bool {
+    segments.iter().any(|segment| {
+        matches!(
+            segment,
+            Segment::Wildcard | Segment::Filter(_) | Segment::Descendant
+        )
+    })
 }
 
 /// One segment of a path.
@@ -272,6 +297,12 @@ pub(super) enum Segment {
     /// ([`Filter`]). It selects a LIST as the wildcard does, so it is no segment of a
     /// reference path either.
     Filter(Filter),
+    /// The DESCENDANT step (`..`), which applies the segment written after it to the
+    /// value it is applied to AND to every value nested inside it — "the deep scan",
+    /// `$..name`. It selects a LIST like the two above, so it is no segment of a
+    /// reference path; and it is never the LAST segment of a path, because what it names
+    /// is where the next segment is applied ([`segments_of`]).
+    Descendant,
 }
 
 /// The ONE comparison a filter selector this service follows makes: what it reads out of
@@ -298,11 +329,11 @@ pub(super) struct Filter {
 /// Split a reference path (`$`, `$.a.b`, `$['a'][0]`) into its segments.
 ///
 /// A reference path is "a Path with syntax limited so that it can identify only a single
-/// node", which is what the language's `ResultPath` is: the WILDCARD and a FILTER are
-/// therefore refused here, in every form they are written in, as a comma-separated union
-/// already is — each names a list of nodes rather than one place. A field that takes a
-/// PATH reads the same text through [`path_segments`] instead, where those selectors are
-/// segments of their own.
+/// node", which is what the language's `ResultPath` is: the WILDCARD, a FILTER and the
+/// DESCENDANT step are therefore refused here, in every form they are written in, as a
+/// comma-separated union already is — each names a list of nodes rather than one place. A
+/// field that takes a PATH reads the same text through [`path_segments`] instead, where
+/// those selectors are segments of their own.
 pub(super) fn reference_segments(path: &str) -> Result<Vec<Segment>, String> {
     let segments = path_segments(path)?;
     if selects_many(&segments) {
@@ -322,13 +353,14 @@ pub(super) fn reference_segments(path: &str) -> Result<Vec<Segment>, String> {
 /// places one selector spans, in a document — so it is short, and a longer one is
 /// refused rather than walked.
 ///
-/// A segment is one of three things: a name or an index, which names exactly ONE place; a
-/// WILDCARD, which names the members of the one value it is applied to; or a FILTER, which
-/// names the members of that value its own comparison holds for ([`Filter`]). So the node
-/// list a path builds is bounded by the document it is evaluated against — while a
-/// comma-separated union, a descendant (`..`) and a slice are refused in both the `.name`
-/// and the `['name']` form, since each would select a list of nodes whose length neither
-/// the path text nor the document bounds.
+/// A segment is one of four things: a name or an index, which names exactly ONE place; a
+/// WILDCARD, which names the members of the one value it is applied to; a FILTER, which
+/// names the members of that value its own comparison holds for ([`Filter`]); or the
+/// DESCENDANT step, which applies the selector after it at every depth of that value and
+/// which a path may carry at most [`MAX_DEEP_SCANS`] of. So the node list a path builds is
+/// bounded by the document it is evaluated against — while a comma-separated union and a
+/// slice are refused in both the `.name` and the `['name']` form, since each would select
+/// a list of nodes whose length neither the path text nor the document bounds.
 pub(super) fn path_segments(path: &str) -> Result<Vec<Segment>, String> {
     segments_of(path, Nesting::Outer)
 }
@@ -358,6 +390,41 @@ fn segments_of(path: &str, nesting: Nesting) -> Result<Vec<Segment>, String> {
                 "'{path}' names more than the {MAX_PATH_SEGMENTS} path segments this \
                  service follows"
             ));
+        }
+        // The DESCENDANT step: `..` applies the selector written after it at every depth
+        // of the value it is applied to. The step is a segment of its own, so the
+        // selector after it is read exactly as the same selector written without it —
+        // the bare member name of `$..name`, and the subscript of `$..[*]`.
+        if let Some(tail) = rest.strip_prefix(DESCENDANT) {
+            if tail.is_empty() {
+                return Err(format!(
+                    "'{path}' ends in '{DESCENDANT}', and the deep scan names where the \
+                     selector after it is applied"
+                ));
+            }
+            // ONE deep scan per path ([`MAX_DEEP_SCANS`]): a second one is applied to
+            // every node the first selected, which multiplies the node list by the
+            // document instead of being bounded by it, so it is refused here as a union
+            // or a slice is — before the engine is handed anything.
+            if segments
+                .iter()
+                .filter(|segment| matches!(segment, Segment::Descendant))
+                .count()
+                >= MAX_DEEP_SCANS
+            {
+                return Err(format!(
+                    "'{path}' carries more than the {MAX_DEEP_SCANS} deep scan this service \
+                     follows"
+                ));
+            }
+            segments.push(Segment::Descendant);
+            // A subscript is read from its own `[`, and a bare name through the `.` the
+            // step's second character already is.
+            rest = match tail.starts_with('[') {
+                true => tail,
+                false => &rest[1..],
+            };
+            continue;
         }
         if let Some(tail) = rest.strip_prefix('.') {
             let end = tail
@@ -446,6 +513,46 @@ fn segments_of(path: &str, nesting: Nesting) -> Result<Vec<Segment>, String> {
     }
     Ok(segments)
 }
+
+/// What a REFERENCE PATH's own parse says about a subscript of `path` that no reference
+/// path may carry, or `None` when every subscript it writes is one.
+///
+/// A reference path "can identify only a single node", so a subscript of one names a
+/// member or a position and never a SELECTOR over the members of a value: the wildcard, a
+/// filter, a union and a slice are each outside it. What the service states about such a
+/// subscript is which characters one may open with ([`REFERENCE_PATH_SUBSCRIPT`], RECORDED
+/// text), so the diagnosis is about the `[` that could not be read and not about the whole
+/// path.
+///
+/// Read off the path's TEXT, subscript by subscript through the same quote-aware matcher
+/// the parse uses ([`closing_bracket`]), because that is what the diagnosis is about: a
+/// subscript nothing closes is no subscript at all, and text carrying none says nothing
+/// here — a definition writing one of those is left to the state that APPLIES the path,
+/// which reports what it could not do with it ([`set_at_reference_path`]).
+pub(super) fn reference_path_subscript(path: &str) -> Option<&'static str> {
+    let mut rest = path;
+    while let Some(opened) = rest.find('[') {
+        let tail = &rest[opened + 1..];
+        let end = closing_bracket(tail)?;
+        let inside = tail[..end].trim();
+        let names_one_place = inside.starts_with('\'')
+            || inside.starts_with('"')
+            || inside.starts_with('[')
+            || (!inside.is_empty() && inside.bytes().all(|byte| byte.is_ascii_digit()));
+        if !names_one_place {
+            return Some(REFERENCE_PATH_SUBSCRIPT);
+        }
+        rest = &tail[end..];
+    }
+    None
+}
+
+/// What the service states about a subscript a reference path may not carry: the
+/// characters one may open with.
+///
+/// RECORDED text, word for word, and the whole of what the diagnosis says — WHICH field
+/// carried the path is what the diagnostic's own location names.
+const REFERENCE_PATH_SUBSCRIPT: &str = "'[' must be followed by ' or '['";
 
 /// Where the subscript `tail` opened closes: the `]` that matches it — outside a quoted
 /// string, whose own escapes are read as the string carries them, and outside any
@@ -626,6 +733,22 @@ const RELATIVE: &str = "@";
 /// The subscript that names every member of the value it is applied to.
 const WILDCARD: &str = "*";
 
+/// The step that applies the selector after it at every depth of the value it is applied
+/// to: "the deep scan" `..`.
+const DESCENDANT: &str = "..";
+
+/// The most deep scans ONE path may carry.
+///
+/// EMULATOR BOUND on the work a path may ask for, and the reason the node list a path
+/// builds stays bounded by the document it is evaluated against: a deep scan names every
+/// value nested in the one it is applied to, so a SECOND one is applied to every node the
+/// first selected and the list grows by a factor of the document per step rather than
+/// being held to it. One step keeps the total bounded by the document's own size, which
+/// this service bounds ([`MAX_PAYLOAD_BYTES`]) and charges before the engine runs
+/// ([`select_path`]). A path carrying more is refused by the parse ([`segments_of`]), as a
+/// union and a slice are.
+const MAX_DEEP_SCANS: usize = 1;
+
 /// The characters a member name of a path may not carry, because each one turns a
 /// selector of one member into one that selects a list the path text does not bound: the
 /// union separator `,` and the two quotes a union's members are written in. The wildcard
@@ -639,9 +762,9 @@ pub(super) const SELECTOR_CHARS: &[char] = &['*', ',', '\'', '"'];
 /// This is the ONLY expression handed to the JSONPath engine. The caller's path text
 /// is parsed into segments and then WRITTEN OUT again from them, so the engine
 /// evaluates a path this module produced rather than one a caller wrote: a text that
-/// would otherwise have parsed as a union, a descendant, a slice or a filter over
-/// anything but one member of each entry cannot reach it, and the node list it builds is
-/// bounded by the segments the parse counted over the document they are applied to.
+/// would otherwise have parsed as a union, a slice or a filter over anything but one
+/// member of each entry cannot reach it, and the node list it builds is bounded by the
+/// segments the parse counted over the document they are applied to.
 pub(super) fn canonical_path(segments: &[Segment]) -> String {
     let mut path = String::from("$");
     write_segments(&mut path, segments);
@@ -664,6 +787,10 @@ fn write_segments(path: &mut String, segments: &[Segment]) {
                 path.push(']');
             }
             Segment::Wildcard => path.push_str("[*]"),
+            // The descendant step stands before the selector it applies, which every
+            // branch here writes in its BRACKETED form — `$..['name']`, `$..[0]`,
+            // `$..[*]`, `$..[?…]` — each of them a descendant segment of RFC 9535.
+            Segment::Descendant => path.push_str(".."),
             Segment::Filter(filter) => {
                 path.push_str("[?");
                 path.push_str(RELATIVE);
@@ -744,6 +871,7 @@ pub(super) fn assign(
     for segment in segments {
         cursor = match segment {
             Segment::Wildcard => return Err(unable_to_apply_step(WILDCARD, cursor)),
+            Segment::Descendant => return Err(unable_to_apply_step(DESCENDANT, cursor)),
             Segment::Filter(_) => return Err(unable_to_apply_step(FILTER, cursor)),
             Segment::Key(key) => {
                 if cursor.is_null() {
