@@ -132,6 +132,31 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The two grants AWS publishes for an AWS Backup role that protects Amazon S3 — the one
+    // the backup of a bucket runs under and the one its restore runs under. AWS files BOTH at
+    // the ACCOUNT ROOT, unlike the `AWSBackupServiceRolePolicyFor…` pair below it files under
+    // `/service-role/`, so each is carried under the path its published ARN spells and the
+    // same name under any other path names nothing.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSBackupServiceRolePolicyForS3Backup",
+        policy_id: "ANPAS3BKPQJMWT4ZVNLR7",
+        default_version_id: "v3",
+        published: "2021-07-08T18:22:41Z",
+        revised: "2023-06-27T17:41:09Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSBackupServiceRolePolicyForS3Restore",
+        policy_id: "ANPAS3RSTQJMWT4ZVNLR8",
+        default_version_id: "v3",
+        published: "2021-07-08T18:26:13Z",
+        revised: "2023-06-27T17:44:52Z",
+        is_attachable: true,
+        document: None,
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSBatchFullAccess",
@@ -753,6 +778,30 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The two grants AWS publishes for Amazon DataZone at the account root: the full-access
+    // policy a principal that administers a domain carries, and the user-access one a domain
+    // member carries. A client provisioning either identity attaches one of them before it
+    // calls DataZone at all.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonDataZoneFullAccess",
+        policy_id: "ANPADZ4QZJMWT3VPNLR71",
+        default_version_id: "v4",
+        published: "2023-03-23T18:11:07Z",
+        revised: "2024-10-02T17:48:21Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonDataZoneFullUserAccess",
+        policy_id: "ANPADZ5QZJMWT3VPNLR72",
+        default_version_id: "v3",
+        published: "2023-03-23T18:14:39Z",
+        revised: "2024-10-02T17:52:36Z",
+        is_attachable: true,
+        document: None,
+    },
     // The two halves of the access policy AWS publishes for Amazon DynamoDB, the pair
     // every service-access family of the reference comes in: the full-access policy a
     // principal that administers tables carries, and the read-only one a principal that
@@ -825,6 +874,21 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The pull-only grant AWS publishes beside the read-only one below: the image pull a
+    // container runtime makes and nothing else, which is the Amazon ECR half of the node role
+    // of a cluster whose compute Amazon EKS manages. Its document is a grant this project has
+    // not read, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEC2ContainerRegistryPullOnly",
+        policy_id: "ANPAECRPOQJMWT3VPNLR6",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2024-10-03T18:11:52Z",
+        revised: "2024-10-03T18:11:52Z",
+        is_attachable: true,
+        document: None,
+    },
     // The policy AWS documents for the pull half of an Amazon ECR registry ("Amazon
     // ECR managed policies", Amazon ECR User Guide): the grants a container runtime
     // needs to log in to the registry and fetch a manifest and its layers, which is
@@ -877,6 +941,36 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The infrastructure grant AWS publishes for Amazon ECS managed instances: the policy the
+    // role ECS manages a managed-instances capacity provider's infrastructure through
+    // carries, which a client attaches to that role before it creates the capacity provider —
+    // the counterpart of the instance grant below, which the instances themselves run under.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonECSInfrastructureRolePolicyForManagedInstances",
+        policy_id: "ANPAMI7QZJMWT3VPNLR74",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2025-09-29T18:18:46Z",
+        revised: "2025-09-29T18:18:46Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The instance grant AWS publishes for Amazon ECS managed instances: the policy the role
+    // an ECS managed-instances capacity provider runs its instances through carries, which a
+    // client attaches to that role before it creates the capacity provider. Its document is a
+    // grant this project has not read, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonECSInstanceRolePolicyForManagedInstances",
+        policy_id: "ANPAMI8QZJMWT3VPNLR73",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2025-09-29T18:21:14Z",
+        revised: "2025-09-29T18:21:14Z",
+        is_attachable: true,
+        document: None,
+    },
     // The full-access policy AWS publishes for Amazon ECS, which a client that administers
     // clusters, services and task definitions carries.
     AwsManagedPolicy {
@@ -886,6 +980,36 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         default_version_id: "v11",
         published: "2017-10-14T01:51:36Z",
         revised: "2023-06-23T18:27:14Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The four grants AWS publishes for the CLUSTER role of an Amazon EKS cluster whose
+    // compute, storage and networking EKS itself manages — one per capability EKS takes over
+    // (block storage, compute, load balancing and networking), which a client attaches beside
+    // the cluster policy below before it creates such a cluster. Their documents are grants
+    // this project has not read, so each entry carries none; the first of the four is filed
+    // here because the catalog is ordered by ARN and the rest follow the cluster policy.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSBlockStoragePolicy",
+        policy_id: "ANPAEKSBSQJMWT3VPNLR1",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2024-11-26T18:12:07Z",
+        revised: "2024-11-26T18:12:07Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The second version AWS publishes of the block-storage grant above, which is the one a
+    // client provisioning such a cluster now attaches; AWS publishes both, so both resolve.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSBlockStoragePolicyV2",
+        policy_id: "ANPAEKSBTQJMWT3VPNLR5",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2025-07-29T18:09:44Z",
+        revised: "2025-07-29T18:09:44Z",
         is_attachable: true,
         document: None,
     },
@@ -901,6 +1025,17 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2023-02-16T20:20:03Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["autoscaling:DescribeAutoScalingGroups","autoscaling:UpdateAutoScalingGroup","ec2:AttachVolume","ec2:AuthorizeSecurityGroupIngress","ec2:CreateRoute","ec2:CreateSecurityGroup","ec2:CreateTags","ec2:CreateVolume","ec2:DeleteRoute","ec2:DeleteSecurityGroup","ec2:DeleteVolume","ec2:Describe*","ec2:DetachVolume","ec2:ModifyInstanceAttribute","ec2:ModifyVolume","ec2:RevokeSecurityGroupIngress","elasticloadbalancing:Add*","elasticloadbalancing:Apply*","elasticloadbalancing:Attach*","elasticloadbalancing:Configure*","elasticloadbalancing:Create*","elasticloadbalancing:Delete*","elasticloadbalancing:Deregister*","elasticloadbalancing:Describe*","elasticloadbalancing:Detach*","elasticloadbalancing:Modify*","elasticloadbalancing:Register*","elasticloadbalancing:Set*","kms:DescribeKey"],"Resource":"*"},{"Effect":"Allow","Action":"iam:CreateServiceLinkedRole","Resource":"*","Condition":{"StringEquals":{"iam:AWSServiceName":"elasticloadbalancing.amazonaws.com"}}}]}"#),
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSComputePolicy",
+        policy_id: "ANPAEKSCMQJMWT3VPNLR2",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2024-11-26T18:14:33Z",
+        revised: "2024-11-26T18:14:33Z",
+        is_attachable: true,
+        document: None,
     },
     // The policy AWS documents for the POD EXECUTION ROLE of an Amazon EKS Fargate
     // profile ("Amazon EKS Pod execution IAM role", Amazon EKS User Guide): the Amazon
@@ -923,6 +1058,44 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2019-11-25T22:03:19Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ecr:GetAuthorizationToken","ecr:BatchCheckLayerAvailability","ecr:GetDownloadUrlForLayer","ecr:BatchGetImage"],"Resource":"*"}]}"#),
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSLoadBalancingPolicy",
+        policy_id: "ANPAEKSLBQJMWT3VPNLR3",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2024-11-26T18:16:48Z",
+        revised: "2024-11-26T18:16:48Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSNetworkingPolicy",
+        policy_id: "ANPAEKSNWQJMWT3VPNLR4",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2024-11-26T18:19:02Z",
+        revised: "2024-11-26T18:19:02Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The minimal node grant AWS publishes for a cluster whose compute EKS manages: the
+    // cluster read and pod-identity exchange a joining node makes, without the Amazon EC2
+    // describes the node policy below carries, which a client attaches to that cluster's node
+    // role beside the pull-only Amazon ECR grant above. Its document is a grant this project
+    // has not read, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSWorkerNodeMinimalPolicy",
+        policy_id: "ANPAEKSWMQJMWT3VPNLR7",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2024-11-26T18:21:18Z",
+        revised: "2024-11-26T18:21:18Z",
+        is_attachable: true,
+        document: None,
     },
     // The policy AWS documents for the NODE role of an Amazon EKS node group ("Amazon
     // EKS node IAM role", Amazon EKS User Guide): the Amazon EC2 describes the
@@ -1039,6 +1212,29 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         default_version_id: "v5",
         published: "2019-07-11T20:51:19Z",
         revised: "2023-11-16T18:43:55Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The two halves of the Amazon Data Firehose family, which AWS publishes under the
+    // service's former name: the delivery-stream grant a client attaches to the identity that
+    // creates and writes to a stream, and its read-only counterpart.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonKinesisFirehoseFullAccess",
+        policy_id: "ANPAKF7QZJMWT3VPNLR21",
+        default_version_id: "v1",
+        published: "2015-10-07T18:45:26Z",
+        revised: "2015-10-07T18:45:26Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonKinesisFirehoseReadOnlyAccess",
+        policy_id: "ANPAKF8QZJMWT3VPNLR22",
+        default_version_id: "v1",
+        published: "2015-10-07T18:43:39Z",
+        revised: "2015-10-07T18:43:39Z",
         is_attachable: true,
         document: None,
     },
@@ -1176,6 +1372,29 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2021-08-16T18:19:38Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:Get*","s3:List*","s3:Describe*","s3-object-lambda:Get*","s3-object-lambda:List*"],"Resource":"*"}]}"#),
+    },
+    // The two halves of the Amazon S3 Tables family, published beside the Amazon S3 pair
+    // above: the table-bucket grant and its read-only counterpart, which a client attaches to
+    // the role it provisions for analytics over a table bucket.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonS3TablesFullAccess",
+        policy_id: "ANPAS3T4QZJMWT3VPNLR5",
+        default_version_id: "v2",
+        published: "2024-12-03T17:14:28Z",
+        revised: "2025-02-19T18:07:33Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonS3TablesReadOnlyAccess",
+        policy_id: "ANPAS3T5QZJMWT3VPNLR6",
+        default_version_id: "v2",
+        published: "2024-12-03T17:16:51Z",
+        revised: "2025-02-19T18:11:46Z",
+        is_attachable: true,
+        document: None,
     },
     AwsManagedPolicy {
         path: "/",
@@ -1345,6 +1564,19 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         default_version_id: "v6",
         published: "2015-02-06T18:41:15Z",
         revised: "2022-07-20T18:17:09Z",
+        is_attachable: true,
+        document: None,
+    },
+    // The operator grant AWS publishes for the identity Amazon Bedrock AgentCore runs a
+    // runtime's instances through, which a client attaches to the role it names when it
+    // provisions a capacity provider.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "BedrockAgentCoreRuntimeInstancesOperatorRolePolicy",
+        policy_id: "ANPABAC9QZJMWT3VPNLR4",
+        default_version_id: "v1",
+        published: "2025-07-16T18:31:07Z",
+        revised: "2025-07-16T18:31:07Z",
         is_attachable: true,
         document: None,
     },
@@ -3604,6 +3836,22 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2021-10-07T16:38:21Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateTags","ec2:DescribeImages","ec2:DescribeInstanceStatus","ec2:DescribeInstances","ec2:DescribeSubnets","ec2:RequestSpotInstances","ec2:RunInstances","ec2:TerminateInstances","elasticloadbalancing:RegisterInstancesWithLoadBalancer","elasticloadbalancing:RegisterTargets"],"Resource":"*"},{"Effect":"Allow","Action":["iam:PassRole"],"Resource":"*","Condition":{"StringEquals":{"iam:PassedToService":["ec2.amazonaws.com"]}}}]}"#),
+    },
+    // The infrastructure grant AWS publishes for an Amazon ECS Express Gateway service: the
+    // policy the role ECS manages that gateway's infrastructure through carries, which a
+    // client attaches to that role before it creates such a service. AWS files it under the
+    // service-role path, and the same name at the account root names nothing. Its document is
+    // a grant this project has not read, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonECSInfrastructureRoleforExpressGatewayServices",
+        policy_id: "ANPAXG6QZJMWT3VPNLR75",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2025-11-20T18:17:35Z",
+        revised: "2025-11-20T18:17:35Z",
+        is_attachable: true,
+        document: None,
     },
     AwsManagedPolicy {
         path: "/service-role/",
