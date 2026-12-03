@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SplitCredit
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SplitCredit`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SplitCredit::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: splits the available balance of the credit the request names into one
+//! new credit per requested portion, owned by the account that owns the credit, in
+//! [`crate::state::ComAmazonawsBillingAwsbillingState::credits`] — the ledger
+//! `GetCredits` reports from — and leaves the original credit cancelled, keeping only
+//! the amount reserved for a bill that isn't finalized. The new credits keep the
+//! original's end date and applicable products, and a portion that carries no
+//! description gets the original's description followed by its position in the request
+//! (see the `credit_splits` module of `crate::state`). A caller that neither owns the
+//! credit nor pays for the account that owns it, a credit this ledger does not hold, a
+//! credit a split already cancelled, portions that do not add up to exactly the
+//! available balance or fall below the documented minimum, and a split that would take
+//! the credit's split family past its credit limit are each refused with the error the
+//! model declares for them. A `dryRun` reports the same credits without their ids and
+//! changes nothing, and a `clientToken` makes a retry answer with the split it already
+//! performed.
 //!
 //! ## Shape of an operation
 //!
@@ -178,18 +184,434 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SplitCredit` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SplitCreditErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // `ctx` carries request metadata only; this operation needs none of it. The
+        // split is performed BY the calling account — "you must own the credit or be
+        // the payer of the account that owns it" — and every request to this emulator
+        // is signed by the one account it presents
+        // (`crate::state::caller_account_id`). `clientToken` is modeled on the body
+        // for this operation (it carries no `@httpHeader` binding, unlike
+        // `CreateBillingView$clientToken`), so the member is the only place it
+        // arrives.
+        let _ = ctx;
+
+        // One instant for the whole call, so every credit the split creates becomes
+        // applicable at the instant the original was cancelled.
+        let now = std::time::SystemTime::now();
+        let caller = crate::state::caller_account_id();
+        let dry_run = input.dry_run.unwrap_or(false);
+        // The portions as the request stated them: the parameters a retry carrying
+        // the same `clientToken` has to repeat to be a retry of this split.
+        let requested: Vec<crate::state::CreditSplitPortion> = input
+            .portions
+            .iter()
+            .map(|portion| crate::state::CreditSplitPortion {
+                amount: portion.amount.clone(),
+                description: portion.description.clone(),
+            })
+            .collect();
+
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| unavailable_store("the billing credit store is unavailable"))?;
+        let mut store = state.lock();
+
+        // "If you retry a successful request with the same client token and
+        // parameters, the retry completes without performing any further actions. If
+        // you reuse a client token with different parameters, the request fails with a
+        // ValidationException." Decided first and from the record of what that token
+        // already performed: a retry is not a second split, so it is not re-decided
+        // against a ledger its own first attempt changed — after the split the credit
+        // is cancelled and has no available balance for the portions to add up to.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SplitCredit"))
+        // A dry run performs nothing, so it has nothing to retry: it neither reads nor
+        // writes this record, and answers from the credit as it stands.
+        if !dry_run {
+            if let Some(done) = input
+                .client_token
+                .as_deref()
+                .and_then(|token| store.credit_split_of_token(token))
+            {
+                if !done.was_made_by(&input.credit_id, &requested) {
+                    return Err(field_validation_failed(
+                        CLIENT_TOKEN_FIELD,
+                        CLIENT_TOKEN_REUSED_MESSAGE.to_string(),
+                    ));
+                }
+                return Ok(SplitCreditOutput {
+                    parent_credit_id: done.parent_credit_id.clone(),
+                    child_credits: done.children.iter().map(created_child).collect(),
+                    // The record is of a split that was PERFORMED: a dry run records
+                    // nothing, so no replay can report one.
+                    dry_run: false,
+                });
+            }
+        }
+
+        // The credit the request splits, resolved the way every reader of a `creditId`
+        // in this crate resolves one: an id is the number its digits denote, so a
+        // spelling differing only in leading zeros names the same credit
+        // (`ComAmazonawsBillingAwsbillingState::credit_of_id`).
+        let Some(credit) = store.credit_of_id(&input.credit_id) else {
+            return Err(credit_not_found(&input.credit_id));
+        };
+        // The credit keeps its id through the split, so the `parentCreditId` the
+        // answer reports is the one the ledger holds it under rather than the spelling
+        // the request used.
+        let parent_credit_id = credit.credit_id.clone();
+        let owner_account_id = credit.account_id.clone();
+        let parent_description = credit.description.clone();
+        // "The available balance is the remaining balance minus any amount reserved
+        // for a bill that isn't finalized" — the one balance a split divides.
+        let Some(available_minor) = credit.available_balance_minor() else {
+            return Err(unavailable_store(&format!(
+                "the stored balance of credit {parent_credit_id} is not an amount this \
+                 emulator can read"
+            )));
+        };
+
+        // "You must own the credit or be the payer of the account that owns it." The
+        // accounts a caller pays for are those of the consolidated billing family it
+        // is the management account of, so any other caller neither owns the credit
+        // nor pays for the account that does. The sentence is FIXED for this error
+        // class: it names nothing from the request, so a caller cannot learn from the
+        // wording which of the two it failed.
+        let owns_the_credit = owner_account_id == caller;
+        let pays_for_the_owner = store.is_billing_family_management_account(caller)
+            && store.family_account_name(&owner_account_id).is_some();
+        if !owns_the_credit && !pays_for_the_owner {
+            return Err(not_the_owner_or_payer());
+        }
+
+        // "After a split, you can't split or transfer the original credit." That is
+        // the current state of the credit rather than anything a caller could fix in
+        // the request, which is what the modeled conflict reports.
+        if store.is_split_credit(&parent_credit_id) {
+            return Err(credit_conflict(&parent_credit_id, ALREADY_SPLIT_MESSAGE));
+        }
+
+        // Every portion on the finest scale a modeled `DecimalAmountString` carries,
+        // so the sum below is exact whatever precision the request wrote them with.
+        let mut portion_micros = Vec::with_capacity(input.portions.len());
+        for portion in &input.portions {
+            let Some(micros) = crate::state::decimal_amount_micros(&portion.amount) else {
+                return Err(field_validation_failed(
+                    PORTIONS_FIELD,
+                    portion_not_an_amount_message(),
+                ));
+            };
+            portion_micros.push(micros);
+        }
+
+        // "The portions must add up to exactly the available balance."
+        if portion_micros.iter().sum::<i128>()
+            != crate::state::micros_of_minor_units(available_minor)
+        {
+            return Err(field_validation_failed(
+                PORTIONS_FIELD,
+                PORTIONS_SUM_MESSAGE.to_string(),
+            ));
+        }
+        // "Each portion must be at least 100.00 in the currency of the credit."
+        let minimum_micros =
+            crate::state::micros_of_minor_units(crate::state::MIN_SPLIT_PORTION_MINOR);
+        if portion_micros.iter().any(|micros| *micros < minimum_micros) {
+            return Err(field_validation_failed(
+                PORTIONS_FIELD,
+                minimum_portion_message(),
+            ));
+        }
+
+        // "A credit and every credit split from it count toward a limit of 100
+        // credits", so what that limit counts is the credits of this credit's whole
+        // split family — the credit being split included — plus the ones this split
+        // would create.
+        if store.split_family_credit_count(&parent_credit_id) + input.portions.len()
+            > crate::state::MAX_CREDITS_PER_SPLIT_FAMILY
+        {
+            return Err(split_family_limit_reached(&parent_credit_id));
+        }
+
+        // Each new credit's amount in the minor units a stored balance is held in. The
+        // portions add up to exactly the available balance, so none of them is larger
+        // than it — but one may still state a FINER amount than the currency's minor
+        // unit, which is no amount a credit can carry.
+        let mut amounts_minor = Vec::with_capacity(portion_micros.len());
+        for micros in &portion_micros {
+            let Some(minor) = crate::state::minor_units_of_micros(*micros) else {
+                return Err(field_validation_failed(
+                    PORTIONS_FIELD,
+                    portion_not_an_amount_message(),
+                ));
+            };
+            amounts_minor.push(minor);
+        }
+
+        // "Specifies whether to validate the request and return the result without
+        // changing any credit": every decision above is made, nothing is written, and
+        // the answer states that it was a dry run.
+        if dry_run {
+            return Ok(SplitCreditOutput {
+                parent_credit_id,
+                child_credits: amounts_minor
+                    .iter()
+                    .map(|minor| ChildCredit {
+                        // "A dry run omits this field": no credit was created, so
+                        // there is no id of one to report.
+                        credit_id: None,
+                        amount: crate::state::amount(*minor),
+                    })
+                    .collect(),
+                dry_run: true,
+            });
+        }
+
+        // Asked BEFORE anything is minted: either every new credit fits or none is
+        // created, so no caller is answered with half a split — and the token promises
+        // that a retry performs nothing, which a split this store could remember
+        // nothing about could not keep.
+        if !store.has_room_for_credits(amounts_minor.len()) {
+            return Err(ledger_full());
+        }
+        if !store.has_room_for_a_credit_split(input.client_token.as_deref()) {
+            return Err(split_record_full());
+        }
+
+        // "If you omit it, the new credit gets the original credit's description
+        // followed by its position in the request" — the position in the REQUEST, so
+        // it is counted over every portion rather than over those that omitted a
+        // description.
+        let plans: Vec<crate::state::SplitPortionPlan> = input
+            .portions
+            .iter()
+            .zip(&amounts_minor)
+            .enumerate()
+            .map(|(index, (portion, minor))| crate::state::SplitPortionPlan {
+                amount_minor: *minor,
+                description: portion.description.clone().unwrap_or_else(|| {
+                    crate::state::split_child_description(
+                        &parent_description,
+                        index + 1,
+                        input.portions.len(),
+                    )
+                }),
+            })
+            .collect();
+
+        let Some(children) = store.split_credit(&parent_credit_id, &plans, now) else {
+            // Unreachable: the split resolves the same id, under the same lock, that
+            // the credit above was read through, and the capacity guard decided its
+            // room. A release build answers the request rather than panicking on it,
+            // and reports no split it did not perform.
+            debug_assert!(
+                false,
+                "the credit this split resolved must still be in the ledger it is split in"
+            );
+            return Err(unavailable_store(&format!(
+                "credit {parent_credit_id} could not be split by this emulator"
+            )));
+        };
+
+        if let Some(token) = input.client_token.clone() {
+            let remembered = store.record_credit_split(
+                token,
+                crate::state::CreditSplit {
+                    parent_credit_id: parent_credit_id.clone(),
+                    portions: requested,
+                    children: children.clone(),
+                },
+            );
+            // Same reasoning as the split: the capacity guard above decided this
+            // predicate under the same lock.
+            debug_assert!(
+                remembered,
+                "a store with room for a split record must keep the one this split made"
+            );
+        }
+
+        // The record of a state-changing call: which credit was split, whose it is,
+        // and how many credits the split created. The `clientToken` is not recorded —
+        // it is the caller's own value, and the record of the split is the credits.
+        tracing::info!(
+            operation = "SplitCredit",
+            credit_id = %parent_credit_id,
+            account_id = %owner_account_id,
+            credits_created = children.len(),
+            outcome = "split",
+            "split a credit's available balance into new credits of the same account"
+        );
+
+        // A credit entering the ledger is one of the events that can make an
+        // application to a bill due, so the credit-application pass runs here exactly
+        // as it does for the credit a redemption mints: the new credits are applied to
+        // the charges of the bills this store records that they cover (see the
+        // `credit_application` module of `crate::state`). The pass is convergent, so a
+        // split that finds no bill of the account applies nothing.
+        let applications = store.apply_credits_to_bills(now);
+        if applications > 0 {
+            tracing::info!(
+                operation = "SplitCredit",
+                credit_id = %parent_credit_id,
+                account_id = %owner_account_id,
+                applications,
+                "applied the account's credits to the charges of the bills they cover"
+            );
+        }
+
+        Ok(SplitCreditOutput {
+            parent_credit_id,
+            child_credits: children.iter().map(created_child).collect(),
+            dry_run: false,
+        })
     }
+}
+
+/// The `clientToken` member name, as the modeled `ValidationExceptionField` reports
+/// it.
+const CLIENT_TOKEN_FIELD: &str = "clientToken";
+
+/// The `portions` member name, for the same purpose.
+const PORTIONS_FIELD: &str = "portions";
+
+/// The `fieldValidationFailed` member of the modeled `ValidationExceptionReason`
+/// enum (`smithy_query(query="shape",shape="ValidationExceptionReason")`): the
+/// reason the value of a member broke one of this operation's rules.
+const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
+
+/// The refusal of a `clientToken` this emulator has already completed a DIFFERENT
+/// split under — "if you reuse a client token with different parameters, the
+/// request fails with a ValidationException".
+const CLIENT_TOKEN_REUSED_MESSAGE: &str =
+    "clientToken was already used for a request with different parameters";
+
+/// The refusal of a caller that neither owns the credit nor pays for the account
+/// that does — the operation's own documented requirement, stated as AWS words it.
+const NOT_THE_OWNER_OR_PAYER_MESSAGE: &str =
+    "You must own the credit or be the payer of the account that owns it.";
+
+/// The refusal of a credit a split has already cancelled — "after a split, you
+/// can't split or transfer the original credit", which `TransferCredit`'s own doc
+/// words as a credit that "is the original credit of a split".
+const ALREADY_SPLIT_MESSAGE: &str = "You can't split a credit that is the original credit of a split.";
+
+/// The refusal of portions that do not divide the whole of the available balance,
+/// as the operation documents the rule.
+const PORTIONS_SUM_MESSAGE: &str = "The portions must add up to exactly the available balance.";
+
+/// One credit a split created, as the modeled `ChildCredit` reports it.
+fn created_child(child: &crate::state::CreditSplitChild) -> ChildCredit {
+    ChildCredit {
+        credit_id: Some(child.credit_id.clone()),
+        amount: child.amount.clone(),
+    }
+}
+
+/// The refusal of a portion below the documented minimum, which the minimum
+/// itself fills in: "each portion must be at least 100.00 in the currency of the
+/// credit".
+fn minimum_portion_message() -> String {
+    format!(
+        "Each portion must be at least {} in the currency of the credit.",
+        crate::state::amount(crate::state::MIN_SPLIT_PORTION_MINOR)
+    )
+}
+
+/// The refusal of a portion that is no amount of the credit's currency: one
+/// finer than that currency's smallest unit, which no credit's balance can carry
+/// (the modeled `Amount$currencyAmount`, "for example `743.21`").
+fn portion_not_an_amount_message() -> String {
+    "Each portion must be an amount in the currency of the credit.".to_string()
+}
+
+/// Refuse the request with the modeled 400 `ValidationException`, naming the member
+/// that failed and why, so the caller can fix the request from the error alone.
+fn field_validation_failed(field: &str, message: String) -> SplitCreditError {
+    SplitCreditErrorModeled::ValidationException(ValidationException {
+        message: message.clone(),
+        reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: field.to_string(),
+            message,
+        }]),
+    })
+    .into()
+}
+
+/// Refuse the request with the modeled 403 `AccessDeniedException`: the caller
+/// neither owns the credit nor pays for the account that owns it.
+fn not_the_owner_or_payer() -> SplitCreditError {
+    SplitCreditErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: NOT_THE_OWNER_OR_PAYER_MESSAGE.to_string(),
+    })
+    .into()
+}
+
+/// The modeled 404 `ResourceNotFoundException` for a `creditId` this ledger holds no
+/// credit under, reporting the id that resolved to nothing and the resource type it
+/// names.
+fn credit_not_found(credit_id: &str) -> SplitCreditError {
+    SplitCreditErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: format!("credit {credit_id} does not exist"),
+        resource_id: credit_id.to_string(),
+        resource_type: crate::state::CREDIT_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
+/// The modeled 409 `ConflictException` for a credit whose current state no split can
+/// divide, naming the credit the conflict is about.
+fn credit_conflict(credit_id: &str, message: &str) -> SplitCreditError {
+    SplitCreditErrorModeled::ConflictException(ConflictException {
+        message: message.to_string(),
+        resource_id: credit_id.to_string(),
+        resource_type: crate::state::CREDIT_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
+/// The modeled 402 `ServiceQuotaExceededException` for a split that would take the
+/// credit's split family past the documented credit limit.
+fn split_family_limit_reached(credit_id: &str) -> SplitCreditError {
+    SplitCreditErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message: format!(
+            "A credit and every credit split from it count toward a limit of {} credits.",
+            crate::state::MAX_CREDITS_PER_SPLIT_FAMILY
+        ),
+        resource_id: credit_id.to_string(),
+        resource_type: crate::state::CREDIT_RESOURCE_TYPE.to_string(),
+        service_code: crate::state::BILLING_SERVICE_CODE.to_string(),
+        quota_code: crate::state::SPLIT_FAMILY_QUOTA_CODE.to_string(),
+    })
+    .into()
+}
+
+/// The refusal of a split the credit ledger has no room for.
+///
+/// [`crate::state::MAX_CREDITS`] is an emulator resource bound, not a published AWS
+/// quota, and the request that meets it is perfectly valid — so it is answered with
+/// the modeled server error naming the bound, never with a `ValidationException`
+/// telling the caller to fix a request that is not at fault.
+fn ledger_full() -> SplitCreditError {
+    unavailable_store(&format!(
+        "this emulator stores at most {} credits per billing family and has no room for \
+         the credits this split would create",
+        crate::state::MAX_CREDITS
+    ))
+}
+
+/// The refusal of a split this emulator has no room to remember, for the same
+/// reason.
+fn split_record_full() -> SplitCreditError {
+    unavailable_store(&format!(
+        "this emulator remembers at most {} credit splits per billing family and already \
+         remembers that many",
+        crate::state::MAX_CREDIT_SPLITS
+    ))
+}
+
+/// The modeled 500 `InternalServerException` for a store this process cannot reach or
+/// cannot compute on, so no split is reported for a credit nothing could divide.
+fn unavailable_store(message: &str) -> SplitCreditError {
+    SplitCreditErrorModeled::InternalServerException(InternalServerException {
+        message: message.to_string(),
+    })
+    .into()
 }

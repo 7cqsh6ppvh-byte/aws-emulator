@@ -296,6 +296,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if credit.end_date.is_some_and(|end| end <= now) {
             return Err(credit_conflict(&credit.credit_id, ENDED_MESSAGE));
         }
+        // The third of those conditions, which the credit's split lineage records
+        // (`ComAmazonawsBillingAwsbillingState::is_split_credit`): the split moved the
+        // whole available balance into the credits it created, so this credit is left
+        // with none either way, but it is the split that no later transfer of it is
+        // possible after — so that is what the refusal states.
+        if store.is_split_credit(&credit.credit_id) {
+            return Err(credit_conflict(
+                &credit.credit_id,
+                ORIGINAL_OF_A_SPLIT_MESSAGE,
+            ));
+        }
         let Some(available_minor) = credit.available_balance_minor() else {
             return Err(unavailable_store(&format!(
                 "the stored balance of credit {} is not an amount this emulator can read",
@@ -435,6 +446,11 @@ const ENDED_MESSAGE: &str = "You can't transfer a credit that has ended.";
 /// that ... has no available balance".
 const NO_AVAILABLE_BALANCE_MESSAGE: &str =
     "You can't transfer a credit that has no available balance.";
+
+/// The refusal of a credit a split has already cancelled — "you can't transfer a
+/// credit that ... is the original credit of a split".
+const ORIGINAL_OF_A_SPLIT_MESSAGE: &str =
+    "You can't transfer a credit that is the original credit of a split.";
 
 /// Refuse the request with the modeled 400 `ValidationException`, naming the member
 /// that failed and why, so the caller can fix the request from the error alone.

@@ -48,7 +48,11 @@
 //! What MOVES a credit between the accounts of the family is `TransferCredit`,
 //! whose state-side change — the owner, the credit's sharing settings, and the
 //! record of a completed transfer a replay answers from — lives in the
-//! `credit_transfers` module.
+//! `credit_transfers` module. What SPLITS one credit into several of the same
+//! account is `SplitCredit`, whose state-side change — the new credits, the
+//! cancelled original, the lineage that counts a credit and every credit split
+//! from it toward one limit, and the record of a completed split a replay
+//! answers from — lives in the `credit_splits` module.
 //!
 //! [`ComAmazonawsBillingAwsbillingState::support_eligible_spend`] holds the
 //! Support-eligible spend of each linked account and billing month, from which
@@ -198,6 +202,12 @@ pub use page_size::*;
 mod credit_transfers;
 
 pub use credit_transfers::*;
+
+/// Splitting a credit into new credits of the same account, which `SplitCredit`
+/// performs.
+mod credit_splits;
+
+pub use credit_splits::*;
 
 /// The preferences that belong to ONE Reserved Instance or Savings Plan, rather
 /// than to the account: which feature's those are, and the keys of one benefit.
@@ -926,6 +936,19 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// performed instead of moving a credit a second time — see the
     /// `credit_transfers` module. Bounded by [`MAX_CREDIT_TRANSFERS`].
     pub credit_transfers: BTreeMap<String, CreditTransfer>,
+    /// The split each `clientToken` has already completed, so a replayed
+    /// `SplitCredit` answers with the credits it already created instead of
+    /// minting more — see the `credit_splits` module. Bounded by
+    /// [`MAX_CREDIT_SPLITS`].
+    pub credit_splits: BTreeMap<String, CreditSplit>,
+    /// Which split family each credit of `credits` belongs to, and whether it
+    /// has itself been split, keyed by the `creditId` the ledger holds the
+    /// credit under — what counts "a credit and every credit split from it"
+    /// toward one limit, and what refuses a second split of a credit a split
+    /// already cancelled. An entry is written only beside a credit a split
+    /// touched, so the map stays no larger than the ledger [`MAX_CREDITS`]
+    /// bounds.
+    pub credit_split_lineage: BTreeMap<String, CreditSplitLineage>,
     /// Every persisted account-month of Support-eligible spend, keyed and
     /// ordered by [`SupportEligibleSpend::key`] (billing month, then account)
     /// so `ListBusinessSupportAccountCharges` seeks straight to one month and
@@ -1062,6 +1085,10 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             // No credit has been transferred yet, so no `clientToken` names a
             // completed transfer to replay.
             credit_transfers: BTreeMap::new(),
+            // Nor has any credit been split, so no token names a completed
+            // split and no credit belongs to a split family but its own.
+            credit_splits: BTreeMap::new(),
+            credit_split_lineage: BTreeMap::new(),
             // Nothing has been charged to the account yet, so no account has
             // Support-eligible spend: AWS documents no charge every account
             // carries by default, the way it documents the PRIMARY billing
@@ -1516,7 +1543,14 @@ impl ComAmazonawsBillingAwsbillingState {
     /// so a handler can refuse before it consumes anything the credit would be
     /// minted from.
     pub fn has_room_for_a_credit(&self) -> bool {
-        self.credits.len() < MAX_CREDITS
+        self.has_room_for_credits(1)
+    }
+
+    /// Whether `count` further credits fit in the store, for an operation that
+    /// mints several at once (`SplitCredit`): all of them fit or none is minted,
+    /// so a caller is never left with part of a split.
+    pub fn has_room_for_credits(&self, count: usize) -> bool {
+        MAX_CREDITS - self.credits.len().min(MAX_CREDITS) >= count
     }
 
     /// Mint a `creditId` no stored credit is using, and advance the id source.
