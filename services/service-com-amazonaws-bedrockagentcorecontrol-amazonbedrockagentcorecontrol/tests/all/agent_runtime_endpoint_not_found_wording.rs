@@ -3,18 +3,26 @@
 //! How an operation that addresses ONE agent runtime endpoint words a resource it cannot
 //! find, end to end over HTTP.
 //!
-//! One rule, read off the Smithy model rather than off any one recorded request: an
-//! operation whose route addresses a single agent runtime endpoint binds BOTH identifiers
-//! the endpoint is named by (`agentRuntimeId` and `endpointName`) as `@required`
-//! `@httpLabel` members, so the lookup it performs is the endpoint's and its
-//! `ResourceNotFoundException` (HTTP 404) is worded at endpoint granularity — "Agent
-//! endpoint with name <endpointName> not found for agent <agentRuntimeId>" — with the two
-//! variable parts taken from the request path. The sentence does not depend on which of
-//! the two the store is missing, and it does not depend on the asking operation, so a read
-//! and a change of the same unknown endpoint answer byte for byte alike. An operation whose
-//! route addresses the RUNTIME instead (the create, which names the new endpoint in its
-//! body) keeps the agent's own sentence, so the granularity follows the route rather than
-//! the resource family.
+//! Two rules, with the routes, labels, statuses and modelled errors read off the Smithy
+//! model rather than off any one recorded request:
+//!
+//! 1. An operation that REPORTS an endpoint its route addresses binds BOTH identifiers the
+//!    endpoint is named by (`agentRuntimeId` and `endpointName`) as `@required`
+//!    `@httpLabel` members, so the lookup it performs is the endpoint's and its
+//!    `ResourceNotFoundException` (HTTP 404) is worded at endpoint granularity — "Agent
+//!    endpoint with name <endpointName> not found for agent <agentRuntimeId>" — with the
+//!    two variable parts taken from the request path, whichever half of the pair the store
+//!    is missing. An operation whose route addresses the RUNTIME instead (the create, which
+//!    names the new endpoint in its body) keeps the agent's own sentence, so the
+//!    granularity follows the route rather than the resource family.
+//! 2. An operation that REMOVES the endpoint its route addresses resolves the parent
+//!    runtime before the name it is to take away: there is nothing to remove an endpoint
+//!    from when the account holds no runtime of that id, so that request is refused with
+//!    the runtime reported in the sentence this control plane words a runtime a change
+//!    cannot resolve in — "Agent '<agentRuntimeId>' was not found. Please check the agent
+//!    ID and try again.", the path's id as its only variable part and no endpoint name in
+//!    it at all — and the endpoint-granularity sentence of rule 1 is what it answers once
+//!    the runtime is there and the name is not.
 //!
 //! Sources: `smithy_query(query="operation",operation="GetAgentRuntimeEndpoint,\
 //! UpdateAgentRuntimeEndpoint,DeleteAgentRuntimeEndpoint,CreateAgentRuntimeEndpoint,\
@@ -163,28 +171,55 @@ fn agent_not_found(runtime_id: &str) -> String {
     format!("Agent with agentId: {runtime_id} not found")
 }
 
+/// The sentence a request asking to CHANGE a runtime owes for a runtime this service does
+/// not hold: the id the path carried, in single quotes, and the remedy.
+fn agent_not_found_on_change(runtime_id: &str) -> String {
+    format!("Agent '{runtime_id}' was not found. Please check the agent ID and try again.")
+}
+
+/// The operation whose route addresses one endpoint and REMOVES it, so it resolves the
+/// parent runtime first (rule 2); the others on that route report what they could not find.
+const ENDPOINT_REMOVAL: &str = "DeleteAgentRuntimeEndpoint";
+
+/// What `operation` owes for the endpoint `runtime_id`/`endpoint_name`, given whether the
+/// service holds the runtime the path names.
+fn expected_sentence(
+    operation: &str,
+    runtime_stored: bool,
+    runtime_id: &str,
+    endpoint_name: &str,
+) -> String {
+    if operation == ENDPOINT_REMOVAL && !runtime_stored {
+        agent_not_found_on_change(runtime_id)
+    } else {
+        endpoint_not_found(endpoint_name, runtime_id)
+    }
+}
+
 /// The operations whose route addresses ONE endpoint, with the HTTP method each is bound to
-/// and the body it carries: every one of them must answer the identical sentence, so neither
-/// the verb nor the body can appear in it. A read, a change and a removal of the same unknown
-/// endpoint are all driven here.
+/// and the body it carries. A read, a change and a removal of the same unknown endpoint are
+/// all driven here: the two that report it must answer the identical sentence, so neither
+/// the verb nor the body can appear in it.
 const ENDPOINT_OPERATIONS: [(&str, &str, bool); 3] = [
     ("GetAgentRuntimeEndpoint", "GET", false),
     ("UpdateAgentRuntimeEndpoint", "PUT", true),
-    ("DeleteAgentRuntimeEndpoint", "DELETE", false),
+    (ENDPOINT_REMOVAL, "DELETE", false),
 ];
 
 /// Drive every operation that addresses one endpoint at `runtime_id`/`endpoint_name` and
-/// assert each answers the modelled 404 with the endpoint-granularity sentence.
+/// assert each answers the modelled 404 with the sentence its own path owes, given whether
+/// the service holds the runtime the path names.
 async fn assert_endpoint_sentence(
     router: &MultiServiceRouter,
     case: &str,
     runtime_id: &str,
     endpoint_name: &str,
+    runtime_stored: bool,
 ) {
-    let expected = endpoint_not_found(endpoint_name, runtime_id);
     let empty = json!({});
-    let mut sentences: Vec<(&str, String)> = Vec::new();
+    let mut reported: Vec<(&str, String)> = Vec::new();
     for (operation, method, with_body) in ENDPOINT_OPERATIONS {
+        let expected = expected_sentence(operation, runtime_stored, runtime_id, endpoint_name);
         let answer = send(
             router,
             method,
@@ -206,10 +241,12 @@ async fn assert_endpoint_sentence(
             "case {case:?} ({operation}): expected {expected:?}, got {:?}",
             answer.message
         );
-        sentences.push((operation, answer.message));
+        if operation != ENDPOINT_REMOVAL || runtime_stored {
+            reported.push((operation, answer.message));
+        }
     }
-    let (first_operation, first) = &sentences[0];
-    for (operation, sentence) in &sentences[1..] {
+    let (first_operation, first) = &reported[0];
+    for (operation, sentence) in &reported[1..] {
         assert_eq!(
             sentence, first,
             "case {case:?}: {operation} must answer exactly what {first_operation} answers, so \
@@ -218,8 +255,10 @@ async fn assert_endpoint_sentence(
     }
 }
 
-/// THE RULE: every operation that addresses one endpoint reports an endpoint it cannot find
-/// at endpoint granularity, whatever is missing and whichever operation asked.
+/// RULE 1: every operation that REPORTS the endpoint its route addresses words an endpoint
+/// it cannot find at endpoint granularity, whatever is missing and whichever of them asked
+/// — while the removal, which resolves the parent runtime first, words a runtime this
+/// service does not hold in the change sentence (RULE 2).
 ///
 /// The rows differ along which of the two identifiers the store does not hold (the runtime,
 /// the endpoint, both), along where the named endpoint does exist (nowhere, on another
@@ -245,52 +284,61 @@ async fn an_operation_addressing_one_endpoint_reports_the_endpoint() {
     // 100 characters, a hyphen and 10 more.
     let longest_runtime_id = format!("r{}-0123456789", "a".repeat(99));
 
-    // (case, the agentRuntimeId the path carries, the endpointName the path carries)
-    let rows: Vec<(&str, String, String)> = vec![
+    // (case, the agentRuntimeId the path carries, the endpointName the path carries,
+    //  whether this service holds that runtime)
+    let rows: Vec<(&str, String, String, bool)> = vec![
         (
             "neither the runtime nor the endpoint is stored",
             ABSENT_RUNTIME_ID.to_string(),
             "missingendpoint".to_string(),
+            false,
         ),
         (
             "the runtime is stored, the endpoint it is asked for is not",
             owner.clone(),
             "neverCreated".to_string(),
+            true,
         ),
         (
             "the runtime is stored and the endpoint exists on ANOTHER runtime",
             other.clone(),
             "onlyHere".to_string(),
+            true,
         ),
         (
             "the endpoint name is stored elsewhere but this runtime is not",
             ABSENT_RUNTIME_ID.to_string(),
             "onlyHere".to_string(),
+            false,
         ),
         (
             "a name carrying digits and underscores",
             owner.clone(),
             "canary_v2_0".to_string(),
+            true,
         ),
         (
             "the shortest name the pattern admits",
             owner.clone(),
             "e".to_string(),
+            true,
         ),
         (
             "the longest name the pattern admits",
             owner.clone(),
             longest_endpoint_name.clone(),
+            true,
         ),
         (
             "the longest runtime id the pattern admits, which nothing created",
             longest_runtime_id.clone(),
             longest_endpoint_name,
+            false,
         ),
     ];
 
-    for (case, runtime_id, endpoint_name) in rows {
-        assert_endpoint_sentence(&router, case, &runtime_id, &endpoint_name).await;
+    for (case, runtime_id, endpoint_name, runtime_stored) in rows {
+        assert_endpoint_sentence(&router, case, &runtime_id, &endpoint_name, runtime_stored).await;
     }
 
     // None of the refusals above touched the store: the endpoint its own runtime holds still
@@ -314,8 +362,9 @@ async fn an_operation_addressing_one_endpoint_reports_the_endpoint() {
 
 /// The granularity follows the ROUTE, not the resource family: `CreateAgentRuntimeEndpoint`
 /// addresses the runtime (the endpoint it names does not exist yet), so a runtime it cannot
-/// find is reported in the agent's own sentence — while the operations that address an
-/// endpoint on that same unknown runtime report the endpoint, naming both identifiers.
+/// find is reported in the agent's own sentence — while the operations that REPORT an
+/// endpoint on that same unknown runtime report the endpoint, naming both identifiers, and
+/// the removal reports that runtime in the change sentence.
 #[tokio::test]
 async fn a_create_addresses_the_runtime_and_reports_the_agent() {
     let router = router();
@@ -340,12 +389,18 @@ async fn a_create_addresses_the_runtime_and_reports_the_agent() {
             refused.message
         );
 
-        assert_endpoint_sentence(&router, case, runtime_id, endpoint_name).await;
+        assert_endpoint_sentence(&router, case, runtime_id, endpoint_name, false).await;
         let endpoint_sentence = endpoint_not_found(endpoint_name, runtime_id);
         assert_ne!(
             endpoint_sentence, agent_sentence,
             "case {case:?}: the endpoint-granularity sentence must not be the agent's own, got \
              {endpoint_sentence:?}"
+        );
+        let change_sentence = agent_not_found_on_change(runtime_id);
+        assert!(
+            change_sentence != agent_sentence && change_sentence != endpoint_sentence,
+            "case {case:?}: the change sentence the removal owes is neither of the other two, \
+             got {change_sentence:?} against {agent_sentence:?} and {endpoint_sentence:?}"
         );
     }
 }

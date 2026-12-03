@@ -484,7 +484,7 @@ fn agent_runtime_lookup_not_found(
 /// version. An operation that names no version at all reports
 /// [`agent_runtime_not_found_without_version`] instead, and a request that asks
 /// to CHANGE a runtime is refused in its own sentence, which
-/// [`agent_runtime_not_found_on_update`] words.
+/// [`agent_runtime_not_found_on_change`] words.
 pub fn agent_runtime_not_found(
     agent_runtime_id: &str,
     version: Option<&str>,
@@ -512,17 +512,24 @@ pub fn agent_runtime_not_found_without_version(
     agent_runtime_lookup_not_found(agent_runtime_id, "")
 }
 
-/// The modelled not-found error for an agent runtime an UPDATE could not
-/// resolve, which this control plane words in its own shorter sentence rather
-/// than through the lookup template [`agent_runtime_not_found`] builds: the id
-/// the request named, in single quotes, and the remedy ("Agent '<id>' was not
-/// found. Please check the agent ID and try again.").
+/// The modelled not-found error for an agent runtime a request asking to CHANGE
+/// it could not resolve, which this control plane words in its own shorter
+/// sentence rather than through the lookup template [`agent_runtime_not_found`]
+/// builds: the id the request named, in single quotes, and the remedy ("Agent
+/// '<id>' was not found. Please check the agent ID and try again.").
 ///
 /// The sentence around the one value is fixed, and `agent_runtime_id` — the id
-/// the request's path carried — is its only variable part: an update addresses
+/// the request's path carried — is its only variable part: a change addresses
 /// the runtime by id alone, so the sentence names neither the account the lookup
 /// ran in nor any version, both of which the request never asked for.
-pub fn agent_runtime_not_found_on_update(agent_runtime_id: &str) -> ResourceNotFoundException {
+///
+/// The change paths that word a runtime they cannot hold this way are the update
+/// of the runtime itself and the removal of one endpoint from it, each of which
+/// resolves the runtime before anything the request names inside it. A path that
+/// only REPORTS what it finds words the lookup it performed instead, so a read
+/// addressing one endpoint keeps the endpoint's own sentence
+/// ([`agent_runtime_endpoint_not_found`]) whichever half of its path failed.
+pub fn agent_runtime_not_found_on_change(agent_runtime_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(format!(
             "Agent '{agent_runtime_id}' was not found. Please check the agent ID and try again."
@@ -814,13 +821,17 @@ pub fn agent_not_found_for_endpoint(agent_runtime_id: &str) -> ResourceNotFoundE
 /// `@httpLabel` — so what it could not find is that endpoint, and the sentence is
 /// at endpoint granularity: the endpoint name and the agent it was looked for on,
 /// both taken from the request path ("Agent endpoint with name <endpointName> not
-/// found for agent <agentRuntimeId>"). The owning runtime missing is the same
-/// answer: the lookup that failed is still the endpoint's, so an operation
-/// addressing an endpoint never reports the agent's own sentence
+/// found for agent <agentRuntimeId>"). For a path that REPORTS an endpoint the
+/// owning runtime missing is the same answer: the lookup that failed is still the
+/// endpoint's, so such an operation never reports the agent's own sentence
 /// ([`agent_not_found_for_endpoint`], which belongs to the operations that
-/// address a runtime). Shared by the handlers rather than written per operation,
-/// so one endpoint cannot be reported missing in two different sentences by two
-/// operations, and the asking operation's verb never appears.
+/// address a runtime). A path that REMOVES an endpoint resolves the parent
+/// runtime first and reports a runtime this account does not hold in the change
+/// sentence [`agent_runtime_not_found_on_change`] words, so this sentence is what
+/// it answers once the runtime is there and the name is not. Shared by the
+/// handlers rather than written per operation, so one endpoint cannot be reported
+/// missing in two different sentences by two operations, and the asking
+/// operation's verb never appears.
 pub fn agent_runtime_endpoint_not_found(
     endpoint_name: &str,
     agent_runtime_id: &str,

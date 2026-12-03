@@ -7,11 +7,12 @@
 //! `ListAgentRuntimeEndpoints` no longer reports it, and a `DeleteAgentRuntime` the
 //! endpoint was blocking can go ahead.
 //!
-//! An endpoint is addressed only THROUGH its runtime, so both path labels name ONE
-//! endpoint: a runtime this account does not hold and an endpoint name that runtime does
-//! not hold are the same modelled 404, in the sentence every operation addressing an
-//! endpoint shares. The answer reports the endpoint it just removed in the status a
-//! deletion puts it in.
+//! An endpoint is addressed only THROUGH its runtime, so the removal resolves the parent
+//! runtime before the name it is asked to take away: a runtime this account does not hold
+//! is the modelled 404 in the sentence this control plane words a runtime a change cannot
+//! resolve in, naming that runtime alone, and only a runtime that IS there but does not
+//! carry the name is reported as the missing endpoint. The answer reports the endpoint it
+//! just removed in the status a deletion puts it in.
 //!
 //! ## Shape of an operation
 //!
@@ -200,12 +201,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(replayed);
         }
 
-        // This route addresses ONE endpoint, by both of the identifiers it is named by, so
-        // the lookup that fails is the endpoint's whichever half of the pair names nothing:
-        // a runtime this account does not hold and an endpoint name that runtime does not
-        // carry are the same endpoint-level not-found, in the sentence every operation
-        // addressing an endpoint shares.
-        let not_found = || {
+        // A removal is a CHANGE to the runtime that holds the endpoint, so the runtime is
+        // what this call resolves first: with no runtime of that id there is nothing to
+        // take an endpoint from, and the refusal names that runtime in the sentence this
+        // control plane words a runtime a change cannot resolve in, carrying the id the
+        // request's path brought and nothing else. The endpoint name is looked up only
+        // after the runtime is in hand, so the endpoint is reported missing only when it
+        // is the endpoint that is.
+        let runtime_not_found = || {
+            DeleteAgentRuntimeEndpointErrorModeled::ResourceNotFoundException(
+                crate::state::agent_runtime_not_found_on_change(&input.agent_runtime_id),
+            )
+        };
+        let endpoint_not_found = || {
             DeleteAgentRuntimeEndpointErrorModeled::ResourceNotFoundException(
                 crate::state::agent_runtime_endpoint_not_found(
                     &input.endpoint_name,
@@ -216,11 +224,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let runtime = store
             .agent_runtimes
             .get_mut(&input.agent_runtime_id)
-            .ok_or_else(not_found)?;
+            .ok_or_else(runtime_not_found)?;
         let removed = runtime
             .endpoints
             .remove(&input.endpoint_name)
-            .ok_or_else(not_found)?;
+            .ok_or_else(endpoint_not_found)?;
 
         let output = DeleteAgentRuntimeEndpointOutput {
             // The deletion is accepted (202) and carried out, so the endpoint this call

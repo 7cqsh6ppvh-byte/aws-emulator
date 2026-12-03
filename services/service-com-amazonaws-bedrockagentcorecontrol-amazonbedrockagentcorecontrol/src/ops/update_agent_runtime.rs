@@ -245,7 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.expire_deleted_agent_runtimes(now);
             if !store.agent_runtimes.contains_key(&input.agent_runtime_id) {
                 return Err(UpdateAgentRuntimeErrorModeled::ResourceNotFoundException(
-                    crate::state::agent_runtime_not_found_on_update(&input.agent_runtime_id),
+                    crate::state::agent_runtime_not_found_on_change(&input.agent_runtime_id),
                 )
                 .into());
             }
@@ -316,7 +316,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // neither an account nor a version, neither of which an update
                 // asks for.
                 UpdateAgentRuntimeErrorModeled::ResourceNotFoundException(
-                    crate::state::agent_runtime_not_found_on_update(&input.agent_runtime_id),
+                    crate::state::agent_runtime_not_found_on_change(&input.agent_runtime_id),
                 )
             })?;
 
