@@ -4,12 +4,16 @@
 //! and `UntagResource`, driven over the production `MultiServiceRouter` so what is
 //! asserted is what a signed AWS SDK request observes.
 //!
-//! RULE: a successful tag mutation answers 204 No Content with zero body bytes, stating
-//! the length it has — the response structure carries no members, so the
-//! service reports "nothing to parse" with the status that says so rather than with the
-//! 200 the protocol leaves defaulted. Every other operation keeps its own success
-//! status: the create answers the code the model states for it, and the readers, whose
-//! output carries members, answer 200.
+//! RULE: an operation answers the `@http` success code its model STATES; where the model
+//! leaves that code defaulted, the success status is this service's own, and it is 204 No
+//! Content with zero body bytes — stating the length it has — for an answer whose response
+//! structure carries no members and so leaves a caller nothing to parse, and the
+//! protocol's defaulted 200 otherwise. Both halves are needed, and together they pick out
+//! the two tag mutations and nothing else of this service: `ListTagsForResource` leaves
+//! its code defaulted too, but its output carries members; `DeleteEmailContact`,
+//! `ActivateEmailContact` and `SendActivationCode` have member-less outputs, but 200 is
+//! the code their model STATES; `CreateEmailContact`'s model states 201; and the readers
+//! state 200.
 //!
 //! The rule covers the whole class of tag mutations, not one request shape, so the rows
 //! below vary along what it generalises over — how many pairs the write carries, whether
@@ -17,15 +21,20 @@
 //! `TagValue` bounds admit, the alphabet, and how often the same call is repeated — and
 //! the status is asserted for every row.
 //!
-//! Shape source:
-//! `smithy_query(query="shape",shape="TagResourceResponse,UntagResourceResponse",model_path="services/service-com-amazonaws-notificationscontacts-notificationscontacts/smithy-model/com-amazonaws-notificationscontacts-notificationscontacts.json")`
-//! — both structures have no members, and neither operation states an `@http` code.
+//! Model source:
+//! `smithy_query(query="operation",operation="TagResource,UntagResource,ListTagsForResource,CreateEmailContact,GetEmailContact,ListEmailContacts,DeleteEmailContact,ActivateEmailContact,SendActivationCode",model_path="services/service-com-amazonaws-notificationscontacts-notificationscontacts/smithy-model/com-amazonaws-notificationscontacts-notificationscontacts.json")`
+//! — the two tag mutations and `ListTagsForResource` carry `"codeDefaulted": true` on their
+//! `http` binding while every other operation states a code, and `output` is empty for the
+//! tag mutations, the delete, the activation and the send. The last test below reads both
+//! properties out of the shipped model rather than restating them as a table.
 //!
 //! What the two operations DO to the tag set — the merge, the removal, the bound and the
 //! 404 — is owned by `resource_tag_writes.rs`; this suite owns the status alone. The
 //! harness is the one `email_contacts.rs` builds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 
@@ -251,10 +260,10 @@ async fn every_other_operation_keeps_its_own_success_status() {
     );
 
     // Rows differ in the kind of answer: a create whose `@http` code the model states
-    // (201), the readers whose output carries members (200), and the bodyless successes
-    // this service answers with the protocol default (200) — `SendActivationCode`,
-    // `ActivateEmailContact` and `DeleteEmailContact`, whose wire form is pinned by
-    // `email_contact_timestamp_wire_form.rs` and `email_contacts.rs`.
+    // (201), the readers (200 — `ListTagsForResource` leaves its code defaulted, but its
+    // output carries members), and the bodyless successes whose model STATES 200 —
+    // `SendActivationCode`, `ActivateEmailContact` and `DeleteEmailContact`, whose wire
+    // form is pinned by `email_contact_timestamp_wire_form.rs` and `email_contacts.rs`.
     let (status, body) = create(
         &em,
         &json!({ "name": "contrast-create", "emailAddress": "contrast-create@example.com" }),
@@ -287,21 +296,21 @@ async fn every_other_operation_keeps_its_own_success_status() {
     let (status, body) = send_code(&em, &arn).await;
     assert_eq!(
         status, 200,
-        "case \"SendActivationCode\": this service's other bodyless successes keep the \
-         protocol default, got {status} / {body:?}"
+        "case \"SendActivationCode\": a bodyless success whose `@http` code the model \
+         states keeps that code, got {status} / {body:?}"
     );
     let code = issued_code(&em, &arn).expect("the send must have issued a code");
     let (status, body) = activate(&em, &arn, &code).await;
     assert_eq!(
         status, 200,
-        "case \"ActivateEmailContact\": this service's other bodyless successes keep the \
-         protocol default, got {status} / {body:?}"
+        "case \"ActivateEmailContact\": a bodyless success whose `@http` code the model \
+         states keeps that code, got {status} / {body:?}"
     );
     let (status, body) = delete(&em, &arn).await;
     assert_eq!(
         status, 200,
-        "case \"DeleteEmailContact\": this service's other bodyless successes keep the \
-         protocol default, got {status} / {body:?}"
+        "case \"DeleteEmailContact\": a bodyless success whose `@http` code the model \
+         states keeps that code, got {status} / {body:?}"
     );
 
     // And a tag mutation that FAILS answers its modelled error status, not the
@@ -451,4 +460,242 @@ async fn both_serialization_paths_take_the_one_no_content_framing() {
             "case {case:?}: expected {expected_shape}, got {shape}"
         );
     }
+}
+
+/// This service's Smithy namespace, which prefixes every shape id in the shipped model.
+const NAMESPACE: &str = "com.amazonaws.notificationscontacts#";
+
+/// The success status an operation whose model states no `@http` code would answer by the
+/// protocol alone: the trait's `code` member defaults to 200, which is what the model
+/// reports as `"codeDefaulted": true`.
+const DEFAULTED_SUCCESS_STATUS: u16 = 200;
+
+/// The shipped Smithy model, parsed once. The two properties the success status follows
+/// from are READ from the model here rather than copied into a table beside it, so the
+/// rule is asserted against the model's own words, for every operation the service binds
+/// rather than for a chosen few.
+fn model() -> &'static Value {
+    static MODEL: OnceLock<Value> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "smithy-model/com-amazonaws-notificationscontacts-notificationscontacts.json",
+        );
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
+        serde_json::from_str(&text).expect("the shipped Smithy model is JSON")
+    })
+}
+
+/// The short name of every operation the service shape BINDS — directly, through a
+/// resource lifecycle, or through a resource's own operations — so no operation of this
+/// service escapes the rule by being left out of a hand-written list.
+fn bound_operations() -> Vec<String> {
+    let service = model()["shapes"]
+        .as_object()
+        .expect("the model's shape map")
+        .values()
+        .find(|shape| shape["type"] == json!("service"))
+        .expect("the model declares this service's own shape");
+    let mut operations = BTreeSet::new();
+    let mut resources = Vec::new();
+    collect_bindings(service, &mut operations, &mut resources);
+    while let Some(resource) = resources.pop() {
+        let shape = model()["shapes"][&resource].clone();
+        collect_bindings(&shape, &mut operations, &mut resources);
+    }
+    let bound: Vec<String> = operations.into_iter().collect();
+    assert!(
+        bound.len() >= 2,
+        "the service must bind the operations this rule spans, got {bound:?}"
+    );
+    bound
+}
+
+/// Fold one service-or-resource shape's bindings into the sets: the operations it binds by
+/// listing them, the ones it binds through a lifecycle (which names an operation without
+/// listing it), and the resources it holds.
+fn collect_bindings(
+    shape: &Value,
+    operations: &mut BTreeSet<String>,
+    resources: &mut Vec<String>,
+) {
+    for listed in ["operations", "collectionOperations"] {
+        for entry in shape[listed].as_array().map(Vec::as_slice).unwrap_or_default() {
+            operations.insert(short_name(&target_of(entry)));
+        }
+    }
+    // The lifecycle bindings a resource shape may carry, as Smithy names them.
+    for lifecycle in ["create", "put", "read", "update", "delete", "list"] {
+        if let Some(target) = shape[lifecycle]["target"].as_str() {
+            operations.insert(short_name(target));
+        }
+    }
+    for entry in shape["resources"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        resources.push(target_of(entry));
+    }
+}
+
+/// The shape id one binding entry names.
+fn target_of(entry: &Value) -> String {
+    entry["target"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a binding entry must name a target, got {entry:?}"))
+        .to_string()
+}
+
+/// A shape id with this service's namespace dropped, which is how a handler module and
+/// this suite's rows spell an operation.
+fn short_name(target: &str) -> String {
+    target.strip_prefix(NAMESPACE).unwrap_or(target).to_string()
+}
+
+/// The `@http` code the model STATES for one operation, or `None` when the trait leaves it
+/// defaulted and the success status is the service's own.
+fn stated_http_code(operation: &str) -> Option<u16> {
+    model()["shapes"][format!("{NAMESPACE}{operation}")]["traits"]["smithy.api#http"]["code"]
+        .as_u64()
+        .map(|code| u16::try_from(code).expect("an `@http` code is an HTTP status"))
+}
+
+/// Whether the operation's output structure declares any member — whether a success has
+/// anything for a caller to parse.
+fn output_carries_members(operation: &str) -> bool {
+    let output = model()["shapes"][format!("{NAMESPACE}{operation}")]["output"]["target"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {operation:?}: the model must give the operation an output"))
+        .to_string();
+    model()["shapes"][&output]["members"]
+        .as_object()
+        .is_some_and(|members| !members.is_empty())
+}
+
+/// The status the rule gives one operation, from the model alone: the code the model
+/// states, else the no-content status when the answer carries nothing to parse, else the
+/// status the protocol defaults to.
+fn expected_success_status(operation: &str) -> u16 {
+    match stated_http_code(operation) {
+        Some(stated) => stated,
+        None if output_carries_members(operation) => DEFAULTED_SUCCESS_STATUS,
+        None => TAG_MUTATION_SUCCESS_STATUS,
+    }
+}
+
+/// Drive one operation's SUCCESS end-to-end on a fresh emulator and answer the whole
+/// response, so its status and its body bytes can both be read. The contact every row
+/// works on carries a tag, so the tag reader and the removal have something to answer
+/// about.
+async fn drive_success(operation: &str) -> http::Response<bytes::Bytes> {
+    let em = emulator();
+    let arn = create_tagged(&em, "status-rule", Some(&tag_map([pair("team", "infra")]))).await;
+    match operation {
+        "CreateEmailContact" => {
+            call_http(
+                &em,
+                "POST",
+                "/2022-09-19/emailcontacts",
+                Some(&json!({
+                    "name": "status-rule-create",
+                    "emailAddress": "status-rule-create@example.com",
+                })),
+            )
+            .await
+        }
+        "GetEmailContact" => {
+            call_http(&em, "GET", &format!("/emailcontacts/{}", label(&arn)), None).await
+        }
+        "ListEmailContacts" => call_http(&em, "GET", "/emailcontacts", None).await,
+        "ListTagsForResource" => {
+            call_http(&em, "GET", &format!("/tags/{}", label(&arn)), None).await
+        }
+        "TagResource" => tag_http(&em, &arn, &tag_map([pair("env", "prod")])).await,
+        "UntagResource" => untag_http(&em, &arn, &keys(&["team"])).await,
+        "SendActivationCode" => {
+            call_http(
+                &em,
+                "POST",
+                &format!("/2022-10-31/emailcontacts/{}/activate/send", label(&arn)),
+                None,
+            )
+            .await
+        }
+        "ActivateEmailContact" => {
+            let (status, body) = send_code(&em, &arn).await;
+            assert_eq!(
+                status, 200,
+                "case {operation:?}: the send that issues the code must succeed, got \
+                 {status} / {body:?}"
+            );
+            let code = issued_code(&em, &arn).expect("the send must have issued a code");
+            call_http(
+                &em,
+                "PUT",
+                &format!("/emailcontacts/{}/activate/{}", label(&arn), label(&code)),
+                None,
+            )
+            .await
+        }
+        "DeleteEmailContact" => {
+            call_http(&em, "DELETE", &format!("/emailcontacts/{}", label(&arn)), None).await
+        }
+        other => panic!(
+            "case {other:?}: every operation the service binds needs a row here, so a new \
+             one cannot escape the success-status rule"
+        ),
+    }
+}
+
+/// The rule, over EVERY operation the model binds and against the model's own words: the
+/// stated `@http` code when there is one, and otherwise 204 No Content exactly when the
+/// response structure carries no members. Both halves are necessary, and this service
+/// exercises each of the mixed combinations — a defaulted code with members, and a stated
+/// code with none — so neither property alone can satisfy the table.
+#[tokio::test]
+async fn every_operation_answers_the_status_its_modelled_properties_give_it() {
+    let bound = bound_operations();
+    let mut defaulted_with_members = 0_usize;
+    let mut stated_without_members = 0_usize;
+
+    for operation in &bound {
+        let stated = stated_http_code(operation);
+        let carries = output_carries_members(operation);
+        match (stated, carries) {
+            (None, true) => defaulted_with_members += 1,
+            (Some(_), false) => stated_without_members += 1,
+            _ => {}
+        }
+
+        let expected = expected_success_status(operation);
+        let response = drive_success(operation).await;
+        let status = response.status().as_u16();
+        let body = response.body().clone();
+        assert_eq!(
+            status,
+            expected,
+            "case {operation:?}: the model states {stated:?} and its output carries \
+             members: {carries}, so the success is {expected}, got {status} / {:?}",
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(
+            body.is_empty(),
+            status == TAG_MUTATION_SUCCESS_STATUS,
+            "case {operation:?}: only the no-content success carries zero body bytes, got \
+             {status} / {:?}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+
+    assert!(
+        defaulted_with_members > 0,
+        "the model must exercise a defaulted code whose output carries members, or the \
+         member-less half of the rule is untested, got {bound:?}"
+    );
+    assert!(
+        stated_without_members > 0,
+        "the model must exercise a stated code whose output carries no members, or the \
+         stated-code half of the rule is untested, got {bound:?}"
+    );
 }

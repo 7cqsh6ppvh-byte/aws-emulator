@@ -51,10 +51,12 @@ pub(crate) fn query_value(value: &str) -> String {
         .collect()
 }
 
-/// The status a SUCCESSFUL tag mutation answers: 204 No Content, because both
-/// `TagResourceResponse` and `UntagResourceResponse` carry no members and so leave the
-/// caller nothing to parse. Named once here so every suite driving a tag write states
-/// the same rule; `tests/all/tag_mutation_success_status.rs` is the suite that owns it.
+/// The status a SUCCESSFUL tag mutation answers: 204 No Content. Of this service's nine
+/// operations only these two leave the model's `@http` code undeclared AND declare a
+/// response structure with no members, so only these two have a success the service may
+/// report as "nothing to parse" instead of answering a status the model states. Named
+/// once here so every suite driving a tag write states the same rule;
+/// `tests/all/tag_mutation_success_status.rs` is the suite that owns it.
 pub(crate) const TAG_MUTATION_SUCCESS_STATUS: u16 = 204;
 
 /// `POST /tags/{arn}` with the tag map in the body — `TagResource`. `pub(crate)` so

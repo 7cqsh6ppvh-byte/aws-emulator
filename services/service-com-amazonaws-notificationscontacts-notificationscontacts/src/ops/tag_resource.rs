@@ -14,8 +14,10 @@
 //! shape reports none of them, so tagging leaves every member of the contact itself —
 //! `status`, `creationTime`, `updateTime` — exactly as it was.
 //!
-//! The success answers 204 No Content with no body bytes: `TagResourceResponse` carries
-//! no members, so there is nothing for a caller to parse.
+//! The success answers 204 No Content with no body bytes. Two things have to hold for
+//! that, and only this operation and `UntagResource` hold both: the model states no
+//! `@http` code here, so the success status is this service's own to choose, and
+//! `TagResourceResponse` carries no members, so there is nothing for a caller to parse.
 //!
 //! ## Shape of an operation
 //!
@@ -144,13 +146,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "TagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_OUTPUT_SCHEMA;
-    // A successful tag write answers 204 No Content: `TagResourceResponse` carries no
-    // members, so the answer has nothing for a caller to parse and the service reports
-    // that with the status that says so, rather than the 200 the protocol leaves
-    // defaulted (the model states no explicit `@http` code here, so the success status
-    // is the service's own behaviour and not the model's). `UntagResource`, the other
-    // tag mutation, answers the same way; the operations whose output DOES carry
-    // members, and the create whose `@http` code the model states, keep their own.
+    // A successful tag write answers 204 No Content. Every operation whose `@http` code
+    // the model STATES answers exactly that code; where the model leaves the code
+    // defaulted the status is this service's own behaviour, and it reports an answer with
+    // nothing for a caller to parse with the status that says so rather than with the 200
+    // the protocol would default to. Both halves are needed, and only the two tag
+    // mutations have both: the model leaves the `@http` code of `TagResource` and
+    // `UntagResource` undeclared AND their response structures member-less.
+    // `ListTagsForResource`'s code is defaulted too, but its output carries members, so it
+    // keeps the protocol's 200; and `DeleteEmailContact`, `ActivateEmailContact` and
+    // `SendActivationCode` have member-less outputs yet keep 200, because that is the code
+    // their model states.
     const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(

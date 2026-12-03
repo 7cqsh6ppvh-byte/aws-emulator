@@ -6,9 +6,12 @@
 //! # Why a service needs this
 //!
 //! An operation whose modelled output structure declares no member leaves its caller
-//! nothing to parse, and AWS answers such a success `204 No Content`. The status is the
-//! service's own behaviour — the protocol leaves the code defaulted — so a service states it
-//! on the operation (`Operation::SUCCESS_STATUS`); what it cannot state there is the BODY.
+//! nothing to parse, and AWS answers such a success `204 No Content` where the model
+//! leaves the operation's `@http` success code DEFAULTED. Both halves are needed: an
+//! operation whose model STATES a code answers that code, a member-less output
+//! notwithstanding. Where the code is defaulted the status is the service's own behaviour,
+//! so a service states it on the operation (`Operation::SUCCESS_STATUS`); what it cannot
+//! state there is the BODY.
 //! The protocol's serializer renders a members-less output structure as the empty JSON
 //! object `{}` (it is a `structure`, not `smithy.api#Unit`, which is the one shape the
 //! renderers treat as bodyless), and RFC 9110 section 15.3.5 gives a 204 no room for a body

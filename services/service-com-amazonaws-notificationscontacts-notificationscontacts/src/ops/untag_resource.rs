@@ -13,8 +13,9 @@
 //! `status`, `creationTime`, `updateTime` — exactly as it was.
 //!
 //! The success answers 204 No Content with no body bytes, the removing and the no-op
-//! case alike: `UntagResourceResponse` carries no members, so there is nothing for a
-//! caller to parse.
+//! case alike: as for `TagResource`, the model states no `@http` code for this operation
+//! and `UntagResourceResponse` carries no members, so there is nothing for a caller to
+//! parse.
 //!
 //! ## Shape of an operation
 //!
@@ -146,9 +147,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_OUTPUT_SCHEMA;
     // A successful removal answers 204 No Content, the same way `TagResource` does and
-    // for the same reason: `UntagResourceResponse` carries no members, so there is
-    // nothing for a caller to parse. It holds for the no-op removal too — naming a key
-    // the contact never carried is still a success, and still a bodyless one.
+    // for the same two reasons: the model states no `@http` code for this operation, so
+    // the success status is this service's own to choose, and `UntagResourceResponse`
+    // carries no members, so there is nothing for a caller to parse. The operations whose
+    // `@http` code the model states keep that code — including the member-less
+    // `DeleteEmailContact`, `ActivateEmailContact` and `SendActivationCode`, whose model
+    // states 200 — and `ListTagsForResource`, whose code is defaulted but whose output
+    // carries members, keeps the protocol's 200. It holds for the no-op removal too —
+    // naming a key the contact never carried is still a success, and still a bodyless one.
     const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
