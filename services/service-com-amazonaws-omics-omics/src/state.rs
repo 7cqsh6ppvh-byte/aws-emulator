@@ -2200,6 +2200,10 @@ pub const WORKFLOW_PAGE_TOKEN_TAG: &str = "wf_";
 /// The same, for `ListRunGroups`.
 pub const RUN_GROUP_PAGE_TOKEN_TAG: &str = "rg_";
 
+/// The same, for `ListRunCaches`. A cache is keyed by its numeric `RunCacheId`, so that
+/// listing's token names the cache the next page resumes at.
+pub const RUN_CACHE_PAGE_TOKEN_TAG: &str = "rc_";
+
 /// The same, for `ListReadSetUploadParts`. A part is keyed by its part NUMBER inside
 /// the one upload and source the request names, so that listing's token names the part
 /// number the next page resumes at; the tag is still distinct from every other, so no
