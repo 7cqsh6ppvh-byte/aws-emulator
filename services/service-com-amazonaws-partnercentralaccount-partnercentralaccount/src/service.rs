@@ -63,6 +63,21 @@
 //! whole-value anchors the model brackets it with. Both refusal paths go through it,
 //! so they cannot disagree.
 //!
+//! Two things about the VALUE half of a clause are this service's, and both follow from what
+//! the value IS rather than from the member or the operation it arrived at:
+//!
+//! - a member the request CARRIED is stated with the value it carried, and a COLLECTION is
+//!   stated as the elements it held (`[ … ]`) rather than as the count the framework's walk
+//!   has to summarise one with — restored from the request where the request is still at
+//!   hand ([`refused_by`]), and from the summary itself where it determines the collection
+//!   completely ([`constraint_envelope`]);
+//! - a member the model marks `@sensitive` is stated with no value at all, whether the request
+//!   carried a value outside the member's constraints or carried none: the framework's walk
+//!   drops a `@sensitive` value as it records the violation, and the `null` it writes for an
+//!   absent member is not a value the caller sent either. Which members those are is read off
+//!   this service's own model ([`WITHHELD_MEMBERS`]), so the rule holds for every `@sensitive`
+//!   member of every operation at whatever depth a refusal finds one.
+//!
 //! What this service chooses about an ENUM clause is two things, both properties of the
 //! enumerated TYPE rather than of a member or an operation, and both owned by the
 //! [`enum_value_set`] module: the ORDER the admissible values are listed in, and whether
@@ -80,12 +95,11 @@ mod enum_value_set;
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
-use aws_smithy_schema_server::constraints;
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
-    OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
+    http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
+    Refused, ServerHttpProtocol, Service, Violation,
 };
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// The error code this service answers an input-constraint violation with: its own
 /// modelled `ValidationException`, which every operation declares
@@ -99,6 +113,22 @@ const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 
 /// This service's Smithy namespace, for the error shape the envelope below names.
 const NAMESPACE: &str = "com.amazonaws.partnercentralaccount";
+
+/// This service's Smithy model: the one source for which of its members the model marks
+/// `@sensitive`, and so for which of them a refusal states no value.
+const MODEL_JSON: &str =
+    include_str!("../smithy-model/com-amazonaws-partnercentralaccount-partnercentralaccount.json");
+
+/// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`] rather
+/// than listed here.
+///
+/// What this model marks is what a caller sends ABOUT A PERSON or proves an identity with: the
+/// verification code a request carries to prove an email address, the legal name a partner
+/// account is created under, and the alliance lead's own name and business title. A clause
+/// about one of those names the member and the requirement and states no value, because a
+/// refusal that echoed it would disclose it into every log the response passes through.
+static WITHHELD_MEMBERS: LazyLock<::service_common::sensitive_members::WithheldMembers> =
+    LazyLock::new(|| ::service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON));
 
 /// The `com-amazonaws-partnercentralaccount-partnercentralaccount` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -281,24 +311,23 @@ where
 /// serialization failure, which the framework's own walk renders.
 ///
 /// Both classes come from the framework's own machinery (the protocol's deserializer
-/// and `constraints::validate` over the built input), so this cannot find a different
-/// set of violations from the walk that follows it.
+/// and its constraint walk over the built input), reached through the shared collecting
+/// walk ([`service_common::validation::refusing_violations_with_echoes`]), so this cannot
+/// find a different set of violations from the walk that follows it.
+///
+/// That walk is also the one layer that still HOLDS the request, so it is where a clause's
+/// value half is restored to the COLLECTION the caller submitted: a list or a map is
+/// length-checked on the member, which leaves the framework with a count of what it held
+/// (`<n> items`, `<n> entries`) and no rendering of the value itself, where AWS quotes the
+/// collection. Only that one half is touched — a violation whose value is already the
+/// caller's own bytes keeps it, and so does a collection this walk could not render.
 fn refused_by<O: Operation>(protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> Vec<Violation> {
-    let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
-        return Vec::new();
-    };
-    match <O::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
-        Ok(input) => constraints::validate(&input, O::INPUT_SCHEMA),
-        // Absence is found while READING the request and a bad value while walking
-        // what was read; to a caller they are one refusal, so they are one here.
-        Err(SerdeError::MissingMember { member_name }) => vec![Violation {
-            path: member_name,
-            kind: ViolationKind::MissingRequiredMember,
-            value: None,
-            sensitive: false,
-        }],
-        Err(_) => Vec::new(),
-    }
+    ::service_common::validation::refusing_violations_with_echoes::<O>(protocol, req)
+        .into_iter()
+        .map(|(violation, echo)| {
+            ::service_common::validation_message::quoting_the_submitted_collection(violation, echo)
+        })
+        .collect()
 }
 
 /// This service's answer to `violations`: HTTP 400 `ValidationException` with the
@@ -330,23 +359,45 @@ fn validation_exception(
 ///
 /// The envelope, the clauses and the `@pattern` quoting are the shared home's and the
 /// framework's, so a constraint class added upstream cannot arrive with a sentence of
-/// its own. This service chooses two things, both about the enumerated TYPE a clause
-/// lists the set of ([`enum_value_set`]): the order it lists the admissible values in,
-/// and whether it states the value that missed them. Every other class — and every
-/// enumerated type whose refusals do state their value — keeps the value half the
-/// framework's own walk wrote for it, a `@sensitive` member's withheld value included.
+/// its own. This service chooses the value half (see the module docs) and two things about
+/// the enumerated TYPE a clause lists the set of ([`enum_value_set`]): the order it lists the
+/// admissible values in, and whether it states the value that missed them.
+///
+/// Reached by BOTH refusal paths, so the one that still holds the request ([`refused_by`]) and
+/// the one that holds only the violations state one message alike. For the second of them an
+/// EMPTY collection is still restorable: its count summary determines the collection
+/// completely, so no request has to be read back to quote it.
 fn constraint_envelope(violations: &[Violation]) -> Option<String> {
-    // The order is applied to each violation BEFORE the envelope words it, so only the
-    // values inside an enum clause move and every other violation reaches the shared
-    // renderer exactly as the framework's walk reported it.
-    let stated = Refusal::Invalid(violations.iter().map(enum_value_set::as_stated).collect());
+    // Both restatements are applied to each violation BEFORE the envelope words it, so only
+    // the value half and the values inside an enum clause move, and every other violation
+    // reaches the shared renderer exactly as the framework's walk reported it.
+    let stated = Refusal::Invalid(
+        violations
+            .iter()
+            .map(enum_value_set::as_stated)
+            .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
+            .collect(),
+    );
     Some(
         service_common::validation_message::aws_validation_refusal_withholding_violations(
             &stated,
-            enum_value_set::withholds_value,
+            withholds_value,
         )?
         .message,
     )
+}
+
+/// Whether the clause stating `violation` states no value at all: a member this model marks
+/// `@sensitive` ([`WITHHELD_MEMBERS`]), at whatever depth a path names it, or a value outside
+/// one of the enumerated types whose refusals state none
+/// ([`enum_value_set::withholds_value`]).
+///
+/// The two are asked together because one clause has one value half: a `@sensitive` member is
+/// withheld whatever class its violation is — the submitted value and the `null` written for
+/// an absent member alike — and every other member keeps the half the framework's own walk
+/// wrote for it.
+fn withholds_value(violation: &Violation) -> bool {
+    WITHHELD_MEMBERS.withholds_value(&violation.path) || enum_value_set::withholds_value(violation)
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {

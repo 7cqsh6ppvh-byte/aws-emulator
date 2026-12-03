@@ -94,7 +94,7 @@ fn start_profile_update_task(solution_type: &str) -> Value {
 /// A `StartProfileUpdateTask` request valid but for the enum members given: the solution
 /// type on the nested `TaskDetails` member, and the elements of the `IndustrySegments` list
 /// it carries (source: `smithy_query(query="shape",shape="TaskDetails")`).
-fn profile_update_task(solution_type: &str, segments: &[&str]) -> Value {
+pub(crate) fn profile_update_task(solution_type: &str, segments: &[&str]) -> Value {
     json!({
         "Catalog": "AWS",
         "Identifier": "partner-ABCDEFGHIJKLM",

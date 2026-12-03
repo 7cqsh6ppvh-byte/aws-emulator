@@ -10,14 +10,25 @@
 //!
 //! Each test is a TABLE: the rows differ along what its rule generalises over — the
 //! operation and the resource for the not-found rule, the class of constraint for the
-//! `Message` rule, and the `(ConnectionType, ReceiverIdentifier)` pair for the
-//! addressability rule — and the case each divergence was recorded on is one row.
+//! `Message` rule, the size and the elements of the collection for the collection rule,
+//! the operation, the member and the constraint class for the withheld-value rule, and
+//! the `(ConnectionType, ReceiverIdentifier)` pair for the addressability rule — and the
+//! case each divergence was recorded on is one row.
+//!
+//! The VALUE half of a clause has two rules of its own here. A member the request
+//! CARRIED is stated with the value it carried, and a collection is stated as the
+//! elements it held (`'[ … ]'`, an empty one `'[]'`) rather than as a count of them; a
+//! member the model marks `@sensitive` is stated with no value at all, whether the
+//! request carried one outside the member's constraints or carried none.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_partnercentralaccount_partnercentralaccount::ops::types::INDUSTRY_SEGMENT_VALUES;
 
 use crate::connection_lifecycle::{
     assert_error, error_code, string, Emulator, RECEIVER_ACCOUNT, RECEIVER_PROFILE,
 };
+use crate::enum_refusal_value_half::profile_update_task;
+use crate::enum_value_set_order::create_partner;
 
 /// `Email`'s modelled `@pattern` with the anchors the model brackets it with removed,
 /// which is how this service names a pattern requirement (source:
@@ -43,6 +54,65 @@ const PRIMARY_SOLUTION_TYPES: &[&str] = &[
     "VALUE_ADDED_RESALE_AWS_SERVICES",
     "TRAINING_SERVICES",
 ];
+
+/// `IndustrySegmentList`'s modelled element-count bounds (`@length(1, 3)`, source
+/// `smithy_query(query="shape",shape="IndustrySegmentList")`).
+const INDUSTRY_SEGMENTS_MIN: usize = 1;
+const INDUSTRY_SEGMENTS_MAX: usize = 3;
+
+/// `EmailVerificationCode`'s modelled length, which is exact, and its `@pattern` as a
+/// clause quotes it — without the anchors the model brackets it with (source:
+/// `smithy_query(query="shape",shape="EmailVerificationCode")`).
+const VERIFICATION_CODE_LENGTH: usize = 6;
+const VERIFICATION_CODE_PATTERN: &str = "[0-9]+";
+
+/// The first `count` values `IndustrySegment` admits, as the elements of an
+/// `IndustrySegments` list: the elements come from the model-derived set rather than being
+/// written out here, so a value the model gains reaches these rows.
+fn segments(count: usize) -> Vec<&'static str> {
+    INDUSTRY_SEGMENT_VALUES
+        .iter()
+        .copied()
+        .take(count)
+        .collect()
+}
+
+/// `request` without `member` — a row that omits a required member.
+fn without(mut request: Value, member: &str) -> Value {
+    request
+        .as_object_mut()
+        .expect("the request is a JSON object")
+        .remove(member);
+    request
+}
+
+/// A `CreatePartner` request valid but for the verification code it carries.
+fn create_partner_with_code(code: &str) -> Value {
+    let mut request = create_partner("SOFTWARE_PRODUCTS", "tok-sensitive-half");
+    request["EmailVerificationCode"] = json!(code);
+    request
+}
+
+/// An `AssociateAwsTrainingCertificationEmailDomain` request valid in every member (source:
+/// `smithy_query(query="operation",operation="AssociateAwsTrainingCertificationEmailDomain")`).
+fn associate_email_domain() -> Value {
+    json!({
+        "Catalog": "Sandbox",
+        "Identifier": "partner-ABCDEFGHIJKLM",
+        "ClientToken": "tok-associate-domain",
+        "Email": "alex.lead@example.com",
+        "EmailVerificationCode": "123456",
+    })
+}
+
+/// The whole `Message` of a refusal stating ONE clause about `member_path`: the counted
+/// envelope, the value half given, the member path and the requirement.
+fn one_error(value_half: &str, member_path: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: {value_half} at '{member_path}' failed to satisfy \
+         constraint: {requirement}"
+    )
+}
 
 /// The message a lookup that found nothing states, as this service builds it from the
 /// request: the kind of resource, then the catalog and the identifier it was named by.
@@ -562,6 +632,171 @@ async fn a_receiver_must_be_addressable_under_the_requested_connection_type() {
         listed_ids, accepted_ids,
         "a refused create must leave nothing to list: {listed}"
     );
+}
+
+/// A member the request CARRIED is stated with the value it carried, and a COLLECTION is
+/// stated as the elements it held — `Value '[<element>, …]' at '<member path>' …`, an empty
+/// one `Value '[]' …` — rather than as a count of them, which is a number no caller sent.
+///
+/// Rows: every element count on either side of `IndustrySegments`'s declared bounds — the
+/// empty list and one element past the maximum, which are refused, and each admissible count
+/// between them, which is not refused on that member at all.
+#[tokio::test]
+async fn a_collection_is_stated_as_the_elements_the_request_carried() {
+    let emulator = Emulator::new();
+
+    for count in 0..=INDUSTRY_SEGMENTS_MAX + 1 {
+        let case = format!("an IndustrySegments list of {count} element(s)");
+        let case = case.as_str();
+        let carried = segments(count);
+        let request = profile_update_task("SOFTWARE_PRODUCTS", &carried);
+        let (status, body) = emulator.call("StartProfileUpdateTask", &request).await;
+
+        let admissible = (INDUSTRY_SEGMENTS_MIN..=INDUSTRY_SEGMENTS_MAX).contains(&count);
+        if admissible {
+            let message = body
+                .get("Message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(
+                !message.contains("industrySegments"),
+                "case {case:?}: a list the model admits is not refused on that member, got \
+                 {message:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a list outside its declared bounds is HTTP 400, got {status}: {body}"
+        );
+        let code = error_code(&body);
+        assert!(
+            code.contains("ValidationException"),
+            "case {case:?}: expected ValidationException, got {code:?}: {body}"
+        );
+        let requirement = if count < INDUSTRY_SEGMENTS_MIN {
+            format!("Member must have length greater than or equal to {INDUSTRY_SEGMENTS_MIN}")
+        } else {
+            format!("Member must have length less than or equal to {INDUSTRY_SEGMENTS_MAX}")
+        };
+        let expected = one_error(
+            &format!("Value '[{}]'", carried.join(", ")),
+            "taskDetails.industrySegments",
+            &requirement,
+        );
+        assert_eq!(
+            body.get("Message").and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {case:?}: the clause states the collection the request carried: {body}"
+        );
+    }
+}
+
+/// A member the model marks `@sensitive` is stated with NO value half at all — neither the
+/// value the request carried nor the `null` written for a member it never carried — while
+/// every other member keeps the half the framework's own walk wrote for it.
+///
+/// Rows: the sensitive members of this model across three operations, each refused on every
+/// constraint class that can reach it (absent, outside its length, outside its pattern), one
+/// of them nested inside a structure member; and, as the contrast, the same absence on a
+/// member the model does not mark, which states `Value null`.
+#[tokio::test]
+async fn a_sensitive_member_is_stated_with_no_value_half() {
+    let emulator = Emulator::new();
+    let exact_length = format!("Member must have length greater than or equal to {VERIFICATION_CODE_LENGTH}");
+    let over_length = format!("Member must have length less than or equal to {VERIFICATION_CODE_LENGTH}");
+    let off_pattern =
+        format!("Member must satisfy regular expression pattern: {VERIFICATION_CODE_PATTERN}");
+    let not_null = "Member must not be null";
+
+    // The alliance lead's own name sits inside a structure member, so its clause is stated
+    // at the dotted path the walk reports it at.
+    let mut without_first_name = create_partner("SOFTWARE_PRODUCTS", "tok-no-first-name");
+    without_first_name["AllianceLeadContact"]
+        .as_object_mut()
+        .expect("AllianceLeadContact is a JSON object")
+        .remove("FirstName");
+
+    // (case, operation, request, the whole expected Message)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "the recorded case: the verification code omitted",
+            "AssociateAwsTrainingCertificationEmailDomain",
+            without(associate_email_domain(), "EmailVerificationCode"),
+            one_error("Value", "emailVerificationCode", not_null),
+        ),
+        (
+            "the same member omitted in another operation",
+            "CreatePartner",
+            without(
+                create_partner("SOFTWARE_PRODUCTS", "tok-no-code"),
+                "EmailVerificationCode",
+            ),
+            one_error("Value", "emailVerificationCode", not_null),
+        ),
+        (
+            "a verification code one digit short",
+            "CreatePartner",
+            create_partner_with_code("12345"),
+            one_error("Value", "emailVerificationCode", &exact_length),
+        ),
+        (
+            "a verification code one digit long",
+            "CreatePartner",
+            create_partner_with_code("1234567"),
+            one_error("Value", "emailVerificationCode", &over_length),
+        ),
+        (
+            "a verification code of the right length outside its pattern",
+            "CreatePartner",
+            create_partner_with_code("abcdef"),
+            one_error("Value", "emailVerificationCode", &off_pattern),
+        ),
+        (
+            "the legal name omitted",
+            "CreatePartner",
+            without(
+                create_partner("SOFTWARE_PRODUCTS", "tok-no-legal-name"),
+                "LegalName",
+            ),
+            one_error("Value", "legalName", not_null),
+        ),
+        (
+            "a sensitive member nested in a structure member omitted",
+            "CreatePartner",
+            without_first_name,
+            one_error("Value", "allianceLeadContact.firstName", not_null),
+        ),
+        (
+            "the contrast: a member the model does not mark, omitted",
+            "CreatePartner",
+            without(
+                create_partner("SOFTWARE_PRODUCTS", "tok-no-catalog"),
+                "Catalog",
+            ),
+            one_error("Value null", "catalog", not_null),
+        ),
+    ];
+
+    for (case, operation, request, expected) in rows {
+        let (status, body) = emulator.call(operation, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a constraint violation is HTTP 400, got {status}: {body}"
+        );
+        assert_eq!(
+            body.get("Message").and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {case:?}: expected the clause {expected:?}: {body}"
+        );
+        for secret in ["12345", "1234567", "abcdef", "Example Partner Ltd", "Alex"] {
+            assert!(
+                !body.to_string().contains(secret),
+                "case {case:?}: a sensitive value is never stated, got {secret:?} in {body}"
+            );
+        }
+    }
 }
 
 /// The same rule on an empty catalog: when every create is refused, the list of the
