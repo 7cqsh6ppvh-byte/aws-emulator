@@ -124,6 +124,9 @@ pub async fn perform(
     Ok(Answered {
         status_code: Some(ANSWERED_STATUS.to_string()),
         payload: (!payload.is_empty()).then(|| payload.into_bytes()),
+        // A non-proxy integration's backend states no response fields of its own: what the
+        // client reads back is the rendering of the selected integration response's template.
+        headers: Vec::new(),
     })
 }
 

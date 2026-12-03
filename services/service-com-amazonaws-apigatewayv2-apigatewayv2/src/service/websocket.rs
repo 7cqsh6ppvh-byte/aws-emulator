@@ -51,8 +51,9 @@
 //!    anything that route fronts ([`connect_authorization`]): a route whose
 //!    `AuthorizationType` is `AWS_IAM` ("for using AWS IAM permissions",
 //!    `Route$AuthorizationType`) needs a caller that presents a credential, so a handshake
-//!    carrying none — and one whose credential did not authenticate where this emulator could
-//!    verify it — is `403` `{"message":"Forbidden"}` with nothing of the route reached, the
+//!    carrying none is `403` `{"message":"Missing Authentication Token"}` and one whose
+//!    credential did not authenticate where this emulator could verify it is `403`
+//!    `{"message":"Forbidden"}`, both with nothing of the route reached — the
 //!    same question the HTTP plane asks of an `AWS_IAM` route's caller
 //!    ([`super::invoke::sigv4_authentication`]); and when that route's
 //!    `AuthorizationType` names an `Authorizer` of the api, every one of that authorizer's
@@ -144,7 +145,8 @@ use smithy_server_runtime::http;
 use super::data_plane::{
     addresses_connections, api_id_of_host, authority_of, first_segment, header_of, json_response,
     path_of, presents_identity_source, query_of, query_parameters, FORBIDDEN_MESSAGE,
-    FORBIDDEN_STATUS, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
+    FORBIDDEN_STATUS, MISSING_AUTHENTICATION_TOKEN_MESSAGE, UNAUTHORIZED_MESSAGE,
+    UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
 };
 // What the credential a connection request PRESENTED came to, which is what an `AWS_IAM`
 // `$connect` route needs to know about its caller: the one reading of that question in this
@@ -833,18 +835,41 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
     }
     // A deployed stage: the handshake is authorized by the route that serves the connection
     // request, before anything that route fronts.
+    let credential = super::invoke::sigv4_authentication::credential(req, serving);
     let authorization = connect_authorization(
         resolved.api,
         stage,
         &deployment.configuration,
         |name: &str| req.headers().get(name).map(str::to_string),
         req.uri(),
-        super::invoke::sigv4_authentication::credential(req, serving),
+        credential,
     );
     let authorizer = match authorization {
         Ok(authorizer) => authorizer,
         Err((status, message)) => return Err(refused(status, message)),
     };
+    // WHO the credential this handshake presented speaks for, which the connection request's
+    // own event reports under `requestContext.identity` — the same reading the api's own
+    // socket makes of the same credential
+    // ([`crate::service::websocket::transport`]). `None` for a handshake presenting none, and
+    // for the seam that carries no context at all, which reaches no credential store to
+    // resolve a key id in.
+    let caller_identity = (credential == Credential::Authenticated)
+        .then(|| super::invoke::sigv4_authentication::parts_of(req))
+        .flatten()
+        .and_then(|parts| {
+            let resolved = super::invoke::sigv4_authentication::presented_principal(
+                &parts,
+                &super::authorization::PrincipalStores::of(engine),
+                serving.map(::smithy_server_runtime::OperationContext::credential_store),
+            )?;
+            Some(event::CallerIdentity {
+                user_arn: resolved.arn,
+                account_id: resolved.account,
+                principal_id: resolved.user_id,
+                access_key: super::invoke::sigv4_authentication::presented_access_key_id(&parts)?,
+            })
+        });
     Ok(OfferedHandshake {
         connection: event::Connection {
             api_id: resolved.api.api_id.clone(),
@@ -857,6 +882,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
             stage_variables: stage.stage_variables.clone(),
             authorizer_context: None,
             authorizer_principal: None,
+            caller_identity,
         },
         authorizer,
         connect: integration::select_route_key(
@@ -1005,11 +1031,15 @@ pub(crate) type HandshakeRefusal = (u16, &'static str);
 /// targets is reached by a handshake refused here. Three refusals are computed here:
 ///
 /// * a route whose `AuthorizationType` is `AWS_IAM` — "AWS_IAM for using AWS IAM permissions"
-///   (`Route$AuthorizationType`) — needs a caller that presents a credential: a handshake
-///   carrying none at all, and one carrying a credential that did not AUTHENTICATE where this
-///   emulator could verify it ([`super::invoke::sigv4_authentication`]), are both `403`
-///   `{"message":"Forbidden"}`, the one refusal class the client reads, with the class written
-///   to this emulator's log instead. It is the same question the HTTP plane's `AWS_IAM` route
+///   (`Route$AuthorizationType`) — needs a caller that presents a credential, and the two ways
+///   it may not are a different class to the client: a handshake carrying NO credential at all
+///   has yet to authenticate anybody, which is `403`
+///   `{"message":"Missing Authentication Token"}`
+///   ([`super::data_plane::MISSING_AUTHENTICATION_TOKEN_MESSAGE`]), while one carrying a
+///   credential that did not AUTHENTICATE where this emulator could verify it
+///   ([`super::invoke::sigv4_authentication`]) is `403` `{"message":"Forbidden"}`, with the
+///   class written to this emulator's log instead. It is the same question the HTTP plane's
+///   `AWS_IAM` route
 ///   asks of its own caller, asked here through the same reading, so a connection request to a
 ///   route AWS admits nobody to unsigned is not admitted here either. What this does NOT do:
 ///   no IAM authorization DECISION is made — AWS evaluates `execute-api:Invoke` for the
@@ -1087,7 +1117,10 @@ where
                     "refusing a WebSocket opening handshake: its AWS_IAM connection request \
                      presented no credential"
                 );
-                Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE))
+                // A handshake carrying NOTHING to authenticate is the missing-token class,
+                // not the forbidden one: the client has yet to sign its request at all
+                // ([`super::data_plane::MISSING_AUTHENTICATION_TOKEN_MESSAGE`]).
+                Err((FORBIDDEN_STATUS, MISSING_AUTHENTICATION_TOKEN_MESSAGE))
             }
             Credential::Unauthenticated(class) => {
                 tracing::info!(
@@ -1098,6 +1131,8 @@ where
                     "refusing a WebSocket opening handshake: the credential its AWS_IAM \
                      connection request presented did not authenticate"
                 );
+                // A credential WAS presented and did not admit the call, which is the
+                // forbidden class.
                 Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE))
             }
         };

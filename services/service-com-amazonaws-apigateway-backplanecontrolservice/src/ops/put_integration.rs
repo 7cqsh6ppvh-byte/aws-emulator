@@ -444,10 +444,22 @@ pub fn missing_vpc_link_connection_id() -> String {
     )
 }
 
+/// API Gateway's published quota for the size of ONE mapping template: 300 KB. A template
+/// this long is one the service accepts and evaluates, so nothing that stores or renders a
+/// template may refuse it for its size.
+pub const PUBLISHED_TEMPLATE_QUOTA_BYTES: usize = 300 * 1024;
+
 /// Emulator resource guard, NOT an AWS quota: the longest single mapping template this
-/// emulator stores for one content type. API Gateway's published mapping-template limit
-/// is far larger, so this bounds the store without refusing a realistic template.
-pub const MAX_TEMPLATE_CHARS: usize = 32 * 1024;
+/// emulator stores for one content type.
+///
+/// It sits ABOVE [`PUBLISHED_TEMPLATE_QUOTA_BYTES`], because the quota is not where API
+/// Gateway stops: a template past it is still stored and still evaluated, so a guard AT the
+/// quota would refuse a template the service accepts. It bounds the store without refusing a
+/// realistic template — and it is also what the renderer's own output guard is derived from
+/// ([`crate::service::mapping_template`]), so every template that can be STORED can be
+/// RENDERED, whichever plane stored it (the v2 control plane stores the same
+/// `TemplateMap` values under no bound of its own).
+pub const MAX_TEMPLATE_CHARS: usize = 2 * PUBLISHED_TEMPLATE_QUOTA_BYTES;
 
 /// Refuse a request whose caller-sized members would grow the store past a bound.
 ///

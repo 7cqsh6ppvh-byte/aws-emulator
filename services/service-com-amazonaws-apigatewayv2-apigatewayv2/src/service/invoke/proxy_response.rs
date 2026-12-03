@@ -361,8 +361,8 @@ fn render(mapped: Mapped) -> Result<RtResponse, Malformed> {
     Ok(response)
 }
 
-/// The status and the bytes a WEBSOCKET route's Lambda proxy integration answered, read as
-/// the STRUCTURED response.
+/// The status, the HEADER FIELDS and the bytes a WEBSOCKET route's Lambda proxy integration
+/// answered, read as the STRUCTURED response.
 ///
 /// A WebSocket api's integration declares no `PayloadFormatVersion` at all — "Required for
 /// HTTP APIs" (`Integration$PayloadFormatVersion`) — and the event its function is given is
@@ -370,9 +370,28 @@ fn render(mapped: Mapped) -> Result<RtResponse, Malformed> {
 /// nothing inferred for a function that named no `statusCode`. The status is what decides
 /// the call (a `2xx` admits a connection request), and the bytes are what a TWO-WAY route
 /// sends back to the client.
-pub fn websocket_reply(payload: &[u8]) -> Result<(u16, Vec<u8>), Malformed> {
+///
+/// The header fields are read because the `$connect` route's reply is where a backend states
+/// what the OPENING HANDSHAKE answers besides its status — the subprotocol it selected among
+/// those the client offered (`crate::service::websocket::transport`) — so they are carried
+/// back by the same reading as the status rather than by a second one. They are lowercased
+/// names with one entry per field line, exactly as the HTTP plane sends them.
+pub fn websocket_reply(payload: &[u8]) -> Result<WebSocketReply, Malformed> {
     let mapped = mapped_1_0(payload)?;
-    Ok((mapped.status, mapped.body))
+    Ok(WebSocketReply {
+        status: mapped.status,
+        headers: mapped.headers,
+        body: mapped.body,
+    })
+}
+
+/// What a WEBSOCKET route's Lambda proxy integration answered; see [`websocket_reply`].
+#[derive(Debug, Clone)]
+pub struct WebSocketReply {
+    pub status: u16,
+    /// Every response header field the function set, by lowercased name.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
 }
 
 /// Whether `payload_format` is one this mapping reads. An integration carrying any other

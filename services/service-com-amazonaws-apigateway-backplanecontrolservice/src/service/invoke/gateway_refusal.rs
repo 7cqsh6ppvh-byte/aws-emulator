@@ -529,15 +529,16 @@ pub(super) fn gateway_context(refusal: &GatewayRefusal) -> Vec<(&'static str, St
 /// Emulator resource guard, NOT an AWS quota: the largest body one gateway-response template
 /// renders to.
 ///
-/// The same bound the sibling renderer of this language works under
-/// (`super::mapping_template`'s own rendered-body cap, a small multiple of a stored
-/// template's character cap): a gateway template is rendered while SERVING a request, and the
-/// values it substitutes — the refusal's message and its validation detail — carry text a
-/// caller influenced, so the body is capped as well as built in one pass. Generous enough
-/// that no body a gateway response would answer is refused for its size; a template that
-/// renders past it answers API Gateway's own default body for the response type
-/// ([`default_refusal_body`]), which is what a template this emulator cannot render answers.
-pub(super) const MAX_RENDERED_GATEWAY_BYTES: usize = 8 * crate::ops::put_integration::MAX_TEMPLATE_CHARS;
+/// A gateway response's template is a value of `GatewayResponse$responseTemplates`, whose own
+/// stored length is bounded by `crate::state::MAX_STRING_CHARS` — so what can make the body
+/// large is not the template but the VALUES it substitutes: the refusal's message and its
+/// validation detail, which carry text a caller influenced. The cap is therefore stated as an
+/// absolute size rather than derived from a stored template's character bound, and the body is
+/// capped as well as built in one pass. Generous enough that no body a gateway response would
+/// answer is refused for its size; a template that renders past it answers API Gateway's own
+/// default body for the response type ([`default_refusal_body`]), which is what a template
+/// this emulator cannot render answers.
+pub(super) const MAX_RENDERED_GATEWAY_BYTES: usize = 256 * 1024;
 
 /// The body a gateway response's `application/json` template renders to for `refusal`, or
 /// `None` when this emulator cannot render it.

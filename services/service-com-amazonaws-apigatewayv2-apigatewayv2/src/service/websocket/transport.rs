@@ -133,6 +133,10 @@ pub async fn open_for_api<Eng: Send + Sync + 'static>(
         served_by: ServedBy {
             callback,
             identity,
+            // The stores the principal a presented credential speaks for is resolved in,
+            // taken from the engine here because a connection arriving on this socket has
+            // no engine handle of its own.
+            principals: crate::service::authorization::PrincipalStores::of(engine),
         },
         // The CloudWatch store this api's stages publish their own `AWS/ApiGateway` series
         // to. `None` on an engine carrying no CloudWatch: the data plane then serves every
@@ -190,6 +194,45 @@ struct StageSocket {
 struct ServedBy {
     callback: EmbeddedEmulator,
     identity: ServiceIdentity,
+    /// The stores WHO a presented credential speaks for is resolved in
+    /// ([`crate::service::authorization::PrincipalStores`]), so the principal a connection's
+    /// calls are reported as is the one an operation of this emulator would resolve for the
+    /// same credential.
+    principals: crate::service::authorization::PrincipalStores,
+}
+
+impl ServedBy {
+    /// WHO the credential this handshake presented speaks for, as every call of the connection
+    /// reports it — `None` for a handshake that presented none, and for one whose credential
+    /// resolved no principal of this emulator.
+    ///
+    /// Asked only of a credential that AUTHENTICATED, by the caller: the identity a call is
+    /// attributed to is the one whose secret signed the handshake.
+    fn caller_identity(&self, head: &::http::request::Parts) -> Option<event::CallerIdentity> {
+        // The context the credential store is reached through, built from the head read off
+        // the wire and this service's own vended identity — the same one the verification of
+        // that credential is made under
+        // ([`crate::service::invoke::sigv4_authentication::credential_presented_to_a_socket`]).
+        let ctx = ::smithy_server_runtime::OperationContext::new(
+            head,
+            &self.identity,
+            self.callback.clone(),
+        );
+        let access_key = crate::service::invoke::sigv4_authentication::presented_access_key_id(
+            head,
+        )?;
+        let resolved = crate::service::invoke::sigv4_authentication::presented_principal(
+            head,
+            &self.principals,
+            Some(ctx.credential_store()),
+        )?;
+        Some(event::CallerIdentity {
+            user_arn: resolved.arn,
+            account_id: resolved.account,
+            principal_id: resolved.user_id,
+            access_key,
+        })
+    }
 }
 
 impl NativeHandler for StageSocket {
@@ -276,11 +319,17 @@ async fn serve_connection(
     let logged_refusal = refusal.clone();
     let conn: ListenerConn = Box::new(Prefixed::new(head, conn));
     let refused_as = (connection_id.clone(), request_id.clone());
+    // The subprotocol the api SELECTED for this connection, which the `101` names beside the
+    // accept value (RFC 6455 §4.2.2). Taken before the handshake is completed because the
+    // callback that writes the answer is synchronous.
+    let negotiated = admitted
+        .as_ref()
+        .and_then(|admitted| admitted.subprotocol.clone());
     let decide = move |_request: &HandshakeRequest,
                        response: HandshakeResponse|
      -> Result<HandshakeResponse, ErrorResponse> {
         match &refusal {
-            None => Ok(response),
+            None => Ok(naming_subprotocol(response, negotiated.as_deref())),
             Some(refusal) => Err(refusal.rendered(&refused_as.0, &refused_as.1)),
         }
     };
@@ -341,6 +390,73 @@ async fn serve_connection(
 /// refuse it, so the route execution simply succeeded — `200`, "the request succeeded"
 /// (RFC 9110 §15.3.1).
 const ROUTE_SUCCEEDED_STATUS: u16 = 200;
+
+/// The field a client OFFERS its subprotocols in and a server names the one it SELECTED in:
+/// "Sec-WebSocket-Protocol" (RFC 6455 §4.1, §4.2.2).
+const SEC_WEBSOCKET_PROTOCOL: &str = "sec-websocket-protocol";
+
+/// `response` — the `101 Switching Protocols` the WebSocket implementation wrote — naming the
+/// subprotocol this connection was established under, when one was negotiated.
+///
+/// RFC 6455 §4.2.2 has the server state the selected subprotocol in `Sec-WebSocket-Protocol`,
+/// and a client that offered any reads that field to learn which of them it is speaking: one
+/// that finds none treats the handshake as not following its offer. A connection established
+/// under no subprotocol names none, which is what the field being absent says.
+fn naming_subprotocol(
+    mut response: HandshakeResponse,
+    subprotocol: Option<&str>,
+) -> HandshakeResponse {
+    let Some(selected) = subprotocol else {
+        return response;
+    };
+    match ::http::HeaderValue::from_str(selected) {
+        Ok(value) => {
+            response
+                .headers_mut()
+                .insert(::http::header::SEC_WEBSOCKET_PROTOCOL, value);
+        }
+        // A token no header value can carry is one this answer cannot state; the connection
+        // is still established, under no subprotocol.
+        Err(error) => tracing::debug!(
+            %error,
+            "the connection request's reply named a subprotocol that cannot be sent as a \
+             header value, so the handshake names none"
+        ),
+    }
+    response
+}
+
+/// The subprotocol an opening handshake is answered with: the one the CONNECTION REQUEST's
+/// own reply named, among those the client offered.
+///
+/// `$connect` is where the api chooses: a client offers its subprotocols in the handshake
+/// (RFC 6455 §4.1), the gateway hands that offer to the `$connect` route's integration as part
+/// of the connection request's event, and the subprotocol that reply names in its
+/// `Sec-WebSocket-Protocol` field is the one the `101` is answered with. An api whose reply
+/// names none selects none, and so does one naming a token the client did not offer — "the
+/// value ... MUST be one of the elements of the client's Sec-WebSocket-Protocol field"
+/// (RFC 6455 §4.2.2), so a selection outside the offer is not one a client can be answered.
+fn negotiated_subprotocol(
+    offered: &[String],
+    reply_fields: &[(String, String)],
+) -> Option<String> {
+    let mut selected = reply_fields
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(SEC_WEBSOCKET_PROTOCOL))
+        .flat_map(|(_, value)| subprotocol_tokens(value));
+    selected.find(|token| offered.contains(token))
+}
+
+/// The subprotocol tokens one field value lists: "1#token" (RFC 6455 §4.1), the
+/// comma-separated list a field of this kind carries (RFC 9110 §5.6.1).
+fn subprotocol_tokens(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .collect()
+}
 
 /// The bytes of one HTTP request HEAD, read up to and including the blank line that ends it,
 /// or `None` for a client that sent none within [`MAX_HEAD_BYTES`].
@@ -468,6 +584,15 @@ impl Offer {
         super::super::data_plane::path_of(&self.target)
     }
 
+    /// Every subprotocol this handshake OFFERED, in the order the client listed them: the
+    /// tokens of its `Sec-WebSocket-Protocol` field (RFC 6455 §4.1), which is what the api's
+    /// own selection has to be one of ([`negotiated_subprotocol`]).
+    fn offered_subprotocols(&self) -> Vec<String> {
+        self.header(SEC_WEBSOCKET_PROTOCOL)
+            .map(|offered| subprotocol_tokens(&offered))
+            .unwrap_or_default()
+    }
+
     /// This handshake as the request HEAD every reader of a request takes: the method, the
     /// request target as written, and each header FIELD LINE it carried, under the spelling the
     /// client sent it with.
@@ -553,6 +678,10 @@ struct Admitted {
     /// the stage its frames are counted under, so the publisher resolved for the handshake is
     /// carried on rather than resolved again per frame.
     metrics: StageMetrics,
+    /// The subprotocol this connection was established under: the one the `$connect` route's
+    /// reply selected among those the client offered ([`negotiated_subprotocol`]), which the
+    /// `101` names. `None` when the connection speaks no subprotocol.
+    subprotocol: Option<String>,
 }
 
 /// How a handshake this endpoint does not complete is answered: an HTTP status, and the
@@ -618,6 +747,16 @@ impl Refusal {
             // what they are, so no media type is stated for them.
             RefusalBody::Backend(body) => body.clone(),
         };
+        // How many bytes of body follow the head, which is what a client reads the body AT
+        // ALL by: a refusal of an upgrade is an ordinary HTTP response, and a response whose
+        // body's length is neither declared nor delimited is a body no client can read —
+        // "a sender MUST NOT send a Content-Length header field … unless the message's
+        // framing is known" turned the other way round (RFC 9112 §6). Without it a WebSocket
+        // client reports the refusal with no body, so the sentence it carries, and the ids of
+        // the call it names, reach nobody.
+        if let Some(body) = body.as_deref() {
+            response = response.header(::http::header::CONTENT_LENGTH, body.len());
+        }
         response.body(body).unwrap_or_else(|_| {
             ::http::Response::builder()
                 .status(super::super::data_plane::UNPLACEABLE_STATUS)
@@ -675,8 +814,10 @@ impl Refusal {
 ///    ([`super::super::data_plane::serves_default_endpoint_as_deployed`]);
 /// 3. the AUTHORIZATION the `$connect` route carries is applied before anything that route
 ///    fronts ([`super::connect_authorization`]): a handshake that presents no credential to a
-///    route whose `AuthorizationType` is `AWS_IAM` is `403` `{"message":"Forbidden"}`, and so is
-///    one whose credential did not AUTHENTICATE against the emulator this socket was opened by,
+///    route whose `AuthorizationType` is `AWS_IAM` is `403`
+///    `{"message":"Missing Authentication Token"}` and one whose credential did not
+///    AUTHENTICATE against the emulator this socket was opened by is `403`
+///    `{"message":"Forbidden"}`,
 ///    a handshake missing an identity source is
 ///    `401` `{"message":"Unauthorized"}` with the authorizer never invoked, and past that
 ///    precondition the authorizer's own function decides — a DENY is `403`
@@ -731,6 +872,14 @@ async fn admission(
             Some(callback),
         ),
     };
+    // And WHO that credential speaks for, which every call of the connection reports under
+    // `requestContext.identity`: read once, here, from the only call a client signs. A
+    // credential that did not authenticate names nobody — the principal a call is attributed
+    // to is the one whose secret signed the handshake.
+    let caller_identity = (credential == Credential::Authenticated)
+        .then(|| offer.head())
+        .flatten()
+        .and_then(|head| served_by.caller_identity(&head));
     // The stage this handshake names, read the way the service endpoint reads it: the path's
     // first segment, or the stage behind the endpoint marker a client that rewrote the
     // announced URI into a path carries. A marker naming another api names no stage of this
@@ -744,6 +893,7 @@ async fn admission(
         offer,
         connection_id,
         credential,
+        caller_identity,
     ) {
         Ok(offered) => offered,
         Err(refusal) => return Decided::refused(None, refusal),
@@ -788,16 +938,19 @@ async fn admission(
             }
         }
     }
-    let admitted = |connection: Connection, connect_status: u16| Admitted {
-        connection,
-        metrics: metrics.clone(),
-        connect_status,
+    let admitted = |connection: Connection, connect_status: u16, subprotocol: Option<String>| {
+        Admitted {
+            connection,
+            metrics: metrics.clone(),
+            connect_status,
+            subprotocol,
+        }
     };
     let Some(connect) = offered.connect else {
         // No `$connect` route: there is nothing to refuse the connection, and no integration
-        // was sent the connection request.
+        // was sent the connection request — and so nothing selected a subprotocol either.
         metrics.served(route, CallOutcome::Served);
-        return Decided::admitted(admitted(connection, ROUTE_SUCCEEDED_STATUS));
+        return Decided::admitted(admitted(connection, ROUTE_SUCCEEDED_STATUS, None));
     };
     // The connection request IS sent to the `$connect` route's integration from here.
     metrics.connect_dispatched(route);
@@ -814,7 +967,11 @@ async fn admission(
             // status that message's record reports.
             let status = dispatch::reply_status(answered.status_code.as_deref())
                 .unwrap_or(ROUTE_SUCCEEDED_STATUS);
-            Decided::admitted(admitted(connection, status))
+            // And the subprotocol that same reply SELECTED, among the ones this handshake
+            // offered: the connection request is where an api chooses one.
+            let subprotocol =
+                negotiated_subprotocol(&offer.offered_subprotocols(), &answered.headers);
+            Decided::admitted(admitted(connection, status, subprotocol))
         }
         Ok(answered) => {
             // The STATUS the integration answered is what the handshake is refused with, and
@@ -945,6 +1102,7 @@ fn offered(
     offer: &Offer,
     connection_id: &str,
     credential: Credential,
+    caller_identity: Option<event::CallerIdentity>,
 ) -> Result<Offered, Refusal> {
     let store = state.lock();
     let Some((api, stage, deployed)) = integration::deployed(&store, api_id, stage_name) else {
@@ -999,6 +1157,7 @@ fn offered(
             // Filled in by the authorizer's own decision, when a route names one.
             authorizer_context: None,
             authorizer_principal: None,
+            caller_identity,
         },
         authorizer,
         connect: integration::select_route_key(deployed, dispatch::CONNECT_ROUTE_KEY),

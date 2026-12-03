@@ -71,6 +71,11 @@ const CONTROL_PLANE_SIGNING_NAME: &str = "apigateway";
 const FORBIDDEN: u16 = 403;
 const FORBIDDEN_MESSAGE: &str = "Forbidden";
 
+/// The sentence the same status carries for a handshake that presented NO credential at all,
+/// which is a different class to the client: it has yet to sign its request, where a refused
+/// credential was presented and did not admit the call.
+const MISSING_TOKEN_MESSAGE: &str = "Missing Authentication Token";
+
 /// The members a refusal the gateway states on this plane carries, and nothing else: the
 /// sentence, and the two ids that name the call. Both ids are per-request values.
 const REFUSAL_MEMBERS: [&str; 3] = ["connectionId", "message", "requestId"];
@@ -581,8 +586,9 @@ struct Row {
     case: &'static str,
     signed: Signed,
     altered: bool,
-    /// `None` for a handshake that has to complete, and the status a refused one carries.
-    refused: Option<u16>,
+    /// `None` for a handshake that has to complete, and the status and sentence a refused one
+    /// carries.
+    refused: Option<(u16, &'static str)>,
 }
 
 const ROWS: &[Row] = &[
@@ -596,31 +602,33 @@ const ROWS: &[Row] = &[
         case: "the same credential, signed for this service's control plane instead",
         signed: Signed::Published(CONTROL_PLANE_SIGNING_NAME),
         altered: false,
-        refused: Some(FORBIDDEN),
+        refused: Some((FORBIDDEN, FORBIDDEN_MESSAGE)),
     },
     Row {
         case: "correctly signed, then the request target altered after signing",
         signed: Signed::Published(INVOKE_SIGNING_NAME),
         altered: true,
-        refused: Some(FORBIDDEN),
+        refused: Some((FORBIDDEN, FORBIDDEN_MESSAGE)),
     },
     Row {
         case: "the published access key id with another secret",
         signed: Signed::AnotherSecret,
         altered: false,
-        refused: Some(FORBIDDEN),
+        refused: Some((FORBIDDEN, FORBIDDEN_MESSAGE)),
     },
     Row {
         case: "an access key id this emulator never issued",
         signed: Signed::NeverIssued,
         altered: false,
-        refused: Some(FORBIDDEN),
+        refused: Some((FORBIDDEN, FORBIDDEN_MESSAGE)),
     },
     Row {
         case: "no AWS credential at all",
         signed: Signed::Not,
         altered: false,
-        refused: Some(FORBIDDEN),
+        // Nothing was presented to authenticate, which is the missing-token class rather than
+        // the forbidden one a refused credential earns.
+        refused: Some((FORBIDDEN, MISSING_TOKEN_MESSAGE)),
     },
     Row {
         case: "the credential this emulator published again, after every refusal above",
@@ -693,7 +701,7 @@ async fn an_iam_connect_route_admits_the_signature_this_emulator_verifies() {
         .await;
         match row.refused {
             None => assert_completed(case, &answered),
-            Some(status) => assert_refused(case, &answered, status, FORBIDDEN_MESSAGE),
+            Some((status, message)) => assert_refused(case, &answered, status, message),
         }
     }
 

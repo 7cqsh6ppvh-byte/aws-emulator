@@ -9,12 +9,14 @@
 //! > `Route$AuthorizationType` is "NONE for open access … AWS_IAM for using AWS IAM
 //! > permissions", so the connection request of a `$connect` route that declares `AWS_IAM` is
 //! > admitted only for a caller whose credential this emulator accepts: an RFC 6455 opening
-//! > handshake presenting none at all is refused `403` `{"message":"Forbidden"}` — the
-//! > gateway's own refusal, with nothing the route fronts reached — and one presenting a
-//! > credential is past this step, verified wherever the emulator serving it verifies
-//! > signatures. A `$connect` route declaring `NONE` is open access and is served with no
-//! > credential at all, and an api holding no `$connect` route requires none either: the type
-//! > the ROUTE declares is what decides.
+//! > handshake presenting none at all is refused `403`
+//! > `{"message":"Missing Authentication Token"}` — the gateway's own refusal of a request
+//! > that carried nothing to authenticate, with nothing the route fronts reached — and one
+//! > presenting a credential is past this step, verified wherever the emulator serving it
+//! > verifies signatures, and refused `403` `{"message":"Forbidden"}` where that credential
+//! > does not admit it. A `$connect` route declaring `NONE` is open access and is served with
+//! > no credential at all, and an api holding no `$connect` route requires none either: the
+//! > type the ROUTE declares is what decides.
 //!
 //! The same question the HTTP plane asks of an `AWS_IAM` route's caller
 //! (`http_api_signed_invoke.rs`), asked at the handshake instead of at an invoke. What this is
@@ -28,9 +30,9 @@
 //! > emulator the operation that opened it was given, and that handle is what the accepted
 //! > credentials and the credential store are reached through, so it builds the context the
 //! > verification needs from the head it read off the wire. A handshake carrying NO credential
-//! > is therefore refused there exactly as it is at the service endpoint, and one carrying a
-//! > credential is past this step wherever the emulator serving it verifies signatures — the
-//! > two addressings of one api cannot answer a caller differently.
+//! > is therefore refused there exactly as it is at the service endpoint, in the same class,
+//! > and one carrying a credential is past this step wherever the emulator serving it verifies
+//! > signatures — the two addressings of one api cannot answer a caller differently.
 //!
 //! What a handshake this step LETS THROUGH earns here is the answer of the connection request's
 //! own integration, and the `MOCK` integration every row's `$connect` route fronts reaches no
@@ -61,11 +63,12 @@ use crate::websocket_connect_identity_source_socket_answer::{
 use crate::websocket_handshake_data_plane::{message, send, Answer, CLIENT_KEY};
 use crate::websocket_transport_data_plane::dial_loopback;
 
-/// The status and sentence the gateway refuses a connection request whose credential did not
-/// admit it with — one class for a credential absent and one that did not authenticate, so a
-/// client cannot tell which it was.
+/// The status the gateway refuses a connection request whose credential did not admit it
+/// with, and the sentence it words a request that presented NO credential at all in — its own
+/// class, told apart from the `Forbidden` a credential that did not authenticate earns, which
+/// `websocket_connect_signed_handshake.rs` drives against real signatures.
 const FORBIDDEN: u16 = 403;
-const FORBIDDEN_MESSAGE: &str = "Forbidden";
+const MISSING_TOKEN_MESSAGE: &str = "Missing Authentication Token";
 
 /// The status and sentence a handshake this step LET THROUGH earns: see the module docs.
 const LET_THROUGH: u16 = 500;
@@ -299,7 +302,7 @@ const ROWS: &[Row] = &[
         connect: Connect::Declaring("AWS_IAM"),
         fields: &[],
         query: "",
-        expected: (FORBIDDEN, FORBIDDEN_MESSAGE),
+        expected: (FORBIDDEN, MISSING_TOKEN_MESSAGE),
     },
     Row {
         case: "an AWS_IAM $connect route reached with a bearer token, which is no AWS \
@@ -307,7 +310,7 @@ const ROWS: &[Row] = &[
         connect: Connect::Declaring("AWS_IAM"),
         fields: &[("authorization", BEARER_FIELD)],
         query: "",
-        expected: (FORBIDDEN, FORBIDDEN_MESSAGE),
+        expected: (FORBIDDEN, MISSING_TOKEN_MESSAGE),
     },
     Row {
         case: "an AWS_IAM $connect route reached with a query parameter that only begins like \
@@ -315,7 +318,7 @@ const ROWS: &[Row] = &[
         connect: Connect::Declaring("AWS_IAM"),
         fields: &[],
         query: "X-Amz-Credentials=1",
-        expected: (FORBIDDEN, FORBIDDEN_MESSAGE),
+        expected: (FORBIDDEN, MISSING_TOKEN_MESSAGE),
     },
     Row {
         case: "an AWS_IAM $connect route reached with a credential in the Authorization field",

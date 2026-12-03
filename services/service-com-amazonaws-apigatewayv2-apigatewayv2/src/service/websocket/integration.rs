@@ -59,6 +59,14 @@ pub struct Answered {
     /// The payload a TWO-WAY route sends back to the client, when the integration produced
     /// one.
     pub payload: Option<Vec<u8>>,
+    /// The response HEADER FIELDS the integration's reply named, by lowercased name — what a
+    /// backend states about the call beside its status.
+    ///
+    /// Only a reply a BACKEND wrote carries any: the one answer of this plane they decide is
+    /// the opening handshake's own, where the `$connect` route's reply names the subprotocol
+    /// the api selected ([`super::transport`]), and a `MOCK` integration reaches no backend
+    /// to state one.
+    pub headers: Vec<(String, String)>,
 }
 
 /// One call's route and integration, read out of the store under ONE lock and OWNED from
@@ -180,6 +188,7 @@ pub async fn perform(
         return Ok(Answered {
             status_code: reply.status_code,
             payload: reply.payload.map(String::into_bytes),
+            headers: Vec::new(),
         });
     }
     if !crate::state::is_lambda_proxy_integration(
@@ -294,11 +303,12 @@ async fn lambda_proxy(
     }
     // The function answered something the gateway cannot read as the reply a proxy
     // integration owes, which is the integration's own failure rather than the route's.
-    let (status, body) = proxy_response::websocket_reply(&ran.payload)
+    let reply = proxy_response::websocket_reply(&ran.payload)
         .map_err(|malformed| Unserved::UnreadableReply(malformed.reason))?;
     Ok(Answered {
-        status_code: Some(status.to_string()),
-        payload: (!body.is_empty()).then_some(body),
+        status_code: Some(reply.status.to_string()),
+        payload: (!reply.body.is_empty()).then_some(reply.body),
+        headers: reply.headers,
     })
 }
 

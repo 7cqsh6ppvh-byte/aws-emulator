@@ -30,8 +30,10 @@
 //! ([`super::Render::perform`]) — evaluating an expression against the call is the renderer's
 //! own work, because only the renderer holds the call.
 //!
-//! The directives that are none of those three (`#macro`, `#parse`, `#break`, a comment) stay
-//! unperformed, and a template carrying one is refused before rendering.
+//! The directives that are none of those three (`#macro`, `#parse`, `#break`) stay
+//! unperformed, and a template carrying one is refused before rendering. A COMMENT is not one
+//! of them: it states nothing about the call and renders nothing, which is a rendering this
+//! plane can produce exactly ([`Directive::Comment`]).
 
 use ::service_common::velocity_template::{Access, Expr, Parse, Reference};
 
@@ -54,6 +56,9 @@ pub(super) enum Directive {
     Else,
     /// `#end`
     End,
+    /// `## …` to the end of the line, or `#* … *#`: a COMMENT, which states nothing about the
+    /// call and renders nothing.
+    Comment,
 }
 
 /// One OVERRIDE a template states: which side of the call it names, which parameter of that
@@ -160,6 +165,9 @@ pub(super) fn directive_at(
     glyphs: &[char],
     at: usize,
 ) -> Option<Result<(Directive, usize), String>> {
+    if let Some(next) = comment_at(glyphs, at) {
+        return Some(Ok((Directive::Comment, next)));
+    }
     let mut parse = Parse::at(glyphs, at);
     let name = parse.directive_name()?;
     match name.as_str() {
@@ -211,6 +219,30 @@ pub(super) fn directive_at(
         // template carrying it before rendering, and a `#` followed by anything else is text.
         _ => None,
     }
+}
+
+/// Where the COMMENT that starts at `at` (the index of a `#`) ENDS, or `None` when the text
+/// there is no comment.
+///
+/// The language writes a comment in two forms, and both render nothing: `##` runs to the end
+/// of its line, and `#*` runs to the closing `*#`. One that is never closed runs to the end of
+/// the template, which is what the language does with it — a template is not refused for it,
+/// because the text after an opening marker is comment either way.
+///
+/// The scanning is the shared reader's own ([`Parse::skip_line`], [`Parse::skip_until`]), so no
+/// second reading of where a comment ends exists here.
+fn comment_at(glyphs: &[char], at: usize) -> Option<usize> {
+    let mut parse = Parse::at(glyphs, at);
+    let marker = parse.peek(1)?;
+    parse.at = at.saturating_add(2);
+    match marker {
+        '#' => parse.skip_line(),
+        '*' => {
+            parse.skip_until(&['*', '#']);
+        }
+        _ => return None,
+    }
+    Some(parse.at)
 }
 
 /// The HEADER of a `#foreach`: the name each pass binds and the expression it iterates, read
@@ -304,6 +336,7 @@ mod tests {
                     Directive::ElseIf(_) => "elseif".to_string(),
                     Directive::Else => "else".to_string(),
                     Directive::End => "end".to_string(),
+                    Directive::Comment => "comment".to_string(),
                 };
                 (shape, next)
             })
@@ -432,6 +465,13 @@ mod tests {
                 "override response status",
                 44,
             ),
+            // A COMMENT, in both forms the language writes one: it states nothing about the
+            // call, and what it covers — the rest of its line, or the text up to the closing
+            // marker — renders nothing.
+            ("a line comment", "## note\n{\"a\": 1}", "comment", 8),
+            ("a line comment ending the template", "## note", "comment", 7),
+            ("a block comment", "#* note *#{\"a\": 1}", "comment", 10),
+            ("a block comment never closed", "#* note", "comment", 7),
         ];
         for (case, template, shape, next) in rows {
             let actual = read(template);

@@ -71,6 +71,22 @@ pub const FORBIDDEN_MESSAGE: &str = "Forbidden";
 /// The status that sentence is answered with.
 pub const FORBIDDEN_STATUS: u16 = 403;
 
+/// The sentence the `execute-api` plane of a WEBSOCKET api refuses a call that presents NO
+/// CREDENTIAL to a route requiring one with: `403`
+/// `{"message":"Missing Authentication Token"}`.
+///
+/// It is the class API Gateway keeps for a request that carried nothing to authenticate — the
+/// body of its own `MISSING_AUTHENTICATION_TOKEN` gateway response, which the sibling REST
+/// data plane of API Gateway answers an unsigned call to an `AWS_IAM` method with
+/// (`service_com_amazonaws_apigateway_backplanecontrolservice::service::invoke::unrouted_call`)
+/// — and it is told APART from [`FORBIDDEN_MESSAGE`], the answer for a credential that WAS
+/// presented and did not admit the call. A client acts on the two differently: one says to sign
+/// the request at all, the other that the credential it signed with does not admit it.
+///
+/// An HTTP api's plane has no gateway responses and words both as [`FORBIDDEN_MESSAGE`], so
+/// this sentence is the WEBSOCKET plane's ([`crate::service::websocket`]).
+pub const MISSING_AUTHENTICATION_TOKEN_MESSAGE: &str = "Missing Authentication Token";
+
 /// Whether `status` is a CLIENT error: one of the `4xx` class, whose cause is the call rather
 /// than the api serving it.
 ///

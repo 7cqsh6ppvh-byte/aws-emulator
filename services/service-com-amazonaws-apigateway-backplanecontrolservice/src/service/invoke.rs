@@ -3804,8 +3804,10 @@ const VELOCITY_DIRECTIVES: &[&str] = &[
 /// `#set`, which states a BINDING of a name to a value of the call, the conditional family,
 /// which states a CHOICE between two pieces of the template decided by those same values, and
 /// `#foreach`, which states a REPETITION of one piece of it per element of a collection among
-/// them — all performed by the renderer ([`mapping_template`]). Every other directive (a
-/// macro, an include, a `#break`, a comment) is left unperformed.
+/// them — all performed by the renderer ([`mapping_template`]) — beside the COMMENT, which
+/// states nothing at all and renders nothing (read by its MARKER rather than by a name, so it
+/// is not in this list). Every other directive (a macro, an include, a `#break`) is left
+/// unperformed.
 const PERFORMED_DIRECTIVES: &[&str] = &["set", "if", "elseif", "else", "end", "foreach"];
 
 /// Whether `template` carries a Velocity directive this emulator does NOT perform — a
@@ -3860,7 +3862,11 @@ fn carries_directive(template: &str, performed_aside: bool) -> bool {
 /// continue. `performed_aside` leaves out the directives this emulator performs.
 fn carries_directive_at(rest: &str, performed_aside: bool) -> bool {
     if rest.starts_with('#') || rest.starts_with('*') {
-        return true;
+        // A COMMENT MARKER. The mapping-template renderer PERFORMS a comment — it states
+        // nothing about the call and renders nothing — so it is not a directive left
+        // unperformed; a renderer that performs no directive at all (a gateway response's
+        // template) still has to know the template carries one.
+        return !performed_aside;
     }
     let directive = rest.strip_prefix('{').unwrap_or(rest);
     VELOCITY_DIRECTIVES

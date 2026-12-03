@@ -228,6 +228,7 @@ mod tests {
             stage_variables: BTreeMap::new(),
             authorizer_context: None,
             authorizer_principal: None,
+            caller_identity: None,
         }
     }
 

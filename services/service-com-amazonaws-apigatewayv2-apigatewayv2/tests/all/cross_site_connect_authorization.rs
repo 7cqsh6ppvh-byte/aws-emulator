@@ -10,7 +10,8 @@
 //! > decide only which seam of this service answers the handshake — the request's own
 //! > operation, or the routing-error seam the front door leaves it to — so the answer a
 //! > `$connect` route's authorization owes is the SAME for both: an `AWS_IAM` route reached
-//! > with no credential at all is refused `403` `{"message":"Forbidden"}` however the
+//! > with no credential at all is refused `403`
+//! > `{"message":"Missing Authentication Token"}` however the
 //! > handshake was labelled, and one that carries a credential is past that step either way.
 //! > `Route$AuthorizationType` is "NONE for open access … AWS_IAM for using AWS IAM
 //! > permissions" (`smithy_query(query="shape", shape="Route")`), which names no browser
@@ -35,10 +36,11 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::api_lifecycle::{as_str, call, emulator, mock_integration, REGION};
 use crate::websocket_handshake_data_plane::{message, send, Answer, CLIENT_KEY};
 
-/// The status and sentence the gateway refuses a connection request whose credential did not
-/// admit it with.
+/// The status the gateway refuses a connection request whose credential did not admit it
+/// with, and the sentence it words a request that presented NO credential at all in — which is
+/// its own class, told apart from the `Forbidden` a refused credential earns.
 const FORBIDDEN: u16 = 403;
-const FORBIDDEN_MESSAGE: &str = "Forbidden";
+const MISSING_TOKEN_MESSAGE: &str = "Missing Authentication Token";
 
 /// The status and sentence a handshake this step LET THROUGH earns: see the module docs.
 const LET_THROUGH: u16 = 500;
@@ -216,8 +218,8 @@ async fn an_iam_connect_route_refuses_an_uncredentialed_handshake_however_it_is_
         );
         assert_eq!(
             message(&answer),
-            FORBIDDEN_MESSAGE,
-            "case {case:?}: expected the {FORBIDDEN_MESSAGE:?} body, got {}",
+            MISSING_TOKEN_MESSAGE,
+            "case {case:?}: expected the {MISSING_TOKEN_MESSAGE:?} body, got {}",
             answer.summary()
         );
         assert_ne!(

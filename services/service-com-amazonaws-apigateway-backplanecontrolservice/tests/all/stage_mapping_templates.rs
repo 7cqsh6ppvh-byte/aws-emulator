@@ -222,6 +222,27 @@ fn rendered_rows() -> Vec<Rendered> {
             query: "",
             body: "POST beta",
         },
+        // A COMMENT states nothing about the call and renders nothing, so what the client
+        // reads is the body beside it — in both forms the language writes one, and with the
+        // line break that ends a line comment gone the way the language ends it.
+        Rendered {
+            case: "a line comment above the body",
+            template: "## what the body below states\n{\"ok\":true}",
+            query: "",
+            body: r#"{"ok":true}"#,
+        },
+        Rendered {
+            case: "a block comment inside the body",
+            template: r#"{"ok":#* stated by the integration *#true}"#,
+            query: "",
+            body: r#"{"ok":true}"#,
+        },
+        Rendered {
+            case: "a comment beside a reference the call has a value for",
+            template: "## the tenant the client asked for\n{\"tenant\":\"$input.params('tenant')\"}",
+            query: "?tenant=acme",
+            body: r#"{"tenant":"acme"}"#,
+        },
     ]
 }
 
@@ -419,7 +440,6 @@ async fn a_template_this_emulator_does_not_render_is_a_configuration_error() {
             "a directive this emulator does not perform",
             "#macro(item)x#end\n{\"a\":1}\n",
         ),
-        ("a comment directive", "## a comment"),
         (
             "a transformation this emulator does not perform",
             r#"{"parsed":"$util.parseJson($input.body)"}"#,

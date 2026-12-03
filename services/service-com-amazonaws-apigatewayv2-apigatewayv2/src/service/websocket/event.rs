@@ -111,6 +111,39 @@ pub struct Connection {
     pub authorizer_context: Option<Value>,
     /// The principal a policy-document authorizer named.
     pub authorizer_principal: Option<String>,
+    /// WHO the credential the opening handshake presented speaks for, which every call of
+    /// this connection reports under `requestContext.identity` ([`CallerIdentity`]).
+    ///
+    /// Read ONCE, from the connection request's own credential, and carried for the
+    /// connection's whole life: the handshake is the only call a client signs — a frame
+    /// carries no credential of its own — so the caller a message is attributed to is the
+    /// caller that opened the connection. `None` for a handshake that presented no
+    /// credential this emulator resolved a principal for, where the members below are ones
+    /// the call has no value for.
+    pub caller_identity: Option<CallerIdentity>,
+}
+
+/// WHO a connection's calls are made as: the principal the credential the opening handshake
+/// presented speaks for, as `requestContext.identity` reports it.
+///
+/// `$context.identity.userArn` is "the Amazon Resource Name (ARN) of the effective user
+/// identified after authentication", `identity.accountId` "the AWS account ID associated with
+/// the request", `identity.caller` "the principal identifier of the caller that signed the
+/// request", `identity.user` "the principal identifier of the user that will be invoking the
+/// API" and `identity.accessKey` "the AWS access key associated with the request" (API
+/// Gateway, `$context` variables) — so each member here is read off the credential presented
+/// and the principal it resolved to, and none is invented.
+#[derive(Debug, Clone)]
+pub struct CallerIdentity {
+    /// The ARN of the principal that signed: an assumed-role session's own ARN for a
+    /// temporary credential, the IAM user's for a long-term key.
+    pub user_arn: String,
+    /// The account that principal belongs to.
+    pub account_id: String,
+    /// The principal's own identifier, which `caller` and `user` both report.
+    pub principal_id: String,
+    /// The access key id the handshake was signed with.
+    pub access_key: String,
 }
 
 impl Connection {
@@ -126,6 +159,29 @@ impl Connection {
     /// What the client named itself as, which the event reports under `identity`.
     pub fn user_agent(&self) -> Option<String> {
         field(&self.headers, USER_AGENT_HEADER)
+    }
+
+    /// The `requestContext.identity` of one call of this connection: what the gateway knows
+    /// about the CONNECTION (the address it was made from, what the client named itself as),
+    /// and the principal the opening handshake's own credential speaks for
+    /// ([`Connection::caller_identity`]).
+    ///
+    /// A member the call has no value for is LEFT OUT rather than written empty, the way every
+    /// other member of the context is: a connection opened with no credential reports the
+    /// address and the agent alone, which is what a handler and a mapping template find for it
+    /// at AWS.
+    fn identity(&self) -> Value {
+        let mut identity = Map::new();
+        identity.insert("sourceIp".to_string(), json!(LOOPBACK_SOURCE_IP));
+        identity.insert("userAgent".to_string(), json!(self.user_agent()));
+        if let Some(caller) = &self.caller_identity {
+            identity.insert("accountId".to_string(), json!(caller.account_id));
+            identity.insert("caller".to_string(), json!(caller.principal_id));
+            identity.insert("user".to_string(), json!(caller.principal_id));
+            identity.insert("userArn".to_string(), json!(caller.user_arn));
+            identity.insert("accessKey".to_string(), json!(caller.access_key));
+        }
+        Value::Object(identity)
     }
 
     /// What the gateway knows about one call of this connection, as the shared
@@ -312,13 +368,7 @@ fn request_context(
         "requestTimeEpoch".to_string(),
         json!(proxy_event::epoch_millis(now)),
     );
-    context.insert(
-        "identity".to_string(),
-        json!({
-            "sourceIp": LOOPBACK_SOURCE_IP,
-            "userAgent": connection.user_agent(),
-        }),
-    );
+    context.insert("identity".to_string(), connection.identity());
     context.insert("requestId".to_string(), json!(request_id));
     context.insert("domainName".to_string(), json!(connection.domain_name()));
     context.insert("connectionId".to_string(), json!(connection.connection_id));
@@ -387,6 +437,20 @@ mod tests {
             stage_variables: BTreeMap::from([("tenant".to_string(), "acme".to_string())]),
             authorizer_context,
             authorizer_principal,
+            caller_identity: None,
+        }
+    }
+
+    /// The same connection, opened with a credential that speaks for `user_arn`.
+    fn signed_connection(user_arn: &str) -> Connection {
+        Connection {
+            caller_identity: Some(CallerIdentity {
+                user_arn: user_arn.to_string(),
+                account_id: "000000000000".to_string(),
+                principal_id: "AROAEXAMPLEID:session".to_string(),
+                access_key: "ASIAEXAMPLEKEY".to_string(),
+            }),
+            ..connection(None)
         }
     }
 
@@ -655,5 +719,97 @@ mod tests {
             event.pointer("/body").is_none(),
             "a connection request has no body, so its authorizer event carries none: {event}"
         );
+    }
+
+    /// RULE: every call of a connection reports, under `requestContext.identity`, the
+    /// principal the credential the OPENING HANDSHAKE presented speaks for — the same
+    /// principal for each of the three calls, since only the handshake carries a credential —
+    /// and a connection opened with none reports those members not at all.
+    #[test]
+    fn every_call_reports_the_principal_the_handshake_was_signed_as() {
+        let user_arn = "arn:aws:sts::000000000000:assumed-role/sockets/session";
+        // The rows span the three calls a connection makes: the credential is read once, so
+        // each of them is attributed to the same caller.
+        let calls: [(&str, &str, Call); 3] = [
+            ("the connection request", "$connect", Call::Connect),
+            (
+                "a message",
+                "ping",
+                Call::Message(r#"{"action":"ping"}"#.to_string()),
+            ),
+            (
+                "the close",
+                "$disconnect",
+                Call::Disconnect {
+                    status_code: Some(1000),
+                    reason: None,
+                },
+            ),
+        ];
+        for (case, route_key, call) in calls {
+            let signed = signed_connection(user_arn);
+            let signed_event = event(&signed, route_key, &call);
+            for (member, pointer, expected) in [
+                ("the effective user", "/requestContext/identity/userArn", json!(user_arn)),
+                (
+                    "the account it belongs to",
+                    "/requestContext/identity/accountId",
+                    json!("000000000000"),
+                ),
+                (
+                    "the principal that signed",
+                    "/requestContext/identity/caller",
+                    json!("AROAEXAMPLEID:session"),
+                ),
+                (
+                    "the principal invoking the api",
+                    "/requestContext/identity/user",
+                    json!("AROAEXAMPLEID:session"),
+                ),
+                (
+                    "the key it signed with",
+                    "/requestContext/identity/accessKey",
+                    json!("ASIAEXAMPLEKEY"),
+                ),
+            ] {
+                let actual = signed_event.pointer(pointer).cloned().unwrap_or(Value::Null);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected {member} {expected} at {pointer}, got \
+                     {signed_event}"
+                );
+            }
+            // And a mapping template reads the same values, since the context a template
+            // reads is the one the event reports.
+            let context = template_context(&signed, route_key, &call);
+            assert_eq!(
+                context.get("identity.userArn").map(String::as_str),
+                Some(user_arn),
+                "case {case:?}: expected $context.identity.userArn to be {user_arn:?}, got \
+                 {context:?}"
+            );
+
+            // A connection opened with NO credential has no principal to report, so those
+            // members are left out — the address and the agent are all such a call carries.
+            let unsigned = connection(None);
+            let unsigned_event = event(&unsigned, route_key, &call);
+            for member in ["userArn", "accountId", "caller", "user", "accessKey"] {
+                let pointer = format!("/requestContext/identity/{member}");
+                assert_eq!(
+                    unsigned_event.pointer(&pointer),
+                    None,
+                    "case {case:?}: an unsigned connection reports no {member}, got \
+                     {unsigned_event}"
+                );
+            }
+            assert_eq!(
+                unsigned_event
+                    .pointer("/requestContext/identity/sourceIp")
+                    .cloned(),
+                Some(json!(LOOPBACK_SOURCE_IP)),
+                "case {case:?}: every call reports the address it was made from, got \
+                 {unsigned_event}"
+            );
+        }
     }
 }

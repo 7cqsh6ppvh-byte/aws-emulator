@@ -245,12 +245,74 @@ fn presented_request(head: &::http::request::Parts) -> Option<RtRequest> {
     RtRequest::try_from(built).ok()
 }
 
+/// The access key id a request PRESENTS, or `None` when it presents no SigV4 credential at
+/// all.
+///
+/// Both places one travels, the pair [`super::carries_sigv4_credential`] reads for presence:
+/// the `Credential=<akid>/<scope>` of the `Authorization` field an SDK signs with, read by the
+/// core's own reading of that field (`::engine::extract_akid`), and the `X-Amz-Credential`
+/// query parameter of a presigned URL, whose value is percent-encoded as a query parameter's
+/// is.
+///
+/// It names WHO signed, which is a different question from whether the signature verifies
+/// ([`credential`]): the key id alone admits nothing.
+pub(crate) fn presented_access_key_id(parts: &::http::request::Parts) -> Option<String> {
+    if parts
+        .headers
+        .get(::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("Credential="))
+    {
+        return Some(::engine::extract_akid(&parts.headers));
+    }
+    parts
+        .uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("X-Amz-Credential="))
+        .filter_map(|credential| {
+            ::percent_encoding::percent_decode_str(credential)
+                .decode_utf8()
+                .ok()
+        })
+        .filter_map(|credential| {
+            credential
+                .split('/')
+                .next()
+                .filter(|akid| !akid.is_empty())
+                .map(str::to_string)
+        })
+        .next()
+}
+
+/// WHO the credential a request presented speaks for: the principal the access key id in it
+/// names, resolved in the stores that hold the sessions and the long-term keys of this account
+/// (`crate::service::authorization::PrincipalStores`, the one reading of that question in this
+/// crate).
+///
+/// `None` for a request presenting no credential at all, for one whose session credential has
+/// expired — a credential that speaks for nobody — and wherever no credential store is
+/// reachable to resolve the key id in.
+///
+/// It is asked only of a credential that AUTHENTICATED ([`Credential::Authenticated`]): the
+/// principal a request is reported as is the one whose secret signed it, so a key id anybody
+/// could write into a field names nobody here.
+pub(crate) fn presented_principal(
+    parts: &::http::request::Parts,
+    stores: &crate::service::authorization::PrincipalStores,
+    credential_store: Option<&::emulator_server::CredentialStore>,
+) -> Option<::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state::Identity> {
+    let access_key_id = presented_access_key_id(parts)?;
+    stores.identity(&access_key_id, credential_store?)
+}
+
 /// `req` as the request parts the emulator's own authenticator reads: the method, the URI and
 /// every header, in the shapes `http` names them.
 ///
 /// `None` when the request cannot be re-presented — a method, a URI or a header value the `http`
 /// types refuse — which is a request no signature could have been computed over either.
-fn parts_of(req: &RtRequest) -> Option<::http::request::Parts> {
+pub(crate) fn parts_of(req: &RtRequest) -> Option<::http::request::Parts> {
     let mut builder = ::http::Request::builder()
         .method(req.method())
         .uri(req.uri());

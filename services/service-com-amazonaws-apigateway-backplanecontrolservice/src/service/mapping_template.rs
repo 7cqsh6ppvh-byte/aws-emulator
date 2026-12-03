@@ -52,9 +52,10 @@
 //!   own grammar gives for a string literal;
 //! * a `$input` reference to the payload where the call has no payload the template can
 //!   read (see [`TemplateInputs::payload`]);
-//! * a directive that is none of those three (`#macro`, `#parse`, `#break`, a comment), which
-//!   is a statement whose output this emulator does not decide; the caller checks for one
-//!   before rendering.
+//! * a directive that is none of those three (`#macro`, `#parse`, `#break`), which is a
+//!   statement whose output this emulator does not decide; the caller checks for one before
+//!   rendering. A COMMENT (`## …`, `#* … *#`) is NOT one of them: it states nothing and
+//!   renders nothing, which is what this plane renders it as.
 //!
 //! A `$` that opens no reference at all is literal text, exactly as the language treats it,
 //! so a template carrying no reference renders to itself.
@@ -183,6 +184,11 @@ impl Overrides {
 /// size, and close enough to it that what the stage's response cache may come to hold stays
 /// the same order as the configuration it was rendered from. Counted in BYTES, so the check
 /// is the length of the text built so far rather than a walk over it.
+///
+/// Derived from the template cap rather than written out, so a template this emulator STORES
+/// is always one it can RENDER: a ceiling below the longest stored template would refuse a
+/// configuration the service accepted, which reaches the caller as the gateway's own failure
+/// for a call the api is configured to serve.
 const MAX_RENDERED_BYTES: usize = 8 * crate::ops::put_integration::MAX_TEMPLATE_CHARS;
 
 /// Emulator resource guard, NOT an AWS quota: the work one rendering may do, counted in the
@@ -250,9 +256,9 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
     let mut at = 0usize;
     while at < glyphs.len() {
         // A directive is a statement about the call — a binding, a choice between two pieces
-        // of the template, or a repetition of one — and renders nothing itself; a `#` that
-        // opens none is text, which is what the language does with one (a colour, a fragment,
-        // a comment the caller already refused).
+        // of the template, a repetition of one, or a comment — and renders nothing itself; a
+        // `#` that opens none is text, which is what the language does with one (a colour, a
+        // fragment, a directive the caller already refused).
         if glyphs[at] == '#' {
             match directives::directive_at(&glyphs, at) {
                 Some(Ok((directive, next))) => {
@@ -621,6 +627,9 @@ impl Render<'_> {
                     })
                 }
             },
+            // A COMMENT says nothing about the call and renders nothing: rendering resumes
+            // past it, inside a branch this call takes and outside one alike.
+            Directive::Comment => {}
         }
         Ok(resumed)
     }
