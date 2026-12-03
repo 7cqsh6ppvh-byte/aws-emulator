@@ -11,10 +11,14 @@
 //! The rule under test, which every case below is one row of: `StartJobsQuery` persists
 //! the query the caller described and answers its id; the query leaves its non-terminal
 //! `SUBMITTED` status when the clock makes its completion due, at which point it matches
-//! the stored jobs — a job matching when ANY value of ANY filter matches the job detail
-//! its `JobsQueryFilterKey` names ("Note that MediaConvert queries jobs using OR logic")
-//! — and `GetJobsQueryResults` reports that status and, once complete, that page of jobs
-//! and the cursor for the batch after it.
+//! the stored jobs — a job matching when EVERY filter key the list names is satisfied, one
+//! key by ANY of the values it was paired with ("Note that MediaConvert queries jobs using
+//! OR logic", over one key's `Values` array) — and `GetJobsQueryResults` reports that
+//! status and, once complete, that page of jobs and the cursor for the batch after it.
+//!
+//! How the keys of ONE filter list narrow together, how a `queue` value is resolved and
+//! which direction the matches are reported in are pinned in
+//! `tests/all/jobs_query_filters_and_order.rs`.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -86,7 +90,11 @@ fn settings_with_codecs(file_input: &str, audio_codec: &str, video_codec: &str) 
 }
 
 /// Start a jobs query and return its reply.
-async fn start_query(emulator: &Emulator, body: Value) -> Reply {
+///
+/// `pub(crate)` for the same reason [`run_query`] is: one place that posts a query beats a
+/// second copy, so a suite elsewhere that drives `StartJobsQuery` directly — to assert how
+/// a request is refused, before any result exists — posts it the same way.
+pub(crate) async fn start_query(emulator: &Emulator, body: Value) -> Reply {
     emulator
         .send("POST", "/2017-08-29/jobsQueries", Some(body))
         .await
@@ -249,14 +257,15 @@ async fn seed_jobs(emulator: &Emulator) -> Fixture {
 }
 
 /// A completed jobs query reports exactly the jobs its filter list matches, with a job
-/// matching when ANY value of ANY filter matches the job detail that filter's key names.
+/// matching when every key the list names is satisfied by ANY of the values that key was
+/// paired with.
 ///
 /// The table spans the whole `JobsQueryFilterKey` catalogue — the eight values
 /// `smithy_query(query="shape",shape="JobsQueryFilterKey")` lists — plus the forms a
 /// filter list comes in: absent, one key with one value, one key with several values and
 /// several keys at once.
 #[tokio::test]
-async fn a_jobs_query_matches_on_any_value_of_any_filter() {
+async fn a_jobs_query_matches_any_value_of_every_filter_key() {
     let emulator = Emulator::new();
     pin_query_span(&emulator, SHORT_QUERY);
     let jobs = seed_jobs(&emulator).await;
@@ -366,15 +375,23 @@ async fn a_jobs_query_matches_on_any_value_of_any_filter() {
             json!({ "filterList": [{ "key": "videoCodec", "values": ["H_264", "MPEG2"] }] }),
             vec![&jobs.alpha, &jobs.gamma],
         ),
-        // "Note that MediaConvert queries jobs using OR logic": two filters of different
-        // keys match the UNION of what each matches, not the intersection.
+        // The OR is over one key's `Values` array: filters on DIFFERENT keys narrow
+        // together, so a job is kept only when it satisfies all of them.
         (
-            "two keys at once",
+            "two keys at once, which no job satisfies",
             json!({ "filterList": [
                 { "key": "videoCodec", "values": ["H_265"] },
                 { "key": "queue", "values": ["alpha"] }
             ] }),
-            vec![&jobs.alpha, &jobs.beta, &jobs.gamma],
+            vec![],
+        ),
+        (
+            "two keys at once, which one job satisfies",
+            json!({ "filterList": [
+                { "key": "videoCodec", "values": ["MPEG2"] },
+                { "key": "queue", "values": ["alpha"] }
+            ] }),
+            vec![&jobs.gamma],
         ),
         (
             "two keys, one matching nothing",
@@ -382,7 +399,7 @@ async fn a_jobs_query_matches_on_any_value_of_any_filter() {
                 { "key": "status", "values": ["PROGRESSING"] },
                 { "key": "audioCodec", "values": ["MP3"] }
             ] }),
-            vec![&jobs.beta],
+            vec![],
         ),
     ];
 
@@ -602,8 +619,8 @@ async fn a_completed_querys_results_do_not_change_under_the_caller() {
     );
 }
 
-/// The matches are ordered newest-first unless `order` asks otherwise, and paged at
-/// `maxResults` with a `nextToken` the caller hands to the next `StartJobsQuery` ("Use
+/// The matches are ordered newest-first, whichever `order` the request asks for, and paged
+/// at `maxResults` with a `nextToken` the caller hands to the next `StartJobsQuery` ("Use
 /// this string to request the next batch of jobs via the StartJobsQuery API") to get the
 /// batch after it, with nothing repeated or skipped.
 #[tokio::test]
@@ -612,13 +629,12 @@ async fn the_matches_are_ordered_and_paged() {
     pin_query_span(&emulator, SHORT_QUERY);
     let jobs = seed_jobs(&emulator).await;
     let newest_first = vec![jobs.gamma.clone(), jobs.beta.clone(), jobs.alpha.clone()];
-    let oldest_first = vec![jobs.alpha.clone(), jobs.beta.clone(), jobs.gamma.clone()];
 
-    // "Default varies by resource": the jobs readers report the most recent first.
-    for (case, order, expected) in [
-        ("no order", None, &newest_first),
-        ("DESCENDING", Some("DESCENDING"), &newest_first),
-        ("ASCENDING", Some("ASCENDING"), &oldest_first),
+    // A jobs query reports the most recent match first whatever direction was asked for.
+    for (case, order) in [
+        ("no order", None),
+        ("DESCENDING", Some("DESCENDING")),
+        ("ASCENDING", Some("ASCENDING")),
     ] {
         let mut body = json!({});
         if let Some(order) = order {
@@ -627,8 +643,8 @@ async fn the_matches_are_ordered_and_paged() {
         let results = run_query(&emulator, body).await;
         assert_eq!(
             &result_ids(&results),
-            expected,
-            "case {case:?}: expected {expected:?}, got {:?} from body {}",
+            &newest_first,
+            "case {case:?}: expected {newest_first:?}, got {:?} from body {}",
             result_ids(&results),
             results.body
         );

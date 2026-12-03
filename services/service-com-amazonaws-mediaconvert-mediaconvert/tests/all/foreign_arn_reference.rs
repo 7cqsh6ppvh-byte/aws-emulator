@@ -430,17 +430,16 @@ async fn a_job_and_template_reference_resolve_only_this_services_arn() {
 
 /// The readers take the same rule: a `queue` filter narrows by the queue this service's
 /// queue ARN names, and a value that is not one names the queue literally spelled by the
-/// whole value — of which this account holds none. `SearchJobs`' member is a queue
-/// REFERENCE, so a value naming no queue it holds is refused by the lookup
-/// (`tests/all/request_parameter_refusals.rs` owns that rule), while a jobs query's
-/// filter term is a value to match, so it simply keeps no job.
+/// whole value — of which this account holds none. Both members are queue REFERENCES
+/// (`SearchJobs$Queue` "Provide a queue name, or a queue ARN", a jobs query's `queue`
+/// filter key "Your Queue's name or ARN"), so a value naming no queue the account holds is
+/// refused by the lookup rather than narrowed to no job.
 #[tokio::test]
 async fn a_queue_filter_resolves_only_this_services_queue_arn() {
     let emulator = Emulator::new();
     pin_query_span(&emulator, SHORT_QUERY);
     let job_id = seed(&emulator).await;
     let on_fixture = BTreeSet::from([job_id.clone()]);
-    let none: BTreeSet<String> = BTreeSet::new();
 
     for Impostor { label, value } in queue_impostors() {
         assert_not_found(
@@ -455,17 +454,16 @@ async fn a_queue_filter_resolves_only_this_services_queue_arn() {
                 .await,
         );
 
-        let queried = run_query(
-            &emulator,
-            json!({ "filterList": [{ "key": "queue", "values": [value] }] }),
-        )
-        .await;
-        let reported: BTreeSet<String> = job_ids(&queried).into_iter().collect();
-        assert_eq!(
-            reported, none,
-            "case {label:?} ({value:?}): a jobs query must report no job, got {reported:?} \
-             from body {}",
-            queried.body
+        assert_not_found(
+            &format!("a jobs query's queue filter given {label} ({value:?})"),
+            "queue",
+            &emulator
+                .send(
+                    "POST",
+                    "/2017-08-29/jobsQueries",
+                    Some(json!({ "filterList": [{ "key": "queue", "values": [value] }] })),
+                )
+                .await,
         );
     }
 

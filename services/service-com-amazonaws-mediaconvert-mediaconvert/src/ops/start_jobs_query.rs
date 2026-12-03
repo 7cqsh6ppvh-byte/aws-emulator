@@ -2,7 +2,7 @@
 
 //! @op StartJobsQuery
 //! Start an asynchronous jobs query: `StartJobsQuery` persists the query the caller
-//! described (its filter list, order, page size and resume cursor) and answers the id
+//! described (its filter list, page size and resume cursor) and answers the id
 //! `GetJobsQueryResults` reads it back by. The query itself runs when the clock makes its
 //! completion due; see [`crate::state::JobsQueryRecord`].
 //!
@@ -276,17 +276,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no lock across the in-process call it makes.
         let outcome = {
             let mut state = state.lock();
+
+            // "queue - Your Queue's name or ARN": a value of THAT key is a REFERENCE to a
+            // queue resource rather than text to compare a job detail with, so it is
+            // resolved against the account's queues — in either form the key offers — before
+            // the query is created, exactly as every other door that resolves a queue
+            // reference does (`SearchJobs`' `queue`, a job's or a template's `queue` and its
+            // hop destinations). A reference that resolves to nothing is the lookup refusal
+            // every one of them answers (`crate::state::not_found_message`), never a query
+            // over a queue that is not there: that would report a page a caller cannot tell
+            // from a queue holding no jobs. The WHOLE query goes, because each value of the
+            // array is one such reference, so one that resolves to nothing is a reference
+            // the request made and the account cannot answer whatever its neighbours
+            // resolve to. The other keys name a job's own detail — a status, text to find in
+            // an input, a codec, an engine version label, an error code — which is a VALUE
+            // to compare and not a resource to look up, so only this key is resolved.
+            if let Some(unresolved) = terms.iter().find(|term| {
+                term.key == crate::state::JOBS_QUERY_FILTER_KEY_QUEUE
+                    && !state.holds_queue(&term.value)
+            }) {
+                return Err(StartJobsQueryErrorModeled::NotFoundException(NotFoundException {
+                    // The refusal names the filter KEY the reference arrived under, as the
+                    // other doors name the request member they read it from.
+                    message: Some(crate::state::not_found_message(&unresolved.key)),
+                })
+                .into());
+            }
+
             state.settle(now);
 
             // The id, the starting status, the matched page and the clock-owed completion
             // are all owned by `accept_jobs_query`, which also enforces the store's
-            // `MAX_JOBS_QUERIES` ceiling, so caller-driven growth is bounded.
+            // `MAX_JOBS_QUERIES` ceiling, so caller-driven growth is bounded. The query
+            // stores no direction of its own: `Order` names a sort direction for the
+            // listings whose order is a choice, while a jobs query reports its matches
+            // newest-first whichever value the request carried, so nothing a reader sees
+            // depends on it.
             let record = crate::state::JobsQueryRecord {
                 // `accept_jobs_query` mints and assigns the id, the status, the due instant
                 // and the page.
                 id: String::new(),
                 terms,
-                order: input.order,
                 max_results: input.max_results,
                 status: String::new(),
                 completes_at: None,

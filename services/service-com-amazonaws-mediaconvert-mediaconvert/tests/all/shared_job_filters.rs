@@ -205,8 +205,8 @@ fn reported(reply: &Reply) -> BTreeSet<String> {
 }
 
 /// One jobs query carrying one filter: one key with one value, which is the narrowing a row
-/// states (a query's filter list combines its terms with OR, so a single-term list reports
-/// exactly the jobs that term keeps).
+/// states (a query's filter list narrows on every key it names, so a list naming one key
+/// with one value reports exactly the jobs that one term keeps).
 async fn queried(emulator: &Emulator, detail: Detail, value: &str) -> Reply {
     run_query(
         emulator,

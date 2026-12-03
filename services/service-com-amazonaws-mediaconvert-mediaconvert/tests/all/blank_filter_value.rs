@@ -393,11 +393,13 @@ async fn a_filter_value_that_carries_characters_narrows_verbatim() {
     }
 
     // The jobs query's filter values take the same boundary: a value carrying characters is
-    // accepted, padding included.
-    for (label, value) in [
-        ("a plain name", "queue-a"),
-        ("a padded name a queue holds", " padded "),
-        ("a padded name no queue holds", " queue-a"),
+    // never the blank-value refusal, padding included — a `queue` value it resolves starts
+    // the query, and one no queue holds is the lookup refusal that resolving a reference
+    // answers with, never a 400 about the value's own shape.
+    for (label, value, resolved) in [
+        ("a plain name", "queue-a", true),
+        ("a padded name a queue holds", " padded ", true),
+        ("a padded name no queue holds", " queue-a", false),
     ] {
         let case = format!("StartJobsQuery with {label}");
         let started = emulator
@@ -409,15 +411,31 @@ async fn a_filter_value_that_carries_characters_narrows_verbatim() {
                 })),
             )
             .await;
-        assert_eq!(
-            started.status, 201,
-            "case {case:?}: expected HTTP 201, got {} with body {}",
-            started.status, started.body
-        );
-        assert!(
-            !started.string("/id").is_empty(),
-            "case {case:?}: an accepted query must answer its id, got body {}",
-            started.body
-        );
+        if resolved {
+            assert_eq!(
+                started.status, 201,
+                "case {case:?}: expected HTTP 201, got {} with body {}",
+                started.status, started.body
+            );
+            assert!(
+                !started.string("/id").is_empty(),
+                "case {case:?}: an accepted query must answer its id, got body {}",
+                started.body
+            );
+        } else {
+            assert_eq!(
+                started.status, 404,
+                "case {case:?}: a queue reference resolving to nothing must be refused, \
+                 expected HTTP 404, got {} with body {}",
+                started.status, started.body
+            );
+            assert_eq!(
+                started.error_type.as_deref(),
+                Some("NotFoundException"),
+                "case {case:?}: expected NotFoundException, got {:?} with body {}",
+                started.error_type,
+                started.body
+            );
+        }
     }
 }

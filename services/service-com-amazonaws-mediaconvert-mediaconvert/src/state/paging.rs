@@ -105,9 +105,10 @@ pub fn page_of_records<'a, R: PagedRecord>(
 ///   your partial input file name".
 ///
 /// `ListJobs` and `SearchJobs` both narrow the job set here, each passing the filters its
-/// own members offer; the jobs query takes the very same three tests one at a time
-/// ([`JobRecord::matches_filter`]), because its filter list combines them with OR rather
-/// than AND.
+/// own members offer; the jobs query narrows on the very same job details, one filter key at
+/// a time ([`JobRecord::matches_filter`]), because its filter list pairs each key with
+/// SEVERAL values and combines those with OR before the keys narrow together
+/// ([`JobsQueryRecord::matches`]).
 pub fn jobs_matching<'a>(
     jobs: impl Iterator<Item = &'a JobRecord> + 'a,
     queue: Option<&'a str>,
@@ -126,7 +127,10 @@ pub fn jobs_matching<'a>(
 /// Every paged reader of the job set goes through this one function — `ListJobs`, `SearchJobs`
 /// and the page a jobs query matches — so they all state the one default this listing
 /// documents. "Your most recently created jobs": ordered by creation time, newest first
-/// unless the caller asked for [`ORDER_ASCENDING`], with the id breaking ties.
+/// unless the caller asked for [`ORDER_ASCENDING`], with the id breaking ties. A jobs
+/// query asks for neither: its matches are newest-first whatever `Order` it carried, which
+/// is the direction its caller
+/// ([`ComAmazonawsMediaconvertMediaconvertState::accept_jobs_query`]) passes.
 ///
 /// `resume_from` is the ordering key a caller's `nextToken` decoded to.
 pub fn page_of_jobs<'a>(

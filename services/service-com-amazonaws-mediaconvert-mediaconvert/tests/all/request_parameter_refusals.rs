@@ -513,7 +513,16 @@ async fn a_page_size_outside_the_accepted_range_is_refused_in_one_sentence() {
 #[tokio::test]
 async fn a_filter_list_that_names_one_key_twice_is_refused() {
     let emulator = Emulator::new();
-
+    // The `queue` rows name queue REFERENCES, which the query resolves before it runs, so
+    // the second queue this table names is one the account holds (the first is the
+    // account's built-in queue). What a reference that resolves to nothing answers is a
+    // different rule (`tests/all/jobs_query_filters_and_order.rs`).
+    let created = emulator.create_queue(json!({ "name": "other-queue" })).await;
+    assert_eq!(
+        created.status, 201,
+        "the fixture queue must be created, got {} with body {}",
+        created.status, created.body
+    );
     // Every key the model declares, with a value of the kind that key compares.
     let keys: [(&str, &str, &str); 8] = [
         ("queue", "Default", "other-queue"),
@@ -728,8 +737,19 @@ async fn a_filter_value_longer_than_the_bound_states_its_length() {
         );
     }
 
-    // At the bound the value is one a filter may carry, so the query is started.
+    // At the bound the value is one a filter may carry, so the query is started. The key
+    // is a `queue` one, whose values the query resolves, so the queue that carries this
+    // name is created first: what the length check lets through is then answered by the
+    // query itself rather than by the lookup.
     let at_the_bound = "q".repeat(MAX_FILTER_VALUE_LENGTH);
+    let created = emulator
+        .create_queue(json!({ "name": at_the_bound.clone() }))
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "the queue named by the at-the-bound value must be created, got {} with body {}",
+        created.status, created.body
+    );
     let started = emulator
         .send(
             "POST",

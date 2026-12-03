@@ -3435,8 +3435,9 @@ impl JobRecord {
 /// One `(key, value)` pair of a jobs query's filter list: one `JobsQueryFilterKey` and
 /// one of the `Values` the caller paired with it.
 ///
-/// A filter naming several values becomes one term per value, because the match over
-/// them is an OR — see [`JobsQueryRecord::matches`].
+/// A filter naming several values becomes one term per value, because the match over the
+/// values of ONE key is an OR; the terms of DIFFERENT keys narrow together — see
+/// [`JobsQueryRecord::matches`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobsQueryTerm {
     pub key: String,
@@ -3470,8 +3471,6 @@ pub struct JobsQueryRecord {
     /// The filter list, one term per `(Key, value)` pair. At most
     /// [`MAX_JOBS_QUERY_TERMS`] of them.
     pub terms: Vec<JobsQueryTerm>,
-    /// The `Order` the caller asked the matches to be sorted in, if any.
-    pub order: Option<String>,
     /// "Optional. Number of jobs, up to twenty, that will be included in the jobs
     /// query."
     pub max_results: Option<i32>,
@@ -3492,23 +3491,34 @@ pub struct JobsQueryRecord {
 impl JobsQueryRecord {
     /// Whether `job` is one this query matches.
     ///
-    /// `JobsQueryFilter`'s own documentation: "Provide one or more JobsQueryFilter
-    /// objects, each containing a Key with an associated Values array. Note that
-    /// MediaConvert queries jobs using OR logic." So a job matches when it matches ANY
-    /// term — any value of any filter — and a query carrying no term at all narrows
-    /// nothing and matches every job, as a listing with no filter does. A stored query
-    /// has no term ONLY when the caller named no filter: a filter that would contribute
-    /// none — no key, or no value to compare the key's job detail with — is refused when
-    /// the query is started, so no filter list can widen a query by being dropped.
+    /// Every filter the list carries NARROWS the set, exactly as the filters of one
+    /// `ListJobs` or `SearchJobs` request do ([`jobs_matching`]): a job matches when it
+    /// satisfies EVERY key the list names, and within one key when it satisfies ANY of the
+    /// `Values` that key was paired with. `JobsQueryFilter`'s own documentation — "Provide
+    /// one or more JobsQueryFilter objects, each containing a Key with an associated Values
+    /// array. Note that MediaConvert queries jobs using OR logic" — is that OR over one
+    /// key's `Values` array; a list naming several keys asks the query to match all of
+    /// them, so a key no job satisfies leaves the page empty rather than widening it to
+    /// what the other keys keep.
+    ///
+    /// A query carrying no term at all narrows nothing and matches every job, as a listing
+    /// with no filter does. A stored query has no term ONLY when the caller named no
+    /// filter: a filter that would contribute none — no key, or no value to compare the
+    /// key's job detail with — is refused when the query is started, so no filter list can
+    /// widen a query by being dropped.
     ///
     /// `presets` is the account's presets, which a filter key naming a detail an output
     /// states by REFERENCE is resolved against ([`JobRecord::matches_filter`]).
     pub fn matches(&self, job: &JobRecord, presets: &BTreeMap<String, PresetRecord>) -> bool {
-        self.terms.is_empty()
-            || self
-                .terms
+        // One pass per key named, each testing only that key's own values, so every term
+        // is evaluated at most once per job whatever order the list arrived in.
+        let keys: BTreeSet<&str> = self.terms.iter().map(|term| term.key.as_str()).collect();
+        keys.into_iter().all(|key| {
+            self.terms
                 .iter()
-                .any(|term| job.matches_filter(&term.key, &term.value, presets))
+                .filter(|term| term.key == key)
+                .any(|term| job.matches_filter(key, &term.value, presets))
+        })
     }
 
     /// The result page this query reports — the ids it matched and the cursor for the
@@ -4255,7 +4265,12 @@ impl ComAmazonawsMediaconvertMediaconvertState {
         let presets = &self.presets;
         let page = page_of_jobs(
             self.jobs.values().filter(|job| record.matches(job, presets)),
-            record.order.as_deref(),
+            // A jobs query reports its matches newest-first, whatever `Order` the request
+            // asked for, and its `nextToken` pages walk that one sequence: the member names
+            // a direction for the listings whose own order is a choice, while this query
+            // has a fixed one, so the ordering is stated here rather than read off the
+            // request.
+            Some(ORDER_DESCENDING),
             resume_from,
             record.max_results,
         );
