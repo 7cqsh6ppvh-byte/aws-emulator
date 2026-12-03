@@ -168,7 +168,7 @@ impl ResolvedKey {
 #[derive(Debug, Clone)]
 pub enum KeyRefusal {
     /// No key of that identifier exists: the modelled `ResourceNotFoundException`,
-    /// whose `ResourceId` is the identifier the request named.
+    /// whose `ResourceId` is the missing resource as [`missing_resource`] names it.
     NotFound(String),
     /// The key exists but cannot perform the request: the modelled
     /// `ValidationException`, worded by the message.
@@ -177,6 +177,31 @@ pub enum KeyRefusal {
     /// `InternalServerException`, worded by the message.
     Unavailable(String),
 }
+
+/// How this service names the resource a `ResourceNotFoundException` reports missing:
+/// the ACCOUNT-QUALIFIED name of what the request addressed.
+///
+/// A `KeyIdentifier` is one of the forms the modelled `KeyArnOrKeyAliasType` admits: an
+/// ARN, which already carries the account that holds the resource, or the bare
+/// `alias/<name>` form, which is a name inside the caller's OWN account and identifies
+/// nothing on its own. So an identifier that names its account is reported exactly as
+/// carried, and one that does not is reported qualified by the account this emulator
+/// presents ([`::engine::emulator_account_id`]) — `<account>/alias/<name>`, which is
+/// the alias as the account that holds it names it.
+///
+/// One reading for every operation here, so what a caller is told is missing does not
+/// depend on which operation it addressed the key through.
+#[must_use]
+pub fn missing_resource(identifier: &str) -> String {
+    if identifier.starts_with(ARN_PREFIX) {
+        return identifier.to_string();
+    }
+    format!("{}/{identifier}", ::engine::emulator_account_id())
+}
+
+/// What every ARN form of the modelled `KeyArnOrKeyAliasType` begins with, and the bare
+/// `alias/<name>` form does not.
+const ARN_PREFIX: &str = "arn:";
 
 /// How this service states that a key cannot be used because of the modes of use it
 /// carries: the mode the operation needs, and the key it asked for it on.
@@ -302,11 +327,11 @@ fn with_key<Eng: Send + Sync + 'static, T>(
     let now = key_store::now();
     let keys = keys.lock();
     let Some(key) = keys.key(identifier) else {
-        return Err(KeyRefusal::NotFound(identifier.to_string()));
+        return Err(KeyRefusal::NotFound(missing_resource(identifier)));
     };
     let state = key.effective_state(now);
     if state == key_store::KEY_STATE_DELETE_COMPLETE {
-        return Err(KeyRefusal::NotFound(identifier.to_string()));
+        return Err(KeyRefusal::NotFound(missing_resource(identifier)));
     }
     if state != key_store::KEY_STATE_CREATE_COMPLETE {
         return Err(KeyRefusal::NotUsable(format!(
@@ -357,6 +382,11 @@ pub const KEY_USAGE_IBM3624_PIN_VERIFICATION: &str = "TR31_V1_IBM3624_PIN_VERIFI
 /// "This operation uses a separate Pin Verification Key (PVK) for VISA PVV generation"
 /// (`GeneratePinData`) names.
 pub const KEY_USAGE_VISA_PIN_VERIFICATION: &str = "TR31_V2_VISA_PIN_VERIFICATION_KEY";
+
+/// The `KeyUsage` a KEY ENCRYPTING KEY carries, from the same shape: the TR-31 key
+/// encryption key, which is the KEK the node-to-node initialization operations validate
+/// and exchange session keys under.
+pub const KEY_USAGE_KEY_ENCRYPTION: &str = "TR31_K0_KEY_ENCRYPTION_KEY";
 
 /// The `PinDataLength` applied when the request names none: the shortest PIN the
 /// modelled `IntegerRangeBetween4And12` admits, which is the length of the PIN the PIN

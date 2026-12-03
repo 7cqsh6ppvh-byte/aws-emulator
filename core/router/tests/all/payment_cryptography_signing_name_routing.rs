@@ -95,10 +95,11 @@ const JSON_1_0: &str = "application/x-amz-json-1.0";
 const REST_JSON: &str = "application/json";
 
 /// The data plane's answer to the alias above, which no key is bound to: the
-/// `ResourceId` of its modelled `ResourceNotFoundException` is the identifier the
-/// request named, so a body carrying this came from the data-plane crate serving the
-/// operation — the service whose key resolution produced it.
-const ROUTING_CHECK_RESOURCE_ID: &str = r#""ResourceId":"alias/routing-check""#;
+/// `ResourceId` of its modelled `ResourceNotFoundException` is the bare alias the
+/// request named, qualified by the account that would hold it — so a body carrying this
+/// came from the data-plane crate serving the operation, the service whose key
+/// resolution produced it.
+const ROUTING_CHECK_RESOURCE_ID: &str = r#""ResourceId":"000000000000/alias/routing-check""#;
 
 /// The control plane's answer to a key ARN no key of its store carries: the same
 /// modelled member, echoing the ARN the request named.

@@ -23,6 +23,9 @@
 //! * the EMV key derivations and application cryptograms, in [`emv`], which are the
 //!   payment-industry chain the EMV specifications publish and which no general crate
 //!   implements either.
+//! * the AS2805 node-to-node KEK validation exchange, in [`as2805`]: the key variant
+//!   the Australian standard defines and the random key pair two nodes trade under it,
+//!   which is a payment-industry exchange no general crate implements.
 //!
 //! None of these is a stand-in: each mode is pinned against the worked examples NIST
 //! publishes for it (see the tests at the foot of this file), a ciphertext is the
@@ -41,6 +44,7 @@ use des::{Des, TdesEde2, TdesEde3};
 use hmac::Hmac;
 use sha2::{Sha224, Sha256, Sha384, Sha512};
 
+pub mod as2805;
 pub mod dukpt;
 pub mod emv;
 pub mod pin;

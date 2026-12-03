@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GenerateAs2805KekValidation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GenerateAs2805KekValidation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GenerateAs2805KekValidation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Answers the random key pair of one AS2805 node-to-node KEK validation, computed
+//! under the key `KeyIdentifier` names — the sending KEK — by the exchange the
+//! Australian standard defines (see [`crate::state::crypto::as2805`]).
+//!
+//! Which half of the exchange is asked for is the `KekValidationType` union: a
+//! validation REQUEST draws the random key and answers it encrypted under the KEK's
+//! variant beside its inverse, and a validation RESPONSE recovers the random key the
+//! incoming `RandomKeySend` carries and answers the inverse computed from THAT key. So
+//! the response to a request's `RandomKeySend` recomputes the very `RandomKeyReceive`
+//! that request answered with, which is the comparison the initiating node makes.
+//!
+//! Nothing of an exchange is stored: both members are a function of the KEK's own
+//! working material, the variant mask and the random key alone, and the standard has
+//! the nodes compare the values themselves rather than this service.
 //!
 //! ## Shape of an operation
 //!
@@ -189,18 +195,96 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GenerateAs2805KekValidation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GenerateAs2805KekValidationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GenerateAs2805KekValidation"))
+        // IAM decides ahead of the service, so this is asked before anything about the
+        // request is read: a caller whose policies do not allow this action learns nothing
+        // about the key it addressed.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.key_identifier,
+        )
+        .map_err(denied)?;
+
+        let key =
+            crate::state::resolve_key(&*self.engine, &input.key_identifier).map_err(refused)?;
+        // "In AS2805, the sending KEK (KEKs) of one node corresponds to the receiving KEK
+        // (KEKr) of its partner node. Each node uses its KEK to encrypt and decrypt session
+        // keys exchanged between the nodes" (this operation's own documentation): what this
+        // exchange runs under is a KEY ENCRYPTING KEY, so a key created for anything else is
+        // the wrong KEY and the refusal names the key rather than the usage it carries.
+        // This operation's documentation states no requirement on the key's modes of use —
+        // unlike the operations that require Generate or Encrypt — so none is imposed here.
+        if key.key_usage != crate::state::KEY_USAGE_KEY_ENCRYPTION {
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
+        }
+
+        let validation = crate::state::crypto::as2805::Validation {
+            key_algorithm: &key.key_algorithm,
+            material: key.material(),
+            variant_mask: &input.random_key_send_variant_mask,
+        };
+        let random_keys = match &input.kek_validation_type {
+            As2805KekValidationType::KekValidationRequest(request) => {
+                crate::state::crypto::as2805::kek_validation_request(
+                    &validation,
+                    &request.derive_key_algorithm,
+                    request.random_key_max_length.as_deref(),
+                )
+            }
+            As2805KekValidationType::KekValidationResponse(response) => {
+                crate::state::crypto::as2805::kek_validation_response(
+                    &validation,
+                    &response.random_key_send,
+                )
+            }
+        }
+        .map_err(invalid)?;
+
+        Ok(GenerateAs2805KekValidationOutput {
+            key_arn: key.key_arn,
+            key_check_value: key.key_check_value,
+            random_key_send: random_keys.random_key_send,
+            random_key_receive: random_keys.random_key_receive,
+        })
+    }
+}
+
+/// A request the calling principal's IAM policies do not allow: the modelled
+/// `AccessDeniedException` (HTTP 403), worded by [`crate::service::authorization`].
+fn denied(exception: AccessDeniedException) -> GenerateAs2805KekValidationError {
+    GenerateAs2805KekValidationErrorModeled::AccessDeniedException(exception).into()
+}
+
+/// A request this operation cannot serve as asked: the modelled `ValidationException`.
+fn invalid(message: String) -> GenerateAs2805KekValidationError {
+    GenerateAs2805KekValidationErrorModeled::ValidationException(ValidationException {
+        message,
+        field_list: None,
+    })
+    .into()
+}
+
+/// The refusal [`crate::state::resolve_key`] answered, in this operation's own error
+/// channel.
+fn refused(refusal: crate::state::KeyRefusal) -> GenerateAs2805KekValidationError {
+    match refusal {
+        crate::state::KeyRefusal::NotFound(identifier) => {
+            GenerateAs2805KekValidationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    resource_id: Some(identifier),
+                },
+            )
+            .into()
+        }
+        crate::state::KeyRefusal::NotUsable(message) => invalid(message),
+        crate::state::KeyRefusal::Unavailable(message) => {
+            GenerateAs2805KekValidationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(message),
+                },
+            )
+            .into()
+        }
     }
 }

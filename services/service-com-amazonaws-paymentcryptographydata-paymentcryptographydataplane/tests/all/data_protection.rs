@@ -4,7 +4,7 @@
 //! end over the wire: `EncryptData`, `DecryptData`, `ReEncryptData`, `GenerateMac`,
 //! `VerifyMac`, `GenerateCardValidationData`, `VerifyCardValidationData`,
 //! `GenerateAuthRequestCryptogram`, `VerifyAuthRequestCryptogram`, `GeneratePinData`,
-//! `VerifyPinData`, `TranslatePinData`.
+//! `VerifyPinData`, `TranslatePinData`, `GenerateAs2805KekValidation`.
 //!
 //! Every call goes through the real `MultiServiceRouter`, and the keys these cases use
 //! are minted by the CONTROL plane's own `CreateKey` / `CreateAlias` on the SAME
@@ -38,6 +38,14 @@
 //! 9564 format and writes that same PIN into a block of the outgoing format under the
 //! outgoing key, so the table below spans every ordered PAIR of the modelled
 //! `TranslationIsoFormats` ISO members and asserts the PIN survived each one.
+//!
+//! `GenerateAs2805KekValidation` is the same rule over a KEY rather than over data: the
+//! random key receive is the INVERSE of the random key send under the named variant of
+//! the sending KEK, so a validation response to a request's random key send recomputes
+//! exactly the random key receive that request answered with. Its table spans every
+//! modelled `RandomKeySendVariantMask`, every `RandomKeyMaxLength`, every random key
+//! length the modelled `As2805RandomKeyMaterial` carries, and the whole
+//! `SymmetricKeyAlgorithm` catalog as the key being established.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -65,6 +73,15 @@ use service_com_amazonaws_paymentcryptographydata_paymentcryptographydataplane::
 };
 use service_com_amazonaws_paymentcryptographydata_paymentcryptographydataplane::EmulatedService as DataPlane;
 use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::EmulatedService as ControlPlane;
+
+/// The AS2805 node-to-node KEK validation, which runs over the emulator and the
+/// control-plane helpers of this suite.
+///
+/// The `#[path]` is what points it into this suite's own directory: `tests/all.rs`
+/// declares `data_protection` through a `#[path]` of its own, so a bare `mod` here
+/// would resolve beside that file in `tests/all/` rather than beneath it.
+#[path = "data_protection/as2805_kek_validation.rs"]
+mod as2805_kek_validation;
 
 /// The region every request below signs for.
 const REGION: &str = "us-west-2";
@@ -619,23 +636,32 @@ async fn an_identifier_that_names_no_key_is_not_found() {
     };
     // Every form the modelled `KeyArnOrKeyAliasType` admits, each naming no key: an
     // id nothing minted, this key's id in another region, an alias ARN and a bare
-    // alias that were never created.
+    // alias that were never created. The resource the refusal names is the
+    // ACCOUNT-QUALIFIED one: an ARN already carries the account that would hold the
+    // resource, a bare alias does not, so that one is reported under the account.
     let unknown = vec![
         (
             "an id nothing minted",
             format!("arn:aws:payment-cryptography:{REGION}:{account}:key/{}", "a".repeat(16)),
+            None,
         ),
         (
             "this key in another region",
             format!("arn:aws:payment-cryptography:eu-west-1:{account}:key/{id}"),
+            None,
         ),
         (
             "an alias ARN that was never created",
             format!("arn:aws:payment-cryptography:{REGION}:{account}:alias/absent"),
+            None,
         ),
-        ("a bare alias that was never created", "alias/absent".to_string()),
+        (
+            "a bare alias that was never created",
+            "alias/absent".to_string(),
+            Some(format!("{account}/alias/absent")),
+        ),
     ];
-    for (case, identifier) in unknown {
+    for (case, identifier, reported) in unknown {
         let (status, parsed) = data(
             &router,
             &encrypt_uri(&identifier),
@@ -648,10 +674,11 @@ async fn an_identifier_that_names_no_key_is_not_found() {
             "case {case} ({identifier}): expected a 404 ResourceNotFoundException, \
              got {status} {parsed}"
         );
+        let expected = reported.unwrap_or_else(|| identifier.clone());
         assert_eq!(
             string(&parsed, "ResourceId"),
-            identifier,
-            "case {case}: the refusal must name the resource the request asked for"
+            expected,
+            "case {case}: expected the refusal to name {expected}, got {parsed}"
         );
     }
 
