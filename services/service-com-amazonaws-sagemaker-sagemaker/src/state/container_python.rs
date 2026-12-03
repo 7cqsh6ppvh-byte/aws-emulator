@@ -504,6 +504,12 @@ fn read_outcome(completion: &python::Completion) -> ContainerOutcome {
                 python::Stop::HostCeiling => {
                     "the host time this emulator gives one run of a program"
                 }
+                // Not a bound of this emulator's: the entry module itself took the language's
+                // own exit, which ends the interpreter instead of reporting what the program
+                // came to, so the run reports nothing of the program either.
+                python::Stop::RuntimeExit { .. } => {
+                    "the exit the run took instead of reporting what the program came to"
+                }
             }),
         },
     }

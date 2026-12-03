@@ -516,6 +516,11 @@ fn stopped_reason(stop: Stop) -> String {
         Stop::Response => {
             "the deployed agent's answer is larger than one invocation may return".to_string()
         }
+        // The agent's own code took the language's own exit, which ends the runtime serving
+        // it instead of answering the invocation.
+        Stop::RuntimeExit { status } => {
+            format!("the deployed agent exited with status {status} instead of answering")
+        }
     }
 }
 

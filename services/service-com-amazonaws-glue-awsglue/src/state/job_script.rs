@@ -1352,9 +1352,26 @@ fn read_outcome(completion: &python::Completion) -> JobRunOutcome {
         python::Completion::Stopped(python::Stop::HostCeiling) => {
             JobRunOutcome::EndedInError(job_run_script_host_ceiling_reached())
         }
+        // The script ENDED as a program ends — the exit status it took
+        // ([`SCRIPT_ENTRY_SOURCE`]) — which the engine running it reports as its runtime
+        // having exited. Python's own rule decides what that status means for the run: zero
+        // (or none at all) is a program that ran to its end, and any other status is the
+        // script failing with the exit that carried it, reported as the script's own failure
+        // like any other exception it ended on.
+        python::Completion::Stopped(python::Stop::RuntimeExit { status: 0 }) => {
+            JobRunOutcome::Succeeded
+        }
+        python::Completion::Stopped(python::Stop::RuntimeExit { status }) => {
+            JobRunOutcome::Failed(script_failure(SCRIPT_EXIT, &status.to_string()))
+        }
         python::Completion::Internal(detail) => JobRunOutcome::EndedInError(detail.clone()),
     }
 }
+
+/// The exception a Python program's own exit is: what a script that ended on a status rather
+/// than on an exception of its own is reported to have ended on, which is the class the
+/// language raises for it.
+const SCRIPT_EXIT: &str = "SystemExit";
 
 /// The reason a run whose script RAISED reports: the exception's own type and message, as
 /// the interpreter reported them, which is the script's own failure and not this emulator's
@@ -1513,6 +1530,30 @@ mod tests {
                 python::Completion::Internal("the interpreter could not be built".to_string()),
                 JOB_RUN_STATE_ERROR,
                 Some("the interpreter could not be built".to_string()),
+            ),
+            // A script that ENDED as a program ends: the status it exited with decides the
+            // run, which is Python's own rule for an exit status
+            // ([`SCRIPT_ENTRY_SOURCE`]) — zero ran to its end, and any other status is the
+            // script failing on the exit that carried it.
+            (
+                "a script that exited with a status of zero",
+                python::Completion::Stopped(python::Stop::RuntimeExit { status: 0 }),
+                JOB_RUN_STATE_SUCCEEDED,
+                None,
+            ),
+            (
+                "a script that exited with a failing status",
+                python::Completion::Stopped(python::Stop::RuntimeExit { status: 3 }),
+                JOB_RUN_STATE_FAILED,
+                Some("SystemExit: 3".to_string()),
+            ),
+            // An exit whose argument is not a status is the status Python gives it, with the
+            // argument's own text on the script's error stream where the language writes it.
+            (
+                "a script that exited with an argument that is not a status",
+                python::Completion::Stopped(python::Stop::RuntimeExit { status: 1 }),
+                JOB_RUN_STATE_FAILED,
+                Some("SystemExit: 1".to_string()),
             ),
         ];
         for (case, completion, state, reason) in cases {

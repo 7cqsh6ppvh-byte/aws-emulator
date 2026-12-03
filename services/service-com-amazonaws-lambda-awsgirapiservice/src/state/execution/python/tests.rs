@@ -264,10 +264,13 @@ fn a_run_reports_the_implementation_its_runtime_is() {
 /// `pipe2` beside `pipe`, `dup3` beside `dup2`, `setresuid` beside `setuid`) is read here
 /// too. The containment is the module this emulator supplies and the refusals installed on
 /// it ([`REFUSED_POSIX_CALLS`]), and this is the reading of it from GUEST code.
+///
+/// The immediate exit (`_exit`) is not among them: it ends the RUN as its runtime having
+/// exited and never this process, which is its own rule
+/// ([`the_immediate_exit_ends_the_run_and_not_this_process`]).
 #[test]
 fn no_posix_name_a_run_reaches_starts_or_ends_a_process() {
     let names = [
-        "_exit",
         "abort",
         "chroot",
         "dup",
@@ -345,6 +348,80 @@ fn no_posix_name_a_run_reaches_starts_or_ends_a_process() {
             "case posix.{member}: expected {expected}, got {actual} (log {:?})",
             finished.log
         );
+    }
+}
+
+/// RULE: the IMMEDIATE exit of the process ends the RUN as its runtime having exited with the
+/// status it was given — latched, so a guest that catches what it raises is still reported as
+/// that end — and never this process; and the status is the language's own argument, so a call
+/// that gives none raises the error the language raises and ends no runtime at all.
+///
+/// The rows differ along the status given (a failing one, another, zero) and along the FORM of
+/// the call (the status given, none given at all, and a run that catches what the call raised
+/// and returns a value of its own).
+#[test]
+fn the_immediate_exit_ends_the_run_and_not_this_process() {
+    /// What a row's run must come to.
+    enum Came {
+        /// The runtime exited with this status.
+        Exited(i64),
+        /// The handler's own answer, under the class it raised.
+        Raised(&'static str),
+    }
+    // (case, the handler's body, what the run must come to)
+    let cases: &[(&str, &str, Came)] = &[
+        (
+            "the immediate exit with a failing status",
+            "os._exit(1)\n",
+            Came::Exited(1),
+        ),
+        (
+            "the immediate exit with another status",
+            "os._exit(7)\n",
+            Came::Exited(7),
+        ),
+        (
+            "the immediate exit with a status of zero",
+            "os._exit(0)\n",
+            Came::Exited(0),
+        ),
+        (
+            "a run that catches what the immediate exit raised",
+            "try:\n        \
+                 os._exit(3)\n    \
+             except BaseException:\n        \
+                 return {'escaped': True}\n",
+            Came::Exited(3),
+        ),
+        (
+            "the immediate exit with no status at all",
+            "os._exit()\n",
+            Came::Raised("TypeError"),
+        ),
+    ];
+    for (case, body, expected) in cases {
+        let source = format!("import os\ndef handler(event, context):\n    {body}");
+        let finished = ran(&source, "lambda_function.handler", None);
+        match expected {
+            Came::Exited(status) => assert!(
+                matches!(
+                    finished.completion,
+                    Completion::Stopped(Stop::RuntimeExit { status: ended })
+                        if ended == *status
+                ),
+                "case {case:?}: expected the runtime to have exited with status {status}, got \
+                 {:?}",
+                finished.completion
+            ),
+            Came::Raised(error_type) => assert!(
+                matches!(
+                    &finished.completion,
+                    Completion::Raised { error_type: raised, .. } if raised == error_type
+                ),
+                "case {case:?}: expected the handler to have raised {error_type}, got {:?}",
+                finished.completion
+            ),
+        }
     }
 }
 

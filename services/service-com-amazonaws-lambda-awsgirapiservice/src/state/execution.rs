@@ -1751,6 +1751,13 @@ fn stopped_message(stop: Stop, request_id: &str, budget: Budget) -> String {
         // A run the memory ceiling ended is one whose runtime was killed, which is what AWS
         // reports it as: "Runtime exited with error: signal: killed".
         Stop::Memory => format!("RequestId: {request_id} Error: {RUNTIME_KILLED}"),
+        // A run whose RUNTIME ended instead of answering: the platform states HOW it ended,
+        // which is all it knows of a runtime that is gone — the status it exited with, and
+        // that it gave no reason at all when it ended with none ([`RUNTIME_EXITED_UNSTATED`]).
+        Stop::RuntimeExit { status } => format!(
+            "RequestId: {request_id} Error: {}",
+            runtime_exit_reason(status)
+        ),
         // Any other bound of the run is reported as the bound it is. The response quota is
         // worded by [`stopped_document`], where the document both sides of it are answered
         // from is built.
@@ -1770,7 +1777,7 @@ fn stopped_class(stop: Stop) -> &'static str {
         Stop::Deadline => SANDBOX_TIMEDOUT,
         Stop::Memory => RUNTIME_OUT_OF_MEMORY,
         Stop::Response => RESPONSE_SIZE_TOO_LARGE,
-        Stop::Steps | Stop::HostCeiling => RUNTIME_EXIT_ERROR,
+        Stop::Steps | Stop::HostCeiling | Stop::RuntimeExit { .. } => RUNTIME_EXIT_ERROR,
     }
 }
 
@@ -1833,6 +1840,34 @@ const RESPONSE_SIZE_TOO_LARGE: &str = "Function.ResponseSizeTooLarge";
 
 /// What AWS reports as the message of such a run when the sandbox ended it.
 const RUNTIME_KILLED: &str = "Runtime exited with error: signal: killed";
+
+/// What the platform states about a runtime that ended with NO error status: it ended, and
+/// there is nothing it reported about why.
+const RUNTIME_EXITED_UNSTATED: &str = "Runtime exited without providing a reason";
+
+/// How the platform states the END of a runtime that exited instead of answering: the status
+/// it exited with, in the same form the kill of a runtime is stated in ([`RUNTIME_KILLED`]) —
+/// `Runtime exited with error: <how it ended>`.
+///
+/// The status is the one the OPERATING SYSTEM carries for a process that ended, which is the
+/// low 8 bits of what the exit asked for: an exit of 300 is a process that ended with status
+/// 44, and one of 256 a process that ended with no error status at all. So the figure is
+/// normalised to that range before it is stated, because the platform reads the status of a
+/// process that is gone rather than the argument the code inside it passed.
+///
+/// A runtime that ended with NO error status reported nothing to state, so the platform says
+/// exactly that ([`RUNTIME_EXITED_UNSTATED`]) rather than naming a status that is not an
+/// error.
+fn runtime_exit_reason(status: i64) -> String {
+    let status = status.rem_euclid(PROCESS_STATUS_VALUES);
+    if status == 0 {
+        return RUNTIME_EXITED_UNSTATED.to_string();
+    }
+    format!("Runtime exited with error: exit status {status}")
+}
+
+/// How many values the status of an ended process can take: the one byte it is carried in.
+const PROCESS_STATUS_VALUES: i64 = 256;
 
 /// The `errorType` classes the NODE runtime reports for a failure of the INITIALIZATION
 /// phase: the phase in which it reads the configured handler name, loads the module that
@@ -2997,6 +3032,8 @@ mod tests {
             (Stop::Response, RESPONSE_SIZE_TOO_LARGE),
             (Stop::Steps, RUNTIME_EXIT_ERROR),
             (Stop::HostCeiling, RUNTIME_EXIT_ERROR),
+            (Stop::RuntimeExit { status: 1 }, RUNTIME_EXIT_ERROR),
+            (Stop::RuntimeExit { status: 0 }, RUNTIME_EXIT_ERROR),
         ];
         for (stop, class) in stops {
             for engine in [Engine::Python, Engine::Node] {
@@ -3053,6 +3090,74 @@ mod tests {
                     "case {case}: expected the message to state what happened, got {parsed}"
                 );
             }
+        }
+    }
+
+    /// RULE: a run whose RUNTIME exited instead of answering the invocation is reported under
+    /// the class of a runtime that exited, in the platform's own frame, stating HOW the
+    /// runtime ended — the status it ended with, and that it gave no reason when it ended
+    /// with none.
+    ///
+    /// The rows differ along the status the runtime ended with: none at all, the status a
+    /// failing exit ends with, another the handler asked for, one past the byte a process's
+    /// status is carried in, and one whose low byte is zero.
+    #[test]
+    fn a_runtime_that_exited_is_reported_with_the_status_it_ended_with() {
+        let request_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let budget = run_budget(
+            3,
+            MIN_MEMORY_SIZE_MB as i32,
+            crate::state::DEFAULT_EPHEMERAL_STORAGE_MB,
+            false,
+        );
+        // (case, the status the runtime ended with, the sentence the platform states)
+        let cases: &[(&str, i64, &str)] = &[
+            (
+                "a runtime that ended with no error status",
+                0,
+                "Runtime exited without providing a reason",
+            ),
+            (
+                "the status a failing exit ends with",
+                1,
+                "Runtime exited with error: exit status 1",
+            ),
+            (
+                "another status the handler asked for",
+                42,
+                "Runtime exited with error: exit status 42",
+            ),
+            (
+                "a status past what one byte carries",
+                300,
+                "Runtime exited with error: exit status 44",
+            ),
+            (
+                "a status whose own low byte is zero",
+                256,
+                "Runtime exited without providing a reason",
+            ),
+        ];
+        for (case, status, sentence) in cases {
+            let stop = Stop::RuntimeExit { status: *status };
+            assert_eq!(
+                stopped_class(stop),
+                RUNTIME_EXIT_ERROR,
+                "case {case:?}: expected the class of a runtime that exited, got {}",
+                stopped_class(stop)
+            );
+            let expected = format!("RequestId: {request_id} Error: {sentence}");
+            let actual = stopped_message(stop, request_id, budget);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            // A runtime that exited is no run the host gave up on for TIME: a caller telling
+            // the two apart reads this.
+            assert!(
+                !stop.out_of_time(),
+                "case {case:?}: a runtime that exited is not a run that ran out of time"
+            );
         }
     }
 

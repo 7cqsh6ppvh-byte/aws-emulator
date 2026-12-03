@@ -932,6 +932,11 @@ fn stopped(stop: Stop) -> String {
             "the program was stopped: it wrote more than one program of this guest may report"
                 .to_string()
         }
+        // The program took the language's own exit, which ends the interpreter running it
+        // rather than passing a bound of this guest's.
+        Stop::RuntimeExit { status } => {
+            format!("the program exited with status {status}")
+        }
     }
 }
 

@@ -1441,7 +1441,7 @@ fn prepare(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<EnvironmentS
         let _ = vm.import(*name, 0);
     }
     refuse_host_file_access(vm)?;
-    narrow_posix(vm)?;
+    narrow_posix(vm, session)?;
     // The DATA `os` re-exports from the module it is built on — the `stat_result` type and
     // the `open` flags — installed before any import of `os`, because that is where `os`
     // takes them from ([`super::host_posix::install_data_surface`]).
@@ -1816,6 +1816,18 @@ fn read_completion(answered: &str, response_bytes: usize, phase: Phase) -> Compl
                 })
                 .unwrap_or_default(),
         },
+        // The runtime ENDED instead of answering: the handler, or the package's own top-level
+        // code, reached the language's own exit ([`super::bootstrap`]), which on a managed
+        // runtime takes the runtime process with it. No handler failed and no bound of the run
+        // was passed, so the run is reported as the platform reports a runtime that is gone
+        // ([`super::super::execution`]), with the status that exit would have ended the process
+        // with.
+        Some("exited") => Completion::Stopped(Stop::RuntimeExit {
+            status: document
+                .get("status")
+                .and_then(::serde_json::Value::as_i64)
+                .unwrap_or_default(),
+        }),
         _ => Completion::Internal("the runtime answered with no outcome".into()),
     }
 }
@@ -2928,7 +2940,7 @@ fn signing_as_client(access: AwsAccess, credentials: Option<&str>) -> Result<Aws
 /// called: a Lambda function in this emulator has no host filesystem and no host process
 /// to reach. Nothing here is a stub that pretends to have done the work.
 ///
-/// The names that would end THIS PROCESS are refused here too (`_exit`, `abort`), beside the
+/// The name that would end THIS PROCESS by a SIGNAL is refused here too (`abort`), beside the
 /// ones that would start or signal another (`fork`, `execv`, `posix_spawn`, `kill`) and the ones
 /// that would change what this process RUNS AS or what it can see of the host (`setuid`,
 /// `setresuid`, `initgroups`, `chroot`): the module this list narrows carries no such call
@@ -2942,8 +2954,13 @@ fn signing_as_client(access: AwsAccess, credentials: Option<&str>) -> Result<Aws
 /// host-reaching: the environment mapping, the working directory it reports and the random
 /// bytes it reads are answered from the environment's own memory ([`super::host_posix`]), which
 /// is also where the fork registration a library makes is answered.
+///
+/// The one process-ending name NOT refused is the immediate exit (`_exit`): it ends the
+/// RUNTIME with a status, which is a thing a handler on a managed runtime really does and
+/// which the platform reports, so it is answered as that end rather than as a call this
+/// emulator does not carry ([`end_the_runtime`]) — and it still never touches this process.
 const REFUSED_POSIX_CALLS: &[&str] = &[
-    "_exit", "abort",
+    "abort",
     "access", "chdir", "chmod", "chown", "chroot", "close", "closerange", "confstr", "cpu_count",
     "device_encoding", "dup", "dup2", "dup3",
     "execv", "execve", "fchdir", "fchmod", "fchown", "fdatasync", "fdopen", "fexecve", "fork",
@@ -2966,12 +2983,13 @@ const REFUSED_POSIX_CALLS: &[&str] = &[
     "writev",
 ];
 
-/// Put a refusal on `posix` under every name of [`REFUSED_POSIX_CALLS`].
+/// Put a refusal on `posix` under every name of [`REFUSED_POSIX_CALLS`], and the END OF THE
+/// RUNTIME under the one name that ends a process with a status ([`end_the_runtime`]).
 ///
 /// The module itself is this crate's ([`super::host_posix`]) and carries only the calls a
 /// run can be answered from its own memory; these are the names `os` looks for beyond
 /// those, so that `os` is built out of a complete surface and every one of them raises.
-fn narrow_posix(vm: &VirtualMachine) -> PyResult<()> {
+fn narrow_posix(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<()> {
     let system = vm.import("posix", 0)?;
     // `os` builds the sets that say which of its calls take a directory descriptor or
     // follow symbolic links out of this list. It is EMPTY, which is what says that none of
@@ -2990,7 +3008,52 @@ fn narrow_posix(vm: &VirtualMachine) -> PyResult<()> {
         system.set_attr(*name, refusing.clone(), vm)?;
         installed_refusal(vm, &system, name, &refusing, "posix")?;
     }
-    Ok(())
+    end_the_runtime(vm, &system, session)
+}
+
+/// The name an immediate exit of the process is made through, which `os` re-exports as
+/// `os._exit`.
+const PROCESS_EXIT: &str = "_exit";
+
+/// Put the END OF THE RUNTIME on `system` under [`PROCESS_EXIT`]: a call that ends the RUN as
+/// the runtime having exited with the status it was given, and never this process.
+///
+/// On a managed runtime the immediate exit ends the runtime process where it stands — nothing
+/// of the invocation is answered and nothing the exit was given a chance to catch — and the
+/// platform reports that invocation as its runtime having exited with that status. That is the
+/// outcome installed here: the stop is LATCHED on the run's own bounds, so the run is reported
+/// as that end whatever the guest does with the error this raises, exactly as every other end
+/// the host decides is latched ([`Bounds::breach`]). The process this emulator runs in is
+/// untouched: every other invocation's run and every tenant's state outlive the call.
+///
+/// The ARGUMENT is the language's: the immediate exit takes a status and nothing else, so a
+/// call without one, or with something that is not a status, is the `TypeError` the language
+/// raises for it and ends no runtime at all.
+fn end_the_runtime(
+    vm: &VirtualMachine,
+    system: &PyObjectRef,
+    session: &Arc<Session>,
+) -> PyResult<()> {
+    let exiting = Arc::clone(session);
+    let ending = vm.new_function(PROCESS_EXIT, move |args: FuncArgs, vm: &VirtualMachine| {
+        let Some(status) = args
+            .args
+            .first()
+            .cloned()
+            .and_then(|given| given.try_into_value::<i64>(vm).ok())
+        else {
+            return Err::<PyObjectRef, _>(
+                vm.new_type_error("an integer is required".to_owned()),
+            );
+        };
+        let stop = exiting.bounds().breach(Stop::RuntimeExit { status });
+        Err(vm.new_runtime_error(stop.reason().to_owned()))
+    });
+    let ending: PyObjectRef = ending.into();
+    // Checked like every other patch of this surface: a name that kept the interpreter's own
+    // immediate exit would end THIS PROCESS, so one that could not be replaced refuses the run.
+    system.set_attr(PROCESS_EXIT, ending.clone(), vm)?;
+    installed_refusal(vm, system, PROCESS_EXIT, &ending, "posix")
 }
 
 /// Take away every call that would start a HOST thread, and put this emulator's own

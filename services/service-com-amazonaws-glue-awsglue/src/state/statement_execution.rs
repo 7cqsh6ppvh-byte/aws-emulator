@@ -673,6 +673,12 @@ pub fn statement_bound_reached(stop: python::Stop) -> String {
             "The statement took more host time than one run of one statement may take."
                 .to_string()
         }
+        // The cell's own code took the language's own exit, which ends the interpreter
+        // running the statement instead of answering it, so the statement has no outcome of
+        // its own either.
+        python::Stop::RuntimeExit { status } => format!(
+            "The statement's code exited with status {status} instead of answering."
+        ),
     }
 }
 

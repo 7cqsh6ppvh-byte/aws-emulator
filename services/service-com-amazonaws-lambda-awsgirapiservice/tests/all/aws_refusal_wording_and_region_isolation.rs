@@ -4,12 +4,12 @@
 //!
 //! Four rules are under test, each over a table of inputs the recorded case is one row of:
 //!
-//! 1. **An invocation whose payload is past the quota for its invocation type is refused
-//!    naming that payload, that type and that type's quota** — `<n> byte payload is too
-//!    large for the <InvocationType> invocation type (limit <limit> bytes)` — so one
-//!    sentence serves every invocation type and every part but the fixed text is a value of
-//!    the request. The rows span the invocation type (named, defaulted) and the size class
-//!    (under, exactly at, one byte over, far over each type's own quota).
+//! 1. **An invocation whose payload is past the quota for its invocation type is refused in
+//!    AWS's own quota sentence** — `Request must be smaller than <quota> bytes for the
+//!    InvokeFunction operation` — naming the quota that type was held to and the action the
+//!    request addressed, and nothing of the submitted request: neither the size sent nor the
+//!    invocation type. The rows span the invocation type (named, defaulted) and the size
+//!    class (under, exactly at, one byte over, far over each type's own quota).
 //! 2. **A Lambda function is a REGIONAL resource, so a `FunctionName` given as a full ARN
 //!    whose Region field is not the endpoint's names a function this endpoint cannot reach**
 //!    and is refused with the modelled 404 naming the two Regions that disagree —
@@ -295,10 +295,11 @@ async fn invoke(
     .await
 }
 
-/// RULE 1: a payload past the quota for its invocation type is refused naming that payload,
-/// that type and that type's quota — one row per invocation type and size class.
+/// RULE 1: a payload past the quota for its invocation type is refused in the sentence AWS
+/// states a size refusal in — that type's quota and the action the request addressed — one
+/// row per invocation type and size class.
 #[tokio::test]
-async fn a_payload_past_its_invocation_types_quota_names_the_payload_the_type_and_the_quota() {
+async fn a_payload_past_its_invocation_types_quota_names_the_quota_and_the_action() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     create_function_in(&router, REGION, "quota-probe", ECHO_SOURCE).await;
@@ -384,9 +385,12 @@ async fn a_payload_past_its_invocation_types_quota_names_the_payload_the_type_an
                 } else {
                     SYNCHRONOUS_QUOTA
                 };
+                // The action `Invoke` requires permission for, which is what AWS's quota
+                // sentence names for it (the model's own `Invoke` documentation: "This
+                // operation requires permission for the lambda:InvokeFunction action").
                 let expected = format!(
-                    "{bytes} byte payload is too large for the {invocation_type} invocation \
-                     type (limit {limit} bytes)"
+                    "Request must be smaller than {limit} bytes for the InvokeFunction \
+                     operation"
                 );
                 assert_eq!(
                     answer.status,

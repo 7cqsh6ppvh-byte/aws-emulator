@@ -485,36 +485,46 @@ fn js_value(value: &Val) -> Json {
     }
 }
 
-/// The engine of one execution environment, shared with the host functions that serve the
-/// guest's `WebAssembly` namespace.
-pub(super) type Shared = Arc<Mutex<Workshop>>;
+/// The engine ONE execution environment owns, held beside the host functions of that one
+/// environment which serve its guest's `WebAssembly` namespace.
+///
+/// It is shared only WITHIN that environment — between those host functions, which is what the
+/// reference count is for — and with nothing outside it: there is no engine any two
+/// environments hold, because the only way to come by one is to BUILD one
+/// ([`for_one_environment`]). That is what makes a handle safe to be an index: the lists it
+/// indexes are this environment's own ([`Workshop`]), so a handle names a module or an instance
+/// this environment's own guest code made and can name nothing another environment made.
+pub(super) type OwnedWorkshop = Arc<Mutex<Workshop>>;
 
-/// A fresh engine for one execution environment.
+/// BUILD the engine of one execution environment. Each call stands up its own
+/// [`Workshop`] — there is no engine to be had any other way, and none that outlives the
+/// environment that built it.
 #[must_use]
-pub(super) fn shared() -> Shared {
+pub(super) fn for_one_environment() -> OwnedWorkshop {
     Arc::new(Mutex::new(Workshop::new()))
 }
 
-/// Answer a call made on `shared`, as the JSON document the guest reads.
+/// Answer a call made on `owned`, the engine of the environment serving the call, as the JSON
+/// document the guest reads.
 ///
 /// A poisoned lock is the one failure that is not the module's: it is answered as the engine
 /// failure it is rather than as a refusal of the module.
-fn answered(shared: &Shared, call: impl FnOnce(&mut Workshop) -> Json) -> String {
-    let mut held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+fn answered(owned: &OwnedWorkshop, call: impl FnOnce(&mut Workshop) -> Json) -> String {
+    let mut held = owned.lock().unwrap_or_else(PoisonError::into_inner);
     call(&mut held).to_string()
 }
 
 /// `WebAssembly.validate(bytes)`: whether the bytes are a module this engine compiles.
-pub(super) fn validate(shared: &Shared, hex: &str) -> bool {
+pub(super) fn validate(owned: &OwnedWorkshop, hex: &str) -> bool {
     let Ok(bytes) = ::hex::decode(hex) else {
         return false;
     };
-    let held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = owned.lock().unwrap_or_else(PoisonError::into_inner);
     held.validate(&bytes)
 }
 
 /// `new WebAssembly.Module(bytes)`: the compilation, as the guest reads it.
-pub(super) fn compile(shared: &Shared, entry: &str, hex: &str) -> String {
+pub(super) fn compile(owned: &OwnedWorkshop, entry: &str, hex: &str) -> String {
     let Ok(bytes) = ::hex::decode(hex) else {
         return refused(
             "CompileError",
@@ -522,27 +532,37 @@ pub(super) fn compile(shared: &Shared, entry: &str, hex: &str) -> String {
         )
         .to_string();
     };
-    answered(shared, |workshop| workshop.compile(entry, &bytes))
+    answered(owned, |workshop| workshop.compile(entry, &bytes))
 }
 
 /// `new WebAssembly.Instance(module)`: the instantiation, as the guest reads it.
-pub(super) fn instantiate(shared: &Shared, handle: usize) -> String {
-    answered(shared, |workshop| workshop.instantiate(handle))
+pub(super) fn instantiate(owned: &OwnedWorkshop, handle: usize) -> String {
+    answered(owned, |workshop| workshop.instantiate(handle))
 }
 
 /// One call of an exported function, as the guest reads what it computed.
-pub(super) fn call(shared: &Shared, handle: usize, name: &str, args: Vec<String>) -> String {
-    answered(shared, |workshop| workshop.call(handle, name, &args))
+pub(super) fn call(
+    owned: &OwnedWorkshop,
+    handle: usize,
+    name: &str,
+    args: Vec<String>,
+) -> String {
+    answered(owned, |workshop| workshop.call(handle, name, &args))
 }
 
 /// The value of an exported global.
-pub(super) fn global(shared: &Shared, handle: usize, name: &str) -> String {
-    answered(shared, |workshop| workshop.global(handle, name))
+pub(super) fn global(owned: &OwnedWorkshop, handle: usize, name: &str) -> String {
+    answered(owned, |workshop| workshop.global(handle, name))
 }
 
 /// Set the value of an exported mutable global.
-pub(super) fn set_global(shared: &Shared, handle: usize, name: &str, written: &str) -> String {
-    answered(shared, |workshop| workshop.set_global(handle, name, written))
+pub(super) fn set_global(
+    owned: &OwnedWorkshop,
+    handle: usize,
+    name: &str,
+    written: &str,
+) -> String {
+    answered(owned, |workshop| workshop.set_global(handle, name, written))
 }
 
 #[cfg(test)]
@@ -581,7 +601,7 @@ mod tests {
     ];
 
     /// The handle a compiled module answers, or a panic naming what it answered instead.
-    fn compiled_handle(case: &str, engine: &Shared, bytes: &[u8]) -> usize {
+    fn compiled_handle(case: &str, engine: &OwnedWorkshop, bytes: &[u8]) -> usize {
         let answered: Json =
             ::serde_json::from_str(&compile(engine, "compile", &::hex::encode(bytes)))
                 .expect("the compilation answers a JSON document");
@@ -592,7 +612,7 @@ mod tests {
     }
 
     /// The handle a standing instance of `bytes` answers.
-    fn standing_handle(case: &str, engine: &Shared, bytes: &[u8]) -> usize {
+    fn standing_handle(case: &str, engine: &OwnedWorkshop, bytes: &[u8]) -> usize {
         let module = compiled_handle(case, engine, bytes);
         let answered: Json = ::serde_json::from_str(&instantiate(engine, module))
             .expect("the instantiation answers a JSON document");
@@ -614,7 +634,7 @@ mod tests {
             ("a function that calls itself without end", DEEP_MODULE, "deep"),
         ];
         for (case, bytes, name) in rows {
-            let engine = shared();
+            let engine = for_one_environment();
             let instance = standing_handle(case, &engine, bytes);
             let answered: Json =
                 ::serde_json::from_str(&call(&engine, instance, name, Vec::new()))
@@ -646,7 +666,7 @@ mod tests {
     /// handler that compiles or instantiates without end is refused rather than served.
     #[test]
     fn what_one_environment_holds_is_bounded() {
-        let engine = shared();
+        let engine = for_one_environment();
         // A buffer past the bytes one module may be is refused before it is compiled, so
         // nothing of it reaches the compiler.
         let oversized: Json = ::serde_json::from_str(&compile(
@@ -701,7 +721,7 @@ mod tests {
     /// the type the module's parameters are of, and a pair whose sum wraps that type.
     #[test]
     fn an_exported_function_computes_over_the_arguments_a_call_carries() {
-        let engine = shared();
+        let engine = for_one_environment();
         let compiled: Json =
             ::serde_json::from_str(&compile(&engine, "compile", &::hex::encode(ADD_MODULE)))
                 .expect("the compilation answers a JSON document");
@@ -760,7 +780,7 @@ mod tests {
     /// states what was expected, what was found and where.
     #[test]
     fn bytes_that_are_no_module_are_a_compile_failure() {
-        let engine = shared();
+        let engine = for_one_environment();
         // (case, the bytes, the whole clause after the call's name, or `None` for a module)
         let rows: Vec<(&str, Vec<u8>, Option<&str>)> = vec![
             ("the module itself", ADD_MODULE.to_vec(), None),
@@ -820,5 +840,60 @@ mod tests {
                 "case {case:?}: expected the engine's own clause for the header"
             );
         }
+    }
+
+    /// RULE: a handle names a module or an instance of the environment that MADE it and of no
+    /// other — the lists it indexes belong to one [`Workshop`], and an environment comes by a
+    /// workshop only by building its own ([`for_one_environment`]) — so the handles one
+    /// environment's guest code holds reach nothing another environment compiled or stood up.
+    ///
+    /// That is what keeps a raw handle safe to take from guest code: the rows below are the
+    /// operations a handle is taken by, each driven on a SECOND environment with the handles a
+    /// first one answered, and each must report the handle as naming nothing.
+    #[test]
+    fn a_handle_of_one_environment_names_nothing_in_another() {
+        let case = "a handle made in another environment";
+        let made_in = for_one_environment();
+        let module = compiled_handle(case, &made_in, ADD_MODULE);
+        let instance = standing_handle(case, &made_in, ADD_MODULE);
+
+        // A second environment, which has compiled and stood up nothing of its own.
+        let other = for_one_environment();
+        // (the operation, what it answered on the other environment)
+        let answers: &[(&str, String)] = &[
+            ("instantiate", instantiate(&other, module)),
+            ("call", call(&other, instance, "add", vec!["1".to_string(), "2".to_string()])),
+            ("global", global(&other, instance, "counter")),
+            ("set_global", set_global(&other, instance, "counter", "7")),
+        ];
+        for (operation, answered) in answers {
+            let answered: Json = ::serde_json::from_str(answered)
+                .expect("the operation answers a JSON document");
+            assert!(
+                answered["error"].is_string(),
+                "case {case:?}: expected {operation} to report the handle as naming nothing of \
+                 this environment, got {answered:?}"
+            );
+            assert!(
+                answered["value"].is_null() && answered["result"].is_null(),
+                "case {case:?}: expected {operation} to answer no value of another \
+                 environment's instance, got {answered:?}"
+            );
+        }
+
+        // And the environment that made them still answers for them, so the rows above report
+        // the OWNERSHIP of a handle rather than a handle that names nothing anywhere.
+        let own: Json = ::serde_json::from_str(&call(
+            &made_in,
+            instance,
+            "add",
+            vec!["1".to_string(), "2".to_string()],
+        ))
+        .expect("a call answers a JSON document");
+        assert!(
+            own["error"].is_null(),
+            "case {case:?}: expected the environment that made the instance to answer for it, \
+             got {own:?}"
+        );
     }
 }

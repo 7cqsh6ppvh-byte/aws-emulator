@@ -830,11 +830,14 @@ fn install_host(
             }),
         )
         .map_err(|error| format!("the core modules could not be installed: {error}"))?;
-    // The WebAssembly engine the `WebAssembly` global stands on ([`wasm`]): one engine per
-    // execution environment, holding the modules this run compiled and the instances it
-    // stood up. Bytes and values cross as text, exactly as the digest and compression
-    // computations above do, and the engine reaches nothing of the host.
-    let workshop = wasm::shared();
+    // The WebAssembly engine the `WebAssembly` global stands on ([`wasm`]): BUILT here, so
+    // it is this execution environment's own — one engine per environment, holding the
+    // modules this run compiled and the instances it stood up, and reachable from nowhere
+    // else (there is no engine to be had any other way, and the handles the guest holds are
+    // indices into this workshop's own lists, so guest code can name nothing another
+    // environment made). Bytes and values cross as text, exactly as the digest and
+    // compression computations above do, and the engine reaches nothing of the host.
+    let workshop = wasm::for_one_environment();
     let validating = Arc::clone(&workshop);
     globals
         .set(
@@ -1676,6 +1679,17 @@ fn read_completion(answered: &str, bounds: &Arc<Bounds>) -> Completion {
                 initialization: false,
             }
         }
+        // The node process ENDED instead of answering: the handler reached `process.exit`
+        // ([`runtime`]), which on a managed runtime takes the runtime with it. No handler
+        // failed and no bound of the run was passed, so the run is reported as the platform
+        // reports a runtime that is gone ([`super::super::execution`]), with the status that
+        // exit would have ended the process with.
+        Some("exited") => Completion::Stopped(Stop::RuntimeExit {
+            status: document
+                .get("status")
+                .and_then(::serde_json::Value::as_i64)
+                .unwrap_or_default(),
+        }),
         _ => Completion::Internal("the runtime answered with no outcome".into()),
     }
 }

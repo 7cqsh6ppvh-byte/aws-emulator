@@ -1371,6 +1371,29 @@ def _raised(error_type, error_message, stack_trace):
     }
 
 
+def _exited(code):
+    """What this runtime reports for its OWN exit: the status it would end the process with.
+
+    The language's own exit is not an exception a handler failed with: on the managed runtime
+    it unwinds out of the runtime's entry point and ENDS the runtime process, so the
+    invocation is never answered and the platform reports the runtime as gone rather than the
+    handler as having raised. Nothing of a traceback belongs to that: the runtime serialized
+    no failure, because it was not there to serialize one.
+
+    So all this reports is HOW the process would have ended, which is what the status of an
+    exit decides: the code the exit named, zero for an exit that named none, and one for an
+    exit whose argument is not a status at all — which the interpreter writes to the error
+    stream on its way out, as the run's log carries it.
+    """
+
+    if code is None:
+        return {"outcome": "exited", "status": 0}
+    if isinstance(code, int):
+        return {"outcome": "exited", "status": int(code)}
+    sys.stderr.write("%s\n" % (code,))
+    return {"outcome": "exited", "status": 1}
+
+
 def _runtime_library(environment):
     """The directory the modules the RUNTIME ITSELF supplies as FILES are mounted at.
 
@@ -1657,6 +1680,10 @@ def _prepare(request, library):
             "Syntax error in module '%s': %s" % (module_name, error),
             _syntax_frames(error),
         )
+    except SystemExit as exiting:
+        # The module's own top-level code reached the language's own exit: the runtime ends
+        # where it stands, with the environment never built ([_exited]).
+        return _exited(exiting.code)
     except BaseException as error:
         # The module imported and its own top-level code raised: the failure is the
         # package's own exception, so it is reported under that exception's class — and with
@@ -1704,6 +1731,10 @@ def _invoke(deadline_epoch_ms):
 
     try:
         returned = entry(event, context)
+    except SystemExit as exiting:
+        # The handler reached the language's own exit, which ENDS the runtime rather than
+        # failing the handler ([_exited]).
+        return _exited(exiting.code)
     except BaseException as error:
         trace = error.__traceback__
         # The frame this runtime called the handler from is not part of the handler's

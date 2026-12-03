@@ -660,6 +660,11 @@ fn blueprint_layout_bound_reached(stop: python::Stop) -> String {
         python::Stop::HostCeiling => {
             "the host time this emulator gives one run of a blueprint layout"
         }
+        // The layout's own script reached the language's own exit, which ends the interpreter
+        // running it rather than passing a bound of this emulator's.
+        python::Stop::RuntimeExit { .. } => {
+            "the exit its own script took instead of answering"
+        }
     };
     format!("The blueprint's layout was stopped at {bound}, so the workflow was not deployed.")
 }

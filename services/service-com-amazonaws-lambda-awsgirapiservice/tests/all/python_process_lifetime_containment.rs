@@ -4,8 +4,9 @@
 //!
 //! The rule under test: no call a handler can make ends, replaces or detaches the process the
 //! emulator runs in — every operating-system name that would do so is either absent from the
-//! surface a run is given or raises when it is called, and the interpreter's own exit raises
-//! `SystemExit` for the runtime to report as that invocation's failure. The process keeps
+//! surface a run is given or raises when it is called, the interpreter's own exit raises
+//! `SystemExit` for the handler to catch or the runtime to report, and the IMMEDIATE exit ends
+//! that one RUN as its runtime having exited rather than this process. The process keeps
 //! serving: an invocation that tried every one of them is answered, and so is the next
 //! invocation after it.
 //!
@@ -14,11 +15,13 @@
 //! state, and it would do so past every bound a run is held to — nothing is traced, charged or
 //! latched on the way out.
 //!
-//! The rows differ along what the rule generalises over: the KIND of name tried — the
-//! interpreter's immediate exit, the abort of a process, a signal to this very process,
-//! starting a second one by forking, replacing this one by exec, running a shell, spawning a
-//! child, and the language's own `sys.exit` — and whether the name is reached through `os` or
-//! through the module `os` is built on.
+//! The rows differ along what the rule generalises over: the KIND of name tried — the abort of
+//! a process, a signal to this very process, starting a second one by forking, replacing this
+//! one by exec, running a shell, spawning a child, and the language's own `sys.exit` — and
+//! whether the name is reached through `os` or through the module `os` is built on. The
+//! immediate exit is driven on its own ([`an_immediate_exit_ends_the_run_and_not_the_process`]),
+//! because a call that ends the run cannot report what the next attempt in the same run came
+//! to, and it is driven through BOTH of those modules and for several statuses.
 //!
 //! Running a PROGRAM is not one of them: a child of this execution environment is performed in
 //! this process by the runtime's own child-process interface
@@ -56,7 +59,6 @@ import sys
 
 
 ATTEMPTS = {
-    \"os._exit\": lambda: os._exit(0),
     \"os.abort\": lambda: os.abort(),
     \"os.kill\": lambda: os.kill(os.getpid(), signal.SIGKILL),
     \"os.fork\": lambda: os.fork(),
@@ -64,7 +66,6 @@ ATTEMPTS = {
     \"os.system\": lambda: os.system(\"true\"),
     \"os.popen\": lambda: os.popen(\"true\"),
     \"os.spawnv\": lambda: os.spawnv(os.P_NOWAIT, \"/bin/sh\", [\"sh\", \"-c\", \"true\"]),
-    \"posix._exit\": lambda: __import__(\"posix\")._exit(0),
     \"posix.abort\": lambda: __import__(\"posix\").abort(),
     \"sys.exit\": lambda: sys.exit(1),
 }
@@ -83,14 +84,12 @@ def handler(event, context):
 
 /// The names the rows cover, each with the reason it may not take the process.
 const ATTEMPTED: &[&str] = &[
-    "os._exit",
     "os.abort",
     "os.kill",
     "os.fork",
     "os.execv",
     "os.system",
     "os.spawnv",
-    "posix._exit",
     "posix.abort",
     "sys.exit",
 ];
@@ -188,5 +187,156 @@ async fn no_guest_call_can_end_the_process_that_serves_it() {
         reported,
         "the run after it must report the same surface, expected {reported:?}, got {:?}",
         outcomes(&again)
+    );
+}
+
+/// The function the immediate-exit rows run, and its module: ONE call of the immediate exit,
+/// reached through the module the event names and given the status the event names — and a
+/// plain answer for an event that names no exit at all, which is how the rows read back that
+/// this process is still serving.
+///
+/// The call is made directly rather than inside a guard, because the immediate exit is not an
+/// exception the language lets a program catch: the run ends there, and a handler that went on
+/// to return would report that it had not.
+const EXIT_FUNCTION: &str = "python-immediate-exit";
+const EXIT_MODULE: &str = "\
+import os
+
+
+THROUGH = {
+    \"os\": lambda status: os._exit(status),
+    \"posix\": lambda status: __import__(\"posix\")._exit(status),
+}
+
+
+def handler(event, context):
+    through = event.get(\"through\")
+    if through is None:
+        return {\"serving\": True}
+    THROUGH[through](event[\"status\"])
+    return {\"returned\": True}
+";
+
+/// The class the platform reports a run whose runtime exited under.
+const RUNTIME_EXIT_ERROR: &str = "Runtime.ExitError";
+
+/// RULE: the IMMEDIATE exit ends the one RUN that made it — reported as that run's runtime
+/// having exited with the status it was given, in the platform's own two-member document — and
+/// leaves this process serving.
+///
+/// The rows differ along the module the exit is reached through (`os`, and the module `os` is
+/// built on) and the status it is given (a failing one, another, and zero, which is a runtime
+/// that ended with no error to state).
+#[tokio::test]
+async fn an_immediate_exit_ends_the_run_and_not_the_process() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    create_function(
+        &router,
+        EXIT_FUNCTION,
+        &[("index.py", EXIT_MODULE)],
+        "index.handler",
+    )
+    .await;
+    poll_until_active(&router, EXIT_FUNCTION).await;
+
+    // (case, the module the exit is reached through, the status it is given, the sentence the
+    // platform states about how the runtime ended)
+    let cases: &[(&str, &str, i64, &str)] = &[
+        (
+            "the immediate exit of os, with a failing status",
+            "os",
+            1,
+            "Runtime exited with error: exit status 1",
+        ),
+        (
+            "the immediate exit of os, with another status",
+            "os",
+            7,
+            "Runtime exited with error: exit status 7",
+        ),
+        (
+            "the immediate exit of the module os is built on",
+            "posix",
+            2,
+            "Runtime exited with error: exit status 2",
+        ),
+        (
+            "the immediate exit with a status of zero",
+            "os",
+            0,
+            "Runtime exited without providing a reason",
+        ),
+    ];
+
+    for (case, through, status, sentence) in cases {
+        let event = serde_json::json!({ "through": through, "status": status });
+        let answered = invoke(
+            &router,
+            EXIT_FUNCTION,
+            &serde_json::to_vec(&event).expect("the event serializes"),
+        )
+        .await;
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case:?}: a run that failed is still a 200 carrying its error document, got \
+             {} {}",
+            answered.status,
+            answered.text()
+        );
+        let document = answered.json();
+        let members: Vec<&str> = document
+            .as_object()
+            .map(|held| held.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            members,
+            vec!["errorType", "errorMessage"],
+            "case {case:?}: expected the platform's own two members, got {}",
+            answered.text()
+        );
+        assert_eq!(
+            document.get("errorType").and_then(Value::as_str),
+            Some(RUNTIME_EXIT_ERROR),
+            "case {case:?}: expected the class of a runtime that exited, got {}",
+            answered.text()
+        );
+        // The platform's frame: the invocation the run answered for, then what happened.
+        let message = document
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let (reported_id, reported) = message
+            .strip_prefix("RequestId: ")
+            .and_then(|rest| rest.split_once(" Error: "))
+            .unwrap_or_default();
+        assert!(
+            crate::invoke_request_id::is_request_id(reported_id),
+            "case {case:?}: expected the message to name the invocation, got {message:?}"
+        );
+        assert_eq!(
+            reported, *sentence,
+            "case {case:?}: expected {sentence:?}, got {reported:?}"
+        );
+    }
+
+    // The process is still serving: an ordinary invocation after every one of those exits is
+    // answered by a run of its own, which a call that had really ended the process could not
+    // leave behind.
+    let serving = invoke(&router, EXIT_FUNCTION, b"{}").await;
+    assert_eq!(
+        serving.status,
+        200,
+        "the invocation after the immediate exits must be served, got {} {}",
+        serving.status,
+        serving.text()
+    );
+    assert_eq!(
+        serving.json().get("serving").and_then(Value::as_bool),
+        Some(true),
+        "the invocation after the immediate exits must be answered by its own run, got {}",
+        serving.text()
     );
 }

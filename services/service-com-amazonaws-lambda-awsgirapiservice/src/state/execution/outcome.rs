@@ -32,7 +32,8 @@ pub struct Budget {
     pub recursion_limit: usize,
 }
 
-/// Which bound a stopped run ran past.
+/// Why a run the PLATFORM ended came to an end: the bound it ran past, or its own runtime
+/// ending instead of answering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     /// The run outlasted its wall clock.
@@ -50,6 +51,19 @@ pub enum Stop {
     /// host's clock does not move runs on, so a run stopped here is one this emulator gave up
     /// on rather than one whose own span ran out.
     HostCeiling,
+    /// The run's own RUNTIME ended instead of answering the invocation: the handler reached
+    /// the language's own exit, which on a managed runtime takes the runtime process with it
+    /// and leaves the invocation unanswered.
+    ///
+    /// No bound of the run was passed, and the handler raised nothing a runtime could
+    /// serialize — the failure is the platform's reading of a runtime that is gone — which is
+    /// why it is reported like the other ends the platform states: under its own class, in the
+    /// platform's own document, and with the execution environment discarded.
+    RuntimeExit {
+        /// The status the runtime ended with, as the language's own exit decides it: the code
+        /// the handler asked to exit with, and zero for an exit that named none.
+        status: i64,
+    },
 }
 
 impl Stop {
@@ -57,10 +71,10 @@ impl Stop {
     /// was given ([`Self::Deadline`]) or the host time one run may take
     /// ([`Self::HostCeiling`]), rather than because of anything the handler computed.
     ///
-    /// The other bounds are the run's own doing — the traced events it executed, the memory
-    /// it held, the size of the answer it produced — so they say what the run DID. This is
-    /// the reading a caller that has to tell "the span ran out" from "the handler failed"
-    /// makes ([`super::super::durable_run::run_outcome`]).
+    /// The other ends are the run's own doing — the traced events it executed, the memory
+    /// it held, the size of the answer it produced, its runtime exiting — so they say what the
+    /// run DID. This is the reading a caller that has to tell "the span ran out" from "the
+    /// handler failed" makes ([`super::super::durable_run::run_outcome`]).
     #[must_use]
     pub fn out_of_time(self) -> bool {
         matches!(self, Self::Deadline | Self::HostCeiling)
@@ -75,6 +89,7 @@ impl Stop {
             Self::Memory => "the invocation ran past its memory ceiling",
             Self::Response => "the response is larger than the invocation may return",
             Self::HostCeiling => "the invocation took more host time than one run may take",
+            Self::RuntimeExit { .. } => "the runtime exited instead of answering the invocation",
         }
     }
 }

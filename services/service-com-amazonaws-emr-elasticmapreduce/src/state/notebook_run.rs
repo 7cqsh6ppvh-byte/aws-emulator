@@ -719,6 +719,9 @@ fn notebook_bound_reason(stop: Stop) -> String {
         Stop::Memory => "needed more memory than an execution may use",
         Stop::Response => "produced more output than an execution may produce",
         Stop::HostCeiling => "took more of this emulator's host time than an execution may take",
+        // Not a bound of the run: a cell took the language's own exit, which ends the
+        // interpreter running the notebook instead of finishing its cells.
+        Stop::RuntimeExit { .. } => "exited instead of running to its last cell",
     };
     format!("The notebook was stopped: it {bound}.")
 }

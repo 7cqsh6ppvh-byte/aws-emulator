@@ -929,6 +929,11 @@ fn read_outcome(completion: &python::Completion) -> StepOutcome {
                 python::Stop::HostCeiling => {
                     "the host time this emulator gives one run of an application"
                 }
+                // Not a bound of this emulator's: the application took the language's own
+                // exit, which ends the interpreter running it instead of answering.
+                python::Stop::RuntimeExit { .. } => {
+                    "the exit the application took instead of answering"
+                }
             }),
         ),
         // The interpreter itself could not be built or driven: that is not the

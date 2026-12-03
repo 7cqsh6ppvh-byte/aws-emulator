@@ -288,6 +288,11 @@ fn stopped_reason(stop: Stop) -> String {
              run may answer with."
                 .to_string()
         }
+        // The program took the language's own exit, which ends the interpreter running it
+        // rather than passing a bound: the status it exited with is what it came to.
+        Stop::RuntimeExit { status } => {
+            format!("The program exited with status {status}.")
+        }
     }
 }
 

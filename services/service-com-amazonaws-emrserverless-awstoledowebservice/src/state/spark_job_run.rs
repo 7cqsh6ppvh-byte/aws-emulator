@@ -1322,6 +1322,12 @@ fn read_outcome(completion: &python::Completion) -> ExecutedWorkload {
         python::Completion::Stopped(python::Stop::HostCeiling) => {
             ExecutedWorkload::of(WorkloadOutcome::Failed(job_run_workload_unanswered()))
         }
+        // Not a bound either: the entry module took the language's own exit, which ends the
+        // interpreter instead of reporting what the application came to, so this emulator has
+        // no outcome for the run.
+        python::Completion::Stopped(python::Stop::RuntimeExit { .. }) => {
+            ExecutedWorkload::of(WorkloadOutcome::Failed(job_run_workload_unanswered()))
+        }
         python::Completion::Internal(detail) => ExecutedWorkload::of(WorkloadOutcome::Failed(
             job_run_application_failed("InternalError", detail),
         )),

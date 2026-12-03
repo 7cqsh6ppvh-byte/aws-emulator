@@ -1746,16 +1746,24 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             var args = Array.prototype.slice.call(arguments, 1);
             Promise.resolve().then(function () { callback.apply(undefined, args); });
         };
-        process.exit = function () {
-            // "Runtime exited without providing a reason" is what Lambda reports for a
-            // runtime that ended the process instead of answering the invocation.
-            settle({
-                outcome: 'raised',
-                errorType: 'Runtime.ExitError',
-                errorMessage: 'Runtime exited without providing a reason',
-                trace: []
-            });
-            throw new Error('Runtime exited without providing a reason');
+        process.exit = function (code) {
+            // The language's own exit ENDS the node process rather than failing the handler:
+            // the invocation is never answered, so the run is reported as the runtime having
+            // exited, with the status node would have ended the process with — the code given,
+            // the one already set on the process, or none at all. Node reads its code as a
+            // NUMBER, so an argument that is not one is no error status and the process ends
+            // cleanly; Python's own exit instead reports a non-status argument on the error
+            // stream and ends with a failing status ([`super::super::bootstrap`]), and each
+            // engine is reported as its own language ends.
+            var status = code;
+            if (status === undefined || status === null) {
+                status = process.exitCode;
+            }
+            if (status === undefined || status === null) {
+                status = 0;
+            }
+            settle({ outcome: 'exited', status: Math.trunc(Number(status)) || 0 });
+            throw new Error('Runtime exited');
         };
         process.emitWarning = function (warning) {
             hostLog('Warning: ' + (warning === null || warning === undefined
@@ -1840,7 +1848,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         // instead of answering the invocation — a runtime option it would not start with, or
         // an event loop that emptied with the handler's promise still pending. It is a
         // different condition from a runtime that ended ITSELF while answering
-        // (`process.exit`), which is reported as the exit error that names a reason.
+        // (`process.exit`), which is reported as the runtime exit it is, under the status it
+        // ended with.
         return runtimeFailure('Runtime.NodeJsExit', message);
     }
 
