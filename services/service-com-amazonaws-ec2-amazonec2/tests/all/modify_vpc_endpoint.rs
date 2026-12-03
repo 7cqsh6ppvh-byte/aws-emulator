@@ -420,13 +420,21 @@ async fn the_subnets_an_endpoint_serves_follow_the_additions_and_removals() {
         // endpoint's regional entry plus one per zone it is served in, and one per name its
         // private hosted zones answer — the service's default public DNS name on each domain it
         // answers it, two for a service named under `amazonaws.com`. Every entry announces the
-        // host this emulator is reached at (`vpc_endpoint_announced_dns_entries.rs`).
+        // host this emulator is reached at (`vpc_endpoint_announced_dns_entries.rs`). An
+        // endpoint left serving NO subnet has no endpoint network interface for a name to
+        // resolve to, so it reports no entry at all
+        // (`vpc_endpoint_dns_entries_follow_its_interfaces.rs`).
         let dns_names = set_members(case, &described, "dnsEntrySet", "dnsName");
+        let expected_entries = match expected.is_empty() {
+            true => 0,
+            false => expected.len() + 3,
+        };
         assert_eq!(
             dns_names.len(),
-            expected.len() + 3,
-            "case {case:?}: expected the regional entry, one per zone and the two names the \
-             endpoint intercepts, got {dns_names:?}"
+            expected_entries,
+            "case {case:?}: expected {expected_entries} DNS entries for an endpoint served \
+             through {} subnet(s), got {dns_names:?}",
+            expected.len()
         );
         assert!(
             dns_names.iter().all(|name| name == ANNOUNCED_HOST),

@@ -203,19 +203,44 @@ impl Emulator {
             .to_string()
     }
 
+    /// A subnet of `vpc_id`, created through EC2's own `CreateSubnet` — where an INTERFACE
+    /// endpoint stands up the endpoint network interface it is reached through, and so the
+    /// reason EC2 reports a DNS entry for it at all.
+    async fn subnet(&self, vpc_id: &str, cidr_block: &str) -> String {
+        self.ec2
+            .create_subnet()
+            .vpc_id(vpc_id)
+            .cidr_block(cidr_block)
+            .availability_zone(format!("{REGION}a"))
+            .send()
+            .await
+            .expect("EC2 must create the subnet")
+            .subnet()
+            .and_then(::aws_sdk_ec2::types::Subnet::subnet_id)
+            .expect("EC2 must answer the subnet's id")
+            .to_string()
+    }
+
     /// A VPC endpoint of the account, created through EC2's own `CreateVpcEndpoint`, as the id
     /// that service minted for it.
+    ///
+    /// `subnet_ids` are the subnets it is placed in: an interface endpoint is reached through
+    /// the endpoint network interfaces it stands up in them, so one placed in no subnet
+    /// publishes no name — which is a different row of the table below from an interface
+    /// endpoint that serves.
     async fn vpc_endpoint(
         &self,
         vpc_id: &str,
         endpoint_type: ::aws_sdk_ec2::types::VpcEndpointType,
         service_name: &str,
+        subnet_ids: &[String],
     ) -> String {
         self.ec2
             .create_vpc_endpoint()
             .vpc_id(vpc_id)
             .vpc_endpoint_type(endpoint_type)
             .service_name(service_name)
+            .set_subnet_ids(Some(subnet_ids.to_vec()))
             // A VPC you create has DNS hostnames off, which a private hosted zone needs;
             // these endpoints are only references for a connector to resolve, so they ask for
             // no private DNS.
@@ -481,14 +506,17 @@ async fn a_connector_settles_by_what_the_services_that_own_its_references_report
         );
     }
 
-    // The VPC endpoints: an interface endpoint, which publishes the names a client resolves it
-    // by, and a gateway endpoint, which publishes none — asked of EC2, not assumed.
+    // The VPC endpoints: an interface endpoint placed in a subnet, which publishes the names a
+    // client resolves it by, and a gateway endpoint, which publishes none — asked of EC2, not
+    // assumed.
     let vpc = emulator.vpc("10.80.0.0/16").await;
+    let subnet = emulator.subnet(&vpc, "10.80.1.0/24").await;
     let interface = emulator
         .vpc_endpoint(
             &vpc,
             ::aws_sdk_ec2::types::VpcEndpointType::Interface,
             &format!("com.amazonaws.{REGION}.s3"),
+            std::slice::from_ref(&subnet),
         )
         .await;
     let gateway = emulator
@@ -496,6 +524,7 @@ async fn a_connector_settles_by_what_the_services_that_own_its_references_report
             &vpc,
             ::aws_sdk_ec2::types::VpcEndpointType::Gateway,
             &format!("com.amazonaws.{REGION}.dynamodb"),
+            &[],
         )
         .await;
     assert!(
@@ -596,11 +625,13 @@ async fn the_vpc_endpoint_outcome_follows_what_ec2_holds_when_the_create_is_made
     let emulator = Emulator::new();
     let ca = emulator.active_ca("scep-endpoint-read").await;
     let vpc = emulator.vpc("10.90.0.0/16").await;
+    let subnet = emulator.subnet(&vpc, "10.90.1.0/24").await;
     let endpoint = emulator
         .vpc_endpoint(
             &vpc,
             ::aws_sdk_ec2::types::VpcEndpointType::Interface,
             &format!("com.amazonaws.{REGION}.s3"),
+            std::slice::from_ref(&subnet),
         )
         .await;
 

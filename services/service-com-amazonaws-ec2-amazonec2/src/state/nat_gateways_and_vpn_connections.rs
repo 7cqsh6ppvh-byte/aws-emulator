@@ -1254,15 +1254,16 @@ pub const MAX_EIPS_PER_PUBLIC_NAT_GATEWAY: usize = 2;
 /// So an address that associates NO Elastic IP address reports neither member — there is no
 /// EIP being used in a zone to report one for — exactly as the EIP's own `allocationId`,
 /// `associationId` and `publicIp` are left out for it ("[Public NAT gateway only]", each of
-/// those three members' own doc). That covers every address of a private NAT gateway, a
-/// private address assigned to a gateway beside its Elastic IP ones, and an address whose
-/// Elastic IP has been released. Reporting a zone for one of them would say the gateway is
-/// handling outbound NAT traffic from an EIP pinned to that zone, which is the opposite of
-/// what a private gateway does.
+/// those three members' own doc). That covers every address of a private NAT gateway and a
+/// private address assigned to a gateway beside its Elastic IP ones. Reporting a zone for one
+/// of them would say the gateway is handling outbound NAT traffic from an EIP pinned to that
+/// zone, which is the opposite of what a private gateway does.
 ///
 /// A projection of the record rather than a rule applied at each write, so the member cannot
-/// outlive the Elastic IP it describes: a gateway whose addresses have given their Elastic IPs
-/// up ([`crate::ops::delete_nat_gateway`]) reports no zone for them either.
+/// outlive the Elastic IP it describes: an address that gives its Elastic IP up leaves the
+/// gateway's list altogether
+/// ([`ComAmazonawsEc2Amazonec2State::release_drained_nat_gateway_addresses`]), and nothing
+/// rewrites the Elastic IP members of an address the gateway keeps.
 pub fn reported_nat_gateway_address(address: &NatGatewayAddress) -> NatGatewayAddress {
     // "[Public NAT gateway only] The allocation ID of the Elastic IP address that's associated
     // with the NAT gateway" (`NatGatewayAddress$AllocationId`) is what says this address HAS
@@ -1557,7 +1558,20 @@ impl ComAmazonawsEc2Amazonec2State {
                 // The association id an Elastic IP address of this gateway was held under
                 // ([`NatGatewayAddress$AssociationId`]); a private gateway's address carries
                 // none, so this is where the two drains differ and nowhere else.
-                if let Some(allocation_id) = address.allocation_id.clone() {
+                //
+                // The Elastic IP address is given up only while this gateway is still the
+                // holder of it: the drained address is the gateway's RECORD of what it was
+                // given, and something else may already have ended that association (a
+                // delete of the gateway) and even taken the allocation on, so the stored
+                // address's own association is what decides. Otherwise a drain falling due
+                // afterwards would end an association it is not party to.
+                let still_held = address.association_id.is_some()
+                    && address
+                        .allocation_id
+                        .as_deref()
+                        .and_then(|allocation_id| self.addresses.get(allocation_id))
+                        .is_some_and(|held| held.association_id == address.association_id);
+                if let Some(allocation_id) = address.allocation_id.clone().filter(|_| still_held) {
                     self.detach_elastic_ip(&allocation_id);
                 }
                 if let Some(association_id) = address.association_id.as_deref() {

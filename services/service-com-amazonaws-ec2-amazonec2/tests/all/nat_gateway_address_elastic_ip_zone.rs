@@ -8,10 +8,10 @@
 //! "the ID of the Availability Zone where this Elastic IP address (EIP) is being used"
 //! (`smithy_query(query="shape",shape="NatGatewayAddress")`), so both members are facts of the
 //! ELASTIC IP ADDRESS rather than of the gateway or of its subnet. An address that associates
-//! no Elastic IP address — every address of a private NAT gateway, a private address assigned
-//! beside a public gateway's Elastic IP ones, and an address whose Elastic IP has been given
-//! up — reports neither member, exactly as it reports none of the `allocationId`,
-//! `associationId` and `publicIp` members whose own docs read "[Public NAT gateway only]".
+//! no Elastic IP address — every address of a private NAT gateway, and a private address
+//! assigned beside a public gateway's Elastic IP ones — reports neither member, exactly as it
+//! reports none of the `allocationId`, `associationId` and `publicIp` members whose own docs
+//! read "[Public NAT gateway only]".
 //!
 //! So the invariant every row below is asserted against is a BICONDITIONAL: an address
 //! reports the zone members if and only if it reports the `allocationId` of an Elastic IP
@@ -20,9 +20,12 @@
 //! The rows differ along what the rule generalises over — the gateway's `ConnectivityType`,
 //! whether an address holds an Elastic IP address, whether that address arrived with the
 //! create or through `AssociateNatGatewayAddress` / `AssignPrivateNatGatewayAddress`, and
-//! whether the Elastic IP has since been given up — and every row is asserted on BOTH the
-//! answer of the call that made the address and the later `DescribeNatGateways` read, so the
-//! two cannot disagree.
+//! whether the gateway is still serving or on its way out — and every row is asserted on BOTH
+//! the answer of the call that made the address and the later `DescribeNatGateways` read, so
+//! the two cannot disagree.
+//!
+//! What a DELETE does to those members is `nat_gateway_deleted_addresses.rs`'s rule; here it is
+//! only the biconditional that is asserted across one.
 
 use std::time::{Duration, Instant};
 
@@ -378,14 +381,13 @@ async fn an_address_reports_a_zone_exactly_when_it_holds_an_elastic_ip() {
     }
 }
 
-/// An address whose Elastic IP address has been GIVEN UP reports no zone either: the member
-/// does not outlive the Elastic IP it describes.
+/// The biconditional holds across a DELETE as well: a gateway on its way out still reports the
+/// Elastic IP address each of its addresses was given, so it still reports that address's zone.
 ///
-/// A delete is what gives the Elastic IP addresses of a public gateway up — the gateway stops
-/// handling outbound NAT traffic from them — so the same gateway's addresses report the zone
-/// before the delete and none after it.
+/// The zone member does not outlive the `allocationId` it describes, in either direction — which
+/// is what this asserts about a gateway whose state has changed under it.
 #[tokio::test]
-async fn an_address_reports_no_zone_once_its_elastic_ip_is_given_up() {
+async fn an_address_reports_its_zone_for_as_long_as_it_reports_its_elastic_ip() {
     let router = emulator();
     let case = "a deleted public NAT gateway";
     let (subnet_id, zone_name, zone_id) = network(case, &router, 9).await;
@@ -425,16 +427,9 @@ async fn an_address_reports_no_zone_once_its_elastic_ip_is_given_up() {
 
     let after = described_addresses(case, &router, &nat_gateway_id).await;
     assert_zone_follows_the_elastic_ip(case, "DescribeNatGateways after the delete", &after, zone);
-    for address in &after {
-        assert_eq!(
-            (
-                address.allocation_id.clone(),
-                address.availability_zone.clone(),
-                address.availability_zone_id.clone()
-            ),
-            (None, None, None),
-            "case {case:?}: an address that has given up its Elastic IP address reports \
-             neither the address nor its zone, got {address:?}"
-        );
-    }
+    assert_eq!(
+        after, before,
+        "case {case:?}: expected the delete to leave the gateway's reported addresses as they \
+         were, got {after:?}"
+    );
 }

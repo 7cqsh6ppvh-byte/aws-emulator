@@ -179,9 +179,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Deleting a public NAT gateway disassociates its Elastic IP address, but does not
         // release the address from your account" (`DeleteNatGateway`): the association is
-        // taken off BOTH sides — the gateway's own address list and the stored address every
-        // `DescribeAddresses` reads — so the address is free to be associated again or
-        // released, and the allocation itself stays in the account.
+        // taken off the stored ADDRESS every `DescribeAddresses` reads — so the address is
+        // free to be associated again or released, and the allocation itself stays in the
+        // account. The gateway's OWN address list is a different thing: it is what the
+        // gateway reports about the addresses it was given, and a delete does not erase it
+        // (see below).
         //
         // A gateway already on its way out is left exactly as it is: the deletion this call
         // asks for is the one already under way, so repeating the call neither disassociates
@@ -240,11 +242,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "The date and time the NAT gateway was deleted, if applicable"
                 // (`NatGateway$DeleteTime`).
                 gateway.delete_time = Some(deleted_at);
-                for address in gateway.nat_gateway_addresses.iter_mut().flatten() {
-                    address.allocation_id = None;
-                    address.association_id = None;
-                    address.public_ip = None;
-                }
+                // "Information about the IP addresses and network interface associated with
+                // the NAT gateway" (`NatGateway$NatGatewayAddresses`) is what the gateway
+                // HELD, and a gateway on its way out is still a gateway the API reports in
+                // full: the Elastic IP members of each of its addresses
+                // (`NatGatewayAddress$AllocationId`, `$AssociationId`, `$PublicIp`) are left
+                // exactly as they were, so a client reading a `deleting` or `deleted` gateway
+                // still learns which allocation backed it, under which association, on which
+                // public address — which is what it needs to release that allocation or to
+                // reconcile the gateway with the address records. What the disassociation
+                // changes is the ADDRESS's own record above, which is where "is this Elastic
+                // IP address in use" is answered from.
             }
             store.nat_gateway_moves.insert(
                 input.nat_gateway_id.clone(),

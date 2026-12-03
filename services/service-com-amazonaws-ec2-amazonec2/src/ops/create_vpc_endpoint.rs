@@ -1430,7 +1430,8 @@ pub(crate) struct EndpointPlacement {
 }
 
 /// The DNS entries an interface endpoint answers on: one per name AWS reports for such an
-/// endpoint, each announcing the HOST THIS EMULATOR IS REACHED AT.
+/// endpoint, each announcing the HOST THIS EMULATOR IS REACHED AT — and NONE at all for an
+/// endpoint that is served through no endpoint network interface.
 ///
 /// AWS reports an interface endpoint one endpoint-specific regional name, one endpoint-specific
 /// name per Availability Zone its interfaces sit in, and — when a private hosted zone was asked
@@ -1469,6 +1470,16 @@ pub(crate) fn dns_entries(
     held: &[DnsEntry],
     announced_host: &str,
 ) -> Vec<DnsEntry> {
+    // An interface endpoint is REACHED through its endpoint network interfaces, and every
+    // name reported for it resolves to those interfaces: the endpoint-specific names answer
+    // with their addresses, and a private hosted zone answers the service's published names
+    // with them too. So an endpoint that is served through NO interface — one created, or
+    // left, with no subnets — announces nothing, and reports an EMPTY entry list rather than
+    // a name that resolves to no interface at all. The member is still reported as a list,
+    // the way every other list of the record is: "none" is an answer, an absent member is not.
+    if placements.is_empty() {
+        return Vec::new();
+    }
     let mut entries: Vec<DnsEntry> =
         Vec::with_capacity(placements.len() + private_dns_names.len() + 1);
     // The endpoint's own regional entry, then one per zone it is served in: one hosted zone of

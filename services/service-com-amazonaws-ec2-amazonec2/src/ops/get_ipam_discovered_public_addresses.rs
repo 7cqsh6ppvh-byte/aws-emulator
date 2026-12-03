@@ -561,20 +561,24 @@ fn address_holder(
 
 /// The NAT gateway of the account holding `address`, or `None` when no gateway does.
 ///
-/// "[Public NAT gateway only] The allocation ID of the Elastic IP address"
-/// (`NatGatewayAddress$AllocationId`) is where that link is stored, so it is read off the
-/// gateway records themselves rather than from a second copy on the address.
+/// The link is the LIVE one: an Elastic IP address is held by a gateway while the address's
+/// own record names the association it is held under
+/// (`Address$AssociationId`, which a disassociation and a NAT gateway's deletion both clear),
+/// and the gateway whose address list names that same association is the one holding it. The
+/// gateway's list on its own is a RECORD of the addresses it was given and outlives the
+/// association ([`crate::ops::delete_nat_gateway`]), so a gateway is never reported as the
+/// service holding an address it has already given up.
 fn nat_gateway_holding<'a>(
     store: &'a crate::state::ComAmazonawsEc2Amazonec2State,
     address: &Address,
 ) -> Option<&'a NatGateway> {
-    let allocation_id = address.allocation_id.as_deref()?;
+    let association_id = address.association_id.as_deref()?;
     store.nat_gateways.values().find(|gateway| {
         gateway
             .nat_gateway_addresses
             .iter()
             .flatten()
-            .any(|held| held.allocation_id.as_deref() == Some(allocation_id))
+            .any(|held| held.association_id.as_deref() == Some(association_id))
     })
 }
 
