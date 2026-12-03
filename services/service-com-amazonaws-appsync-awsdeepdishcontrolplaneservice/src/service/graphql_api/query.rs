@@ -496,6 +496,10 @@ async fn served_request(
     // nothing here. The groups an admitted user pool token claims are kept, because the API's
     // schema may guard its fields by them.
     let mut user_pool_groups: Option<Vec<String>> = None;
+    // Whether one of those modes ADMITTED the call, which says the value presented is that
+    // mode's material: the API's Lambda authorizer reads the same field, so a value already
+    // placed there is not handed to it ([`authorizer::decided`]).
+    let mut placed_by_a_token_mode = false;
     match super::token_decision(
         context,
         presented_material(&material),
@@ -526,6 +530,7 @@ async fn served_request(
         } => {
             identity = admitted;
             user_pool_groups = groups;
+            placed_by_a_token_mode = true;
         }
     }
     let Ok(document) = ::serde_json::from_slice::<Json>(body) else {
@@ -591,7 +596,7 @@ async fn served_request(
         variables: &request.variables,
     };
     let mut lambda_admitted = false;
-    match authorizer::decided(context, &presented).await {
+    match authorizer::decided(context, &presented, placed_by_a_token_mode).await {
         authorizer::Decided::NotApplicable => {}
         authorizer::Decided::Refused => {
             ::tracing::info!(

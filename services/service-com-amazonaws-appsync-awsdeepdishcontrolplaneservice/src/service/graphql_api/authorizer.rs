@@ -27,6 +27,13 @@
 //! Lambda function is called", so a token it does not match is refused HERE: no invocation is
 //! made for it at all.
 //!
+//! WHICH calls this mode decides at all is the material presented, because an API may set up
+//! more than one mode and the modes that read the request's `authorization` field all read the
+//! SAME field: a value another mode of the API has already PLACED — a signature, which is the
+//! `AWS_IAM` mode's ([`decided_by_signature`]), or a token a token mode verified against the
+//! issuer it names and admitted the call on ([`super::token_decision`]) — is that mode's
+//! material and never this mode's input, so no invocation is made for it.
+//!
 //! The invocation is the ONE in-process hop this plane makes to AWS Lambda
 //! ([`super::lambda`]), so the decision is the one the function itself returned.
 
@@ -99,7 +106,21 @@ pub struct Presented<'a> {
 /// set up no mode that decides a signature, so what such a call presented is this mode's input
 /// like any other. A call presenting nothing in that field is decided by whichever mode reads
 /// the material it did present.
-pub async fn decided(context: &PlaneContext, presented: &Presented<'_>) -> Decided {
+///
+/// `placed_by_another_mode` says whether a TOKEN mode of this API has already placed the value
+/// presented — verified it as a token of the issuer that mode names and admitted the call on it
+/// ([`super::token_decision`]). The modes that decide a call by a token read one and the same
+/// field of the request, so such a value is that mode's material: it is not handed to this
+/// API's authorizer, exactly as a signature is not, and the call is decided by the one mode
+/// whose material it presented.
+pub async fn decided(
+    context: &PlaneContext,
+    presented: &Presented<'_>,
+    placed_by_another_mode: bool,
+) -> Decided {
+    if placed_by_another_mode {
+        return Decided::NotApplicable;
+    }
     let Some(configured) = authorizer_config(context) else {
         return Decided::NotApplicable;
     };
