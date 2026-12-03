@@ -457,7 +457,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                 });
                 // An entity tag named for an address holding no live object is the tag of
                 // nothing at all, so that identifier's failure is the key not being there,
-                // the same code a single-object conditional delete answers for it.
+                // the same code a single-object conditional delete answers for it. A condition
+                // that was JUDGED and did not hold is reported under the code a batch entry
+                // carries for one ([`crate::state::BATCH_PRECONDITION_FAILED_CODE`]), beside
+                // the sentence that refusal publishes.
                 if let Some(unmet) = unmet {
                     let (code, message) = match unmet {
                         crate::state::UnmetWriteCondition::NoSuchKey => (
@@ -465,7 +468,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                             crate::state::NO_SUCH_KEY_MESSAGE,
                         ),
                         crate::state::UnmetWriteCondition::Condition(_) => (
-                            crate::state::PRECONDITION_FAILED_CODE,
+                            crate::state::BATCH_PRECONDITION_FAILED_CODE,
                             crate::state::PRECONDITION_FAILED_MESSAGE,
                         ),
                     };

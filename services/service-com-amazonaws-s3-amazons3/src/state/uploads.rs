@@ -1559,6 +1559,15 @@ pub fn reported_checksums(checksum: Option<&ObjectChecksum>) -> ReportedChecksum
     reported
 }
 
+/// The prefix every header of the CHECKSUM family carries: the `x-amz-checksum-*` a digest
+/// arrives on, and the `x-amz-checksum-mode` and `x-amz-checksum-type` that say which checksum
+/// a call asks for and settles.
+///
+/// What a refusal reads it for: S3 answers a value one of those headers cannot be used with as
+/// a parameter it cannot carry out ([`INVALID_REQUEST_CODE`]), where a value of any other
+/// header is a bad argument (`crate::service::published_refusal`).
+pub const CHECKSUM_HEADER_PREFIX: &str = "x-amz-checksum-";
+
 /// The `x-amz-checksum-*` request header one `ChecksumAlgorithm` value's digest arrives
 /// on.
 ///
@@ -1569,7 +1578,7 @@ pub fn reported_checksums(checksum: Option<&ObjectChecksum>) -> ReportedChecksum
 /// all ten), so a refusal names the header the value really arrived on and the two cannot
 /// drift apart.
 pub fn checksum_header_name(algorithm: &str) -> String {
-    format!("x-amz-checksum-{}", algorithm.to_ascii_lowercase())
+    format!("{CHECKSUM_HEADER_PREFIX}{}", algorithm.to_ascii_lowercase())
 }
 
 /// The values of the ten `Checksum*` members one write declared — what
@@ -1708,8 +1717,8 @@ impl std::fmt::Display for IntegrityRejection {
             // header it could not read and nothing about the value or the width expected.
             Self::MalformedChecksum { algorithm } => write!(
                 f,
-                "Value for {} header is invalid.",
-                checksum_header_name(algorithm)
+                "{}",
+                invalid_header_value_message(&checksum_header_name(algorithm))
             ),
             // The algorithm whose digest did not match, as the `ChecksumAlgorithm` enum
             // spells it, which is how S3 names it in this sentence.

@@ -324,18 +324,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let input = input;
 
-        // The LOCATION this create asks for has to be one S3 can create a bucket in. The
-        // value is judged HERE, from the document the request carried, for the same reason
-        // the canned ACL above is: the refusal names the rejected value in a member of its
-        // own, which only a handler's envelope can carry — see
-        // [`crate::service::wire::rejected_location_constraint`], which is what withholds
-        // such a value from the codec, and [`invalid_location_constraint`], which is the
-        // envelope S3 answers it with.
-        if let Some(constraint) = crate::service::wire::rejected_location_constraint(
+        // The LOCATION this create asks for has to be one S3 can create a bucket in. A value
+        // outside the Regions the model publishes is withheld from the codec — see
+        // [`crate::service::wire::rejected_location_constraint`] — so it is read from the
+        // request's own document here and judged with the constraint every other create names
+        // in its parsed input: WHICH endpoint the request reached decides first whether the
+        // location named can be served at all ([`crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE`]
+        // below), and only an endpoint that can place a bucket in any Region goes on to judge
+        // whether the value names a Region at all ([`invalid_location_constraint`]).
+        let rejected_constraint = crate::service::wire::rejected_location_constraint(
             super::types::CREATE_BUCKET_INPUT_SCHEMA,
-        ) {
-            return Err(invalid_location_constraint(&constraint));
-        }
+        );
 
         // And the OBJECT OWNERSHIP setting it asks for, judged here for the same reason: the
         // refusal names the header and echoes the value as sent, which only this envelope can
@@ -349,6 +348,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::OBJECT_OWNERSHIP_ARGUMENT,
                 Some(value),
                 crate::state::invalid_object_ownership_message(value),
+            ));
+        }
+
+        // And the NAMESPACE it declares, judged with its two siblings and for the same
+        // reason: the value names the namespace S3 is to create the bucket in
+        // (`CreateBucketRequest$BucketNamespace` publishes the two there are), so a value
+        // outside them names none — the bad ARGUMENT S3 reports against the header, echoing
+        // the value as sent, in the sentence this same create's sibling header is refused with
+        // ([`crate::state::invalid_header_message`]). Judged BEFORE the namespace the NAME
+        // asks for (below), because what the caller has to fix is the header rather than the
+        // name. The value is withheld from the codec, so it is read from the request's own
+        // headers ([`crate::service::wire::rejected_bucket_namespace`]).
+        if let Some(value) = crate::service::wire::rejected_bucket_namespace(
+            ctx.parts(),
+            super::types::CREATE_BUCKET_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::BUCKET_NAMESPACE_ARGUMENT,
+                Some(value),
+                crate::state::invalid_header_message(
+                    crate::state::BUCKET_NAMESPACE_ARGUMENT,
+                    value,
+                ),
             ));
         }
 
@@ -445,6 +467,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where the bucket lives, from the request's own location constraint. Note this
         // is NOT the Region the request was signed for: the constraint is what the model
         // documents as deciding the bucket's Region, and an absent one means us-east-1.
+        //
+        // A value the model's own enum does not publish was withheld from the codec, so the
+        // text the request spelled stands in for the member it travelled in: the rules below
+        // are about the location the create ASKED for, which is what the request said whether
+        // or not that names a Region S3 holds.
         let constraint = configuration.and_then(|configuration| {
             // "This functionality is not supported for directory buckets"
             // (`CreateBucketConfiguration$LocationConstraint`): a directory bucket is placed
@@ -454,6 +481,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 false => configuration.location_constraint.as_deref(),
             }
         });
+        let constraint = match placement.is_some() {
+            true => constraint,
+            false => constraint.or(rejected_constraint.as_deref()),
+        };
 
         // WHICH endpoint the request reached is what decides whether the constraint it
         // names can be served at all: an endpoint for ONE Region can only create a bucket
@@ -488,6 +519,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::INVALID_ARGUMENT_STATUS,
                 crate::state::illegal_location_constraint_message(constraint),
             ));
+        }
+
+        // What is left of a constraint outside the published Regions is a create the endpoint
+        // reached CAN serve — the global endpoint, which places a bucket in any Region — and
+        // there the value names no location at all, which is the other published refusal.
+        if let Some(constraint) = rejected_constraint.as_deref() {
+            if placement.is_none() {
+                return Err(invalid_location_constraint(constraint));
+            }
         }
 
         // A directory bucket lives in a zone OF the endpoint's Region, so that Region is
@@ -1177,11 +1217,15 @@ fn requested_grants(
 /// states for that code ([`crate::state::INVALID_LOCATION_CONSTRAINT_MESSAGE`]), naming the
 /// rejected value in the `<LocationConstraint>` member that envelope carries it in.
 ///
-/// Distinct from the refusal above a constraint naming a REAL Region the endpoint reached
-/// cannot place a bucket in ([`crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE`]): this one is
-/// about a value that is no Region of the partition at all — the Regions
-/// `CreateBucketConfiguration$LocationConstraint` publishes, among which `us-east-1` is
-/// deliberately absent, that Region being the one an ABSENT constraint means.
+/// Reached only for a create the endpoint it was sent to can serve a location of any Region
+/// for — the GLOBAL endpoint: an endpoint for ONE Region cannot place a bucket anywhere but
+/// that Region, so a constraint naming anything else, a value that is no Region among them, is
+/// incompatible with that endpoint first
+/// ([`crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE`], which names the constraint as the
+/// request spelled it). What this refusal is about is the value naming no Region of the
+/// partition at all — the Regions `CreateBucketConfiguration$LocationConstraint` publishes,
+/// among which `us-east-1` is deliberately absent, that Region being the one an ABSENT
+/// constraint means.
 ///
 /// The sentence is fixed text, with nothing of the request interpolated into it; the value is
 /// the variable part, copied from the request's own document. Answered through the unmodelled

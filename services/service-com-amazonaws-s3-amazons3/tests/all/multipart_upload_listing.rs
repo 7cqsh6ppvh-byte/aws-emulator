@@ -989,10 +989,11 @@ async fn an_address_or_a_feature_this_emulator_does_not_hold_is_refused() {
     initiate(&router, name, "alpha.bin", &[]).await;
 
     // (case, bucket, query, headers, status, error code, error message). Each message is
-    // the wording S3 publishes for that error class, with the variable part — here the
-    // argument value the request carried — taken from the request: the two `max-uploads`
-    // rows differ only in that value, which is what pins it as a template rather than a
-    // fixed string.
+    // the wording S3 publishes for that error class, which for an integer argument outside the
+    // bounds it takes states those BOUNDS and nothing of the value: the two `max-uploads` rows
+    // differ in the value and are answered with the same sentence, the value they carried
+    // travelling in the `<ArgumentValue>` of the same document
+    // ([`super::refused_argument_envelope`] pins that pair).
     let cases: [RefusalRow; 8] = [
         (
             "a bucket this emulator does not hold",
@@ -1010,7 +1011,7 @@ async fn an_address_or_a_feature_this_emulator_does_not_hold_is_refused() {
             Vec::new(),
             400,
             "InvalidArgument",
-            "Argument max-uploads must be an integer between 0 and 2147483647: -1",
+            "Argument max-uploads must be an integer between 0 and 2147483647",
         ),
         (
             "another max-uploads that is not a count",
@@ -1019,7 +1020,7 @@ async fn an_address_or_a_feature_this_emulator_does_not_hold_is_refused() {
             Vec::new(),
             400,
             "InvalidArgument",
-            "Argument max-uploads must be an integer between 0 and 2147483647: -2147483648",
+            "Argument max-uploads must be an integer between 0 and 2147483647",
         ),
         // `encoding-type` is a modelled enum of one value, so a value outside it is
         // refused at the BOUNDARY, before this handler runs — and S3 reports that against

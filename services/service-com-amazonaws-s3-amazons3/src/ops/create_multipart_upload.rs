@@ -396,17 +396,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ServerSideEncryption` is an enum member, so the boundary refuses a value
         // outside the published set before this handler runs; this guard is what keeps a
         // RECORDED algorithm inside that set if a request ever parses to something else,
-        // exactly as `PutObject`'s own does.
+        // exactly as `PutObject`'s own does — through the one envelope every write and the
+        // boundary itself refuse an unsupported encryption method with
+        // ([`crate::service::object_write::unsupported_encryption_method`]).
         if let Some(algorithm) = input.server_side_encryption.as_deref() {
             if !SERVER_SIDE_ENCRYPTION_VALUES.contains(&algorithm) {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "x-amz-server-side-encryption must be one of \
-                         {SERVER_SIDE_ENCRYPTION_VALUES:?}, got {algorithm:?}"
-                    ),
-                ));
+                return Err(
+                    crate::service::object_write::unsupported_encryption_method(algorithm),
+                );
             }
         }
 

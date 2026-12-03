@@ -567,18 +567,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // outside the published set before this handler runs; this guard is what keeps a
         // STORED algorithm inside that set, the way `PutObject`'s does. "Unrecognized or
         // unsupported values won't write a destination object and will receive a 400 Bad
-        // Request response" (`CopyObjectRequest$ServerSideEncryption`), which is
-        // `InvalidArgument`.
+        // Request response" (`CopyObjectRequest$ServerSideEncryption`), which is the
+        // `InvalidArgument` S3 publishes for an encryption method it does not support —
+        // answered through the one envelope every write and the boundary itself refuse such a
+        // value with ([`crate::service::object_write::unsupported_encryption_method`]).
         if let Some(algorithm) = input.server_side_encryption.as_deref() {
             if !SERVER_SIDE_ENCRYPTION_VALUES.contains(&algorithm) {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "x-amz-server-side-encryption must be one of \
-                         {SERVER_SIDE_ENCRYPTION_VALUES:?}, got {algorithm:?}"
-                    ),
-                ));
+                return Err(
+                    crate::service::object_write::unsupported_encryption_method(algorithm),
+                );
             }
         }
 

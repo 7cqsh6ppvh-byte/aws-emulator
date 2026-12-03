@@ -230,8 +230,9 @@ async fn a_value_that_is_not_a_mode_the_model_lists_is_still_refused() {
                 if method == "GET" {
                     assert_eq!(
                         answer.error_code(),
-                        "InvalidArgument",
-                        "case {case:?}: expected the InvalidArgument code, got {:?}",
+                        "InvalidRequest",
+                        "case {case:?}: expected the InvalidRequest code S3 answers a \
+                         checksum header it cannot use with, got {:?}",
                         answer.error_code()
                     );
                 }

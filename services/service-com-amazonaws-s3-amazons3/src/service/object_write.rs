@@ -167,6 +167,27 @@ pub fn invalid_storage_class<E>(requested: &str) -> crate::scaffolded::Scaffolde
     ))
 }
 
+/// The refusal every write that may encrypt what it stores answers an
+/// `x-amz-server-side-encryption` naming a method S3 does not implement with:
+/// `InvalidArgument` (400) with the sentence S3 publishes for an unsupported encryption
+/// method ([`state::UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE`]), plus the `<ArgumentName>` /
+/// `<ArgumentValue>` pair naming the header and the method asked for.
+///
+/// "Unrecognized or unsupported values won't write a destination object and will receive a
+/// 400 Bad Request response" (`CopyObjectRequest$ServerSideEncryption`), so the refusal is
+/// made before anything is stored.
+///
+/// The ONE place that envelope is built, so the three writes that bind the header and the
+/// BOUNDARY's own refusal of a value outside the member's published set
+/// (`crate::service::published_refusal`) cannot word one refusal two ways.
+pub fn unsupported_encryption_method<E>(requested: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_argument(
+        state::SERVER_SIDE_ENCRYPTION_HEADER,
+        Some(requested),
+        state::UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE,
+    )
+}
+
 /// The refusal a write whose `x-amz-storage-class` is outside the set the model publishes for
 /// the member it binds earns, or `None` for a request carrying a published value or no such
 /// header at all.

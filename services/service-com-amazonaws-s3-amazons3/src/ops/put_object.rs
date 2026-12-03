@@ -632,19 +632,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // algorithm inside that set if a request ever parses to something else — an
         // algorithm this emulator recorded and reported back without S3 knowing it would be
         // a value no later reader could make sense of. "The value of the parameter is not
-        // valid" is `InvalidArgument` (400), the same channel the KMS-only check below
-        // answers through, and `PutBucketEncryption` holds a default rule's `SSEAlgorithm`
-        // to the same published set.
+        // valid" is `InvalidArgument` (400), answered through the one envelope every write
+        // and the boundary itself refuse an unsupported encryption method with
+        // ([`crate::service::object_write::unsupported_encryption_method`]), and
+        // `PutBucketEncryption` holds a default rule's `SSEAlgorithm` to the same published
+        // set.
         if let Some(algorithm) = input.server_side_encryption.as_deref() {
             if !SERVER_SIDE_ENCRYPTION_VALUES.contains(&algorithm) {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "x-amz-server-side-encryption must be one of \
-                         {SERVER_SIDE_ENCRYPTION_VALUES:?}, got {algorithm:?}"
-                    ),
-                ));
+                return Err(
+                    crate::service::object_write::unsupported_encryption_method(algorithm),
+                );
             }
         }
 

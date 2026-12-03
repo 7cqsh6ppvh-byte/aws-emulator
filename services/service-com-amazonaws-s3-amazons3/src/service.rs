@@ -822,6 +822,12 @@ fn element_of(member_path_segment: &str) -> String {
 /// share ([`CONFIGURATION_ID_PARAMETER`]), and `UpdateObjectEncryption`'s `ObjectEncryption`
 /// payload, whose `InvalidRequest` messages that operation's own `@documentation` lists
 /// (`smithy_query(query="doc",shape="UpdateObjectEncryption")`).
+///
+/// Every OTHER value the model confines to a published set and the request carried in a
+/// HEADER is worded by the last arm, from the header the operation binds it from: S3 reports a
+/// header value it cannot use against that header — the CHECKSUM family naming the header
+/// alone ([`crate::state::invalid_header_value_message`]) and every other header naming it
+/// with the value as sent ([`crate::state::invalid_header_message`]).
 fn published_refusal(violation: &Violation) -> Option<Refused> {
     let mut segments = violation.path.split('.');
     let member = segments.next()?;
@@ -870,6 +876,22 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
         "checksumAlgorithm" if matches!(violation.kind, ViolationKind::EnumValue(_)) => (
             crate::state::INVALID_REQUEST_CODE,
             crate::state::unsupported_checksum_algorithm_message(),
+        ),
+        // The `ServerSideEncryption` every write that may encrypt what it stores binds — the
+        // `x-amz-server-side-encryption` of the object writes and the two copies: the value
+        // names the method S3 is to encrypt the object under, so a value outside the set the
+        // member publishes names no method S3 implements — "unrecognized or unsupported values
+        // won't write a destination object and will receive a 400 Bad Request response"
+        // (`CopyObjectRequest$ServerSideEncryption`). S3 reports that against the METHOD asked
+        // for, in the sentence it publishes for one it does not support
+        // ([`crate::state::UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE`]) — the same sentence the
+        // handlers' own guards answer such a value with
+        // (`crate::service::object_write::unsupported_encryption_method`), so the boundary and
+        // a handler cannot word one refusal two ways — rather than in the generic enum clause,
+        // which names the modelled member path and the model's value list.
+        "serverSideEncryption" if matches!(violation.kind, ViolationKind::EnumValue(_)) => (
+            crate::state::INVALID_ARGUMENT_CODE,
+            crate::state::UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE.to_string(),
         ),
         // The two `CopyObject` directives, each an enum over [COPY, REPLACE].
         "taggingDirective" => (
@@ -1247,7 +1269,46 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
                 crate::state::METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE.to_string(),
             )
         }
-        _ => return None,
+        _ => {
+            // EVERY OTHER member that binds a request HEADER, when the value it carried is
+            // outside the set the model publishes for it: S3 reads such a header as naming
+            // something it is to do, so a value outside that set names nothing S3 can carry
+            // out — which it reports against the HEADER, in the one sentence it publishes for
+            // a header value it cannot use ([`crate::state::invalid_header_value_message`]).
+            // The generic enum clause would name the modelled member path and the model's own
+            // value list instead, which is this emulator's internal spelling and no sentence
+            // S3 ever sends.
+            //
+            // WHICH header the member binds is the operation's own ([`wire::bound_header`]), so
+            // ONE rule words that refusal for every enum-valued header of this service rather
+            // than a row per operation: a member whose own refusal S3 publishes is worded
+            // above, and a member of a request DOCUMENT binds no header, so it is left to the
+            // schema refusal [`s3_refusal`] falls through to.
+            //
+            // The CODE and the SENTENCE are the ones that class of fault carries: a value the
+            // CHECKSUM family's headers cannot be used with is a parameter S3 cannot carry out
+            // ([`crate::state::INVALID_REQUEST_CODE`], the code an unreadable
+            // `x-amz-checksum-*` digest earns too — `crate::state::IntegrityRejection::code`)
+            // and names the header alone
+            // ([`crate::state::invalid_header_value_message`]); every other such header is a
+            // bad ARGUMENT, named with the value the request sent it
+            // ([`crate::state::invalid_header_message`], recorded for `CreateBucket`'s own
+            // `x-amz-object-ownership`).
+            if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
+                return None;
+            }
+            let header = wire::bound_header(member)?;
+            return Some(match header.starts_with(crate::state::CHECKSUM_HEADER_PREFIX) {
+                true => Refused {
+                    code: crate::state::INVALID_REQUEST_CODE.to_string(),
+                    message: crate::state::invalid_header_value_message(&header),
+                },
+                false => Refused {
+                    code: crate::state::INVALID_ARGUMENT_CODE.to_string(),
+                    message: crate::state::invalid_header_message(&header, rejected),
+                },
+            });
+        }
     };
     Some(Refused {
         code: code.to_string(),
@@ -1727,12 +1788,21 @@ fn front_door<Eng: Send + Sync + 'static>(
     // submitted ARN ([`submitted_value_wording`]). It acts on one object's contents, so no
     // management record may hold it (see [`management_events`] for which calls are in neither
     // catalog).
+    //
+    // It is also served behind [`readable_document::ReadableDocument`]: its payload is a
+    // UNION, and a document that names none of its members — `<ObjectEncryption/>` — is one
+    // the published schema cannot read at all, which S3 answers with the same refusal as a
+    // document it reads and does not validate rather than with the codec's own report of a
+    // union with nothing set.
     table.add_operation(
         crate::ops::update_object_encryption::UpdateObjectEncryption::<Eng>::NAME,
-        Box::new(FrontDoor::worded(
+        Box::new(readable_document::ReadableDocument::<
+            crate::ops::update_object_encryption::UpdateObjectEncryption<Eng>,
+            _,
+        >::new(FrontDoor::worded(
             crate::ops::update_object_encryption::UpdateObjectEncryption::new(Arc::clone(engine)),
             submitted_value_wording,
-        )),
+        ))),
     );
     // The listing of one object's ANNOTATIONS, served behind a door for the same reason the
     // four listings of what a bucket holds are: its page bound is refused by the range the

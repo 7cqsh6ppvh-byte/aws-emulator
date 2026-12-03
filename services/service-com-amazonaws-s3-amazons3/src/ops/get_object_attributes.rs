@@ -391,15 +391,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carry — the same 1,000 `ListParts` pages the parts of an upload in by, since this
         // is the same collection read off the finished object. A negative value is not a
         // count at all, which is `InvalidArgument` (400), judged by the rule its own message
-        // states.
+        // states and named by the `<ArgumentName>` / `<ArgumentValue>` pair that refusal
+        // carries, exactly as `ListParts` refuses the same count.
         let max_parts = match input.max_parts {
             Some(requested) if requested < 0 => {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "Argument max-parts must be an integer between 0 and 2147483647: \
-                         {requested}"
+                return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::MAX_PARTS_ARGUMENT,
+                    Some(&requested.to_string()),
+                    crate::state::integer_argument_bounds_message(
+                        crate::state::MAX_PARTS_ARGUMENT,
+                        &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
                     ),
                 ))
             }
@@ -408,21 +409,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // "The marker for the current part" (`GetObjectAttributesParts$PartNumberMarker`):
         // the page is the object's parts above it, exactly as a page of an upload's parts is.
-        // A marker that is not a part number names no position at all.
+        // A marker that is not a part number names no position at all, refused through the
+        // one reading of an integer argument ([`crate::state::integer_argument`]) and the
+        // envelope `ListParts` refuses the same position with.
         let marker = match input.part_number_marker.as_deref() {
-            Some(requested) => match requested.parse::<i32>() {
-                Ok(marker) if marker >= 0 => marker,
-                _ => {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_ARGUMENT_CODE,
-                        crate::state::INVALID_ARGUMENT_STATUS,
-                        format!(
-                            "Argument part-number-marker must be an integer between 0 and \
-                             2147483647: {requested}"
-                        ),
-                    ))
-                }
-            },
+            Some(requested) => crate::state::integer_argument(
+                requested,
+                &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
+            )
+            .map_err(|fault| {
+                crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::PART_NUMBER_MARKER_ARGUMENT,
+                    Some(requested),
+                    fault.message(
+                        crate::state::PART_NUMBER_MARKER_ARGUMENT,
+                        &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
+                    ),
+                )
+            })?,
             None => 0,
         };
 

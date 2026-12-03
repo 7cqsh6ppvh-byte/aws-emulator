@@ -1511,6 +1511,222 @@ fn document_booleans_folded(document: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
+/// Every ELEMENT a request document of this service binds a TIMESTAMP member from — under the
+/// name restXml writes it with (the member's `@xmlName`, else its own name) — with the
+/// `@timestampFormat` that member declares.
+///
+/// The fold and the refusal below are keyed on the element name, so this is the catalog that
+/// says which elements they may touch: an element naming anything else keeps its text exactly
+/// as the client sent it, whatever that text is. The FORMAT is what says which spellings of an
+/// instant that element may carry: the one the codec reads
+/// ([`DOCUMENT_TIMESTAMP_FORMAT`]) and, when the member declares another, that one too —
+/// because an SDK writes the member in the format the model declares for it.
+///
+/// Source: the members of this service's request documents whose target is a `timestamp`
+/// shape, with each member's own `@timestampFormat` — `LifecycleExpiration$Date`,
+/// `Transition$Date` and `ObjectLockRetention$RetainUntilDate` declare `date-time` and
+/// `ObjectIdentifier$LastModifiedTime` declares `http-date`
+/// (`smithy_query(query="shape",shape="LifecycleExpiration,Transition,ObjectLockRetention,ObjectIdentifier")`).
+/// Re-derived from the model by `tests/all/boundary_refusal_wording.rs`, so a model update that
+/// adds one, or moves one to another format, cannot quietly go unread.
+pub const REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS: &[(&str, ::aws_smithy_types::date_time::Format)] = &[
+    ("Date", ::aws_smithy_types::date_time::Format::DateTime),
+    (
+        "LastModifiedTime",
+        ::aws_smithy_types::date_time::Format::HttpDate,
+    ),
+    (
+        "RetainUntilDate",
+        ::aws_smithy_types::date_time::Format::DateTime,
+    ),
+];
+
+/// The format the body codec reads EVERY timestamp of a request document in — `date-time`,
+/// whatever `@timestampFormat` the member itself declares
+/// (`aws_smithy_schema_server::xml`'s element deserializer reads one with
+/// `Format::DateTime` and is handed no member schema to ask).
+///
+/// So a document member whose own declared format is another one — `ObjectIdentifier`'s
+/// `LastModifiedTime` is `http-date` — arrives in a spelling that codec cannot read, which is
+/// what [`document_timestamps_folded`] re-spells.
+const DOCUMENT_TIMESTAMP_FORMAT: ::aws_smithy_types::date_time::Format =
+    ::aws_smithy_types::date_time::Format::DateTime;
+
+/// The declared format of the timestamp element `element`, or `None` for an element no
+/// timestamp member of a request document is bound from.
+fn document_timestamp_format(element: &str) -> Option<::aws_smithy_types::date_time::Format> {
+    REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS
+        .iter()
+        .find(|(named, _)| *named == element)
+        .map(|(_, format)| *format)
+}
+
+/// Every element name of [`REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS`], as the one list a document is
+/// scanned against and walked with.
+fn timestamp_document_elements() -> Vec<&'static str> {
+    REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS
+        .iter()
+        .map(|(element, _)| *element)
+        .collect()
+}
+
+/// `document` with the text of every timestamp element re-spelled in the format the body
+/// codec reads ([`DOCUMENT_TIMESTAMP_FORMAT`]), or `None` when every one of them already
+/// states an instant that way (in which case nothing is rewritten and the original bytes are
+/// used).
+///
+/// The INSTANT is what is preserved: the text is read in the format the MEMBER declares and
+/// written back in the one the codec reads, which names the same instant to the second. Text
+/// that already states an instant that way is left alone, and so is text that states no
+/// instant in either — such a document does not validate against the published schema, which
+/// is the refusal [`document_timestamp_violation`] makes.
+///
+/// Only the TEXT of an element the model declares a timestamp changes
+/// ([`REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS`]); every other element, every attribute and every
+/// other value travels through unchanged.
+fn document_timestamps_folded(document: &[u8]) -> Option<Vec<u8>> {
+    let mut folded: Option<Vec<u8>> = None;
+    for (element, declared) in REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS {
+        if *declared == DOCUMENT_TIMESTAMP_FORMAT {
+            continue;
+        }
+        let current: &[u8] = folded.as_deref().unwrap_or(document);
+        if let Some(document) = fold_element_text(current, &[element], &|raw| {
+            let spelled = ::std::str::from_utf8(raw).ok()?;
+            as_declared_timestamp(spelled.trim(), *declared)
+        }) {
+            folded = Some(document);
+        }
+    }
+    folded
+}
+
+/// `value` re-spelled in the format the body codec reads, for a document element whose member
+/// declares `declared` — or `None` when it already states an instant that way, and when it
+/// states one in neither.
+///
+/// The counterpart of [`as_bound_timestamp`] for a document's text: there the member's own
+/// format is what the codec reads and the HTTP-date a client sends is what is re-spelled, here
+/// the codec reads `date-time` and the member's declared format is what is re-spelled.
+fn as_declared_timestamp(
+    value: &str,
+    declared: ::aws_smithy_types::date_time::Format,
+) -> Option<String> {
+    if DateTime::from_str(value, DOCUMENT_TIMESTAMP_FORMAT).is_ok() {
+        return None;
+    }
+    DateTime::from_str(value, declared)
+        .ok()?
+        .fmt(DOCUMENT_TIMESTAMP_FORMAT)
+        .ok()
+}
+
+/// Whether `text` states no instant in either form the element `element` may carry one in: the
+/// `date-time` the codec reads ([`DOCUMENT_TIMESTAMP_FORMAT`]) and the format that element's
+/// own member declares, which is what [`as_declared_timestamp`] re-spells.
+///
+/// The ONE reading of that question, so the fold that re-spells a readable instant and the
+/// refusal of an unreadable one cannot disagree about which texts state one.
+fn states_no_instant(element: &str, text: &str) -> bool {
+    let declared = document_timestamp_format(element).unwrap_or(DOCUMENT_TIMESTAMP_FORMAT);
+    DateTime::from_str(text, DOCUMENT_TIMESTAMP_FORMAT).is_err()
+        && DateTime::from_str(text, declared).is_err()
+}
+
+/// The first element of `document` named in [`REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS`] whose text
+/// states no instant, as `(element, the text it spelled)` — or `None` when every one of them
+/// states one.
+///
+/// An element the document spells EMPTY — written self-closing, or opened and closed with no
+/// text between — states no instant either: there is nothing in it to read as one.
+fn first_unreadable_timestamp(document: &[u8]) -> Option<(String, String)> {
+    let named = |name: &[u8]| {
+        let name = String::from_utf8_lossy(name).into_owned();
+        document_timestamp_format(&name).map(|_| name)
+    };
+    let mut reader = Reader::from_reader(document);
+    reader.config_mut().trim_text(false);
+    // The timestamp element being read, and the text seen inside it so far.
+    let mut open: Option<(String, String)> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(start)) => {
+                open = named(start.name().as_ref()).map(|name| (name, String::new()));
+            }
+            Ok(Event::Empty(empty)) => {
+                if let Some(name) = named(empty.name().as_ref()) {
+                    return Some((name, String::new()));
+                }
+            }
+            Ok(Event::Text(text)) => {
+                if let Some((_, spelled)) = open.as_mut() {
+                    if let Ok(decoded) = text.xml10_content() {
+                        spelled.push_str(&decoded);
+                    }
+                }
+            }
+            Ok(Event::End(_)) => {
+                if let Some((name, spelled)) = open.take() {
+                    if states_no_instant(&name, spelled.trim()) {
+                        return Some((name, spelled));
+                    }
+                }
+            }
+            // A document the XML reader cannot walk is left for the framework's own parser
+            // to refuse, so the refusal a client sees is the framework's.
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
+/// The form a request document's timestamp element has to state an instant in, as the refusal
+/// above names the rule its text broke: the ISO 8601 `date-time`
+/// ("the date value must conform to the ISO 8601 format", `LifecycleExpiration$Date`).
+///
+/// It names the rule and never reaches a client: the refusal that carries it is answered with
+/// the code and the FIXED sentence S3 publishes for a document that does not validate
+/// (`crate::state::MALFORMED_XML_MESSAGE`).
+const DOCUMENT_TIMESTAMP_RULE: &str = "ISO 8601 date-time";
+
+/// The violation to refuse `request` with when its body is an XML DOCUMENT one of whose
+/// TIMESTAMP elements states no instant at all, or `None` when every one of them does (and
+/// for every request whose body is not a document).
+///
+/// A timestamp element carries an instant: "the date value must conform to the ISO 8601
+/// format" (`LifecycleExpiration$Date`). Text that states none in any form a client writes
+/// one in ([`states_no_instant`]) is therefore a document the published schema does not
+/// validate, which is S3's `MalformedXML` (`crate::service::s3_refusal` chooses the code from
+/// the member the violation names). Refused HERE, before the codec reads the body, because
+/// the codec reports the same text as a timestamp-parse failure it has no S3 code for, and a
+/// client would then read the framework's own generic one instead — for the WHOLE request,
+/// where a document whose other members are readable is refused for the one element that is
+/// not.
+fn document_timestamp_violation(request: &Request, input_schema: &Schema) -> Option<Violation> {
+    let payload = input_schema
+        .members()
+        .iter()
+        .find(|member| is_xml_document_payload(member))?;
+    let payload_member = path::member(payload.member_name()?);
+    let document = request.body().bytes()?;
+    if !timestamp_document_elements()
+        .iter()
+        .any(|element| holds(document, format!("<{element}").as_bytes()))
+    {
+        return None;
+    }
+    let (element, spelled) = first_unreadable_timestamp(document)?;
+    Some(Violation {
+        path: ::aws_smithy_schema_server::constraints::path::join(&[
+            payload_member,
+            path::member(&element),
+        ]),
+        kind: ViolationKind::Pattern(DOCUMENT_TIMESTAMP_RULE.to_string()),
+        value: Some(spelled),
+        sensitive: false,
+    })
+}
+
 /// Every ELEMENT a request document of this service turns a MODE ON with, under the name
 /// restXml writes it with.
 ///
@@ -1935,11 +2151,12 @@ fn as_bound_timestamp(value: &str, format: ::aws_smithy_types::date_time::Format
 /// The request headers whose value the OPERATION judges rather than the boundary, each
 /// WITHHELD from the codec when it is outside the value set the model publishes for it.
 ///
-/// `x-amz-acl`, `x-amz-object-ownership` and `x-amz-storage-class` are the three. A value
+/// `x-amz-acl`, `x-amz-object-ownership`, `x-amz-storage-class` and
+/// `x-amz-bucket-namespace` are the four. A value
 /// outside the published set is refused by S3 with its own envelope — the `<ArgumentName>` /
 /// `<ArgumentValue>` pair naming the header and the value as sent, beside a sentence that is
 /// empty for the first ([`crate::scaffolded::Scaffolded::invalid_canned_acl`]) and names the
-/// header for the second ([`crate::state::invalid_object_ownership_message`]), and the
+/// header for the second and the fourth ([`crate::state::invalid_header_message`]), and the
 /// `InvalidStorageClass` document naming the class asked for for the third
 /// ([`crate::service::object_write::invalid_storage_class`]) — and an envelope with members of
 /// its own is something only a handler can answer: the boundary's refusal carries the
@@ -1950,12 +2167,13 @@ fn as_bound_timestamp(value: &str, format: ::aws_smithy_types::date_time::Format
 /// is the one to refuse is ([`crate::state::website_document_rejection`]), and every
 /// operation that binds the header answers the refusal itself from the request's own
 /// headers ([`rejected_canned_acl`], [`rejected_object_ownership`],
-/// [`rejected_storage_class`]). The set is still enforced, in that one place: nothing outside
-/// it is ever stored.
-const HEADERS_JUDGED_BY_THE_HANDLER: [&str; 3] = [
+/// [`rejected_storage_class`], [`rejected_bucket_namespace`]). The set is still enforced, in
+/// that one place: nothing outside it is ever stored.
+const HEADERS_JUDGED_BY_THE_HANDLER: [&str; 4] = [
     crate::state::CANNED_ACL_ARGUMENT,
     crate::state::OBJECT_OWNERSHIP_ARGUMENT,
     crate::service::object_write::STORAGE_CLASS_HEADER,
+    crate::state::BUCKET_NAMESPACE_ARGUMENT,
 ];
 
 /// The request headers that carry an ACKNOWLEDGEMENT rather than an instruction, each
@@ -2104,6 +2322,31 @@ pub(crate) fn rejected_storage_class<'p>(
     let permitted = permitted_values(header_member(
         input_schema,
         crate::service::object_write::STORAGE_CLASS_HEADER,
+    )?)?;
+    (!permitted.contains(&value)).then_some(value)
+}
+
+/// The `x-amz-bucket-namespace` value `parts` carried that is outside the set
+/// `input_schema`'s own `BucketNamespace` member publishes, or `None` for a request carrying a
+/// published value or no such header at all.
+///
+/// The judgement the boundary would have made, made where the refusal can carry S3's own
+/// envelope — see [`HEADERS_JUDGED_BY_THE_HANDLER`], which is what withholds the value from
+/// the codec, and [`rejected_canned_acl`], the same reading for another header judged that
+/// way. The envelope is the one the sibling header of that same create is refused with: the
+/// `<ArgumentName>` / `<ArgumentValue>` pair and the sentence naming the header
+/// (`crate::ops::create_bucket`).
+pub(crate) fn rejected_bucket_namespace<'p>(
+    parts: &'p ::http::request::Parts,
+    input_schema: &Schema,
+) -> Option<&'p str> {
+    let value = parts
+        .headers
+        .get(crate::state::BUCKET_NAMESPACE_ARGUMENT)
+        .and_then(|value| value.to_str().ok())?;
+    let permitted = permitted_values(header_member(
+        input_schema,
+        crate::state::BUCKET_NAMESPACE_ARGUMENT,
     )?)?;
     (!permitted.contains(&value)).then_some(value)
 }
@@ -3335,6 +3578,53 @@ fn with_attribute_members(mut response: Response) -> Response {
     /// [`object_attributes_header_as_sent`].
     static OBJECT_ATTRIBUTES_HEADER: ::std::cell::RefCell<Option<String>> =
         const { ::std::cell::RefCell::new(None) };
+    /// The HEADER each member of the operation this thread is serving binds its value from —
+    /// see [`bound_header`].
+    static BOUND_HEADERS: ::std::cell::RefCell<Vec<(String, String)>> =
+        const { ::std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record which HEADER each `@httpHeader` member of the operation being served binds its
+/// value from, as `(the member as a validation path spells it, the header)`.
+///
+/// Called for EVERY request this service reads, under the same discipline as
+/// [`remember_request_document`]: the list overwrites whatever the previous request on this
+/// thread recorded, so no refusal can read another operation's bindings.
+///
+/// What a refusal needs it for: a [`Violation`] names the MEMBER a value was bound to, and
+/// S3 reports a header value it cannot use by naming the HEADER
+/// (`crate::service::published_refusal`) — which only the operation's own input schema says,
+/// and the service-level refusal seam is handed the violations alone.
+fn remember_bound_headers(input_schema: &Schema) {
+    let bound: Vec<(String, String)> = input_schema
+        .members()
+        .iter()
+        .filter_map(|member| {
+            let header = member.http_header()?;
+            Some((
+                path::member(member.member_name()?),
+                header.value().to_string(),
+            ))
+        })
+        .collect();
+    BOUND_HEADERS.with(|note| {
+        *note.borrow_mut() = bound;
+    });
+}
+
+/// The HEADER the member `member` — as a validation path spells it, lowerCamel — binds its
+/// value from on the operation this thread is serving, or `None` for a member that binds no
+/// header at all (every member of a request document among them).
+///
+/// Read under the same discipline as [`spelled_in_request`]: the refusal that reads it is
+/// worded in the same stretch of the one dispatch that recorded it.
+pub fn bound_header(member: &str) -> Option<String> {
+    BOUND_HEADERS.with(|note| {
+        note.borrow()
+            .iter()
+            .find(|(bound, _)| bound == member)
+            .map(|(_, header)| header.clone())
+    })
 }
 
 /// Record the `x-amz-object-attributes` header the request this thread is serving carried,
@@ -3824,6 +4114,11 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         remember_object_attributes_header(
             request.headers().get(crate::state::OBJECT_ATTRIBUTES_HEADER),
         );
+        // And WHICH header each member of this operation binds its value from, which is what
+        // a refusal of a header value S3 cannot use names the header by (see
+        // [`remember_bound_headers`]). Recorded for EVERY request, so the note a refusal
+        // reads is always its own request's.
+        remember_bound_headers(input_schema);
         // A request whose body IS an XML document is refused here when the document the
         // operation REQUIRES did not arrive at all. See
         // [`missing_request_body_violation`].
@@ -3852,6 +4147,12 @@ impl ServerProtocol for UnwrappedXmlRestXml {
             if let Some(violation) = union_arity_violation(request, input_schema) {
                 return Err(ProtocolError::Invalid(vec![violation]));
             }
+        }
+        // And when a TIMESTAMP element of that document states no instant at all, which is
+        // not a value of the member it was written for. See
+        // [`document_timestamp_violation`].
+        if let Some(violation) = document_timestamp_violation(request, input_schema) {
+            return Err(ProtocolError::Invalid(vec![violation]));
         }
         // The PATH the `@httpLabel` members are bound from, when it is not the path the
         // request arrived with — the PATH-STYLE address resolved above
@@ -4033,6 +4334,26 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                 && crate::state::public_access_block_document_is_malformed(body)
             {
                 normalized = Some(EMPTY_PUBLIC_ACCESS_BLOCK_CONFIGURATION.to_vec());
+            }
+            // And an ELEVENTH, for a TIMESTAMP element spelled in a format the body codec
+            // does not read: the codec reads every one of them as an ISO 8601 `date-time`
+            // ([`DOCUMENT_TIMESTAMP_FORMAT`]) whatever format the member itself declares, so
+            // an SDK that writes the member's own format — the HTTP-date
+            // `ObjectIdentifier$LastModifiedTime` declares — sends an instant that codec
+            // cannot read, and the whole request would be refused for a value it in fact
+            // carried. Each is re-spelled into the format the codec reads, which names the
+            // same instant ([`document_timestamps_folded`]); text that states no instant at
+            // all is refused above ([`document_timestamp_violation`]). Last of the rules, so
+            // a document withheld from the codec whole stays withheld. The byte scan comes
+            // first, so only a document that carries such an element at all is walked.
+            let current: &[u8] = normalized.as_deref().unwrap_or(body);
+            if timestamp_document_elements()
+                .iter()
+                .any(|element| holds(current, format!("<{element}").as_bytes()))
+            {
+                if let Some(document) = document_timestamps_folded(current) {
+                    normalized = Some(document);
+                }
             }
             if let Some(document) = normalized {
                 let uri = request.uri();

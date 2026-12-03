@@ -49,8 +49,8 @@ use service_common::s3_bucket_name::MAX_BUCKET_NAME_CHARS;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{
-    constraint_region, create_bucket, head_bucket, router, send, send_bytes_to_host,
-    send_in_region, Answer,
+    constraint_region, create_bucket, head_bucket, router, send, send_bytes_signed,
+    send_bytes_to_host, send_in_region, Answer,
 };
 use super::bucket_tagging::{get_bucket_tagging, tag, tag_set_of};
 use super::list_buckets::list_buckets;
@@ -59,6 +59,20 @@ use super::object_storage::{list_objects_v2, listing_of, Listing};
 
 /// The XML namespace a client's writer puts on a `CreateBucketConfiguration`.
 const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
+
+/// The host of S3's GLOBAL endpoint, which is not an endpoint for any one Region: the one
+/// endpoint that places a bucket in whichever Region a create's location constraint names,
+/// and so the one whose refusal of a constraint is about the VALUE.
+const GLOBAL_ENDPOINT_HOST: &str = "s3.amazonaws.com";
+
+/// The credential scope a request to [`GLOBAL_ENDPOINT_HOST`] carries: that endpoint is signed
+/// for `us-east-1` ("the signature calculations in Signature Version 4 must use us-east-1 as
+/// the Region, even if the location constraint in the request specifies another Region",
+/// `CreateBucket`'s own documentation). Neither the key id nor the signature is verified by
+/// this harness, exactly as in [`super::bucket_lifecycle`], which the dispatch comes from.
+const GLOBAL_ENDPOINT_AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
+     Credential=emulator-test-key/20260101/us-east-1/s3/aws4_request, \
+     SignedHeaders=host, Signature=not-verified";
 
 /// `PUT /<bucket>` carrying a `CreateBucketConfiguration` with the location constraint
 /// (when any) and the tag set (when any) — the create a client that tags at creation sends.
@@ -275,19 +289,25 @@ async fn a_location_constraint_that_names_no_region_is_refused_as_an_invalid_con
         ("text that is not a Region code", "somewhere-else"),
     ] {
         let bucket = "constraint-probe";
-        // Sent to one endpoint for every row: the value is refused for what it names, not
-        // for which endpoint the request reached.
-        let created = send_in_region(
+        // Sent to the GLOBAL endpoint for every row: the value is refused for what it NAMES,
+        // which is the judgement the endpoint that can place a bucket in any Region makes.
+        // An endpoint for ONE Region judges something else first — that it cannot place a
+        // bucket for a constraint naming another Region, whichever value that constraint
+        // names ([`super::boundary_refusal_wording`] pins that reading) — so a regional
+        // endpoint would answer the rows below for the pairing rather than for the value.
+        let created = send_bytes_signed(
             &router,
-            "us-east-1",
+            GLOBAL_ENDPOINT_AUTHORIZATION,
             "PUT",
+            GLOBAL_ENDPOINT_HOST,
             &format!("/{bucket}"),
-            &[],
-            &format!(
+            &[("content-type", "application/xml")],
+            format!(
                 "<CreateBucketConfiguration xmlns=\"{XMLNS}\">\
                  <LocationConstraint>{constraint}</LocationConstraint>\
                  </CreateBucketConfiguration>"
-            ),
+            )
+            .as_bytes(),
         )
         .await;
         assert_eq!(

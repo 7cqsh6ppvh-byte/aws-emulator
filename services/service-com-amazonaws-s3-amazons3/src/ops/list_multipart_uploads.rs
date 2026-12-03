@@ -319,15 +319,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // multipart uploads in the response. The limit of 1,000 multipart uploads is also
         // the default value" (this operation's own documentation). A negative value is not
         // a count at all, which is `InvalidArgument` (400) — the code every other listing
-        // here answers an out-of-range page size with.
+        // here answers an out-of-range page size with, under the sentence this service states
+        // for every integer argument outside its published bounds
+        // ([`crate::state::integer_argument_bounds_message`]) and with the
+        // `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and the count asked
+        // for, which is where the refused VALUE travels rather than appended to the sentence.
         let max_uploads = match input.max_uploads {
             Some(requested) if requested < 0 => {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "Argument max-uploads must be an integer between 0 and 2147483647: \
-                         {requested}"
+                return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::MAX_UPLOADS_ARGUMENT,
+                    Some(&requested.to_string()),
+                    crate::state::integer_argument_bounds_message(
+                        crate::state::MAX_UPLOADS_ARGUMENT,
+                        &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
                     ),
                 ))
             }

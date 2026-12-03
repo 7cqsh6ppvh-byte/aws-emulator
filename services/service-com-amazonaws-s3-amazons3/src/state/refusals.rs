@@ -258,9 +258,7 @@ impl MaxBucketsFault {
     /// [`MAX_BUCKETS_ARGUMENT`].
     pub fn message(&self) -> String {
         match self {
-            Self::NotAnInteger => {
-                format!("Provided {MAX_BUCKETS_ARGUMENT} not an integer or within integer range")
-            }
+            Self::NotAnInteger => not_an_integer_argument_message(MAX_BUCKETS_ARGUMENT),
             Self::OutsideBounds => {
                 integer_argument_bounds_message(MAX_BUCKETS_ARGUMENT, &MAX_BUCKETS_BOUNDS)
             }
@@ -326,6 +324,114 @@ pub fn integer_argument_bounds_message(
     )
 }
 
+/// The `<Message>` S3 sends for a request HEADER whose value it cannot use at all.
+///
+/// ONE sentence for every such header, naming the HEADER the caller has to change and
+/// nothing else: not the modelled member the value was bound to — a caller fixes a header,
+/// not a Smithy path — and not the value itself. Recorded behaviour for the headers this
+/// service publishes it for: the `x-amz-checksum-*` value a write declares an unreadable
+/// digest in ([`IntegrityRejection::MalformedChecksum`]), the `x-amz-checksum-mode` a read
+/// asks for a stored checksum with, and the `x-amz-checksum-type` a multipart write settles
+/// its checksum under — so the boundary and a handler cannot word that refusal two ways.
+pub fn invalid_header_value_message(header: &str) -> String {
+    format!("Value for {header} header is invalid.")
+}
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a write whose
+/// `x-amz-server-side-encryption` names an encryption method it does not implement:
+/// "unrecognized or unsupported values won't write a destination object and will receive a
+/// 400 Bad Request response" (`CopyObjectRequest$ServerSideEncryption`).
+///
+/// Fixed text, stating that the METHOD asked for is not one S3 serves; the header and the
+/// value it carried travel in the `<ArgumentName>` / `<ArgumentValue>` pair of the same
+/// document.
+pub const UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE: &str =
+    "The encryption method specified is not supported";
+
+/// The bounds every COUNT and every POSITION this service takes as an INTEGER ARGUMENT may be
+/// asked for within.
+///
+/// None of those members publishes a `@range` of its own, so the bound is the one S3 states in
+/// its own refusal of a value outside it ([`integer_argument_bounds_message`]): zero up to the
+/// largest value that type holds. A larger bound is not refused — a page carries what the
+/// listing caps it at — so the only integer outside this range is a negative one.
+pub const NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS: ::std::ops::RangeInclusive<i32> = 0..=i32::MAX;
+
+/// The request field a refused page bound of UPLOADS is reported against — the query parameter
+/// `ListMultipartUploads` binds it from
+/// (`smithy_query(query="operation",operation="ListMultipartUploads")` reports
+/// `MaxUploads: {httpQuery: "max-uploads"}`).
+pub const MAX_UPLOADS_ARGUMENT: &str = "max-uploads";
+
+/// The request field a refused page bound of PARTS is reported against — the query parameter
+/// `ListParts` binds it from (`smithy_query(query="operation",operation="ListParts")` reports
+/// `MaxParts: {httpQuery: "max-parts"}`; `GetObjectAttributes` binds the same count from the
+/// `x-amz-max-parts` header, and names it by the parameter the listing publishes).
+pub const MAX_PARTS_ARGUMENT: &str = "max-parts";
+
+/// The request field a refused PART POSITION is reported against — the query parameter
+/// `ListParts` binds it from (`smithy_query(query="operation",operation="ListParts")` reports
+/// `PartNumberMarker: {httpQuery: "part-number-marker"}`; `GetObjectAttributes` binds the same
+/// position from the `x-amz-part-number-marker` header).
+pub const PART_NUMBER_MARKER_ARGUMENT: &str = "part-number-marker";
+
+/// Why an INTEGER ARGUMENT's text cannot be read as the count or the position it states.
+///
+/// The two faults S3 states different sentences for ([`IntegerArgumentFault::message`]): text
+/// that is no integer at all, and an integer outside the bounds the argument takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntegerArgumentFault {
+    /// The text is not an integer of the member's type (`second`, `4.5`, a number past the
+    /// range that type holds), so it states no count and no position.
+    NotAnInteger,
+    /// The text is an integer outside the bounds the argument takes.
+    OutsideBounds,
+}
+
+impl IntegerArgumentFault {
+    /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for this fault on the argument
+    /// `argument`, whose value is taken within `bounds`.
+    ///
+    /// Each is fixed text naming the WIRE parameter the value arrived on: the one for text
+    /// that is no integer says so ([`not_an_integer_argument_message`]), and the one for an
+    /// integer outside the bounds states the BOUNDS
+    /// ([`integer_argument_bounds_message`]) — the value itself travels in the envelope's
+    /// `<ArgumentValue>` rather than in either sentence.
+    pub fn message(&self, argument: &str, bounds: &::std::ops::RangeInclusive<i32>) -> String {
+        match self {
+            Self::NotAnInteger => not_an_integer_argument_message(argument),
+            Self::OutsideBounds => integer_argument_bounds_message(argument, bounds),
+        }
+    }
+}
+
+/// The integer `value` states within `bounds`, or the fault that keeps it from stating one.
+///
+/// The ONE reading of an integer argument's text, so every count and position this service
+/// takes as one is read the same way and refused with the same sentence.
+pub fn integer_argument(
+    value: &str,
+    bounds: &::std::ops::RangeInclusive<i32>,
+) -> Result<i32, IntegerArgumentFault> {
+    match value.parse::<i32>() {
+        Err(_) => Err(IntegerArgumentFault::NotAnInteger),
+        Ok(stated) if !bounds.contains(&stated) => Err(IntegerArgumentFault::OutsideBounds),
+        Ok(stated) => Ok(stated),
+    }
+}
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for an integer ARGUMENT whose text
+/// is no integer at all.
+///
+/// ONE sentence for every such argument, naming the WIRE parameter the value arrived on and
+/// the rule it broke and nothing of the value, which the envelope carries beside the sentence
+/// as its `<ArgumentValue>`. Recorded behaviour for the page bounds this service publishes it
+/// for ([`MAX_BUCKETS_ARGUMENT`] and [`MAX_KEYS_ARGUMENT`]), so no two arguments word that
+/// refusal two ways.
+pub fn not_an_integer_argument_message(argument: &str) -> String {
+    format!("Provided {argument} not an integer or within integer range")
+}
+
 /// The request field a refused page bound of OBJECTS is reported against — the query
 /// parameter every object listing binds it from
 /// (`smithy_query(query="operation",operation="ListObjects,ListObjectsV2,ListObjectVersions")`
@@ -344,7 +450,8 @@ pub const MAX_KEYS_V2_ARGUMENT: &str = "maxKeys";
 /// outside it: zero up to the largest value that type holds. A larger bound is not refused —
 /// a page carries what the listing caps it at — so the only integer outside this range is a
 /// negative one.
-pub const MAX_KEYS_BOUNDS: ::std::ops::RangeInclusive<i32> = 0..=i32::MAX;
+pub const MAX_KEYS_BOUNDS: ::std::ops::RangeInclusive<i32> =
+    NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS;
 
 /// Why a `max-keys` value cannot bound a page of objects.
 ///
@@ -392,7 +499,7 @@ pub fn max_keys_refusal(fault: MaxKeysFault, listing: ObjectListing) -> (&'stati
     match (fault, listing) {
         (MaxKeysFault::NotAnInteger, _) => (
             MAX_KEYS_ARGUMENT,
-            format!("Provided {MAX_KEYS_ARGUMENT} not an integer or within integer range"),
+            not_an_integer_argument_message(MAX_KEYS_ARGUMENT),
         ),
         (MaxKeysFault::Negative, ObjectListing::Legacy) => {
             (MAX_KEYS_ARGUMENT, NEGATIVE_MAX_KEYS_MESSAGE.to_string())
@@ -561,11 +668,32 @@ pub fn withholds_response_expires(_value: &str) -> bool {
 /// reports `ObjectOwnership: {httpHeader: "x-amz-object-ownership"}`).
 pub const OBJECT_OWNERSHIP_ARGUMENT: &str = "x-amz-object-ownership";
 
+/// The request field a refused bucket NAMESPACE is reported against — the header
+/// `CreateBucket` declares the namespace in
+/// (`smithy_query(query="operation",operation="CreateBucket")` reports
+/// `BucketNamespace: {httpHeader: "x-amz-bucket-namespace"}`).
+pub const BUCKET_NAMESPACE_ARGUMENT: &str = "x-amz-bucket-namespace";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a request HEADER whose value is
+/// outside the set published for it: the header's own name and then the value as the request
+/// sent it, which is the one variable part of it.
+///
+/// ONE sentence for every such header, so the refusal names the field a caller has to change
+/// rather than the modelled member the value was bound to. Recorded behaviour for the headers
+/// this service publishes it for — `CreateBucket`'s `x-amz-object-ownership`
+/// ([`invalid_object_ownership_message`]) and the `x-amz-bucket-namespace` beside it — and what
+/// every other enum-valued header of this service is refused with
+/// (`crate::service::published_refusal`), the CHECKSUM family excepted: a value one of those
+/// cannot be used with is a parameter S3 cannot carry out, worded by
+/// [`invalid_header_value_message`].
+pub fn invalid_header_message(header: &str, value: &str) -> String {
+    format!("Invalid {header} header: {value}")
+}
+
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for an Object Ownership setting
-/// outside the published set: the header's own name and then the value as the request sent
-/// it, which is the one variable part of it.
+/// outside the published set — [`invalid_header_message`] for that header.
 pub fn invalid_object_ownership_message(value: &str) -> String {
-    format!("Invalid {OBJECT_OWNERSHIP_ARGUMENT} header: {value}")
+    invalid_header_message(OBJECT_OWNERSHIP_ARGUMENT, value)
 }
 
 /// The request field a refused canned ACL is reported against — the header every operation
@@ -659,6 +787,17 @@ pub const PRECONDITION_FAILED_MESSAGE: &str =
 /// The HTTP status [`PRECONDITION_FAILED_CODE`] is rendered with: 412, from the same
 /// list ("412 Precondition Failed").
 pub const PRECONDITION_FAILED_STATUS: u16 = 412;
+
+/// The `<Code>` a BATCH delete reports a precondition that did not hold under, in the entry
+/// for the one identifier it was about.
+///
+/// A batch reports the outcome of each identifier in an `<Error>` entry of its own rather than
+/// refusing the request, and the code such an entry carries for an unmet condition is the
+/// STATUS LINE of the refusal a one-object delete answers with — the status
+/// ([`PRECONDITION_FAILED_STATUS`]) and the reason phrase HTTP gives it — rather than the
+/// error code that refusal carries ([`PRECONDITION_FAILED_CODE`]). Recorded behaviour, and the
+/// message beside it is the one that code publishes ([`PRECONDITION_FAILED_MESSAGE`]).
+pub const BATCH_PRECONDITION_FAILED_CODE: &str = "412 Precondition Failed";
 
 /// The `<Condition>` S3's `PreconditionFailed` document names the conditional header that
 /// did not hold by, for each conditional member this service judges.

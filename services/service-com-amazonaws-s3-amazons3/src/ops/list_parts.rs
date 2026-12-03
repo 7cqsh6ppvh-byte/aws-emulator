@@ -299,15 +299,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // 1,000 uploaded parts. The limit of 1,000 parts is also the default value" (this
         // operation's own documentation). A negative value is not a count at all, which is
         // `InvalidArgument` (400) — the code `ListObjectsV2` answers an out-of-range
-        // `max-keys` with.
+        // `max-keys` with, under the sentence this service states for every integer argument
+        // outside its published bounds ([`crate::state::integer_argument_bounds_message`]) and
+        // with the `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and the
+        // count asked for.
         let max_parts = match input.max_parts {
             Some(requested) if requested < 0 => {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "Argument max-parts must be an integer between 0 and 2147483647: \
-                         {requested}"
+                return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::MAX_PARTS_ARGUMENT,
+                    Some(&requested.to_string()),
+                    crate::state::integer_argument_bounds_message(
+                        crate::state::MAX_PARTS_ARGUMENT,
+                        &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
                     ),
                 ))
             }
@@ -350,21 +353,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ascending part-number order. The marker is a part NUMBER carried as a string, so
         // a value that is not one — and a negative one, which no part number can be —
         // names no position at all: `InvalidArgument` (400), the same code an out-of-range
-        // `max-parts` is refused with, judged by the same rule its own message states.
+        // `max-parts` is refused with, with the sentence the fault its text carries publishes
+        // ([`crate::state::IntegerArgumentFault`], the one reading of an integer argument)
+        // and the `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and the
+        // position as the request spelled it.
         let marker = match input.part_number_marker.as_deref() {
-            Some(requested) => match requested.parse::<i32>() {
-                Ok(marker) if marker >= 0 => marker,
-                _ => {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_ARGUMENT_CODE,
-                        crate::state::INVALID_ARGUMENT_STATUS,
-                        format!(
-                            "Argument part-number-marker must be an integer between 0 and \
-                             2147483647: {requested}"
-                        ),
-                    ))
-                }
-            },
+            Some(requested) => crate::state::integer_argument(
+                requested,
+                &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
+            )
+            .map_err(|fault| {
+                crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::PART_NUMBER_MARKER_ARGUMENT,
+                    Some(requested),
+                    fault.message(
+                        crate::state::PART_NUMBER_MARKER_ARGUMENT,
+                        &crate::state::NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS,
+                    ),
+                )
+            })?,
             None => 0,
         };
         // Every part the upload holds above the marker, newest page first by number. One
