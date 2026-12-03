@@ -64,7 +64,7 @@ const COMPLETION_PATIENCE: Duration = Duration::from_secs(20);
 /// The zone the zoned row writes its local literal in, chosen because its offset is
 /// not a whole number of hours — a schedule read in the wrong zone lands nowhere
 /// near the instant the literal denotes.
-const EASTERN_ZONE: ::chrono_tz::Tz = ::chrono_tz::Asia::Kolkata;
+pub(crate) const EASTERN_ZONE: ::chrono_tz::Tz = ::chrono_tz::Asia::Kolkata;
 
 /// One row of the timing table: an expression with the UTC instant it names, the
 /// zone that expression is read in, and the flexible window the schedule asks for.
@@ -83,7 +83,7 @@ struct TimingRow {
 /// time of that instant there, which is what `ScheduleExpressionTimezone` says an
 /// expression states ("the timezone in which the scheduling expression is
 /// evaluated").
-fn local_expression_body(at: SystemTime, zone: ::chrono_tz::Tz) -> String {
+pub(crate) fn local_expression_body(at: SystemTime, zone: ::chrono_tz::Tz) -> String {
     ::chrono::DateTime::<::chrono::Utc>::from(at)
         .with_timezone(&zone)
         .format("%Y-%m-%dT%H:%M:%S")
