@@ -47,6 +47,13 @@
 //! ([`StartingServer::served_documents`]). A program that writes its own document at that path
 //! REPLACES the shipped one.
 //!
+//! Not every path such a server answers is READ, though: the directory it serves SCRIPTS out of
+//! is EXECUTED. A request naming a script under that directory runs it in the container the
+//! server belongs to and is answered with what the run produced ([`super::container_cgi`]) — so
+//! what a client reaches is the container's own program rather than only the documents it left
+//! behind, and what the script writes to the container's filesystem stays written, which is what
+//! a probe of that container reads afterwards.
+//!
 //! WHICH directory is read off the container's filesystem too: a server ships with one document
 //! root in one image and another in the next (the Apache HTTP Server image serves
 //! `/usr/local/apache2/htdocs` and the distribution's package `/var/www/html`), so the root is
@@ -504,13 +511,19 @@ impl ContainerServing {
         self
     }
 
-    /// Start `server` over `files`: the server is reachable at the task's address on its own
-    /// port until the handle answered is dropped, which is the server stopping.
+    /// Start `server` over `files`, running the scripts of its CGI directory in `scripts`: the
+    /// server is reachable at the task's address on its own port until the handle answered is
+    /// dropped, which is the server stopping.
+    ///
+    /// `scripts` is the container the server EXECUTES a request under that directory in
+    /// ([`super::container_cgi`]) — `None` for a server given no container to run one in, which
+    /// then answers every path out of `files` alone.
     #[must_use]
     pub fn start(
         &self,
         server: GuestServer,
         files: BTreeMap<String, String>,
+        scripts: Option<super::container_cgi::ContainerScripts>,
     ) -> ServedAddressHandle {
         let port = server.port;
         self.addresses.publish(
@@ -519,13 +532,15 @@ impl ContainerServing {
             ::std::sync::Arc::new(ContainerStaticServer {
                 server,
                 files,
+                scripts,
                 accounting: ::std::sync::Arc::clone(&self.accounting),
             }),
         )
     }
 }
 
-/// One server a container is listening with, and the documents it serves.
+/// One server a container is listening with, the documents it serves and the container it runs
+/// the scripts of its CGI directory in.
 #[derive(Debug)]
 struct ContainerStaticServer {
     /// Which server it is, where it listens and the directory it serves.
@@ -533,6 +548,10 @@ struct ContainerStaticServer {
     /// The documents of that directory, as they stood when the server started (see this
     /// module's header).
     files: BTreeMap<String, String>,
+    /// The container a request under the server's CGI directory is EXECUTED in
+    /// ([`super::container_cgi`]) — the container's own live filesystem and its program's
+    /// environment — and `None` for a server given none, which runs no script.
+    scripts: Option<super::container_cgi::ContainerScripts>,
     /// Where the bytes it receives and answers with are accounted for
     /// ([`super::container_consumption`]).
     accounting: ::std::sync::Arc<super::container_consumption::ContainerConsumption>,
@@ -542,12 +561,32 @@ impl ServesHttp for ContainerStaticServer {
     /// What this server answers, through the ONE reading of what a static server answers for a
     /// request (see this module's header).
     ///
+    /// A request under the server's CGI DIRECTORY is answered by RUNNING the script it names
+    /// instead ([`super::container_cgi`]): that directory is executed rather than read, so what
+    /// answers there is what the run produced — and a request that names no script of it is
+    /// answered out of the documents like any other path.
+    ///
     /// The bytes of the request it took and of the answer it gave are COUNTED into the
     /// container's run as it answers ([`super::container_consumption`]), which is the traffic
     /// its network series then reports.
     fn serve(&self, method: &str, path: &str) -> Option<AddressAnswer> {
         self.accounting
             .record_network_received(method.len().saturating_add(path.len()));
+        if let Some(answered) = self.scripts.as_ref().and_then(|scripts| {
+            super::container_cgi::executed(
+                scripts,
+                &::service_common::cgi_scripts::ServingProgram {
+                    software: self.server.program.clone(),
+                    port: self.server.port,
+                    document_root: self.server.document_root.clone(),
+                },
+                method,
+                path,
+            )
+        }) {
+            self.accounting.record_network_sent(answered.body.len());
+            return Some(answered);
+        }
         let answered = served_by(&self.server, &self.files, method, path);
         self.accounting.record_network_sent(answered.body.len());
         Some(AddressAnswer {
@@ -568,6 +607,11 @@ impl ServesHttp for ContainerStaticServer {
     /// ([`super::container_filesystem`]) beyond what that image ships. So what such a server
     /// answers says nothing about the container, and a reader that judges the container by a
     /// status reads no verdict into it.
+    ///
+    /// A server whose CGI directory the container holds a script in answers out of what this
+    /// emulator holds too — the script is a file the container's own program wrote, and running
+    /// it is what produced the answer — and such a container holds the documents beside it, which
+    /// is what this question reads.
     fn holds_what_it_serves(&self) -> bool {
         !self.files.is_empty()
     }

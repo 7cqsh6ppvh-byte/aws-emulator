@@ -531,6 +531,11 @@ pub mod served_http_addresses;
 /// program and then has to answer an HTTP request at its machine's address, so two of them
 /// cannot read the same invocation differently.
 pub mod static_web_servers;
+/// The SCRIPTS such a server EXECUTES rather than reads: which request names one under the
+/// server's CGI directory, the Common Gateway Interface variables the run is given, and how what
+/// the script wrote becomes the response — for every service whose workload runs one of those
+/// servers, so a script's request and its answer are read one way.
+pub mod cgi_scripts;
 /// The data planes an IN-PROCESS client may open a connection to and the `host:port` each
 /// answers at — recorded by the service that opened the resource's listener, and read by a
 /// client of this emulator that was handed one of those addresses, so the connection it opens

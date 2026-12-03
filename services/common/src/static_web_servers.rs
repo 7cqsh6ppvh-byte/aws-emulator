@@ -112,6 +112,34 @@ pub const WEB_SERVER_PACKAGES: &[WebServerPackage] = &[
 /// The document a static server answers a DIRECTORY with, where the directory holds one.
 pub const INDEX_DOCUMENT: &str = "index.html";
 
+/// The absolute path a request for `path` names under the served directory `root`, with its
+/// segments normalised: an empty segment and `.` name the directory itself, and `..` names the
+/// one above — never above the root, so nothing outside the served directory can be named.
+///
+/// The ONE reading of that for every caller resolving a request against a directory a server
+/// serves: the document a static server answers with
+/// (`…ec2…::state::guest_services::served_from`) and the script it EXECUTES
+/// ([`super::cgi_scripts::requested_script`]) are looked up under the same resolution, so a path
+/// cannot reach one and not the other.
+#[must_use]
+pub fn served_path(root: &str, path: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    let root = root.trim_end_matches('/');
+    if segments.is_empty() {
+        return root.to_string();
+    }
+    format!("{root}/{}", segments.join("/"))
+}
+
 /// The suffix an init-system unit name carries, which an invocation may leave off.
 pub const UNIT_SUFFIX: &str = ".service";
 

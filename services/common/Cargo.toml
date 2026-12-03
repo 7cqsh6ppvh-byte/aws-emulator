@@ -215,6 +215,12 @@ sha1 = "0.10"
 # with from the operating system's own entropy, so the proof the client answers with cannot
 # be replayed.
 getrandom = "0.3"
+# `cgi_scripts`: the HEADER FIELDS a CGI script writes in front of what it wrote are read by
+# the maintained HTTP header parser rather than by splitting lines here — a script's output is
+# header fields and a blank line, which is the format that crate's own reader validates. Already
+# in this workspace's lock file. A reader over bytes: it opens nothing and reaches nothing off
+# this process.
+httparse = "1"
 # `iam_authorization`: the reading of an IP address or a range in CIDR notation that the
 # IAM `IpAddress`/`NotIpAddress` condition operators compare an address against, taken from
 # the maintained crate rather than by splitting the notation by hand.

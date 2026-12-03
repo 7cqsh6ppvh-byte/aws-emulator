@@ -1497,24 +1497,11 @@ fn listing(files: &dyn ProgramFiles, path: &str) -> String {
 }
 
 /// The absolute path a request for `path` names under `root`, with its segments normalised:
-/// an empty segment and `.` name the directory itself, and `..` names the one above — never
-/// above the root, so nothing outside the served directory can be named.
+/// read through the ONE resolution this workspace has for a request against a served directory
+/// ([`::service_common::static_web_servers::served_path`]), which is also what the script a
+/// server EXECUTES is looked up under.
 fn resolved_path(root: &str, path: &str) -> String {
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                segments.pop();
-            }
-            segment => segments.push(segment),
-        }
-    }
-    let root = root.trim_end_matches('/');
-    if segments.is_empty() {
-        return root.to_string();
-    }
-    format!("{root}/{}", segments.join("/"))
+    ::service_common::static_web_servers::served_path(root, path)
 }
 
 impl ComAmazonawsEc2Amazonec2State {

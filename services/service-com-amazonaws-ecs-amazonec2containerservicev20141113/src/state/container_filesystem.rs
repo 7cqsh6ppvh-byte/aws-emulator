@@ -175,13 +175,46 @@ impl ContainerLayer {
     /// ([`MAX_CONTAINER_LAYER_STORE_BYTES`]).
     #[must_use]
     pub fn in_room(room: &ContainerLayerRoom) -> Self {
-        let mut layer = ShellVolume::new(CONTAINER_LAYER_LIMITS);
-        layer.add_discarding_device(NULL_DEVICE);
         Self {
-            files: Arc::new(Mutex::new(layer)),
+            files: Arc::new(Mutex::new(Self::empty_tree())),
             room: room.clone(),
             counted: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// The TREE a container's layer starts as: the null device every container has, and nothing
+    /// else, under the bounds one layer is held to ([`CONTAINER_LAYER_LIMITS`]).
+    fn empty_tree() -> ShellVolume {
+        let mut layer = ShellVolume::new(CONTAINER_LAYER_LIMITS);
+        layer.add_discarding_device(NULL_DEVICE);
+        layer
+    }
+
+    /// Hand this layer's TREE to `run` — a session RUNS IN a volume
+    /// ([`::service_common::posix_shell_session::ShellSession::in_volume`]) rather than borrowing
+    /// one — and put back the tree it answers with, so every file the session's commands wrote is
+    /// the CONTAINER's from then on, exactly as the files its own program writes are.
+    ///
+    /// The tree is the container's one filesystem, so it is held for the whole run: another
+    /// session of the same container waits for this one rather than working in a copy that would
+    /// be dropped. A `run` that answers no tree leaves the container the empty one its layer was
+    /// swapped for, which is what a session that consumed the tree left behind; what the layer
+    /// holds is accounted for either way ([`Self::account`]).
+    pub(super) fn in_volume<T>(
+        &self,
+        run: impl FnOnce(ShellVolume) -> (T, Option<ShellVolume>),
+    ) -> T {
+        let answered = {
+            let mut held = self.files();
+            let tree = ::std::mem::replace(&mut *held, Self::empty_tree());
+            let (answered, left) = run(tree);
+            if let Some(left) = left {
+                *held = left;
+            }
+            answered
+        };
+        self.account();
+        answered
     }
 
     /// The tree, with a lock poisoned by an earlier panic taken rather than propagated: the
@@ -390,7 +423,12 @@ impl ContainerMount {
 }
 
 /// The filesystem ONE container's program runs over. See the module docs.
-#[derive(Debug)]
+///
+/// Cloning one is another HANDLE on the same filesystem — the container's own layer and the very
+/// volumes mounted into it, each shared through its own handle ([`ContainerLayer`]) — so a server
+/// the container's program started reads and writes the files that program wrote, rather than a
+/// copy of them ([`super::container_servers`]).
+#[derive(Debug, Clone)]
 pub struct ContainerFilesystem {
     /// The container's OWN writable layer: what it writes outside every mount, which lives
     /// as long as the container does and is shared by every session that runs in it
@@ -490,6 +528,21 @@ impl ContainerFilesystem {
     pub fn is_in_a_mount(&self, path: &str) -> bool {
         self.locate(path)
             .is_some_and(|located| located.mount.is_some())
+    }
+
+    /// Hand the TREE of the container's own writable layer to `run` and put back what it answers
+    /// with ([`ContainerLayer::in_volume`]): the seam a session that is not this one runs a
+    /// program of the container in — the script a request to its server names
+    /// ([`super::container_cgi`]) — so what that program writes is the container's filesystem
+    /// from then on.
+    ///
+    /// The tree is the LAYER's: a path inside a volume mounted into the container lives in that
+    /// volume's own tree and is not part of it (see this module's docs).
+    pub(super) fn in_layer_volume<T>(
+        &self,
+        run: impl FnOnce(ShellVolume) -> (T, Option<ShellVolume>),
+    ) -> T {
+        self.layer.in_volume(run)
     }
 
     /// How many bytes the container's own writable LAYER holds — the sum of what every file

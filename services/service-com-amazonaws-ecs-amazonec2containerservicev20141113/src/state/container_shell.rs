@@ -2240,6 +2240,15 @@ impl ContainerShell {
                     lists_directories: starting.lists_directories,
                 },
                 files,
+                // The container this server runs the SCRIPTS of its CGI directory in: its own
+                // live filesystem — the layer this session writes through, so a script a
+                // request names is the one this program wrote and what the script writes stays
+                // written — and this program's environment, which a process it starts inherits
+                // ([`super::container_cgi`]).
+                Some(container_cgi::ContainerScripts::new(
+                    self.filesystem.clone(),
+                    self.variables.clone(),
+                )),
             );
             self.listening.push(handle);
             // The server is up, which is what it writes about: the instant it says so is this

@@ -427,6 +427,12 @@ pub use container_process::*;
 mod container_servers;
 pub use container_servers::*;
 
+/// The SCRIPT a request to such a server names under its CGI directory, run inside the container
+/// the server belongs to — over that container's own filesystem, so what the script writes stays
+/// written.
+mod container_cgi;
+pub use container_cgi::*;
+
 /// The ENTRY POINT an image declares, which is the program a container whose definition
 /// declares none runs.
 mod container_image_entry_points;
