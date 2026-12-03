@@ -28,6 +28,13 @@
 //! polls is one of this account's own resources, the one documented cross-account form
 //! aside (see [`crate::state::event_source_is_mappable_by_this_account`]).
 //!
+//! The source that carries no ARN — a SELF-MANAGED Apache Kafka cluster — is named by the
+//! bootstrap servers of its brokers instead, and each of them has to be an address a poller
+//! could connect to: an entry whose host part is outside what the domain name system allows
+//! a name to be is refused with that same modelled 400 and its own sentence, before any
+//! mapping is minted, however well the model's own bounds on the member admit it (see
+//! [`crate::state::self_managed_endpoints_refusal`]).
+//!
 //! A source that IS one of those resources has to exist, too: an Amazon MQ broker is
 //! consumed by connecting to the endpoints of the named broker, so a value naming a broker
 //! the service that owns brokers does not hold is refused with the modelled
@@ -540,6 +547,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is the Region the ARNs this call mints carry and the one the ARN format a
         // refusal states is written for.
         let region = crate::state::request_region(ctx);
+
+        // Each bootstrap server of a self-managed cluster is a broker ADDRESS the mapping's
+        // poller would connect to, and the model's own bounds on one admit values no host
+        // name could have: an entry whose host part is outside what the domain name system
+        // allows a name to be addresses nothing resolvable, so the whole `Endpoints` value
+        // is refused here, before any mapping is minted, rather than stored as a cluster
+        // nothing could connect to (see
+        // [`crate::state::self_managed_endpoints_refusal`]).
+        if let Some(message) =
+            crate::state::self_managed_endpoints_refusal(input.self_managed_event_source.as_ref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
 
         // Each entry of that enumeration is a resource of ONE vendor namespace and ONE
         // resource type, in the account doing the mapping, so an ARN naming anything else

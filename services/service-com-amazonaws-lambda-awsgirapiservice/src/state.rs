@@ -4983,3 +4983,11 @@ pub use arn_member_form::{arn_or_empty_refusal, is_arn_or_empty, ARN_OR_EMPTY_PA
 /// name, the names Lambda reserves and the published size quota; see the module's own header.
 mod environment_rules;
 pub use environment_rules::*;
+
+/// Which bootstrap-server entries of a self-managed Apache Kafka cluster are addresses of a
+/// host at all — the well-formedness the model's own bounds on an `Endpoint` cannot state;
+/// see the module's own header.
+mod self_managed_endpoints;
+pub use self_managed_endpoints::{
+    self_managed_endpoints_refusal, MALFORMED_SELF_MANAGED_ENDPOINTS_MESSAGE,
+};
