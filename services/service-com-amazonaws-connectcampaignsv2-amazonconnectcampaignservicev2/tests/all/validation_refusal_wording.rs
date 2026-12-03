@@ -14,7 +14,11 @@
 //!   named, its value is not;
 //! * a violation of a constraint on an ELEMENT of a list of scalars is reported
 //!   against the LIST member, with the list rendered in brackets and the element
-//!   shape's whole constraint set stated as one composite requirement.
+//!   shape's whole constraint set stated as one composite requirement;
+//! * a parameter a request MUST name for the request it carries, and does not, is
+//!   refused with the service's missing-parameter sentence — fixed text around the NAME
+//!   of that parameter and nothing else, so neither the resource the call addresses nor
+//!   the value that made the parameter required is echoed back.
 //!
 //! and one operation's refusal body is double-encoded: `PutOutboundRequestBatch`
 //! carries the clause nested in a `{ "message": … }` JSON document, which its sibling
@@ -26,10 +30,13 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    CAMPAIGN_ID_MAX_LENGTH, CAMPAIGN_ID_MIN_LENGTH,
+    missing_required_parameter_message, CAMPAIGN_ID_MAX_LENGTH, CAMPAIGN_ID_MIN_LENGTH,
 };
 
-use super::common::{call, create_campaign, error_code, error_message, onboard_instance, router};
+use super::common::{
+    call, create_campaign, error_code, error_message, onboard_instance, onboarding_succeeded,
+    router, Harness,
+};
 
 /// The region every case here signs for: nothing in these rules is region-dependent.
 const REGION: &str = "us-east-1";
@@ -475,6 +482,192 @@ async fn a_request_inside_every_constraint_is_served() {
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200, got {status} {response}"
+        );
+    }
+}
+
+/// The sentence a request that leaves out a parameter it must name is refused with,
+/// written out HERE rather than read back out of the implementation, so these cases pin
+/// the wording and not merely the fact that every such refusal goes through one helper.
+/// `{parameter}` is where the name of the absent parameter goes — the only part of the
+/// sentence that varies.
+const MISSING_PARAMETER_WORDING: &str = "Missing required parameter {parameter}.";
+
+/// The parameter an onboarding start leaves out when its encryption is `enabled` and it
+/// names no key: `EncryptionConfig$keyArn`, as this service's API spells a parameter
+/// name. The requirement itself is stated by `EncryptionConfig`'s own documentation —
+/// "If enabled, a KMS key id needs to be provided" (`smithy_query(query="shape",
+/// shape="EncryptionConfig")`) — which the shape cannot express.
+const KEY_ARN_PARAMETER: &str = "KeyArn";
+
+/// [`MISSING_PARAMETER_WORDING`] naming `parameter`.
+fn missing_parameter(parameter: &str) -> String {
+    MISSING_PARAMETER_WORDING.replace("{parameter}", parameter)
+}
+
+/// `StartInstanceOnboardingJob` for `instance` with `encryption_config` exactly as
+/// given, on an instance the account's Connect registry holds — so a refusal is the
+/// config and not the instance lookup.
+async fn start_onboarding(
+    harness: &Harness,
+    instance: &str,
+    encryption_config: &Value,
+) -> (u16, Value) {
+    harness.register_connect_instance(REGION, instance);
+    call(
+        harness,
+        REGION,
+        "PUT",
+        &format!("/v2/connect-instance/{instance}/onboarding"),
+        &json!({"encryptionConfig": encryption_config}),
+    )
+    .await
+}
+
+/// The `encryptionConfig` values that enable encryption without naming a key: the member
+/// absent, the member absent with the one supported `encryptionType` named, and the
+/// member present but empty.
+fn configs_without_a_key() -> Vec<(&'static str, Value)> {
+    vec![
+        ("no key at all", json!({"enabled": true})),
+        (
+            "no key, the supported type named",
+            json!({"enabled": true, "encryptionType": "KMS"}),
+        ),
+        ("an empty key", json!({"enabled": true, "keyArn": ""})),
+    ]
+}
+
+/// Instance ids spanning what `InstanceId` admits (len 1..256, pattern
+/// `^[-_.a-zA-Z0-9]+$`, from `smithy_query(query="operation",
+/// operation="StartInstanceOnboardingJob")`): the shortest id, the uuid form a Connect
+/// instance id takes, every punctuation character the pattern admits, and the longest id
+/// the length bound allows.
+fn onboarding_instance_ids() -> Vec<(&'static str, String)> {
+    vec![
+        ("one character (length minimum)", "a".to_string()),
+        (
+            "uuid form",
+            "2f1c7a04-5d93-4e18-9b26-7c05a3e41f88".to_string(),
+        ),
+        ("every admitted punctuation", "A-z_0.9".to_string()),
+        ("256 characters (length maximum)", "k".repeat(256)),
+    ]
+}
+
+/// A request that leaves out a parameter its own content makes required is refused with
+/// the missing-parameter sentence naming ONLY that parameter.
+///
+/// The rows differ along what the rule generalises over: HOW the key is missing (absent,
+/// absent beside the supported encryption type, present but empty) and the form of the
+/// instance the call addresses (both length bounds, the punctuation the pattern admits,
+/// the uuid form) — so the sentence is pinned as a template with one variable part and
+/// not as one request's text.
+#[tokio::test]
+async fn an_absent_parameter_is_refused_with_the_missing_parameter_sentence() {
+    let expected = missing_parameter(KEY_ARN_PARAMETER);
+    for (config_case, config) in configs_without_a_key() {
+        for (id_case, instance) in onboarding_instance_ids() {
+            let case = format!("{config_case} / {id_case}");
+            let router = router();
+            let (status, response) = start_onboarding(&router, &instance, &config).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} {response}"
+            );
+            assert!(
+                error_code(&response).ends_with("ValidationException"),
+                "case {case:?}: expected ValidationException, got {}",
+                error_code(&response)
+            );
+            let message = error_message(&response);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            // The equality above is already the whole sentence, so nothing the request
+            // carried reached it; stated again for the ids long enough that a fragment of
+            // one could not be ordinary prose.
+            if instance.len() >= 8 {
+                assert!(
+                    !message.contains(instance.as_str()),
+                    "case {case:?}: the sentence names no value from the request, \
+                     got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The crate's one wording for this class, over parameter names from this service's own
+/// model as its API spells them — including names no request in this suite reaches, so
+/// the sentence is pinned as a template rather than as one refusal's text.
+#[test]
+fn the_missing_parameter_sentence_is_fixed_around_the_parameter_name() {
+    for (case, parameter) in [
+        ("the onboarding key", KEY_ARN_PARAMETER),
+        ("the instance id", "ConnectInstanceId"),
+        ("the encryption type", "EncryptionType"),
+        ("a campaign's name", "Name"),
+    ] {
+        let expected = missing_parameter(parameter);
+        assert_eq!(
+            missing_required_parameter_message(parameter),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            missing_required_parameter_message(parameter)
+        );
+    }
+}
+
+/// The refusal writes nothing: the instance it addressed has no onboarding record and no
+/// Campaigns configuration afterwards, and onboarding it on the service's own key still
+/// works — so the refusal is a refusal and not a half-finished start.
+#[tokio::test]
+async fn a_refused_start_leaves_the_instance_untouched_and_still_onboardable() {
+    for (case, config) in configs_without_a_key() {
+        let router = router();
+        let instance = "missing-key-arn-instance";
+        let (status, response) = start_onboarding(&router, instance, &config).await;
+        assert_eq!(
+            (status, error_message(&response)),
+            (400, missing_parameter(KEY_ARN_PARAMETER).as_str()),
+            "case {case:?}: expected the missing-parameter refusal, got {status} {response}"
+        );
+
+        // Nothing was written, so the two readers of that record report the instance as
+        // having none: the job's own reader and the configuration's.
+        for (reader, path) in [
+            ("GetInstanceOnboardingJobStatus", "onboarding"),
+            ("GetConnectInstanceConfig", "config"),
+        ] {
+            let (status, body) = call(
+                &router,
+                REGION,
+                "GET",
+                &format!("/v2/connect-instance/{instance}/{path}"),
+                &Value::Null,
+            )
+            .await;
+            assert_eq!(
+                status, 404,
+                "case {case:?} / {reader}: a refused start stores nothing, so the read is \
+                 a 404, got {status} {body}"
+            );
+            assert!(
+                error_code(&body).ends_with("ResourceNotFoundException"),
+                "case {case:?} / {reader}: expected ResourceNotFoundException, got {}",
+                error_code(&body)
+            );
+        }
+
+        // And the instance is still onboardable on the service's own key, which the
+        // helper waits for by POLLING the reported status until the job has settled.
+        onboard_instance(&router, REGION, instance).await;
+        assert!(
+            onboarding_succeeded(&router, REGION, instance).await,
+            "case {case:?}: expected the service-owned-encryption onboarding to settle \
+             SUCCEEDED after the refusal"
         );
     }
 }
