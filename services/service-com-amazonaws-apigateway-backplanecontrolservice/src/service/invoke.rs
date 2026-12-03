@@ -2212,8 +2212,14 @@ async fn serving<Eng: Send + Sync + 'static>(
         };
         // What this request EXCHANGED with the endpoint it was carried to: the integration
         // request as it was sent, and the endpoint's own answer as it arrived — before the
-        // integration's responses map it, which is the step below.
-        recorded.exchanged_with(sent, reached.body().bytes().unwrap_or_default().to_vec());
+        // integration's responses map it, which is the step below. The request's headers are
+        // the CALLER's, carried on to that endpoint rather than set by this plane, so none of
+        // them is recorded: an execution log states no header a caller sent a value of.
+        recorded.exchanged_with(
+            sent,
+            Vec::new(),
+            reached.body().bytes().unwrap_or_default().to_vec(),
+        );
         match endpoint_type {
             // A STANDARD `HTTP` integration: the endpoint answered the integration request,
             // and that answer is the BACKEND's, which the integration's own responses map to

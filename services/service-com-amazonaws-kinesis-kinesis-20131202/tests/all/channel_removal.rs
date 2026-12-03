@@ -37,7 +37,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 // suite already carries — this suite adds the deletion steps rather than a second copy of them.
 use crate::channel_lifecycle::{
     dead_letter_queue, description, member, past_channel_activation, poll_until_channel_active,
-    role_arn, schema_arn, storage_configuration, stream_configuration, table_bucket_arn,
+    poll_until_channel_active_in, role_arn, schema_arn, storage_configuration,
+    stream_configuration, table_bucket_arn,
 };
 use crate::stream_tags::{
     error_code, error_message, past_activation, stream_arn, Emulator, REGION,
@@ -217,13 +218,22 @@ async fn a_deleted_channel_is_gone_and_its_name_is_free() {
     let rows = rows(&stream_arn(REGION, source), &stream_arn(OTHER_REGION, source));
 
     // Every channel the table names is created first and waited for ONCE, so each delete
-    // arrives at an `ACTIVE` channel in a region that holds more than it.
+    // arrives at an `ACTIVE` channel in a region that holds more than it. Each is waited for by
+    // LOOKING at it until it reports that status, never by waiting a span out.
     for row in &rows {
         emulator
             .ok_in(row.case, row.region, "CreateChannel", &row.body)
             .await;
     }
-    tokio::time::sleep(past_channel_activation()).await;
+    for row in &rows {
+        poll_until_channel_active_in(
+            &emulator,
+            row.case,
+            row.region,
+            &channel_arn(row.region, row.case),
+        )
+        .await;
+    }
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
@@ -251,9 +261,9 @@ async fn a_deleted_channel_is_gone_and_its_name_is_free() {
             .await;
         assert_eq!(
             answer,
-            json!({}),
-            "case {case}: DeleteChannel models no output members, so it answers an empty body, \
-             got {answer}"
+            json!(null),
+            "case {case}: DeleteChannel's output is `Unit`, so it answers no body at all, got \
+             {answer}"
         );
 
         // From the answer on the channel is no resource of this account: neither read reports

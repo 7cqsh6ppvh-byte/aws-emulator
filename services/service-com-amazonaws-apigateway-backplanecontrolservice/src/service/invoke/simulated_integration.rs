@@ -201,7 +201,13 @@ pub(crate) async fn performed<Eng: Send + Sync + 'static>(
         configuration_error: None,
         // What the simulation EXCHANGED with that endpoint, which the execution log reports
         // the SIZE of — the integration request as it was carried and the answer as it
-        // arrived.
-        exchanged: Some(stage_logs::Exchanged { sent, received }),
+        // arrived. The request's headers are the CALLER's, passed through to the endpoint
+        // rather than set by this plane, so none of them is recorded: that is the reading the
+        // method request's own log line takes of a header's value.
+        exchanged: Some(stage_logs::Exchanged {
+            sent,
+            sent_headers: Vec::new(),
+            received,
+        }),
     })
 }

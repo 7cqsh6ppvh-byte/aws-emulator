@@ -639,6 +639,7 @@ async fn invoked(
                     configuration_error: None,
                     exchanged: Some(super::stage_logs::Exchanged {
                         sent,
+                        sent_headers: Vec::new(),
                         received: Vec::new(),
                     }),
                 });
@@ -664,6 +665,7 @@ async fn invoked(
             configuration_error: None,
             exchanged: Some(super::stage_logs::Exchanged {
                 sent,
+                sent_headers: Vec::new(),
                 received: answered
                     .payload()
                     .map(|payload| payload.as_ref().to_vec())
@@ -686,6 +688,7 @@ async fn invoked(
             configuration_error: None,
             exchanged: Some(super::stage_logs::Exchanged {
                 sent,
+                sent_headers: Vec::new(),
                 received: answered
                     .payload()
                     .map(|payload| payload.as_ref().to_vec())
@@ -757,8 +760,16 @@ async fn invoked(
 /// relayed answer is not held to [`MAX_PROXY_PAYLOAD_BYTES`], so nothing of it is duplicated
 /// for a log line that reports a payload past what one event carries by its size alone
 /// ([`super::stage_logs::traced_payload_line`]).
+///
+/// The invocation is placed through the function api's own CLIENT rather than as an HTTP
+/// request of this plane's own, so it records no request header of its own
+/// ([`super::stage_logs::Exchanged`]).
 fn exchanged(sent: Vec<u8>, received: Vec<u8>) -> Option<super::stage_logs::Exchanged> {
-    Some(super::stage_logs::Exchanged { sent, received })
+    Some(super::stage_logs::Exchanged {
+        sent,
+        sent_headers: Vec::new(),
+        received,
+    })
 }
 
 /// `Ok` while `bytes` is within what one proxy payload may carry

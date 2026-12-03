@@ -159,9 +159,10 @@ async fn set_strategy(emulator: &Emulator, case: &str, arn: &str, strategy: &str
         .await;
     assert_eq!(
         (status, &answered),
-        (200, &json!({})),
-        "case {case}: setting {strategy} on an ACTIVE on-demand stream answers 200 and the \
-         modelled empty body, got {status} with body {answered}"
+        (200, &json!(null)),
+        "case {case}: setting {strategy} on an ACTIVE on-demand stream answers 200 and no body \
+         at all, which is what an operation whose output is `Unit` answers, got {status} with \
+         body {answered}"
     );
 }
 

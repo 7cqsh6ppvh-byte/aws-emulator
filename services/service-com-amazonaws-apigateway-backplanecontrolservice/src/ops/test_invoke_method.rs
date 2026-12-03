@@ -682,6 +682,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                     mapped,
                                     performed.configuration_error,
                                     performed.exchanged_payloads(),
+                                    performed.exchanged_request_headers(),
                                 )
                             })
                         })
@@ -691,7 +692,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
         let (status, body, mut headers, completed) = match performed {
-            Ok((served, configuration_error, exchanged)) => {
+            Ok((served, configuration_error, exchanged, exchanged_headers)) => {
                 let mut headers = served.headers;
                 headers.insert(CONTENT_TYPE_HEADER.to_string(), vec![served.content_type]);
                 // The two INTEGRATION PHASES of a call that crossed to a BACKEND, which the
@@ -701,6 +702,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // arrived, before this api's integration responses mapped it. An integration
                 // performed from the API's own records crosses neither point.
                 if let Some((sent, received)) = exchanged.as_ref() {
+                    // The HEADERS that request carried that the serving itself set — the
+                    // media type the call travelled under and the header naming the operation
+                    // — which is how a developer reads what an AWS integration sent the
+                    // service it names. A request whose headers are the caller's own carries
+                    // none here, so no line is written for it.
+                    if !exchanged_headers.is_empty() {
+                        log.line(
+                            crate::service::invoke::stage_logs::traced_header_values_line(
+                                &exchanged_headers,
+                            ),
+                        );
+                    }
                     log.line(crate::service::invoke::stage_logs::traced_payload_line(
                         "Endpoint request body after transformations",
                         sent,

@@ -288,12 +288,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // client error rather than a stored record. The model's own constraint walk
         // refuses one before this handler runs; this line states the same refusal for a
         // caller that reaches the handler another way.
+        //
+        // A request that names NO `StreamModeDetails` is of the mode its own `ShardCount`
+        // implies ([`crate::state::implied_stream_mode`]): a create that sizes its own shard
+        // map has named the provisioned mode by naming a count, and one that names none has
+        // left the shards to the service, which is the on-demand mode.
         let stream_mode = input
             .stream_mode_details
             .as_ref()
-            .map_or(crate::state::DEFAULT_STREAM_MODE, |details| {
-                details.stream_mode.as_str()
-            })
+            .map_or_else(
+                || crate::state::implied_stream_mode(input.shard_count),
+                |details| details.stream_mode.as_str(),
+            )
             .to_string();
         if !STREAM_MODE_VALUES.contains(&stream_mode.as_str()) {
             audit(&akid, &region, "refused");
@@ -308,7 +314,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which member carries the shard count depends on the capacity mode: "For the data
         // streams with a provisioned mode, you must specify the number of shards for the
         // data stream", while an on-demand stream's shard count is the service's to manage
-        // ("Kinesis Data Streams automatically manages the shards").
+        // ("Kinesis Data Streams automatically manages the shards"). Both refusals are of a
+        // request that NAMED its mode: a request that named none is of the mode its own count
+        // implies, so neither pairing can arise from it.
         let shard_count = match (on_demand, input.shard_count) {
             (true, Some(_)) => {
                 audit(&akid, &region, "refused");

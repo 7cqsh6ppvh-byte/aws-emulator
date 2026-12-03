@@ -77,7 +77,13 @@
 //! naming no role of this account, an emulator with no IAM mounted, and an enumeration of
 //! the role's policies that could not be read all leave the call to be made, for the
 //! reason `::service_common::iam_role` gives. The documented "caller's identity"
-//! spelling ([`CALLER_CREDENTIALS`]) names no role to assume at all.
+//! spelling ([`CALLER_CREDENTIALS`]) names no role to assume at all. A call whose own
+//! request names NO resource of its own ([`ServiceCall::names_its_resource`]) is the same
+//! kind of missing evidence: the ARN this plane can state for it is the addressed api's
+//! type-scoped wildcard standing in for every resource of the account, which no grant
+//! written on one of them covers, so what decides such a call is whether the role's
+//! policies allow the ACTION at all and the service it was made to is what decides the
+//! resource.
 //!
 //! What never travels is the CALLER'S OWN credential. The integration request is signed
 //! with the credentials the in-process callback hands this handler, which is what a role
@@ -741,6 +747,43 @@ impl ServiceCall {
         }
     }
 
+    /// The headers the backend request carries that THIS PLANE sets, which is what the
+    /// execution log reports at the endpoint-request step ([`super::stage_logs`]): the media
+    /// type the call travels under, and whatever header the addressed api names its operation
+    /// in. Read from the call itself, so the log states what was really sent.
+    ///
+    /// The credential the call is signed with is never among them: it is attached by the
+    /// in-process signer after the request is built, and a credential is not something a log
+    /// carries.
+    fn sent_headers(&self) -> Vec<(String, String)> {
+        match self {
+            // A call this plane places through a service CLIENT rather than as an HTTP
+            // request of its own sets no header here — the object and bucket actions, and the
+            // function invocation — so it reports none.
+            Self::Object(_) | Self::Bucket(_) | Self::Function(_) => Vec::new(),
+            Self::Queue(queue) => queue.sent_headers(),
+            Self::JsonRpc(call) => call.sent_headers(),
+            Self::Topic(topic) => topic.sent_headers(),
+        }
+    }
+
+    /// Whether the call's own request NAMES the resource it addresses, so the ARN
+    /// [`Self::resource_arn`] states is that resource rather than the api's type-scoped
+    /// wildcard standing in for every resource of the account.
+    fn names_its_resource(&self) -> bool {
+        match self {
+            // Every one of these addresses its resource in the `uri` itself — the object, the
+            // bucket, the queue, the topic, the function — so the ARN is always the one the
+            // call is really made against.
+            Self::Object(_)
+            | Self::Bucket(_)
+            | Self::Queue(_)
+            | Self::Topic(_)
+            | Self::Function(_) => true,
+            Self::JsonRpc(call) => call.names_its_resource(),
+        }
+    }
+
     /// The refusal the service answers a call the caller may not make with, in that
     /// service's own error envelope and naming the resource the call addressed.
     ///
@@ -886,6 +929,7 @@ async fn served(
     Ok(Served {
         exchanged: super::stage_logs::Exchanged {
             sent: target.sent(),
+            sent_headers: target.sent_headers(),
             received: answered.body.clone(),
         },
         answer: IntegrationAnswer {
@@ -966,11 +1010,28 @@ async fn authorization(
     let Some(documents) = role_identity_documents(ctx, target.region(), role_arn).await else {
         return Authorization::Admitted;
     };
+    let documents = iam::prepare_documents(&documents);
     let resource = target.resource_arn();
     let action = target.iam_action();
     let request = iam::Request::new(&action, &resource, &[]);
-    if iam::identity_decision(&documents, &request) == Decision::Allowed {
-        return Authorization::Admitted;
+    match iam::identity_decision_prepared(&documents, &request) {
+        Decision::Allowed => return Authorization::Admitted,
+        // An explicit deny wins, whatever else the documents say.
+        Decision::Denied => {}
+        // No statement is about the request. Where the call's own request NAMES the resource
+        // it addresses, that settles it: no grant covers this call. Where it names NONE —
+        // a batch, an account-wide action, or an operation whose input identifies its
+        // resource only through a token the service itself minted — the ARN asked about is
+        // the api's type-scoped wildcard standing in for every resource of the account, which
+        // no grant written on ONE of them covers; the question such a call can be decided by
+        // is whether the role's policies allow the action AT ALL, and the service it is made
+        // to is what decides the resource. Refusing on the wildcard instead would withhold a
+        // call a resource-scoped grant permits.
+        Decision::NotStated => {
+            if !target.names_its_resource() && iam::identity_may_allow_action(&documents, &action) {
+                return Authorization::Admitted;
+            }
+        }
     }
     ::tracing::warn!(
         %action,

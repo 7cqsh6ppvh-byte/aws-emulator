@@ -134,10 +134,11 @@ pub const STREAM_MODE_PROVISIONED: &str = "PROVISIONED";
 /// The `StreamMode` whose shard count the service manages itself.
 pub const STREAM_MODE_ON_DEMAND: &str = "ON_DEMAND";
 
-/// The capacity mode a stream gets when the request names no `StreamModeDetails`: the
-/// `CreateStream` doc makes the shard count the caller's to choose ("For the data streams
-/// with a provisioned mode, you must specify the number of shards"), which is the
-/// provisioned mode.
+/// The capacity mode a stream of this service is of when nothing has said otherwise, which is
+/// the mode every other reader of this store falls back to for a record that carries none.
+///
+/// NOT what a `CreateStream` request naming no `StreamModeDetails` gets: that mode is the one
+/// the request's own `ShardCount` implies ([`implied_stream_mode`]).
 pub const DEFAULT_STREAM_MODE: &str = STREAM_MODE_PROVISIONED;
 
 /// How long after the `CreateStream` call the stream's `CREATING` -> `ACTIVE` transition
@@ -2904,6 +2905,27 @@ fn record_encryption_change(instants: &mut Vec<SystemTime>, at: SystemTime) {
 /// only two things the refusal is about, and both are the same every time.
 pub const ON_DEMAND_SHARD_COUNT_MESSAGE: &str =
     "ShardCount cannot be set while creating stream in On-Demand StreamMode";
+
+/// The capacity mode a `CreateStream` request that names NO `StreamModeDetails` gets, which is
+/// the one its own `ShardCount` implies.
+///
+/// Both members are optional, and the mode decides what the other one means: "for the data
+/// streams with a provisioned mode, you must specify the number of shards for the data stream",
+/// while an on-demand stream's shard count is the service's to manage ("Kinesis Data Streams
+/// automatically manages the shards"). So a request that SIZES its own shard map has named the
+/// provisioned mode by naming a count, and a request that names none has left the shards to the
+/// service, which is the on-demand mode — the mode a create carrying a stream name alone is
+/// served as, rather than a refusal for a count that mode has no use for.
+///
+/// Recorded behaviour: such a create is SERVED. A request that names the mode outright is of
+/// that mode, whatever it carries beside it.
+#[must_use]
+pub fn implied_stream_mode(shard_count: Option<i32>) -> &'static str {
+    match shard_count {
+        Some(_) => STREAM_MODE_PROVISIONED,
+        None => STREAM_MODE_ON_DEMAND,
+    }
+}
 
 /// How `CreateStream` refuses a request that names the provisioned capacity mode and NO
 /// `ShardCount`: "for the data streams with a provisioned mode, you must specify the number

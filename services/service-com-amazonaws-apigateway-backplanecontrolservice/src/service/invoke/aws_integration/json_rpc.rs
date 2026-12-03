@@ -135,6 +135,13 @@ const MESSAGE_MEMBER: &str = "Message";
 /// The header a JSON-RPC request names its operation in.
 const TARGET_HEADER: &str = "x-amz-target";
 
+/// The same header as the execution log states it: a header name is case-insensitive on the
+/// wire, and the log reports the spelling the header is published under.
+const TARGET_HEADER_NAME: &str = "X-Amz-Target";
+
+/// The media-type header, as the execution log states it, for the same reason.
+const CONTENT_TYPE_HEADER_NAME: &str = "Content-Type";
+
 /// The verb a call is made with when the integration record declares none of its own: the one
 /// a request of these protocols carries, since each publishes no per-operation HTTP binding
 /// and reaches every operation at the service root.
@@ -223,6 +230,37 @@ impl Call {
     /// below posts, so the stage's execution log reports what was really sent.
     pub(super) fn sent(&self) -> &[u8] {
         &self.body
+    }
+
+    /// The headers the backend request carries that this plane itself sets: the media type
+    /// this protocol travels under and the header it names its operation in — the very two
+    /// [`answered`] puts on the request below, so the execution log's endpoint-request step
+    /// reports what was really sent rather than a second account of it.
+    ///
+    /// The credential the request is signed with is NOT among them: it is attached by the
+    /// in-process signer after the call is built, and a credential is not something a log
+    /// carries.
+    pub(super) fn sent_headers(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                CONTENT_TYPE_HEADER_NAME.to_string(),
+                self.api.media_type.to_string(),
+            ),
+            (
+                TARGET_HEADER_NAME.to_string(),
+                format!("{}.{}", self.api.target_prefix, self.action),
+            ),
+        ]
+    }
+
+    /// Whether the call's own input document NAMES the resource it addresses.
+    ///
+    /// `false` for a document that names none — a batch, an account-wide action, or an
+    /// operation whose input identifies its resource only through an opaque token the service
+    /// itself minted — where the ARN this plane can state for the call is the api's
+    /// type-scoped wildcard rather than the resource the call really addresses.
+    pub(super) fn names_its_resource(&self) -> bool {
+        !matches!(self.addressed, Addressed::Any)
     }
 }
 

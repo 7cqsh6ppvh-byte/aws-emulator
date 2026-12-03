@@ -34,7 +34,7 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use crate::channel_lifecycle::{
-    on_demand_stream, past_channel_activation, role_arn, storage_configuration,
+    on_demand_stream, poll_until_channel_active, role_arn, storage_configuration,
     stream_configuration,
 };
 use crate::stream_tag_removal::{keys, keys_of};
@@ -212,8 +212,8 @@ async fn a_removal_by_arn_deletes_the_keys_it_names_and_leaves_every_other_tag()
     let emulator = Emulator::new();
     let rows = rows();
 
-    // Every stream is created first, so the rows share ONE wait for the transition the
-    // creates armed rather than one each.
+    // Every stream is created first, then each is waited for by LOOKING at it until it reports
+    // the status its create owes it, rather than by waiting a span out.
     for row in &rows {
         let mut body = json!({ "StreamName": row.label, "ShardCount": 1 });
         if row.assigned_by == "CreateStream" {
@@ -221,7 +221,9 @@ async fn a_removal_by_arn_deletes_the_keys_it_names_and_leaves_every_other_tag()
         }
         emulator.ok(row.label, "CreateStream", &body).await;
     }
-    tokio::time::sleep(past_activation()).await;
+    for row in &rows {
+        poll_until_active(&emulator, row.label, row.label).await;
+    }
 
     for row in &rows {
         let arn = stream_arn(REGION, row.label);
@@ -256,9 +258,10 @@ async fn a_removal_by_arn_deletes_the_keys_it_names_and_leaves_every_other_tag()
                 .await;
             assert_eq!(
                 (status, &answered),
-                (200, &json!({})),
-                "case {}: UntagResource #{index} is served and models no output members, \
-                 got {status} with body {answered}",
+                (200, &json!(null)),
+                "case {}: UntagResource #{index} is served and answers no body at all, which is \
+                 what an operation whose output is `Unit` answers, got {status} with body \
+                 {answered}",
                 row.label
             );
         }
@@ -346,7 +349,7 @@ async fn a_channels_stored_tag_set_is_deleted_from_by_its_arn() {
         .await;
     assert_eq!(
         (status, &answered),
-        (200, &json!({})),
+        (200, &json!(null)),
         "case {name}: a removal from a provisioning channel is served, got {status} with \
          body {answered}"
     );
@@ -358,8 +361,9 @@ async fn a_channels_stored_tag_set_is_deleted_from_by_its_arn() {
          {creating}"
     );
 
-    // ...and once it is ready, over the very same stored set.
-    tokio::time::sleep(past_channel_activation()).await;
+    // ...and once it is ready, over the very same stored set. Ready is a CONDITION the channel
+    // reaches on its own clock, so it is looked for rather than waited out.
+    poll_until_channel_active(&emulator, name, &arn).await;
     emulator
         .ok(
             name,
@@ -429,7 +433,9 @@ async fn a_removal_by_arn_is_served_in_every_lifecycle_status() {
             )
             .await;
         if row.wait_for_activation {
-            tokio::time::sleep(past_activation()).await;
+            // The status the create owes the stream is a CONDITION it reaches on its own
+            // clock: a row that needs it LOOKS for it rather than waiting a span out.
+            poll_until_active(&emulator, row.label, row.label).await;
         }
         if row.delete_first {
             emulator
@@ -464,7 +470,7 @@ async fn a_removal_by_arn_is_served_in_every_lifecycle_status() {
             .await;
         assert_eq!(
             (status, &response),
-            (200, &json!({})),
+            (200, &json!(null)),
             "case {}: a removal from a resource in {} is served, got {status} with body \
              {response}",
             row.label,

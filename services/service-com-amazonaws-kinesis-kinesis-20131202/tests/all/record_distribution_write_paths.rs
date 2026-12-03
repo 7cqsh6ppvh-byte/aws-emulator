@@ -173,9 +173,9 @@ async fn set_strategy(emulator: &Emulator, case: &str, name: &str, strategy: &st
         .await;
     assert_eq!(
         (status, &answered),
-        (200, &json!({})),
-        "case {case}: storing {strategy} answers 200 and the modelled empty body, got {status} \
-         with body {answered}"
+        (200, &json!(null)),
+        "case {case}: storing {strategy} answers 200 and no body at all, which is what an \
+         operation whose output is `Unit` answers, got {status} with body {answered}"
     );
     let reported = emulator
         .ok(case, "DescribeStreamSummary", &json!({"StreamName": name}))

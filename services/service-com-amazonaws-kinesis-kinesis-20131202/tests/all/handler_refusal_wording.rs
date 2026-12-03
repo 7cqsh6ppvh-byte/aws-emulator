@@ -585,9 +585,11 @@ async fn an_on_demand_create_naming_a_shard_count_is_refused() {
 #[tokio::test]
 async fn a_provisioned_create_without_a_shard_count_is_refused() {
     let emulator = Emulator::new();
-    // The rows differ along what the rule generalises over: whether the mode is named
-    // explicitly or left to the service's default, what else the request carries beside the
-    // mode, and how many shards the create that DOES carry a count asks for.
+    // The rows differ along what the rule generalises over: what else the request carries
+    // beside the mode it names, and how many shards the create that DOES carry a count asks
+    // for. Every row NAMES the provisioned mode: a request that names no mode at all is of the
+    // mode its own `ShardCount` implies, so one carrying no count is an on-demand create and
+    // is served rather than refused.
     let cases: Vec<(&str, Value, i64)> = vec![
         (
             "mode-named-and-nothing-else",
@@ -602,11 +604,6 @@ async fn a_provisioned_create_without_a_shard_count_is_refused() {
             }),
             2,
         ),
-        // A request naming no `StreamModeDetails` is a provisioned create too: the
-        // `CreateStream` doc makes the shard count the caller's to choose ("For the data
-        // streams with a provisioned mode, you must specify the number of shards"), which is
-        // the mode such a request gets (`crate::state::DEFAULT_STREAM_MODE`).
-        ("no-mode-at-all", json!({}), 3),
     ];
 
     for (case, extra, shards) in &cases {

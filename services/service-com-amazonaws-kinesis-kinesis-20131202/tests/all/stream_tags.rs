@@ -491,8 +491,8 @@ async fn assigned_tags_are_reported_back_in_key_order() {
     let emulator = Emulator::new();
     let cases = tag_cases();
 
-    // Every stream is created first, so the cases share ONE wait for the transition the
-    // creates armed rather than one each.
+    // Every stream is created first, then each is waited for by LOOKING at it until it reports
+    // the status its create owes it, rather than by waiting a span out.
     for case in &cases {
         let mut body = json!({ "StreamName": case.label, "ShardCount": 1 });
         if !case.created_with.is_empty() {
@@ -500,7 +500,9 @@ async fn assigned_tags_are_reported_back_in_key_order() {
         }
         emulator.ok(case.label, "CreateStream", &body).await;
     }
-    tokio::time::sleep(past_activation()).await;
+    for case in &cases {
+        poll_until_active(&emulator, case.label, case.label).await;
+    }
 
     for case in &cases {
         for (index, assignment) in case.assignments.iter().enumerate() {
@@ -511,8 +513,9 @@ async fn assigned_tags_are_reported_back_in_key_order() {
                 .await;
             assert_eq!(
                 answered,
-                json!({}),
-                "case {}: AddTagsToStream #{index} models no output members, got {answered}",
+                json!(null),
+                "case {}: AddTagsToStream #{index}'s output is `Unit`, so it answers no body at \
+                 all, got {answered}",
                 case.label
             );
         }
@@ -875,7 +878,9 @@ async fn an_assignment_is_served_in_every_lifecycle_status() {
             )
             .await;
         if case.wait_for_activation {
-            tokio::time::sleep(past_activation()).await;
+            // The status the create owes the stream is a CONDITION it reaches on its own
+            // clock: a case that needs it LOOKS for it rather than waiting a span out.
+            poll_until_active(&emulator, case.label, case.label).await;
         }
         if case.delete_first {
             emulator
@@ -913,7 +918,7 @@ async fn an_assignment_is_served_in_every_lifecycle_status() {
             .await;
         assert_eq!(
             (status, &response),
-            (200, &json!({})),
+            (200, &json!(null)),
             "case {}: an assignment to a stream in {} is served, got {status} with body \
              {response}",
             case.label,

@@ -127,6 +127,7 @@ mod front_door;
 mod submitted_batch;
 mod unreadable_values;
 mod validation;
+mod void_answers;
 
 /// This service's authorization gate, as the one hand-authored operation asks it: every other
 /// operation is served behind [`authorization::Authorized`], which asks it for them.
@@ -448,7 +449,12 @@ where
                 Wire::Cbor => {
                     cbor::answer::<O>(&self.operation, self.in_cbor.as_ref(), req, ctx).await
                 }
-                Wire::Json => self.operation.run(svc, req, ctx).await,
+                // The JSON representation, framed as this api frames the answer of an
+                // operation that has no output: no body at all rather than the empty document
+                // a members-less output structure renders as ([`void_answers`]).
+                Wire::Json => {
+                    void_answers::framed::<O>(self.operation.run(svc, req, ctx).await)
+                }
             }
         })
     }

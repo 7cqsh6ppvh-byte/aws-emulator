@@ -81,6 +81,10 @@ const SNS_XML_NAMESPACE: &str = "http://sns.amazonaws.com/doc/2010-03-31/";
 /// The media type a query api's request body carries.
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
+/// The media-type header as the execution log states it: a header name is case-insensitive on
+/// the wire, and the log reports the spelling the header is published under.
+const CONTENT_TYPE_HEADER_NAME: &str = "Content-Type";
+
 /// The field that names the action, which is how a query api carries one.
 const ACTION_PARAMETER: &str = "Action";
 
@@ -160,6 +164,16 @@ impl TopicCall {
     /// the form the integration request was rendered as.
     pub(super) fn sent(&self) -> Vec<u8> {
         query_form::form_body(&self.parameters)
+    }
+
+    /// The headers that request carries that this plane sets: the media type a query api's
+    /// requests travel under, which is the one header [`answered`] puts on it beside the host.
+    /// The credential it is signed with is not among them — a log carries no credential.
+    pub(super) fn sent_headers(&self) -> Vec<(String, String)> {
+        vec![(
+            CONTENT_TYPE_HEADER_NAME.to_string(),
+            FORM_CONTENT_TYPE.to_string(),
+        )]
     }
 }
 

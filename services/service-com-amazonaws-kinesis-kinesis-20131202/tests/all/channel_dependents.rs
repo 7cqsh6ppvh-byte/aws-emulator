@@ -164,9 +164,9 @@ async fn a_channel_arn_is_a_tagging_target_like_a_stream_arn() {
                 .await;
             assert_eq!(
                 (status, &answered),
-                (200, &json!({})),
-                "case {case}/{sub_case}: expected the modelled empty body, got {status} with \
-                 {answered}"
+                (200, &json!(null)),
+                "case {case}/{sub_case}: expected no body at all, which is what an operation \
+                 whose output is `Unit` answers, got {status} with {answered}"
             );
             let expected: Vec<(String, String)> = expected
                 .iter()

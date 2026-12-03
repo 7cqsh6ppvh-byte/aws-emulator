@@ -278,6 +278,18 @@ impl Performed {
             .map(|exchanged| (exchanged.sent.clone(), exchanged.received.clone()))
     }
 
+    /// The HEADERS the integration request carried that the serving itself set, which is the
+    /// endpoint-request step of an execution log
+    /// ([`super::stage_logs::traced_header_values_line`]). Empty for a call that reached no
+    /// backend, and for one placed through a service client rather than as a request of this
+    /// plane's own. Never a credential: the call is signed after it is built.
+    pub fn exchanged_request_headers(&self) -> Vec<(String, String)> {
+        self.exchanged
+            .as_ref()
+            .map(|exchanged| exchanged.sent_headers.clone())
+            .unwrap_or_default()
+    }
+
     /// An answer that is no configuration error and crossed no backend, which is what an
     /// integration performed from the api's own records produces ([`perform_integration`]).
     fn of(answer: IntegrationAnswer) -> Self {

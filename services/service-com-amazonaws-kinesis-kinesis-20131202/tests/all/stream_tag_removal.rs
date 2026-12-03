@@ -224,8 +224,8 @@ async fn a_removal_deletes_the_keys_it_names_and_leaves_every_other_tag() {
     let emulator = Emulator::new();
     let cases = removal_cases();
 
-    // Every stream is created first, so the cases share ONE wait for the transition the
-    // creates armed rather than one each.
+    // Every stream is created first, then each is waited for by LOOKING at it until it reports
+    // the status its create owes it, rather than by waiting a span out.
     for case in &cases {
         emulator
             .ok(
@@ -235,7 +235,9 @@ async fn a_removal_deletes_the_keys_it_names_and_leaves_every_other_tag() {
             )
             .await;
     }
-    tokio::time::sleep(past_activation()).await;
+    for case in &cases {
+        poll_until_active(&emulator, case.label, case.label).await;
+    }
 
     for case in &cases {
         let mut assign = json!({ "StreamName": case.label });
@@ -250,9 +252,9 @@ async fn a_removal_deletes_the_keys_it_names_and_leaves_every_other_tag() {
                 .await;
             assert_eq!(
                 answered,
-                json!({}),
-                "case {}: RemoveTagsFromStream #{index} models no output members, got \
-                 {answered}",
+                json!(null),
+                "case {}: RemoveTagsFromStream #{index}'s output is `Unit`, so it answers no \
+                 body at all, got {answered}",
                 case.label
             );
         }
@@ -348,7 +350,9 @@ async fn a_removal_is_served_in_every_lifecycle_status() {
             )
             .await;
         if case.wait_for_activation {
-            tokio::time::sleep(past_activation()).await;
+            // The status the create owes the stream is a CONDITION it reaches on its own
+            // clock: a case that needs it LOOKS for it rather than waiting a span out.
+            poll_until_active(&emulator, case.label, case.label).await;
         }
         if case.delete_first {
             emulator
@@ -386,7 +390,7 @@ async fn a_removal_is_served_in_every_lifecycle_status() {
             .await;
         assert_eq!(
             (status, &response),
-            (200, &json!({})),
+            (200, &json!(null)),
             "case {}: a removal from a stream in {} is served, got {status} with body \
              {response}",
             case.label,

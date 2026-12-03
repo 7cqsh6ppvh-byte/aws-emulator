@@ -211,9 +211,10 @@ async fn an_update_stores_the_maximum_every_later_read_and_write_uses() {
         let (status, answered) = emulator.call("UpdateMaxRecordSize", &update).await;
         assert_eq!(
             (status, &answered),
-            (200, &json!({})),
-            "case {case}: an update of an ACTIVE stream answers 200 and the modelled empty \
-             body, got {status} with body {answered}"
+            (200, &json!(null)),
+            "case {case}: an update of an ACTIVE stream answers 200 and no body at all, which \
+             is what an operation whose output is `Unit` answers, got {status} with body \
+             {answered}"
         );
 
         let read = reported_maximum(&emulator, case, case).await;

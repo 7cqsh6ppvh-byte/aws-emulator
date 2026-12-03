@@ -854,11 +854,10 @@ async fn a_create_outside_the_documented_rules_is_refused_and_stores_nothing() {
             "InvalidArgumentException",
         ),
         (
-            "default-mode-without-a-shard-count",
-            json!({ "StreamName": "sim2real-stream-bad-c" }),
-            "InvalidArgumentException",
-        ),
-        (
+            // A create that names NEITHER the mode nor a count is of the mode its own count
+            // implies — the on-demand one, whose shard map is the service's to manage — so it
+            // is SERVED and has no row here. What is refused is the pairing a NAMED mode has
+            // no use for, which the two rows above are.
             "provisioned-with-a-record-distribution-strategy",
             json!({
                 "StreamName": "sim2real-stream-bad-d",

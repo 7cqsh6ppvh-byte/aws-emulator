@@ -140,6 +140,11 @@ pub(super) struct Exchanged {
     /// The integration request AS SENT to the backend — the method request after the
     /// integration's own request transformation.
     pub(super) sent: Vec<u8>,
+    /// The HEADERS that integration request carried that the serving itself set: the media
+    /// type the call travels under, and whatever header the addressed backend names its
+    /// operation in. The credential the call was signed with is not among them — a credential
+    /// is not something a log carries.
+    pub(super) sent_headers: Vec<(String, String)>,
     /// The backend's own answer AS RECEIVED — before the integration response's mapping of
     /// it.
     pub(super) received: Vec<u8>,
@@ -180,10 +185,19 @@ impl Recorded {
     }
 
     /// Record what this request exchanged with the backend of the method's integration: the
-    /// integration request as it was SENT and the backend's answer as it was RECEIVED
-    /// ([`Exchanged`]).
-    pub(super) fn exchanged_with(&mut self, sent: Vec<u8>, received: Vec<u8>) {
-        self.exchanged = Some(Exchanged { sent, received });
+    /// integration request as it was SENT, the headers it carried, and the backend's answer as
+    /// it was RECEIVED ([`Exchanged`]).
+    pub(super) fn exchanged_with(
+        &mut self,
+        sent: Vec<u8>,
+        sent_headers: Vec<(String, String)>,
+        received: Vec<u8>,
+    ) {
+        self.exchanged = Some(Exchanged {
+            sent,
+            sent_headers,
+            received,
+        });
     }
 }
 
@@ -652,9 +666,21 @@ fn trace(
         Level::Info,
         format!("Integration type: {}", integration_type.unwrap_or("none")),
     ));
-    // The integration REQUEST as it was sent to the backend, which only a data trace puts in
-    // the log: a request that reached no backend carries no such line, because nothing
-    // crossed that point.
+    // The integration REQUEST as it was sent to the backend: first the HEADERS it carried,
+    // which is the step a reader tells the media type and the operation an AWS integration
+    // named from, and then its payload, which only a data trace puts in the log — a request
+    // that reached no backend carries neither line, because nothing crossed that point.
+    //
+    // The headers line is written for a request whose headers the SERVING itself set. An
+    // integration that passes the caller's own headers through to an endpoint records none
+    // here, for the same reason the method request's own line states no value: a header is
+    // where a caller's token travels, and an execution log is not where it belongs.
+    lines.extend(
+        exchanged
+            .map(|exchanged| exchanged.sent_headers.as_slice())
+            .filter(|headers| !headers.is_empty())
+            .map(|headers| (Level::Info, traced_header_values_line(headers))),
+    );
     lines.extend(
         exchanged
             .and_then(|exchanged| {
@@ -762,6 +788,33 @@ pub(crate) fn traced_header_names_line(names: &[String]) -> String {
     match names.len().saturating_sub(MAX_TRACED_HEADER_NAMES) {
         0 => format!("Method request headers: [{listed}]"),
         past => format!("Method request headers: [{listed}] and {past} more"),
+    }
+}
+
+/// The `Endpoint request headers` line of an execution log: the headers the integration
+/// request carried that the serving itself set, as the map the line states them in
+/// (`{Name=value, Name=value}`), within [`MAX_TRACED_HEADER_NAMES`], with any past that
+/// reported by their count.
+///
+/// VALUES as well as names, which the method request's own line states none of
+/// ([`traced_header_names_line`]): these headers are the ones API Gateway put on a request of
+/// its own to a destination the api's records name — the media type the call travels under and
+/// the header naming the operation — rather than ones a caller sent, so no caller's credential
+/// or api key can be among them. The credential the call is signed with is attached after the
+/// request is built and is never recorded.
+///
+/// One copy, shared with `TestInvokeMethod`: a stage's trace and the log of a simulated
+/// invocation word this step the same way and are bounded the same way.
+pub(crate) fn traced_header_values_line(headers: &[(String, String)]) -> String {
+    let listed = headers
+        .iter()
+        .take(MAX_TRACED_HEADER_NAMES)
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<String>>()
+        .join(", ");
+    match headers.len().saturating_sub(MAX_TRACED_HEADER_NAMES) {
+        0 => format!("Endpoint request headers: {{{listed}}}"),
+        past => format!("Endpoint request headers: {{{listed}}} and {past} more"),
     }
 }
 

@@ -291,7 +291,9 @@ async fn an_assignment_is_served_in_every_lifecycle_status() {
             )
             .await;
         if wait_for_activation {
-            tokio::time::sleep(past_activation()).await;
+            // The status the create owes the stream is a CONDITION it reaches on its own
+            // clock: a case that needs it LOOKS for it rather than waiting a span out.
+            poll_until_active(&emulator, name, name).await;
         }
         if delete_first {
             emulator
@@ -326,7 +328,7 @@ async fn an_assignment_is_served_in_every_lifecycle_status() {
             .await;
         assert_eq!(
             (status, &response),
-            (200, &json!({})),
+            (200, &json!(null)),
             "case {name}: an assignment to a resource in {expected_status} is served, got \
              {status} with body {response}"
         );
@@ -560,9 +562,10 @@ async fn tags_assigned_to_a_consumer_arn_are_reported_back_in_key_order() {
                 .await;
             assert_eq!(
                 (status, &response),
-                (200, &json!({})),
-                "case {}: tagging a registered consumer is served with the modelled empty \
-                 body, got {status} with body {response}",
+                (200, &json!(null)),
+                "case {}: tagging a registered consumer is served with no body at all, which \
+                 is what an operation whose output is `Unit` answers, got {status} with body \
+                 {response}",
                 row.label
             );
         }
@@ -692,9 +695,10 @@ async fn keys_unassigned_from_a_consumer_arn_are_gone_and_the_rest_stay() {
             .await;
         assert_eq!(
             (status, &response),
-            (200, &json!({})),
-            "case {case}: unassigning from a registered consumer is served with the modelled \
-             empty body, got {status} with body {response}"
+            (200, &json!(null)),
+            "case {case}: unassigning from a registered consumer is served with no body at \
+             all, which is what an operation whose output is `Unit` answers, got {status} with \
+             body {response}"
         );
 
         let reported = tags_by_arn(&emulator, case, &consumer_arn).await;
@@ -930,7 +934,7 @@ async fn an_assignment_to_a_consumer_is_served_in_every_status_it_reaches() {
             .await;
         assert_eq!(
             (status, &response),
-            (200, &json!({})),
+            (200, &json!(null)),
             "case {case}: an assignment to a consumer in {at_assignment} is served, got \
              {status} with body {response}"
         );
