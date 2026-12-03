@@ -13,11 +13,14 @@
 //! [`super::missing_resource_status`]; this suite adds no second copy of any of them.
 //!
 //! The rule under test: `DescribeInsightDetails` REPORTS on the insight data an address
-//! holds, so only the ENTITY half of that address is its requirement — an address whose
+//! holds, so for a read that asks for no content of the insight itself only the ENTITY half
+//! of that address is a requirement — an address whose
 //! entity resolves is answered 200 with the `@required` `Fields`, EMPTY of stored content or
 //! not, and that holds for the ACCOUNT entity exactly as it holds for a domain: an account
 //! that simply holds no insight yet is handed the informational view, never told its address
-//! names nothing. `InsightFeedback` ACTS on an existing insight instead, so it requires both
+//! names nothing. A read that asks for the insight's own content (`ShowHtmlContent`) needs
+//! the id half as well, the service holding content only for an insight it has raised.
+//! `InsightFeedback` ACTS on an existing insight instead, so it requires both
 //! halves and accepts strictly fewer entity types: an entity type outside
 //! `InsightFeedbackEntityType` is refused with that member's own constraint clause, and a
 //! domain this account does not hold is the ONE missing resource.
@@ -80,8 +83,9 @@ fn unraised_ids() -> Vec<String> {
     ]
 }
 
-/// The three ways a request can answer `ShowHtmlContent`, which picks the rendering a
-/// field's content is reported in and nothing about whether a read is answered.
+/// The three ways a request can answer `ShowHtmlContent`, which decides whether the read is
+/// of content the service holds for a raised insight: the two readings that ask for no such
+/// content, and the one that does.
 fn renderings() -> Vec<Value> {
     vec![
         json!({}),
@@ -135,14 +139,20 @@ async fn an_account_holding_no_insight_lists_none_and_details_every_well_formed_
         );
 
         // And the detail read of any well-formed id of that account is answered 200 with the
-        // required Fields — the informational view, in every rendering a request can ask
-        // for.
+        // required Fields — the informational view — where it asks for no content of the
+        // insight itself, and refused as the missing resource where it does ask for that
+        // content, the account having no insight the service raised any for.
         for insight_id in unraised_ids() {
             for rendering in renderings() {
                 let case =
                     format!("DescribeInsightDetails({entity:?}, {insight_id}, {rendering:?})");
                 let answer =
-                    describe_insight(&emulator, entity.clone(), &insight_id, rendering).await;
+                    describe_insight(&emulator, entity.clone(), &insight_id, rendering.clone())
+                        .await;
+                if rendering["ShowHtmlContent"].as_bool() == Some(true) {
+                    assert_missing_resource(&answer, &case);
+                    continue;
+                }
                 assert_eq!(
                     answer.status, 200,
                     "case {case}: expected 200 with the required Fields, got {} with {:?}",

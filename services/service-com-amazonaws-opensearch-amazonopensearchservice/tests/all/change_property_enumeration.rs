@@ -121,16 +121,17 @@ fn rows() -> Vec<(&'static str, Value)> {
 ///
 /// Recorded behaviour is that this is NOT the list a descriptor of the domain reports as
 /// being modified ([`enumerated_properties`]): a change reports no property for the
-/// advanced options map, names the security block by four of its properties rather than
-/// seven, and enumerates the cluster's own topology after the endpoint options and the EBS
-/// volume rather than before them.
+/// advanced options map, the snapshot schedule, the automated-snapshot pause or the
+/// deployment strategy, names the security block by four of its properties rather than
+/// seven, reports the domain's engine mode and use case (which a descriptor reports none
+/// for), and enumerates the cluster's own topology and the engine version after the endpoint
+/// options and the EBS volume rather than before them.
 ///
-/// Those three differences, and every position up to and including the cluster's cold
-/// storage, are what the recorded response discloses. The order of the properties AFTER
-/// the cluster's topology is pinned here as a determinism and positional-stability check —
-/// two reads of one change must report its properties in the same order — rather than as
-/// recorded behaviour: a recording that discloses the service's own order for them should
-/// be followed instead of this row.
+/// Every position up to and including the use case is one the recorded response discloses
+/// for a change of a domain carrying these properties. The placement behind it is NOT: the
+/// recording holds a further entry there whose text no recording available here states, and
+/// the placement is enumerated there because that is where it sorts — a recording that
+/// states that entry should be followed over this row.
 fn change_enumerated_properties(body: &Value) -> Vec<String> {
     let mut names: Vec<&str> = vec![
         "AIMLOptions.NaturalLanguageQueryGenerationOptions",
@@ -166,11 +167,9 @@ fn change_enumerated_properties(body: &Value) -> Vec<String> {
         "ClusterConfig.WarmStorage",
         "ClusterConfig.WarmType",
         "ClusterConfig.ZoneAwarenessEnabled",
-        "TAGS",
-        "AutomatedSnapshotPauseOptions",
-        "DeploymentStrategyOptions",
-        "EncryptionAtRestOptions",
         "EngineVersion",
+        "EncryptionAtRestOptions",
+        "EngineMode",
         "IPAddressType",
     ]);
     if body["LogPublishingOptions"]
@@ -182,8 +181,10 @@ fn change_enumerated_properties(body: &Value) -> Vec<String> {
     names.extend([
         "NodeToNodeEncryptionOptions",
         "OffPeakWindowOptions",
-        "SnapshotOptions",
         "SoftwareUpdateOptions",
+        "TAGS",
+        "UseCase",
+        "VPCOptions",
     ]);
     names.into_iter().map(str::to_owned).collect()
 }

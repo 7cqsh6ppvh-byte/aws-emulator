@@ -586,24 +586,36 @@ fn setting_in_force(value: &Value) -> bool {
     }
 }
 
-/// The value `domain` holds for `option` as a change REPORTS it, or `None` when the
-/// change reports no property for it: an option the domain holds no value for at all,
-/// and one it holds NOTHING in — an empty document, an empty map and a blank text each
-/// say that part of the configuration is not set, so there is nothing for the service to
-/// apply to a cluster and no property to report (the log-publishing configuration of a
-/// domain that publishes no log type, the access policy of a domain created without one,
-/// and the VPC configuration of a domain reached on a public endpoint are three of
-/// them).
+/// The value `domain` holds for `option` as the surface `enumeration` REPORTS it, or
+/// `None` when that surface reports no property for it: an option the domain holds no value
+/// for at all, and one it holds NOTHING in — an empty document, an empty map and a blank
+/// text each say that part of the configuration is not set, so there is nothing for the
+/// service to apply to a cluster and no property to report (the log-publishing
+/// configuration of a domain that publishes no log type and the access policy of a domain
+/// created without one are two of them).
 ///
-/// The tag set is the exception: it is the tags the request carried rather than an
-/// option container the service fills in, so it is reported whether or not the domain
-/// carries a tag.
-fn reported_option_value(domain: &Domain, option: &str) -> Option<Value> {
-    let value = option_value(domain, option)?;
-    if option == OPT_TAGS || holds_a_value(&value) {
-        return Some(value);
+/// A surface's own exceptions ([`PropertyEnumeration::always_reported`]) are reported
+/// whether or not the domain holds anything in them: the tag set is the tags the request
+/// carried rather than an option container the service fills in, and a CHANGE states the
+/// placement of the domain it provisions whether that is a VPC or the public endpoint
+/// (recorded behaviour).
+fn reported_option_value(
+    domain: &Domain,
+    option: &str,
+    enumeration: &PropertyEnumeration,
+) -> Option<Value> {
+    let value = option_value(domain, option);
+    match value {
+        Some(value) if holds_a_value(&value) => Some(value),
+        // An option block a surface reports whatever the domain holds in it is reported
+        // with the container it holds — empty rather than absent, the way the domain's
+        // configuration reports the placement of a domain reached on a public endpoint
+        // ([`reported_config`]).
+        held if enumeration.always_reported.contains(&option) => {
+            Some(held.unwrap_or_else(|| Value::Object(::serde_json::Map::new())))
+        }
+        _ => None,
     }
-    None
 }
 
 /// Whether `value` says anything at all is configured: a number, a toggle either way and
@@ -710,10 +722,10 @@ fn reported_modifying_properties(domain: &Domain) -> Vec<ModifyingProperties> {
     };
     change_leaf_values(domain, &change.properties, &DESCRIPTOR_PROPERTIES)
         .into_iter()
-        .map(|(name, value)| {
-            let pending = property_text(&value);
+        .map(|property| {
+            let pending = property.reported_text();
             ModifyingProperties {
-                name: Some(name),
+                name: Some(property.name),
                 active_value: Some(String::new()),
                 value_type: Some(property_value_type(&pending).to_string()),
                 pending_value: Some(pending),
@@ -775,13 +787,20 @@ const PROPERTY_VALUE_TYPE_PLAIN_TEXT: &str = "PLAIN_TEXT";
 ///
 /// In the order the service enumerates the properties of a CHANGE ([`CHANGE_PROPERTIES`]),
 /// so two reads of one change report its properties in the same order and a caller that
-/// indexes the list reads the same property each time, and with the same value text a
-/// descriptor of the domain reports for that property ([`property_text`]) — a caller
-/// comparing the two reads one value.
+/// indexes the list reads the same property each time, and with the value text that
+/// enumeration reports for the property ([`ChangeProperty::reported_text`]) — which for the
+/// leaf properties of the cluster's topology is the one-property document the change
+/// applies, where a DESCRIPTOR of the same domain states the direct value.
 fn reported_properties(domain: &Domain, options: &[String]) -> Vec<String> {
     change_leaf_values(domain, options, &CHANGE_PROPERTIES)
         .into_iter()
-        .map(|(name, value)| format!("{name}{PROPERTY_SEPARATOR}{}", property_text(&value)))
+        .map(|property| {
+            format!(
+                "{}{PROPERTY_SEPARATOR}{}",
+                property.name,
+                property.reported_text()
+            )
+        })
         .collect()
 }
 
@@ -837,13 +856,13 @@ fn change_leaf_values(
     domain: &Domain,
     options: &[String],
     enumeration: &PropertyEnumeration,
-) -> Vec<(String, Value)> {
+) -> Vec<ChangeProperty> {
     enumeration
         .properties
         .iter()
         .filter(|property| options.iter().any(|applied| applied == *property))
         .filter_map(|property| {
-            reported_option_value(domain, property)
+            reported_option_value(domain, property, enumeration)
                 .map(|value| leaf_values(enumeration, property, &value))
         })
         .flatten()
@@ -855,7 +874,7 @@ fn change_leaf_values(
 /// property rather than whole.
 ///
 /// There are two of them, because the service reports a change's properties on two
-/// surfaces and the two do not report the same properties: a DESCRIPTOR of the domain
+/// surfaces and each reports a set of its own: a DESCRIPTOR of the domain
 /// reports what is being modified ([`DESCRIPTOR_PROPERTIES`]), and the CHANGE itself
 /// reports what it is applying ([`CHANGE_PROPERTIES`]). Each is one table, so every read
 /// path on a surface reports that surface's properties identically.
@@ -863,8 +882,106 @@ struct PropertyEnumeration {
     /// The option blocks the surface reports, in the order it reports them.
     properties: &'static [&'static str],
     /// Those of them it reports property by property, with the properties it names each
-    /// by; every other block is reported whole.
-    blocks: &'static [(&'static str, &'static [&'static str])],
+    /// by and the form it reports their values in; every other block is reported whole.
+    blocks: &'static [LeafPropertyBlock],
+    /// The properties the surface reports whether or not the domain holds anything in
+    /// them ([`reported_option_value`]); every other property is reported only while the
+    /// domain holds a value for it.
+    always_reported: &'static [&'static str],
+    /// Whether the surface states a container the domain holds NOTHING in as the empty
+    /// document rather than as the empty text ([`ChangeProperty::reported_text`]).
+    empty_container_is_a_document: bool,
+}
+
+/// One option block a surface reports property by property: the block, the properties it
+/// names it by, and the form the value of one of those properties is reported in.
+type LeafPropertyBlock = (&'static str, &'static [&'static str], LeafValueForm);
+
+/// The form a surface reports the value of ONE leaf property of an option block in.
+///
+/// A block is applied at the grain the service applies it, and the recordings show the
+/// service stating two different things about a leaf property depending on the block and
+/// the surface: the direct value it is being set to, or the DOCUMENT the service applies
+/// for that one property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeafValueForm {
+    /// The value itself, as [`property_text`] renders it — a toggle saying whether a
+    /// security feature is configured, a count, an instance type.
+    Direct,
+    /// The single-property JSON document the service applies for that property: the
+    /// property's own document where it holds one, the one-member object naming the
+    /// property beside its direct value, and the EMPTY document where the domain holds no
+    /// value for it ([`ChangeProperty::reported_text`]).
+    Document,
+}
+
+/// One property of a configuration change as a surface reports it.
+struct ChangeProperty {
+    /// The name the surface names the property by: an option reported whole is named by
+    /// the option, a leaf property of a block by `<Block>.<Property>`.
+    name: String,
+    /// The leaf MEMBER the property stands for and the form its value is reported in, or
+    /// `None` for an option the surface reports whole.
+    leaf: Option<(&'static str, LeafValueForm)>,
+    /// The value the domain holds for it, or `Value::Null` where it holds none.
+    value: Value,
+    /// Whether the surface states a container the domain holds NOTHING in as the document
+    /// it is ([`PropertyEnumeration::empty_container_is_a_document`]).
+    empty_container_is_a_document: bool,
+}
+
+impl ChangeProperty {
+    /// The text this surface reports the property's value as.
+    ///
+    /// A leaf property reported as a DOCUMENT carries the one-property document the service
+    /// applies for it: the property's own document where its value is one, the one-member
+    /// object naming the property beside a direct value, and the empty document `{}` where
+    /// the domain holds no value for the property — so a caller that JSON-parses the text
+    /// reads an object for every such property and can tell a property with no value from
+    /// one set to an empty text.
+    ///
+    /// Every other property carries its value as [`property_text`] renders it, except that a
+    /// surface stating an empty container as a document renders a container the domain holds
+    /// nothing in as the document it is — `{}` for the tag set of a domain created with no
+    /// tag — rather than as the empty text, which stays the text of a property the domain
+    /// holds no value for at all.
+    fn reported_text(&self) -> String {
+        match self.leaf {
+            Some((member, LeafValueForm::Document)) => {
+                leaf_document(member, &self.value).to_string()
+            }
+            _ if self.empty_container_is_a_document => applied_value_text(&self.value),
+            _ => property_text(&self.value),
+        }
+    }
+}
+
+/// The text of the value a change is applying for a property: a direct value as itself, a
+/// container as the compact document it is — the EMPTY document included — and a property
+/// the domain holds no value at all for as the empty text.
+fn applied_value_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        document => document.to_string(),
+    }
+}
+
+/// The one-property document a surface reports the leaf property `member` by, holding
+/// `value`.
+fn leaf_document(member: &str, value: &Value) -> Value {
+    match value {
+        // Nothing is set for the property, which is the document with nothing in it.
+        Value::Null => Value::Object(::serde_json::Map::new()),
+        // The property's value is itself a document: that document states what is being
+        // applied for it, so it is reported as it stands.
+        Value::Object(_) => value.clone(),
+        direct => Value::Object(
+            [(member.to_string(), direct.clone())]
+                .into_iter()
+                .collect(),
+        ),
+    }
 }
 
 /// The enumeration a DESCRIPTOR of the domain reports a change by:
@@ -872,6 +989,8 @@ struct PropertyEnumeration {
 static DESCRIPTOR_PROPERTIES: PropertyEnumeration = PropertyEnumeration {
     properties: &ENUMERATED_PROPERTIES,
     blocks: &LEAF_PROPERTY_BLOCKS,
+    always_reported: &[OPT_TAGS],
+    empty_container_is_a_document: false,
 };
 
 /// The enumeration the CHANGE itself reports its properties by:
@@ -879,6 +998,8 @@ static DESCRIPTOR_PROPERTIES: PropertyEnumeration = PropertyEnumeration {
 static CHANGE_PROPERTIES: PropertyEnumeration = PropertyEnumeration {
     properties: &CHANGE_ENUMERATED_PROPERTIES,
     blocks: &CHANGE_LEAF_PROPERTY_BLOCKS,
+    always_reported: &[OPT_TAGS, OPT_VPC_OPTIONS],
+    empty_container_is_a_document: true,
 };
 
 /// The domain properties a CHANGE reports as its own — "the list of properties in the
@@ -886,47 +1007,64 @@ static CHANGE_PROPERTIES: PropertyEnumeration = PropertyEnumeration {
 /// has applied — in the order it reports them.
 ///
 /// A change's own list is not the one a DESCRIPTOR of the domain reports as being modified
-/// ([`ENUMERATED_PROPERTIES`]): recorded behaviour is that the service enumerates fewer
-/// properties here, and in its own order. Two differences:
+/// ([`ENUMERATED_PROPERTIES`]): recorded behaviour is that the service enumerates a
+/// different set of properties here, in its own order. The differences:
 ///
-/// * the advanced options map is no property of a change — a change reports nothing for
-///   it, where a descriptor reports it as a property being modified; and
-/// * the cluster's own topology is enumerated AFTER the endpoint options and the EBS
-///   volume, where a descriptor enumerates it before them.
+/// * a change reports no property for the advanced options map, for the snapshot schedule,
+///   for the automated-snapshot pause or for the deployment strategy, each of which a
+///   descriptor of the domain does report as a property being modified;
+/// * it DOES report the domain's use case, its engine mode and its placement — the three a
+///   descriptor reports no property for; and
+/// * it walks the properties in their own order, which puts the cluster's topology and the
+///   engine version behind the endpoint options and the EBS volume: the two carry the
+///   Elasticsearch-era names of those properties (`ElasticsearchClusterConfig` and
+///   `ElasticsearchVersion`), which is where they sort in an otherwise alphabetical walk —
+///   behind `EBSOptions` and ahead of `EncryptionAtRestOptions`.
+///
+/// Every position of the walk up to the use case is one the recorded response for a change
+/// of a domain carrying these properties discloses, so a reordering of them is a change in
+/// what a client reads at an index. The placement is NOT one of them: the recording holds a
+/// further entry behind the use case whose text no recording available here states, and the
+/// placement is enumerated there because that is where it sorts — a recording that states
+/// that entry should be followed over this row.
 ///
 /// The security block's properties differ too ([`CHANGE_LEAF_PROPERTY_BLOCKS`]).
-const CHANGE_ENUMERATED_PROPERTIES: [&str; 19] = [
+const CHANGE_ENUMERATED_PROPERTIES: [&str; 18] = [
     OPT_AIML_OPTIONS,
     OPT_ACCESS_POLICIES,
     OPT_ADVANCED_SECURITY_OPTIONS,
     OPT_DOMAIN_ENDPOINT_OPTIONS,
     OPT_EBS_OPTIONS,
     OPT_CLUSTER_CONFIG,
-    OPT_TAGS,
-    OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS,
-    OPT_DEPLOYMENT_STRATEGY_OPTIONS,
-    OPT_ENCRYPTION_AT_REST_OPTIONS,
     OPT_ENGINE_VERSION,
+    OPT_ENCRYPTION_AT_REST_OPTIONS,
+    OPT_ENGINE_MODE,
     OPT_IP_ADDRESS_TYPE,
     OPT_IDENTITY_CENTER_OPTIONS,
     OPT_LOG_PUBLISHING_OPTIONS,
     OPT_NODE_TO_NODE_ENCRYPTION_OPTIONS,
     OPT_OFF_PEAK_WINDOW_OPTIONS,
-    OPT_SNAPSHOT_OPTIONS,
     OPT_SOFTWARE_UPDATE_OPTIONS,
+    OPT_TAGS,
+    OPT_USE_CASE,
     OPT_VPC_OPTIONS,
 ];
 
 /// The option blocks a CHANGE reports property by property, each with the properties it
-/// names that block by.
+/// names that block by and the form it reports one of their values in.
 ///
 /// The blocks are the descriptor's ([`LEAF_PROPERTY_BLOCKS`]), and the security block's
 /// properties are FEWER: a change reports the security features it is switching on or off
 /// — whether anonymous access, the internal user database, a master user and SAML
 /// federation are configured — and reports nothing for the date anonymous access was
 /// disabled on, nor for the IAM-federation and JWT settings (recorded behaviour).
-const CHANGE_LEAF_PROPERTY_BLOCKS: [(&str, &[&str]); 3] = [
-    (OPT_AIML_OPTIONS, AIML_LEAF_PROPERTIES),
+///
+/// A change states the cluster's topology property by property as the one-property DOCUMENT
+/// it applies for each of them, where it states a security feature as the toggle saying
+/// whether that feature is configured (recorded behaviour on both, and the same change's
+/// DESCRIPTOR states every one of them as the direct value).
+const CHANGE_LEAF_PROPERTY_BLOCKS: [LeafPropertyBlock; 3] = [
+    (OPT_AIML_OPTIONS, AIML_LEAF_PROPERTIES, LeafValueForm::Direct),
     (
         OPT_ADVANCED_SECURITY_OPTIONS,
         &[
@@ -935,8 +1073,13 @@ const CHANGE_LEAF_PROPERTY_BLOCKS: [(&str, &[&str]); 3] = [
             "MasterUserOptions",
             "SAMLOptions",
         ],
+        LeafValueForm::Direct,
     ),
-    (OPT_CLUSTER_CONFIG, CLUSTER_LEAF_PROPERTIES),
+    (
+        OPT_CLUSTER_CONFIG,
+        CLUSTER_LEAF_PROPERTIES,
+        LeafValueForm::Document,
+    ),
 ];
 
 /// The text a property's value is reported as: a container or a list as the compact
@@ -994,8 +1137,8 @@ fn property_value_type(text: &str) -> &'static str {
 /// whether fine-grained access control is on travels with the settings it governs —
 /// plus the cluster's warm-tier STORAGE and the block's master-user credentials, which
 /// are properties the service applies and this model declares no reportable member for.
-const LEAF_PROPERTY_BLOCKS: [(&str, &[&str]); 3] = [
-    (OPT_AIML_OPTIONS, AIML_LEAF_PROPERTIES),
+const LEAF_PROPERTY_BLOCKS: [LeafPropertyBlock; 3] = [
+    (OPT_AIML_OPTIONS, AIML_LEAF_PROPERTIES, LeafValueForm::Direct),
     (
         OPT_ADVANCED_SECURITY_OPTIONS,
         &[
@@ -1007,8 +1150,13 @@ const LEAF_PROPERTY_BLOCKS: [(&str, &[&str]); 3] = [
             "MasterUserOptions",
             "SAMLOptions",
         ],
+        LeafValueForm::Direct,
     ),
-    (OPT_CLUSTER_CONFIG, CLUSTER_LEAF_PROPERTIES),
+    (
+        OPT_CLUSTER_CONFIG,
+        CLUSTER_LEAF_PROPERTIES,
+        LeafValueForm::Direct,
+    ),
 ];
 
 /// The properties the AI/ML block is applied as, named once because both enumerations name
@@ -1037,36 +1185,41 @@ const CLUSTER_LEAF_PROPERTIES: &[&str] = &[
 
 /// `value` split into the leaf properties the service names it by: a block `enumeration`
 /// reports property by property is reported property by property — every property that
-/// enumeration names the block by, each with the value the domain holds for it — and every
-/// other option is reported whole.
+/// enumeration names the block by, each with the value the domain holds for it and the form
+/// that enumeration reports such a value in — and every other option is reported whole.
 ///
 /// The service provisions a whole block, so every property of one HAS a value: a property
 /// the configuration does not use (the warm instance type of a cluster with no warm tier)
 /// is reported with the EMPTY value, carried here as JSON null and reported as the empty
-/// text by [`property_text`].
+/// text, or the empty document, by [`ChangeProperty::reported_text`].
 fn leaf_values(
     enumeration: &PropertyEnumeration,
     option: &str,
     value: &Value,
-) -> Vec<(String, Value)> {
-    let Some((_, properties)) = enumeration
+) -> Vec<ChangeProperty> {
+    let Some((_, properties, form)) = enumeration
         .blocks
         .iter()
-        .find(|(block, _)| *block == option)
+        .find(|(block, _, _)| *block == option)
     else {
-        return vec![(option.to_string(), value.clone())];
+        return vec![ChangeProperty {
+            name: option.to_string(),
+            leaf: None,
+            value: value.clone(),
+            empty_container_is_a_document: enumeration.empty_container_is_a_document,
+        }];
     };
     let absent = absent_property_value(option);
     properties
         .iter()
-        .map(|property| {
-            (
-                format!("{option}{PROPERTY_PATH_SEPARATOR}{property}"),
-                value
-                    .get(property)
-                    .cloned()
-                    .unwrap_or_else(|| absent.clone()),
-            )
+        .map(|property| ChangeProperty {
+            name: format!("{option}{PROPERTY_PATH_SEPARATOR}{property}"),
+            leaf: Some((property, *form)),
+            value: value
+                .get(property)
+                .cloned()
+                .unwrap_or_else(|| absent.clone()),
+            empty_container_is_a_document: enumeration.empty_container_is_a_document,
         })
         .collect()
 }

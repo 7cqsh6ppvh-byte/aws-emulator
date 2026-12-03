@@ -302,7 +302,7 @@ async fn an_account_entity_reaches_every_insight_the_account_holds() {
         for unheld in unheld_ids() {
             let case = format!("DescribeInsightDetails({entity:?}, {unheld})");
             let answer = describe_insight(&emulator, entity.clone(), &unheld, json!({})).await;
-            assert_unselected_id(&answer, &case, &entity);
+            assert_unselected_id(&answer, &case, &entity, &json!({}));
         }
     }
 }

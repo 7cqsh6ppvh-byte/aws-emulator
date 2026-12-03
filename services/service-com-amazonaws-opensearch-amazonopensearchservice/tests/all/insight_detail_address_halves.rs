@@ -16,7 +16,9 @@
 //! operation that takes one — one this account holds nothing for is the modelled missing
 //! resource. The id half is a requirement of an operation that ACTS on the insight it names
 //! (`InsightFeedback` rates "an EXISTING insight", so an id that selects none leaves nothing
-//! to rate) and of nothing else: `DescribeInsightDetails` REPORTS, so an address whose entity
+//! to rate) and of a read that asks for the insight's own CONTENT (`ShowHtmlContent`), which
+//! the service holds for an insight it has raised. It is a requirement of nothing else:
+//! `DescribeInsightDetails` otherwise REPORTS, so an address whose entity
 //! resolved — a DOMAIN this account holds, or the account itself — has resolved what it
 //! reports on and answers every id inside the modelled `GUID` form 200 with
 //! its `@required` `Fields` — the insight's stored fields where one was raised under that id,
@@ -161,11 +163,11 @@ async fn an_id_that_selects_no_insight_is_answered_by_what_its_address_resolves(
                     "DescribeInsightDetails({entity_case}, {unraised}, {rendering:?})"
                 );
                 let answer =
-                    describe_insight(&emulator, entity.clone(), &unraised, rendering).await;
-                // The informational view: the address resolved its entity, so the read is
-                // detailed with the ONE field the service states about an insight's details,
-                // whose wording `tests/all/insight_details.rs` pins.
-                assert_unselected_id(&answer, &case, &entity);
+                    describe_insight(&emulator, entity.clone(), &unraised, rendering.clone()).await;
+                // The informational view where the read asks for no content of the insight
+                // itself, and the missing resource where it does — the crate's one statement
+                // of that rule, whose wording `tests/all/insight_details.rs` pins.
+                assert_unselected_id(&answer, &case, &entity, &rendering);
             }
         }
     }

@@ -6,14 +6,26 @@
 //! request addresses ([`crate::state::InsightDetailField`]), in the order they are
 //! stored, each rendered with its markup or as plain content according to the
 //! request's `ShowHtmlContent`. The insight is addressed by the entity that holds it
-//! and its own id together, and only the ENTITY half is a requirement of this read: an
-//! entity this service cannot resolve is the modelled missing resource, naming neither half
-//! of the address, while the ID half merely SELECTS what is reported. So an address whose
-//! entity resolves — a DOMAIN this account holds, or the account itself — is answered 200
-//! with the `@required` `Fields`: the fields stored on the insight raised under the id it
-//! names, and the guidance the service states about an insight's details for an id no
-//! insight was raised under ([`GUIDANCE`]). It only REPORTS: an insight
+//! and its own id together, and WHICH halves of the address a read requires follows from
+//! what it asks for: an entity this service cannot resolve is the modelled missing
+//! resource on every read, naming neither half of the address, while the ID half has to
+//! resolve only for a read that asks for the insight's own CONTENT
+//! (`ShowHtmlContent`) — the service renders content it holds for an insight it has
+//! raised, and holds none for an address no insight was raised under, so that read is
+//! refused as the same missing resource. A read that does not ask for that content is
+//! answered 200 with the `@required` `Fields` whichever id it names: the fields stored on
+//! the insight raised under that id, and the guidance the service states about an
+//! insight's details for an id no insight was raised under ([`GUIDANCE`]). It only
+//! REPORTS: an insight
 //! and its fields are raised by the service observing a domain, never by a read of them.
+//!
+//! That the id half is a requirement of the CONTENT read alone is recorded behaviour, and
+//! the evidence is one recorded answer on each side: a read that asks for the content of an
+//! insight the service holds none of is refused the missing resource, and a read of the same
+//! shape that asks for no content is answered the guidance. The model says only that
+//! `ShowHtmlContent` "specifies whether to show response with HTML content in response or
+//! not", so a later recording of a read REFUSED without asking for that content supersedes
+//! this reading and makes the id half a requirement of both.
 //!
 //! ## Shape of an operation
 //!
@@ -228,6 +240,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let show_html = input
             .show_html_content
             .unwrap_or(SHOW_HTML_CONTENT_DEFAULT);
+
+        // A read that asks for the insight's own CONTENT is a read of that insight: the
+        // service renders the content it holds for the insight the address names, and it
+        // holds none for an address no insight was raised under, so such a read is refused
+        // as the ONE missing resource naming neither half of the address
+        // ([`crate::state::insight_resource_not_found`], answered on the status the
+        // recorded wire answer of this service's missing-resource refusals carries,
+        // `crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`). A read that does not ask for
+        // that content is answered the guidance below without the id having to resolve:
+        // what the service states about an insight's details is the same sentence
+        // whichever insight a read details (recorded behaviour on both).
+        if show_html && raised.is_none() {
+            return Err(DescribeInsightDetailsErrorModeled::ResourceNotFoundException(
+                crate::state::insight_resource_not_found(),
+            )
+            .into());
+        }
 
         // "The list of fields that contain detailed information about the insight", in
         // the order they are held. An insight the service has raised detail fields for

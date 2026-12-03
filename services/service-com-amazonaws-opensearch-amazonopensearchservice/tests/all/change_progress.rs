@@ -161,9 +161,15 @@ pub(crate) const LEAF_PROPERTY_BLOCKS: [(&str, &[&str]); 3] = [
 ];
 
 /// The parts of a domain's configuration a CHANGE reports no property for, though a
-/// DESCRIPTOR of the domain reports them as properties being modified: the advanced
-/// options map is one (recorded behaviour).
-pub(crate) const UNREPORTED_BY_A_CHANGE: [&str; 1] = ["AdvancedOptions"];
+/// DESCRIPTOR of the domain reports them as properties being modified: the advanced options
+/// map, the snapshot schedule, the automated-snapshot pause and the deployment strategy
+/// (recorded behaviour).
+pub(crate) const UNREPORTED_BY_A_CHANGE: [&str; 4] = [
+    "AdvancedOptions",
+    "AutomatedSnapshotPauseOptions",
+    "DeploymentStrategyOptions",
+    "SnapshotOptions",
+];
 
 /// The option blocks a CHANGE reports property by property, with the properties it names
 /// each by — the security block's are FEWER than the ones a descriptor of the domain
@@ -213,14 +219,19 @@ pub(crate) const CHANGE_LEAF_PROPERTY_BLOCKS: [(&str, &[&str]); 3] = [
 ///
 /// Only the properties a CHANGE enumerates: a part of the configuration the service does
 /// not report as a property of a change (the Auto-Tune settings, the Cognito
-/// authentication of the dashboards, the engine mode and the use case, and — on this
-/// surface — the advanced options map and the security block's anonymous-auth date,
+/// authentication of the dashboards, and — on this
+/// surface — the advanced options map, the snapshot schedule, the automated-snapshot pause,
+/// the deployment strategy and the security block's anonymous-auth date,
 /// IAM-federation and JWT settings, which only a DESCRIPTOR of the domain reports) is
 /// applied without a property being reported for it, and so is a part the domain holds
 /// NOTHING in (the Identity Center integration of a domain that names no instance, the
 /// access policy of a domain created without one, the log publishing of a domain that
-/// publishes no log type, the placement of a domain reached on a public endpoint) — the
-/// conditional ones are added by [`provisioned_properties`].
+/// publishes no log type) — the
+/// conditional ones are added by [`provisioned_properties`]. The domain's use case and its
+/// engine mode are properties of a CHANGE and of no descriptor; so is its placement, which
+/// the change states for a domain reached on a public endpoint as the empty container the
+/// configuration read reports for it — the one entry of this list no recording available
+/// here states the text of.
 const PROVISIONED_PROPERTIES: [&str; 30] = [
     "AIMLOptions.NaturalLanguageQueryGenerationOptions",
     "AIMLOptions.S3VectorsEngine",
@@ -229,7 +240,6 @@ const PROVISIONED_PROPERTIES: [&str; 30] = [
     "AdvancedSecurityOptions.InternalUserDatabaseEnabled",
     "AdvancedSecurityOptions.MasterUserOptions",
     "AdvancedSecurityOptions.SAMLOptions",
-    "AutomatedSnapshotPauseOptions",
     "ClusterConfig.ColdStorageOptions",
     "ClusterConfig.DedicatedMasterCount",
     "ClusterConfig.DedicatedMasterEnabled",
@@ -243,15 +253,16 @@ const PROVISIONED_PROPERTIES: [&str; 30] = [
     "ClusterConfig.WarmType",
     "ClusterConfig.ZoneAwarenessEnabled",
     "DomainEndpointOptions",
-    "DeploymentStrategyOptions",
     "EncryptionAtRestOptions",
+    "EngineMode",
     "EngineVersion",
     "IPAddressType",
     "NodeToNodeEncryptionOptions",
     "OffPeakWindowOptions",
-    "SnapshotOptions",
     "SoftwareUpdateOptions",
     "TAGS",
+    "UseCase",
+    "VPCOptions",
 ];
 
 /// The property names a CHANGE reports setting `option` as: a block the service applies

@@ -11,14 +11,17 @@
 //! and the listing from [`super::insights`]; this suite adds no second copy of any of them.
 //!
 //! The rule under test: the insight id half of a detail read's address SELECTS which of the
-//! addressed entity's insights to detail — it is no precondition of the read. An address
+//! addressed entity's insights to detail — it is no precondition of a read that asks for no
+//! content of the insight itself. An address
 //! whose entity resolves a domain this account holds is therefore answered HTTP 200 carrying
 //! the `@required` `Fields` and NOTHING else: the detail fields the service raised under
 //! that id where it raised any, and otherwise the single informational field the service
 //! states about an insight's details. That answer is the same whichever id inside the
-//! modelled `GUID` form the read names, whichever rendering it asks for and whether or not
+//! modelled `GUID` form the read names and whether or not
 //! the domain's provisioning has settled, it carries no error of any kind, and a second read
-//! answers it again — it reports, so it raises no insight to report on.
+//! answers it again — it reports, so it raises no insight to report on. A read that asks for
+//! the insight's own content (`ShowHtmlContent`) is the contrast: the service holds content
+//! for an insight it has raised, so that read is refused as the missing resource.
 //!
 //! What this suite adds beside its siblings (which assert WHICH half of an address refuses a
 //! read, and that the guidance field carries the service's sentence) is the COMPLETE wire
@@ -33,8 +36,8 @@
 //! insight was raised under — every `GUID` group at its lowest digit, every group at its
 //! highest, hex digits in both cases, one of the ordinary form this crate builds, and a
 //! raised id with its case changed, which names no insight because an id is the exact value
-//! the service handed out — and each of the three ways a request can answer
-//! `ShowHtmlContent`.
+//! the service handed out — in each of the two ways a request asks for no content of the
+//! insight itself, beside the reading that does ask for it.
 //!
 //! The insights themselves are written into the store directly (through
 //! [`super::domain_lifecycle::Emulator::store`]): the service RAISES an insight from what it
@@ -51,6 +54,7 @@ use super::insight_details::{
     describe_insight, domain_entity, guid, guidance, raise_on_domain, record,
 };
 use super::insights::{insights, list};
+use super::missing_resource_status::assert_missing_resource;
 
 /// The domain this account holds that holds NO insight at all, polled to the
 /// `Created && !Processing` pair a client waits for before it reads insight detail.
@@ -94,14 +98,17 @@ fn unselecting_ids() -> Vec<String> {
     ]
 }
 
-/// The three ways a request can answer `ShowHtmlContent`: it picks the rendering a field's
-/// content is reported in and nothing about whether the read is answered.
+/// The two ways a request asks for NO content of the insight itself: `ShowHtmlContent` left
+/// out, and answered `false`. Either way the read reports on what its address resolved
+/// rather than on content the service holds for a raised insight.
 fn renderings() -> Vec<Value> {
-    vec![
-        json!({}),
-        json!({"ShowHtmlContent": false}),
-        json!({"ShowHtmlContent": true}),
-    ]
+    vec![json!({}), json!({"ShowHtmlContent": false})]
+}
+
+/// The one way a request asks for the insight's own content, which makes the id half a
+/// requirement of the read.
+fn asking_for_content() -> Value {
+    json!({"ShowHtmlContent": true})
 }
 
 /// An emulator holding both domains above, one settled and holding nothing, one still
@@ -233,6 +240,26 @@ async fn an_id_that_selects_no_insight_of_a_domain_this_account_holds_is_answere
         stated.is_some(),
         "case the whole table: the table must drive at least one read"
     );
+
+    // The contrast, over the same table: a read that asks for the insight's own content is
+    // refused the insight no address raised one under, so the informational answer above is
+    // the answer to a read that asks for no such content rather than to every read.
+    for (entity_case, entity) in entities() {
+        for unselecting in unselecting_ids() {
+            let case = format!(
+                "DescribeInsightDetails({entity_case}, {unselecting}, {:?})",
+                asking_for_content()
+            );
+            let answer = describe_insight(
+                &emulator,
+                entity.clone(),
+                &unselecting,
+                asking_for_content(),
+            )
+            .await;
+            assert_missing_resource(&answer, &case);
+        }
+    }
 }
 
 #[tokio::test]
@@ -241,8 +268,12 @@ async fn the_id_half_still_selects_the_insight_the_service_raised_under_it() {
 
     // The other side of the rule, which keeps it from degenerating into one fixed answer: the
     // id SELECTS, so an id an insight WAS raised under details that insight's own stored
-    // fields — from the entity that holds it, in every rendering.
-    for rendering in renderings() {
+    // fields — from the entity that holds it, in every rendering, the one asking for the
+    // insight's own content included, since that insight was raised.
+    for rendering in renderings()
+        .into_iter()
+        .chain(std::iter::once(asking_for_content()))
+    {
         let case = format!("DescribeInsightDetails({PROVISIONING}, the raised id, {rendering:?})");
         let answer = describe_insight(
             &emulator,

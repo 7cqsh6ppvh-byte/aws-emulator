@@ -12,12 +12,15 @@
 //! insight the entity the request names holds under the requested id — each field as
 //! its stored name, type and value, in the order the insight holds them — rendering
 //! each value with the markup the field carries when the request asks for HTML content
-//! and as plain content otherwise; the insight is addressed by the ENTITY and the id
-//! together, and only the ENTITY half is this read's requirement — an entity this
-//! account does not hold is the ONE missing resource naming neither half of the address,
-//! while an id an entity that DID resolve holds no insight under is this read's own 200,
-//! carrying the one field the service states about an insight's details, exactly as an
-//! insight the service has raised no detail field for is detailed; and
+//! and as plain content otherwise;
+//! the insight is addressed by the ENTITY and the id
+//! together, and WHICH halves have to resolve follows from what the read asks for: an
+//! entity this account does not hold is the ONE missing resource naming neither half of the
+//! address on every reading, while an id an entity that DID resolve holds no insight under
+//! is this read's own 200, carrying the one field the service states about an insight's
+//! details, exactly as an insight the service has raised no detail field for is detailed —
+//! unless the read asks for the insight's own content (`ShowHtmlContent`), which the service
+//! holds for an insight it raised and so refuses as that same missing resource; and
 //! nothing is written.
 //!
 //! So the assertions span a SET of inputs rather than one call: a table of fields
@@ -47,6 +50,7 @@ use super::domain_lifecycle::{
     create_baseline, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
 use super::insights::refused;
+use super::missing_resource_status::assert_missing_resource;
 
 /// One row of the detail-field table: the field's name, its type, its plain value and
 /// the marked-up rendering of that same content where the field has one.
@@ -213,17 +217,31 @@ pub(crate) const ACCOUNT_ENTITY_TYPE: &str = "Account";
 /// What a detail read whose id selects NO insight of `entity` must answer — the crate's ONE
 /// statement of that rule, so no suite pins its own:
 ///
-/// the ENTITY half is the requirement of this read and the id half only SELECTS, so an
-/// entity that RESOLVED — a domain this account holds, or the account itself — has resolved
-/// what the read reports on and is answered 200 with the one field the service states about
-/// an insight's details ([`guidance`]), whichever well-formed id it names. `entity` is taken
-/// so a caller states which address it read, and so a row naming an entity that does not
-/// resolve is a row of another rule.
-pub(crate) fn assert_unselected_id(answer: &Answer, case: &str, entity: &Value) {
+/// the ENTITY half is a requirement of this read on every reading, and WHAT the read asks
+/// for decides the id half. A read that asks for the insight's own content
+/// (`ShowHtmlContent`, carried in `rendering`) is a read of that insight, and the service
+/// holds no content for an address no insight was raised under: that read is refused as the
+/// missing resource ([`assert_missing_resource`]). A read that does not ask for that
+/// content is answered 200 with the one field the service states about an insight's details
+/// ([`guidance`]) whichever well-formed id it names, because the entity it resolved has
+/// resolved what the read reports on.
+///
+/// `entity` is taken so a caller states which address it read, and so a row naming an
+/// entity that does not resolve is a row of another rule.
+pub(crate) fn assert_unselected_id(answer: &Answer, case: &str, entity: &Value, rendering: &Value) {
     assert!(
         entity["Type"].is_string(),
         "case {case}: the row must name an entity type, got {entity:?}"
     );
+    if rendering["ShowHtmlContent"].as_bool() == Some(true) {
+        assert_missing_resource(answer, case);
+        assert!(
+            answer.body["Fields"].is_null(),
+            "case {case}: a refused read carries no detailed view, got {:?}",
+            answer.body
+        );
+        return;
+    }
     guidance(answer, case);
 }
 
@@ -585,9 +603,11 @@ async fn an_id_the_entity_selects_no_insight_under_is_answered_by_what_its_addre
                 let case = format!("DescribeInsightDetails({entity:?}, {unheld:?}, {extra:?})");
                 let answer =
                     describe_insight(&emulator, entity.clone(), unheld, extra.clone()).await;
-                // What the address RESOLVED decides it: every entity here resolves, so the
-                // read is detailed with the guidance whichever of them it named.
-                assert_unselected_id(&answer, &case, entity);
+                // What the address RESOLVED and what the read ASKS FOR decide it: every
+                // entity here resolves, so a read that does not ask for the insight's own
+                // content is detailed with the guidance, and one that does is refused the
+                // insight it names.
+                assert_unselected_id(&answer, &case, entity, &extra);
             }
         }
         // The reads raised no insight: the entity's listing is exactly what it was.

@@ -292,30 +292,67 @@ async fn a_change_names_the_leaf_properties_it_applies_and_the_kind_of_each_valu
 
     // One row per kind of value: a nested container, two toggles, an instance type, a
     // node count, the submitted policy document, a whole option block and a property the
-    // configuration does not use.
-    let rows: Vec<(&str, &str, &str)> = vec![
+    // configuration does not use. The fourth column is the text the CHANGE states for the
+    // same property, where it reports one: a leaf of the cluster's topology is applied as
+    // the one-property document the service applies for it, a container the domain holds
+    // nothing in is the empty document, and the snapshot schedule is a property of no
+    // change at all (recorded behaviour).
+    let rows: Vec<(&str, &str, &str, Option<&str>)> = vec![
         (
             "ClusterConfig.ColdStorageOptions",
             "{\"Enabled\":false}",
             STRINGIFIED_JSON,
+            Some("{\"Enabled\":false}"),
         ),
-        ("ClusterConfig.ZoneAwarenessEnabled", "true", PLAIN_TEXT),
-        ("ClusterConfig.DedicatedMasterEnabled", "false", PLAIN_TEXT),
-        ("ClusterConfig.InstanceType", "r6g.large.search", PLAIN_TEXT),
-        ("ClusterConfig.InstanceCount", "2", PLAIN_TEXT),
-        ("ClusterConfig.WarmType", "", PLAIN_TEXT),
-        ("AdvancedSecurityOptions.AnonymousAuthEnabled", "false", PLAIN_TEXT),
-        ("AccessPolicies", policy.as_str(), STRINGIFIED_JSON),
-        ("IPAddressType", "ipv4", PLAIN_TEXT),
+        (
+            "ClusterConfig.ZoneAwarenessEnabled",
+            "true",
+            PLAIN_TEXT,
+            Some("{\"ZoneAwarenessEnabled\":true}"),
+        ),
+        (
+            "ClusterConfig.DedicatedMasterEnabled",
+            "false",
+            PLAIN_TEXT,
+            Some("{\"DedicatedMasterEnabled\":false}"),
+        ),
+        (
+            "ClusterConfig.InstanceType",
+            "r6g.large.search",
+            PLAIN_TEXT,
+            Some("{\"InstanceType\":\"r6g.large.search\"}"),
+        ),
+        (
+            "ClusterConfig.InstanceCount",
+            "2",
+            PLAIN_TEXT,
+            Some("{\"InstanceCount\":2}"),
+        ),
+        ("ClusterConfig.WarmType", "", PLAIN_TEXT, Some("{}")),
+        (
+            "AdvancedSecurityOptions.AnonymousAuthEnabled",
+            "false",
+            PLAIN_TEXT,
+            Some("false"),
+        ),
+        (
+            "AccessPolicies",
+            policy.as_str(),
+            STRINGIFIED_JSON,
+            Some(policy.as_str()),
+        ),
+        ("IPAddressType", "ipv4", PLAIN_TEXT, Some("ipv4")),
         (
             "SnapshotOptions",
             "{\"AutomatedSnapshotStartHour\":0}",
             STRINGIFIED_JSON,
+            None,
         ),
         (
             "TAGS",
             "{\"team\":\"search\"}",
             STRINGIFIED_JSON,
+            Some("{\"team\":\"search\"}"),
         ),
     ];
 
@@ -326,7 +363,7 @@ async fn a_change_names_the_leaf_properties_it_applies_and_the_kind_of_each_valu
         .map(|entry| entry.as_str().unwrap_or_default().to_owned())
         .collect();
 
-    for (property, value, value_type) in rows {
+    for (property, value, value_type, change_value) in rows {
         let entry = modifying(&status, property).unwrap_or_else(|| {
             panic!("case {property}: expected the property among {names:?}")
         });
@@ -340,12 +377,16 @@ async fn a_change_names_the_leaf_properties_it_applies_and_the_kind_of_each_valu
             "case {property}: expected the value it is moving to, the kind that value is \
              and no value before it, got {entry:?}"
         );
-        // The change reports the SAME property under the same name, as the
-        // `<Name> : <value>` text its own list carries.
-        let rendered = format!("{property} : {value}");
-        assert!(
-            pending.contains(&rendered),
-            "case {property}: expected {rendered:?} among the pending properties {pending:?}"
+        // The change reports the same property under the same name, as the
+        // `<Name> : <value>` text its own list carries — or reports no property for it.
+        let named = pending
+            .iter()
+            .find(|entry| entry.split_once(" : ").is_some_and(|(name, _)| name == property));
+        assert_eq!(
+            named.map(String::as_str),
+            change_value.map(|value| format!("{property} : {value}")).as_deref(),
+            "case {property}: expected what a change states for it among the pending \
+             properties {pending:?}"
         );
     }
 

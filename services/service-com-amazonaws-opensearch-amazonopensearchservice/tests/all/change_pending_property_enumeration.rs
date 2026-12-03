@@ -10,17 +10,22 @@
 //! of it.
 //!
 //! The rule under test: a change reports its own properties by the enumeration the service
-//! uses for a CHANGE, which is NARROWER than the one a descriptor of the domain uses for
-//! `ModifyingProperties` and in its own order (recorded behaviour) —
+//! uses for a CHANGE, which is a DIFFERENT set from the one a descriptor of the domain uses
+//! for `ModifyingProperties` and in its own order (recorded behaviour) —
 //!
-//! * a change reports no property for the advanced options map, nor for the security
+//! * a change reports no property for the advanced options map, the snapshot schedule, the
+//!   automated-snapshot pause, the deployment strategy, nor for the security
 //!   block's anonymous-auth date, IAM-federation and JWT settings, each of which a
 //!   descriptor of the domain does report as a property being modified;
+//! * it reports the domain's use case, its engine mode and its placement, which a descriptor
+//!   reports no property for;
 //! * it enumerates the cluster's own topology AFTER the endpoint options and the EBS
 //!   volume, where a descriptor enumerates it before them; and
-//! * every property it does name carries the same value text the descriptor reports for
-//!   that property, as `<Name> : <value>`, and the list a change reports as pending while
-//!   it is in flight is the list it reports as completed once it has landed.
+//! * a property it names carries the value text that surface states for it, as
+//!   `<Name> : <value>`: the value the descriptor states, except that the cluster's topology
+//!   is applied property by property as a one-property JSON document and a container the
+//!   domain holds nothing in is the empty document; and the list a change reports as pending
+//!   while it is in flight is the list it reports as completed once it has landed.
 //!
 //! The rows span a SET of creates — one that named nothing, one that set the advanced
 //! options map itself, one with a policy, a volume and a log type, one with fine-grained
@@ -34,14 +39,50 @@ use super::domain_lifecycle::{
 };
 
 /// The properties a DESCRIPTOR of the domain reports as being modified but a CHANGE
-/// reports no property for at all (recorded behaviour): the advanced options map and three
-/// of the security block's settings.
-const REPORTED_ONLY_BY_A_DESCRIPTOR: [&str; 4] = [
+/// reports no property for at all (recorded behaviour): the advanced options map, the
+/// snapshot schedule, the automated-snapshot pause, the deployment strategy and three of
+/// the security block's settings.
+const REPORTED_ONLY_BY_A_DESCRIPTOR: [&str; 7] = [
     "AdvancedOptions",
     "AdvancedSecurityOptions.AnonymousAuthDisableDate",
     "AdvancedSecurityOptions.IAMFederationOptions",
     "AdvancedSecurityOptions.JWTOptions",
+    "AutomatedSnapshotPauseOptions",
+    "DeploymentStrategyOptions",
+    "SnapshotOptions",
 ];
+
+/// The properties a CHANGE reports and a DESCRIPTOR of the domain reports none for
+/// (recorded behaviour): the domain's use case, its engine mode and its placement.
+const REPORTED_ONLY_BY_A_CHANGE: [&str; 3] = ["EngineMode", "UseCase", "VPCOptions"];
+
+/// The value text a CHANGE states for `property`, given the text a DESCRIPTOR of the same
+/// domain states for it — the rule the two surfaces differ by, stated here independently of
+/// the implementation.
+///
+/// The cluster's topology is applied property by property as the one-property document the
+/// service applies for that property: the property's own document where its value is one,
+/// the one-member object naming the property beside a direct value, and the empty document
+/// where the domain holds no value for it. Every other property carries the value the
+/// descriptor states, except that a container the domain holds nothing in is the empty
+/// document rather than the empty text.
+fn change_text(property: &str, descriptor: &str) -> String {
+    const EMPTY_DOCUMENT: &str = "{}";
+    let Some(leaf) = property.strip_prefix("ClusterConfig.") else {
+        if descriptor.is_empty() {
+            return EMPTY_DOCUMENT.to_string();
+        }
+        return descriptor.to_string();
+    };
+    if descriptor.is_empty() {
+        return EMPTY_DOCUMENT.to_string();
+    }
+    match serde_json::from_str::<Value>(descriptor) {
+        Ok(value) if value.is_object() => descriptor.to_string(),
+        Ok(value) => format!("{{\"{leaf}\":{value}}}"),
+        Err(_) => format!("{{\"{leaf}\":{}}}", Value::from(descriptor)),
+    }
+}
 
 /// The master user password the fine-grained-access-control row sends, within
 /// `MasterUserOptions$MasterUserPassword`'s modelled length (8..128).
@@ -254,11 +295,24 @@ async fn every_property_a_change_names_carries_the_value_the_descriptor_reports(
             let (property, value) = entry.split_once(" : ").unwrap_or_else(|| {
                 panic!("case {case:?}: expected a `<Name> : <value>` entry, got {entry:?}")
             });
+            if REPORTED_ONLY_BY_A_CHANGE.contains(&property) {
+                // A property of a change alone: the descriptor reports none for it, so there
+                // is no second text to agree with.
+                assert!(
+                    modifying_value(&status, property, case).is_none(),
+                    "case {case:?} ({property}): a descriptor reports no property for it, got \
+                     {:?}",
+                    status["ModifyingProperties"]
+                );
+                continue;
+            }
+            let reported = modifying_value(&status, property, case);
+            let expected = reported.as_deref().map(|text| change_text(property, text));
             assert_eq!(
-                modifying_value(&status, property, case).as_deref(),
+                expected.as_deref(),
                 Some(value),
                 "case {case:?} ({property}): expected the value the descriptor reports for \
-                 it, got {entry:?}"
+                 it, as a change states it, got {entry:?}"
             );
         }
     }

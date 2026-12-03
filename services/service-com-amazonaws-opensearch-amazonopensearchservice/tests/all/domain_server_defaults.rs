@@ -564,7 +564,11 @@ async fn a_change_waits_while_the_cluster_is_provisioned_and_then_applies() {
         "AIMLOptions.S3VectorsEngine : {\"Enabled\":false}",
         "AdvancedSecurityOptions.SAMLOptions : false",
         "IPAddressType : ipv4",
-        "SnapshotOptions : {\"AutomatedSnapshotStartHour\":0}",
+        // A leaf of the cluster's topology is stated as the one-property document the
+        // service applies for it, and a container the domain holds nothing in as the empty
+        // document.
+        "ClusterConfig.InstanceCount : {\"InstanceCount\":2}",
+        "ClusterConfig.WarmType : {}",
     ] {
         assert!(
             pending.contains(&expected.to_string()),
