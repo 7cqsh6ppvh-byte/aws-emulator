@@ -16,9 +16,11 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-# `time` on top of the workspace features: the wait for an authorizer's Lambda function to
-# answer is bounded by `tokio::time::timeout` (`state::custom_authorizer`).
-tokio = { workspace = true, features = ["time"] }
+# `time` and `sync` on top of the workspace features: the wait for an authorizer's Lambda
+# function to answer is bounded by `tokio::time::timeout` (`state::custom_authorizer`), and the
+# V2 logging entries the broker reports wait for their write on a `tokio::sync::mpsc` queue
+# drained beside the session (`state::v2_logging::broker_logs`).
+tokio = { workspace = true, features = ["time", "sync"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }

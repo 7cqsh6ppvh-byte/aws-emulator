@@ -40,9 +40,17 @@
 //! payload of a publication is not reported at all: an entry names the topic, which is what the
 //! published entry format carries.
 //!
+//! The WRITE itself is made BESIDE the session rather than inside it: an entry is a record of a
+//! packet the broker has already served, so the event is decided here and handed to a deliverer
+//! of its own ([`deliver_queued`]), which writes it while the connection goes on being served.
+//! A CloudWatch Logs that is slow to take an entry, or that refuses it, therefore delays no
+//! device's CONNACK, SUBACK or PUBACK and ends no session — a session the account logs is served
+//! exactly as fast as one it does not — and the entries still reach the group in the order the
+//! events happened in, because one deliverer writes them one after another.
+//!
 //! LOCK ORDER: the options and the levels are read under ONE guard of this service's store,
-//! which is RELEASED before the delivery — the write is a call into CloudWatch Logs, and no
-//! guard of this service's is held across it.
+//! which is RELEASED before the entry is handed over, and no guard of this service's is held
+//! across the write into CloudWatch Logs.
 
 use ::std::future::Future;
 use ::std::pin::Pin;
@@ -404,18 +412,48 @@ pub fn session_principal(
     }
 }
 
+/// ONE entry WAITING for its write, as the deliverer takes it: the group and the stream it
+/// belongs in, whether that group is the service-owned one, the instant it reports and the
+/// record itself.
+///
+/// Everything about it was decided when the broker reported the event, under the options in
+/// force at that instant ([`logged`]), so what is waiting is a write and no longer a decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QueuedEntry {
+    /// The group the entry goes into — see [`LoggedEntry::log_group`].
+    log_group: String,
+    /// The stream inside it — see [`log_stream_of`].
+    log_stream: String,
+    /// Whether that group is the one IoT publishes itself — see
+    /// [`LoggedEntry::service_owned_group`].
+    service_owned_group: bool,
+    /// The instant the entry is ingested at: the instant of the EVENT it reports.
+    at_millis: i64,
+    /// The entry itself — see [`log_entry`].
+    record: String,
+}
+
+/// How many entries may wait for their write at once.
+///
+/// CHOSEN as a process bound, not an AWS quota: a device decides how many events its session
+/// makes, so without a ceiling one client could make this process hold an unbounded list of
+/// records. An entry that arrives with the queue full is dropped and traced rather than made to
+/// wait — delivery is best effort, and a log record must never hold up the packet the broker has
+/// already answered.
+const MAX_QUEUED_ENTRIES: usize = 4096;
+
 /// This service's V2 logging as the BROKER reaches it: everything one entry needs, and nothing
 /// of any one request.
 ///
 /// What it remembers is this EMULATOR and not a client: the shared engine the account's logging
-/// options live in, the in-process transport the delivery rides, and the Region of the endpoint
-/// whose address was published — the Region the account's CloudWatch Logs group is written in,
-/// which a session arriving on a socket carries no credential scope to read. No caller, no
-/// credential of a caller's and no payload is held.
+/// options live in, the Region of the endpoint whose address was published — the Region the
+/// account's CloudWatch Logs group is written in, which a session arriving on a socket carries
+/// no credential scope to read — and the queue the entries it decides are WRITTEN from
+/// ([`deliver_queued`]). No caller, no credential of a caller's and no payload is held.
 pub struct BrokerSessionLogs<Eng> {
     engine: Arc<Eng>,
-    callback: EmbeddedEmulator,
     region: String,
+    queued: ::tokio::sync::mpsc::Sender<QueuedEntry>,
 }
 
 /// Written by hand rather than derived: the engine a sink holds carries no `Debug`. What is
@@ -471,50 +509,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SessionLogSink
             let Some((planned, principal)) = planned else {
                 return;
             };
-            let record = log_entry(&event, &planned.level, principal.as_deref());
-            let stream = log_stream_of(event.at_millis);
-            // The service-owned group is one IoT PUBLISHES, so the delivery creates it; a
-            // destination the account pointed an event type at is a group of the account's, so
-            // the delivery writes into the group CloudWatch Logs already holds and creates
-            // none. Either way the write goes in through CloudWatch Logs' own ingest path, so a
-            // delivered entry and `FilterLogEvents` cannot disagree about it.
-            //
             // The entry is ingested at the instant of the EVENT it reports and not at the
-            // instant this delivery is made: an entry belongs to the moment the broker served
-            // the packet, so a reader narrowing the group by time (`FilterLogEvents`'
-            // `startTime` / `endTime`) reads it in the period it belongs to however long the
-            // delivery itself took.
-            let events = [(event.at_millis, record)];
-            let delivered = if planned.service_owned_group {
-                ::service_common::cloudwatch_logs::delivered_stamped_over(
-                    &self.callback,
-                    &self.region,
-                    &planned.log_group,
-                    &stream,
-                    &events,
-                )
-                .await
-            } else {
-                ::service_common::cloudwatch_logs::delivered_stamped_into_held_group_over(
-                    &self.callback,
-                    &self.region,
-                    &planned.log_group,
-                    &stream,
-                    &events,
-                )
-                .await
+            // instant its write is made: an entry belongs to the moment the broker served the
+            // packet, so a reader narrowing the group by time (`FilterLogEvents`' `startTime` /
+            // `endTime`) reads it in the period it belongs to however long the write took.
+            let queued = QueuedEntry {
+                log_stream: log_stream_of(event.at_millis),
+                log_group: planned.log_group,
+                service_owned_group: planned.service_owned_group,
+                at_millis: event.at_millis,
+                record: log_entry(&event, &planned.level, principal.as_deref()),
             };
-            if !delivered {
+            // The WRITE is made beside the session and never inside it ([`deliver_queued`]):
+            // the broker has already answered the packet this event is about, and the next
+            // packet it reads must not wait on a call into CloudWatch Logs. So the entry is
+            // handed over and this report is finished — which is also what keeps a session the
+            // account logs served exactly as fast as one it does not.
+            if let Err(full) = self.queued.try_send(queued) {
                 // Delivery is best effort, as every vended-logs write is: the client's packet
-                // has already been served, so a write CloudWatch Logs refused is traced rather
+                // has already been served, so an entry there is no room for is traced rather
                 // than reported to a device that cannot act on it.
                 ::tracing::warn!(
-                    log_group = %planned.log_group,
+                    log_group = %full.into_inner().log_group,
                     event_type = %event.event_type,
-                    "this V2 logging entry could not be delivered to CloudWatch Logs"
+                    queued = MAX_QUEUED_ENTRIES,
+                    "this V2 logging entry could not be queued for delivery to CloudWatch Logs"
                 );
             }
         })
+    }
+}
+
+/// Write the entries waiting on `queued` into CloudWatch Logs, oldest first, until the sink they
+/// come from is gone.
+///
+/// This is the whole delivery, made on a task of its OWN: an entry is a record of something the
+/// broker has ALREADY served, so what the broker owes its client is the answer to the packet and
+/// not the write of the log record. Running the write here is what keeps the two apart — a
+/// CloudWatch Logs that is slow, or one that refuses the write, delays no device's CONNACK,
+/// SUBACK or PUBACK and ends no session — while the ORDER is still the order the events happened
+/// in, because one task writes them one after another.
+///
+/// The entries waiting for the SAME group and stream are written as one batch, which is what
+/// makes a session's whole flow one write rather than one per packet; the batch is bounded by the
+/// queue itself ([`MAX_QUEUED_ENTRIES`]) and split again inside the write by the bounds
+/// `PutLogEvents` publishes for one request.
+///
+/// The service-owned group is one IoT PUBLISHES, so the write creates it; a destination the
+/// account pointed an event type at is a group of the account's, so the write goes into the group
+/// CloudWatch Logs already holds and creates none. Either way it goes in through CloudWatch Logs'
+/// own ingest path, so a delivered entry and `FilterLogEvents` cannot disagree about it.
+async fn deliver_queued(
+    callback: EmbeddedEmulator,
+    region: String,
+    mut queued: ::tokio::sync::mpsc::Receiver<QueuedEntry>,
+) {
+    // The entry taken off the queue that belongs to the NEXT batch rather than the one in hand.
+    let mut carried: Option<QueuedEntry> = None;
+    loop {
+        let first = match carried.take() {
+            Some(entry) => entry,
+            None => match queued.recv().await {
+                Some(entry) => entry,
+                // Every sender is gone: the sink this deliverer belongs to is no longer the
+                // broker's, so there is nothing left to write.
+                None => return,
+            },
+        };
+        let mut events = vec![(first.at_millis, first.record)];
+        // Everything else already waiting that goes to the same place, which is one write. Only
+        // what is waiting NOW is taken: an entry is never held back for a batch that might
+        // follow it.
+        loop {
+            match queued.try_recv() {
+                Ok(next)
+                    if next.log_group == first.log_group
+                        && next.log_stream == first.log_stream
+                        && next.service_owned_group == first.service_owned_group =>
+                {
+                    events.push((next.at_millis, next.record));
+                }
+                Ok(next) => {
+                    carried = Some(next);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        let delivered = if first.service_owned_group {
+            ::service_common::cloudwatch_logs::delivered_stamped_over(
+                &callback,
+                &region,
+                &first.log_group,
+                &first.log_stream,
+                &events,
+            )
+            .await
+        } else {
+            ::service_common::cloudwatch_logs::delivered_stamped_into_held_group_over(
+                &callback,
+                &region,
+                &first.log_group,
+                &first.log_stream,
+                &events,
+            )
+            .await
+        };
+        if !delivered {
+            ::tracing::warn!(
+                log_group = %first.log_group,
+                records = events.len(),
+                "these V2 logging entries could not be delivered to CloudWatch Logs"
+            );
+        }
     }
 }
 
@@ -529,6 +636,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SessionLogSink
 /// ([`::service_common::iot_mqtt_broker::MqttBrokerState::install_session_log_sink`]), and every
 /// sink reads the same options out of the same store — and it changes no session. An engine that
 /// vends no broker store installs nothing.
+///
+/// The sink is installed WITH the deliverer its entries are written by ([`deliver_queued`]),
+/// which runs on a task of its own and ends when the sink it belongs to is dropped — so a call
+/// that installs no sink starts no deliverer, and one that lost a race leaves nothing behind.
 pub fn install_session_logging<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Arc<Eng>,
     ctx: &OperationContext<'_>,
@@ -537,12 +648,41 @@ pub fn install_session_logging<Eng: ::std::marker::Send + ::std::marker::Sync + 
     let Some(broker) = ::service_common::iot_mqtt_broker::broker_state(&**engine) else {
         return;
     };
+    // A broker that already reports to a sink keeps it, so there is nothing to install and no
+    // deliverer to start: the account's options are ONE record, which the sink already here reads
+    // out of the same store.
+    if broker.lock().session_log_sink().is_some() {
+        return;
+    }
+    let (queued, waiting) = ::tokio::sync::mpsc::channel(MAX_QUEUED_ENTRIES);
     let sink = Arc::new(BrokerSessionLogs {
         engine: Arc::clone(engine),
-        callback: ctx.callback().clone(),
         region: region.to_string(),
+        queued,
     });
+    let (callback, delivering_in) = (ctx.callback().clone(), region.to_string());
+    ::tokio::spawn(deliver_queued(callback, delivering_in, waiting));
     broker.lock().install_session_log_sink(sink);
+}
+
+/// Bring the group AWS IoT delivers V2 log entries into existence, now that the account has
+/// turned V2 logging ON.
+///
+/// [`V2_LOG_GROUP`] is the group IoT PUBLISHES rather than one a caller created, and an account
+/// that has configured logging holds it from then on — which is what lets an operator, or a
+/// control asserting that logging is on, read the group back before the first session has made an
+/// event to log. The entries themselves create it too ([`deliver_queued`]), so this only decides
+/// WHEN it appears.
+///
+/// Best effort and nothing is failed by it, as every vended-logs write is; an account whose
+/// options disable every log has turned nothing on and is not called for.
+pub async fn publish_log_group(ctx: &OperationContext<'_>, region: &str) {
+    if !::service_common::cloudwatch_logs::provisioned(ctx, region, V2_LOG_GROUP).await {
+        ::tracing::warn!(
+            log_group = %V2_LOG_GROUP,
+            "the group AWS IoT publishes its V2 log entries into could not be created"
+        );
+    }
 }
 
 #[cfg(test)]

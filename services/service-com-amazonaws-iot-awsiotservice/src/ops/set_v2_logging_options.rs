@@ -226,11 +226,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this request was signed for — the Region whose CloudWatch Logs the account's
         // entries go into — lowercased, because that is the spelling a Region is a hostname
         // label in.
-        crate::state::v2_logging::broker_logs::install_session_logging(
-            &self.engine,
-            ctx,
-            &crate::state::request_region(ctx.parts()).to_ascii_lowercase(),
-        );
+        let region = crate::state::request_region(ctx.parts()).to_ascii_lowercase();
+        crate::state::v2_logging::broker_logs::install_session_logging(&self.engine, ctx, &region);
+
+        // The group AWS IoT delivers those entries into is one IoT PUBLISHES itself, and an
+        // account that has turned V2 logging on holds it from then on — so an operator, or a
+        // control asserting that logging is on, finds the group before the first session has
+        // made an event to log. A set that disables every log has turned nothing on, so it
+        // publishes nothing. Best effort: the set is not failed by it.
+        if !input.disable_all_logs {
+            crate::state::v2_logging::broker_logs::publish_log_group(ctx, &region).await;
+        }
 
         // `SetV2LoggingOptions` targets `smithy.api#Unit`, so a successful set is an
         // empty 200 and what it persisted is read back through `GetV2LoggingOptions`.
