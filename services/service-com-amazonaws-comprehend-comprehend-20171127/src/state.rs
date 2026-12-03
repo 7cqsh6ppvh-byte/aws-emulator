@@ -126,8 +126,8 @@ use sha2::{Digest, Sha256};
 use crate::ops::types::{
     ClassifierMetadata, DocumentClassifierInputDataConfig, DocumentClassifierOutputDataConfig,
     DocumentClassifierProperties, DominantLanguageDetectionJobProperties, EndpointProperties,
-    InputDataConfig, KeyPhrasesDetectionJobProperties, OutputDataConfig,
-    PiiEntitiesDetectionJobProperties, PiiOutputDataConfig, RedactionConfig,
+    EntitiesDetectionJobProperties, InputDataConfig, KeyPhrasesDetectionJobProperties,
+    OutputDataConfig, PiiEntitiesDetectionJobProperties, PiiOutputDataConfig, RedactionConfig,
     SentimentDetectionJobProperties, Tag, TargetedSentimentDetectionJobProperties, VpcConfig,
 };
 
@@ -487,6 +487,8 @@ pub enum JobFamily {
     PiiEntitiesDetection,
     /// `StartTargetedSentimentDetectionJob` and its Describe/List/Stop operations.
     TargetedSentimentDetection,
+    /// `StartEntitiesDetectionJob` and its Describe/List/Stop operations.
+    EntitiesDetection,
 }
 
 impl JobFamily {
@@ -505,6 +507,9 @@ impl JobFamily {
             // The targeted-sentiment family's `JobArn` documentation states
             // `arn:<partition>:comprehend:<region>:<account-id>:targeted-sentiment-detection-job/<job-id>`.
             Self::TargetedSentimentDetection => "targeted-sentiment-detection-job",
+            // The entities family's `JobArn` documentation states
+            // `arn:<partition>:comprehend:<region>:<account-id>:entities-detection-job/<job-id>`.
+            Self::EntitiesDetection => "entities-detection-job",
         }
     }
 
@@ -524,6 +529,10 @@ impl JobFamily {
             // `<account-id>-PII-<JobId>`.
             Self::PiiEntitiesDetection => "PII",
             Self::TargetedSentimentDetection => "TARGETED_SENTIMENT",
+            // AWS names an entities job's output directory
+            // `<account-id>-NER-<JobId>`, after the named-entity recognition the
+            // job performs.
+            Self::EntitiesDetection => "NER",
         }
     }
 }
@@ -597,6 +606,27 @@ pub struct JobSubmission<'a> {
     /// The `RedactionConfig` the submission carried, for the family whose input
     /// models one; `None` otherwise.
     pub redaction_config: Option<&'a RedactionConfig>,
+    /// The custom model the submission asked to analyse with, for a family whose
+    /// input models one: the entities family's `EntityRecognizerArn` and
+    /// `FlywheelArn`. `None` for a family whose input models neither, and for a
+    /// submission that named neither.
+    pub model: ModelSelection<'a>,
+}
+
+/// Which model a `Start*DetectionJob` submission asked to analyse with, for a family
+/// whose input lets the caller name one.
+///
+/// Carried as one value because the members travel together: a submission that names
+/// neither is analysed by the family's own pre-trained model, and each named member
+/// has to resolve to a resource this service holds before any job is minted.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ModelSelection<'a> {
+    /// The `EntityRecognizerArn` the submission named: "This ARN is optional and is
+    /// only used for a custom entity recognition job."
+    pub entity_recognizer_arn: Option<&'a str>,
+    /// The `FlywheelArn` the submission named — "the flywheel associated with the
+    /// model to use".
+    pub flywheel_arn: Option<&'a str>,
 }
 
 impl JobSubmission<'_> {
@@ -689,6 +719,8 @@ impl JobSubmission<'_> {
             // so no part can shift position between families.
             rendered(self.mode),
             redaction_config,
+            rendered(self.model.entity_recognizer_arn),
+            rendered(self.model.flywheel_arn),
         ];
         let mut hasher = Sha256::new();
         for part in &parts {
@@ -791,6 +823,14 @@ pub struct AnalysisJob {
     /// The `RedactionConfig` a PII job was submitted with, if any; `None` for every
     /// other family, whose input models none.
     pub redaction_config: Option<RedactionConfig>,
+    /// The custom entity recognizer this job was submitted to analyse with, for a
+    /// family whose input models one (the entities family's `EntityRecognizerArn`);
+    /// `None` for a submission analysed by the pre-trained model.
+    pub entity_recognizer_arn: Option<String>,
+    /// The flywheel whose model this job was submitted to analyse with, for a family
+    /// whose input models one (the entities family's `FlywheelArn`); `None`
+    /// otherwise.
+    pub flywheel_arn: Option<String>,
     /// [`JobSubmission::digest`] of the request that created this job — the other
     /// half of its idempotency-index key. Held for the same reason as
     /// `client_request_token`: together they identify the submission, so a retried
@@ -1007,6 +1047,31 @@ impl AnalysisJob {
             data_access_role_arn: Some(self.data_access_role_arn.clone()),
             volume_kms_key_id: self.volume_kms_key_id.clone(),
             vpc_config: self.vpc_config.clone(),
+        }
+    }
+
+    /// Project this record into the entities family's modelled properties shape,
+    /// which declares two members the others do not: the `EntityRecognizerArn` of
+    /// "the custom entity recognition model" the job analyses with, and the
+    /// `FlywheelArn` of the flywheel that supplied it. Both report what the
+    /// submission named, so a job submitted with neither reports neither.
+    pub fn entities_detection_job_properties(&self) -> EntitiesDetectionJobProperties {
+        EntitiesDetectionJobProperties {
+            job_id: Some(self.job_id.clone()),
+            job_arn: Some(self.job_arn.clone()),
+            job_name: self.job_name.clone(),
+            job_status: Some(self.job_status.clone()),
+            message: self.message.clone(),
+            submit_time: Some(::aws_smithy_types::DateTime::from(self.submit_time)),
+            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+            entity_recognizer_arn: self.entity_recognizer_arn.clone(),
+            input_data_config: Some(self.input_data_config.clone()),
+            output_data_config: Some(self.output_data_config.clone()),
+            language_code: self.language_code.clone(),
+            data_access_role_arn: Some(self.data_access_role_arn.clone()),
+            volume_kms_key_id: self.volume_kms_key_id.clone(),
+            vpc_config: self.vpc_config.clone(),
+            flywheel_arn: self.flywheel_arn.clone(),
         }
     }
 }

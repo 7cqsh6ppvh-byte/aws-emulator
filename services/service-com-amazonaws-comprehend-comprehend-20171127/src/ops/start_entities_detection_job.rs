@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartEntitiesDetectionJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartEntitiesDetectionJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartEntitiesDetectionJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Mints the job's id and ARN, persists the whole submitted record in
+//! [`crate::state`], RUNS the named-entity recognition over the input documents and
+//! answers `SUBMITTED`. A `ClientRequestToken` re-presented with the same request
+//! resolves to the job it already created instead of creating a second one. A
+//! submission whose input configuration does not match the model that would analyse
+//! it mints no job: see the refusals in [`StartEntitiesDetectionJob::handle`].
 //!
 //! ## Shape of an operation
 //!
@@ -141,6 +139,57 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+use crate::state::{
+    run_analysis_job, AnalysisJob, Document, JobFamily, JobSubmission, ModelSelection,
+    RunOutcomeRecorder, SubmissionKey, MODEL_NOT_FOUND_MESSAGE, PROCESSING_SPAN, QUEUE_SPAN,
+    RESOURCE_NOT_FOUND_MESSAGE,
+};
+
+/// The family every job this operation creates belongs to.
+const FAMILY: JobFamily = JobFamily::EntitiesDetection;
+
+/// The sentence the `InvalidRequestException` carries when a submission pairs a
+/// `DocumentReaderConfig` with a job the service's own pre-trained model analyses.
+///
+/// The service's own fixed text behind its `ENTITY_RECOGNIZER_INVALID_INPUT` reason
+/// code: it states which model such a configuration belongs to and echoes nothing
+/// the caller sent, so it is written out in full rather than built from the request.
+const READER_CONFIG_NEEDS_A_SEMI_STRUCTURED_RECOGNIZER: &str =
+    "ENTITY_RECOGNIZER_INVALID_INPUT: DocumentReaderConfig field is only valid for Entity \
+     Recognizer trained with Semi-Structured documents.";
+
+/// The output line for one analysed document: the file it came from, its line for a
+/// `ONE_DOC_PER_LINE` input, and the entities the recognizer found in it.
+///
+/// Found by `super::detect_entities::detect_entities`, the ONE named-entity
+/// recognizer this service has, so a document analysed by this job carries the same
+/// entities `DetectEntities` reports for it.
+///
+/// The entry's members are the modelled `Entity` members, named one by one so the
+/// archive's shape is this file's own statement rather than whatever a serializer
+/// derive would render.
+fn output_entry(document: &Document<'_>) -> ::serde_json::Value {
+    let entities: Vec<::serde_json::Value> = super::detect_entities::detect_entities(document.text)
+        .into_iter()
+        .map(|entity| {
+            ::serde_json::json!({
+                "BeginOffset": entity.begin_offset,
+                "EndOffset": entity.end_offset,
+                "Score": entity.score,
+                "Text": entity.text,
+                "Type": entity.r#type,
+            })
+        })
+        .collect();
+    let mut entry = ::serde_json::json!({ "File": document.file, "Entities": entities });
+    if let Some(line) = document.line {
+        entry["Line"] = ::serde_json::json!(line);
+    }
+    entry
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -216,18 +265,242 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartEntitiesDetectionJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartEntitiesDetectionJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartEntitiesDetectionJobErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The service store is unavailable. Retry your request.".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        // The tag bound every Comprehend resource shares, stated once in
+        // `crate::state`; only the exception wrapper is this operation's own.
+        let tags = input.tags.unwrap_or_default();
+        if let Some(message) = crate::state::too_many_tags_message(&tags) {
+            return Err(StartEntitiesDetectionJobErrorModeled::TooManyTagsException(
+                TooManyTagsException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // A submission may name the custom model to analyse with — the entity
+        // recognizer directly, or the flywheel that holds one — and such a job is
+        // analysed by THAT model, so the model has to be resolved before anything
+        // else about the submission is read: what the input configuration may ask
+        // for depends on which model reads it. No operation in this crate persists
+        // either resource yet (`CreateEntityRecognizer` and `CreateFlywheel` are
+        // still scaffolds), so every ARN a caller can name here names a resource
+        // that does not exist. That is the modelled 404, not a 501: the operation is
+        // implemented, the resource is absent.
+        if input.entity_recognizer_arn.is_some() {
+            return Err(
+                StartEntitiesDetectionJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The model-flavoured fixed sentence, because what the ARN
+                        // names is a custom MODEL; it echoes nothing of the request.
+                        message: Some(MODEL_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+        if input.flywheel_arn.is_some() {
+            return Err(
+                StartEntitiesDetectionJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Reaching here, the submission named no model, so the job is one the
+        // service's own pre-trained recognizer analyses. A `DocumentReaderConfig`
+        // asks for the text of a semi-structured document (a PDF or an image file)
+        // to be extracted, which only a custom entity recognizer trained on such
+        // documents reads, so the submission asks for a reading the model that would
+        // analyse it cannot perform: it is refused with the service's own fixed
+        // sentence and mints no job.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartEntitiesDetectionJob"))
+        // This is the entities family's reading of a submitted reader
+        // configuration, and it is stricter than the one
+        // `crate::state::input_data_config_refusal` states for the families whose
+        // model is fixed: here NO input format admits it, so that rule's
+        // format-dependent refusal cannot be reached from this operation.
+        if input.input_data_config.document_reader_config.is_some() {
+            return Err(
+                StartEntitiesDetectionJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(
+                            READER_CONFIG_NEEDS_A_SEMI_STRUCTURED_RECOGNIZER.to_string(),
+                        ),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = SystemTime::now();
+        // The submission's identity, beside its token: what makes a second call a
+        // RETRY of this one rather than a new job (see `state::JobSubmission`). The
+        // model this family lets a submission name is part of it, so the same token
+        // re-sent naming another model is a different submission.
+        let request_digest = JobSubmission {
+            family: FAMILY,
+            job_name: input.job_name.as_deref(),
+            input_data_config: &input.input_data_config,
+            output_data_config: &input.output_data_config,
+            language_code: Some(input.language_code.as_str()),
+            data_access_role_arn: &input.data_access_role_arn,
+            volume_kms_key_id: input.volume_kms_key_id.as_deref(),
+            vpc_config: input.vpc_config.as_ref(),
+            tags: &tags,
+            // The entities family's input models neither a mode nor a redaction
+            // configuration.
+            mode: None,
+            redaction_config: None,
+            model: ModelSelection {
+                entity_recognizer_arn: input.entity_recognizer_arn.as_deref(),
+                flywheel_arn: input.flywheel_arn.as_deref(),
+            },
+        }
+        .digest();
+
+        // `ClientRequestToken` is `@idempotencyToken`: the same token re-submitted
+        // with the same request names the job it already created, which is what an
+        // SDK retrying a submission needs to make "did my first attempt land?"
+        // answerable. A request that carries none is a fresh submission, as the
+        // member's documentation says, and so is the same token carrying a
+        // DIFFERENT request: the pair identifies the submission, and the model
+        // declares no error for a token reused on another request.
+        //
+        // The guard is scoped so the store lock is released before this handler
+        // awaits the job's own object-storage work below.
+        let (job_id, job_arn) = {
+            let mut store = state.lock();
+            if let Some(token) = input.client_request_token.as_ref() {
+                let key = SubmissionKey {
+                    family: FAMILY,
+                    client_request_token: token.clone(),
+                    request_digest: request_digest.clone(),
+                };
+                if let Some(existing) = store.replayed_job_id(&key) {
+                    if let Some(job) = store.analysis_jobs.get_mut(&(FAMILY, existing)) {
+                        // Report the status the clock already owed this job, so a
+                        // retried token and a Describe an instant apart cannot
+                        // disagree.
+                        job.settle(now);
+                        return Ok(StartEntitiesDetectionJobOutput {
+                            job_id: Some(job.job_id.clone()),
+                            job_arn: Some(job.job_arn.clone()),
+                            job_status: Some(job.job_status.clone()),
+                            entity_recognizer_arn: job.entity_recognizer_arn.clone(),
+                        });
+                    }
+                }
+            }
+
+            let (seq, job_id) = store.mint_job_id(now);
+            let job_arn = ::emulator_server::emulator_arn(
+                "comprehend",
+                &region,
+                &format!("{}/{job_id}", FAMILY.arn_resource_type()),
+            );
+            // The record is persisted BEFORE the run starts, so the job exists (and
+            // its token is claimed) from the instant the submission is accepted. Its
+            // terminal outcome is unknown until the run reports, which is exactly
+            // what a job still being processed has.
+            store.insert_analysis_job(
+                FAMILY,
+                AnalysisJob {
+                    seq,
+                    job_id: job_id.clone(),
+                    job_arn: job_arn.clone(),
+                    job_name: input.job_name.clone(),
+                    job_status: "SUBMITTED".to_string(),
+                    message: None,
+                    submit_time: now,
+                    end_time: None,
+                    in_progress_due_at: now + QUEUE_SPAN,
+                    terminal_due_at: now + QUEUE_SPAN + PROCESSING_SPAN,
+                    stopped_due_at: None,
+                    terminal_outcome: None,
+                    input_data_config: input.input_data_config.clone(),
+                    output_data_config: input.output_data_config.clone(),
+                    language_code: Some(input.language_code.clone()),
+                    data_access_role_arn: input.data_access_role_arn.clone(),
+                    volume_kms_key_id: input.volume_kms_key_id.clone(),
+                    vpc_config: input.vpc_config.clone(),
+                    tags,
+                    client_request_token: input.client_request_token.clone(),
+                    // The entities family's input models neither a mode nor a
+                    // redaction configuration, so this record carries neither.
+                    mode: None,
+                    redaction_config: None,
+                    // Resolved above, so a submission that reaches here named
+                    // neither: the record holds what it named, which is what the
+                    // family's properties report back.
+                    entity_recognizer_arn: input.entity_recognizer_arn.clone(),
+                    flywheel_arn: input.flywheel_arn.clone(),
+                    request_digest,
+                },
+            );
+            (job_id, job_arn)
+        };
+
+        // From here on the job exists, so whatever the run does — including this
+        // handler never getting to report it — is recorded against the record by the
+        // recorder's `Drop`.
+        let mut recorder = RunOutcomeRecorder::new(state.clone(), FAMILY, job_id.clone());
+        let outcome = run_analysis_job(
+            ctx,
+            &region,
+            FAMILY,
+            &job_id,
+            &input.input_data_config,
+            &input.output_data_config,
+            output_entry,
+        )
+        .await;
+        // The outcome is RECORDED, not revealed: the clock owes the terminal status
+        // (and, with it, the archive's location in `OutputDataConfig$S3Uri`) only
+        // once the job's processing span is over, which `AnalysisJob::settle` applies.
+        recorder.report(outcome);
+        drop(recorder);
+
+        let store = state.lock();
+        // The record can only be missing if the store's own bound evicted it while
+        // the run was in flight — a job no later Describe can report, so the
+        // submission cannot be answered as accepted: the store could not keep it.
+        let Some(job) = store.analysis_jobs.get(&(FAMILY, job_id.clone())) else {
+            return Err(
+                StartEntitiesDetectionJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "The job {job_id} ({job_arn}) could not be retained. Retry your \
+                             request."
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(StartEntitiesDetectionJobOutput {
+            job_id: Some(job.job_id.clone()),
+            job_arn: Some(job.job_arn.clone()),
+            job_status: Some(job.job_status.clone()),
+            // "The ARN of the custom entity recognition model" this job analyses
+            // with: what the submission named, so a job analysed by the pre-trained
+            // model reports none.
+            entity_recognizer_arn: job.entity_recognizer_arn.clone(),
+        })
     }
 }

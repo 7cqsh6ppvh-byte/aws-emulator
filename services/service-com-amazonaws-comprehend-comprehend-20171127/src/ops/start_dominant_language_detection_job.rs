@@ -149,8 +149,8 @@ use super::types::*;
 use std::time::SystemTime;
 
 use crate::state::{
-    run_analysis_job, AnalysisJob, Document, JobFamily, JobSubmission, RunOutcomeRecorder,
-    SubmissionKey, PROCESSING_SPAN, QUEUE_SPAN,
+    run_analysis_job, AnalysisJob, Document, JobFamily, JobSubmission, ModelSelection,
+    RunOutcomeRecorder, SubmissionKey, PROCESSING_SPAN, QUEUE_SPAN,
 };
 
 /// The family every job this operation creates belongs to.
@@ -316,6 +316,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // configuration.
             mode: None,
             redaction_config: None,
+            // Nor does it let the caller name a model: the language a document is
+            // in is what this family's own pre-trained model detects.
+            model: ModelSelection::default(),
         }
         .digest();
         let submission_key = input
@@ -392,6 +395,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // configuration, so this record carries neither.
                     mode: None,
                     redaction_config: None,
+                    // Nor does it name a model, so this record carries neither of
+                    // the members that would say which one analysed it.
+                    entity_recognizer_arn: None,
+                    flywheel_arn: None,
                     request_digest,
                 },
             );

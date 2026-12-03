@@ -126,8 +126,8 @@ use super::contains_pii_entities::{detect_pii_spans, PiiSpan};
 
 use crate::state::{
     enum_value_set_refusal, run_analysis_job, AnalysisJob, Document, JobFamily, JobSubmission,
-    RunOutcomeRecorder, SubmissionKey, LANGUAGE_CODE_PATH, PII_LANGUAGES, PROCESSING_SPAN,
-    QUEUE_SPAN,
+    ModelSelection, RunOutcomeRecorder, SubmissionKey, LANGUAGE_CODE_PATH, PII_LANGUAGES,
+    PROCESSING_SPAN, QUEUE_SPAN,
 };
 
 /// The family every job this operation creates belongs to.
@@ -472,6 +472,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: &tags,
             mode: Some(&input.mode),
             redaction_config: input.redaction_config.as_ref(),
+            // The PII family's input does not let the caller name a model: a PII job
+            // is analysed by the family's own pre-trained recognizer.
+            model: ModelSelection::default(),
         }
         .digest();
         // The guard is scoped so the store lock is released before this handler
@@ -544,6 +547,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     client_request_token: input.client_request_token.clone(),
                     mode: Some(input.mode.clone()),
                     redaction_config: input.redaction_config.clone(),
+                    // The PII family's input names no model, so this record carries
+                    // neither of the members that would say which one analysed it.
+                    entity_recognizer_arn: None,
+                    flywheel_arn: None,
                     request_digest,
                 },
             );
