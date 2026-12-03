@@ -324,8 +324,15 @@ pub(super) async fn readiness(
 /// dropped the caller's change. The ACCOUNT settings are the record here whose only call IS
 /// that patch ([`account::update`]).
 ///
-/// A changed declaration of a VPC link, or of one of the four types that govern access to a
-/// stage and the two that decide what a method validates against, is applied by no arm here
+/// An AUTHORIZER's own declaration is applied the same way: `UpdateAuthorizer` is the PATCH
+/// API Gateway publishes for one, so the properties its patch surface writes — the
+/// authorizer's name among them — are carried out on the authorizer that exists, which keeps
+/// the identifier that service assigned it. The api that HOLDS it is no part of that surface,
+/// so a declaration naming another api is a replacement rather than a change reaching here
+/// ([`crate::state::template::replacement_properties`]).
+///
+/// A changed declaration of a VPC link, of the other three types that govern access to a
+/// stage or of the two that decide what a method validates against is applied by no arm here
 /// yet, and is reported as not applied for the same reason.
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -341,7 +348,13 @@ pub(super) async fn update(
         | Kind::Method
         | Kind::Deployment
         | Kind::Stage
-        | Kind::ClientCertificate => in_place::update(ctx, region, kind, resource, declared).await,
+        | Kind::ClientCertificate
+        // The authorizer's own patch call is one of that module's too, which that service
+        // publishes for the record this provider created ([`in_place`] holds the pointers it
+        // writes).
+        | Kind::AccessControl(access_control::Kind::Authorizer) => {
+            in_place::update(ctx, region, kind, resource, declared).await
+        }
         // The put that creates a gateway response IS the call that changes one, so a changed
         // declaration of it is applied rather than reported as a change nothing made.
         Kind::GatewayResponse => gateway_response::update(ctx, region, resource).await,

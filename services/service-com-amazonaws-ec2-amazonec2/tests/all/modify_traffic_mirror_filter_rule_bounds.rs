@@ -8,8 +8,8 @@
 //! The rules under test here are the two the modify keeps beside that:
 //!
 //! 1. a value this call ASSIGNS has to lie inside the space its member publishes — a protocol
-//!    number is one byte, a port is one of the port space's, a rule number starts at the floor
-//!    a numbered rule set starts at, and an address range is an address prefix — so a value at
+//!    number is one byte, a port is one of the port space's, a rule number lies inside the
+//!    range that member publishes, and an address range is an address prefix — so a value at
 //!    a published bound is committed and one past it is refused with the EC2 code for a
 //!    parameter it could not read, in the sentence EC2 words for that class of value, leaving
 //!    the stored rule exactly as it was;
@@ -44,7 +44,8 @@ const REGION: &str = "us-west-2";
 const MIN_RULE_NUMBER: i32 = ec2::state::MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER;
 
 /// The ceiling of that same numbered rule set — "Enter a priority between 1 and 32766" — from
-/// the crate's one definition of it.
+/// the crate's one definition of it: the two bounds are what the refusal of a number outside
+/// them names ([`rule_number_out_of_range_message`]).
 const MAX_RULE_NUMBER: i32 = ec2::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER;
 
 /// The largest IP protocol number: "the protocol, for example TCP, to assign to the Traffic

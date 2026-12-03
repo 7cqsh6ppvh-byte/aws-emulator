@@ -2910,10 +2910,14 @@ pub fn conditionally_replacing_paths(resource_type: &str) -> &'static [&'static 
 /// A REST API is in exactly that position: `UpdateRestApi` takes a `restApiId` together with
 /// the patch that writes the api's `/name`, the api being identified by the id API Gateway
 /// minted for it ([`identity_is_service_assigned`] says so of this type as well), so renaming
-/// one is a modification of the api rather than another api. (The API Gateway types that
-/// govern ACCESS to one are NOT here: each is renamed by a patch of its own in that service,
-/// but nothing in this emulator applies one yet, so a declaration that renames one asks for a
-/// resource this stack can only make by creating it.)
+/// one is a modification of the api rather than another api. So is the AUTHORIZER of one:
+/// `UpdateAuthorizer` takes the `authorizerId` API Gateway minted — beside the api that holds
+/// it — together with the patch that writes the authorizer's `/name`, so renaming one is a
+/// modification of the authorizer and the id the stack published for it goes on naming the
+/// same record. (The three API Gateway types that govern ACCESS to a stage are NOT here: each
+/// is renamed by a patch of its own in that service, but nothing in this emulator applies one
+/// yet, so a declaration that renames one asks for a resource this stack can only make by
+/// creating it.)
 ///
 /// Read in the two places one rule governs: [`replacing_properties`], which is what a change
 /// set's preview and the deployment's own replacement decision share, and
@@ -2935,6 +2939,7 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             | APIGATEWAYV2_API
             | APIGATEWAYV2_AUTHORIZER
             | APIGATEWAY_REST_API
+            | APIGATEWAY_AUTHORIZER
             // An AWS Amplify app and the three Amplify UI Builder entities of an app
             // environment are in that same position: each is identified by the id that service
             // minted for it, and `UpdateApp`, `UpdateComponent`, `UpdateForm` and `UpdateTheme`

@@ -226,7 +226,12 @@ fn api_key_uri(api_key_id: &str) -> String {
 ///
 /// Source: the type's own property set, against `CreateAuthorizer`'s members
 /// (`smithy_query(query="operation",operation="CreateAuthorizer")`).
-const AUTHORIZER_PROPERTIES: &[&str] = &[
+///
+/// Visible to this module's siblings because the arm that applies a CHANGED declaration of an
+/// authorizer judges the document a stack update states against the same set
+/// ([`super::in_place`]): one list, so a property this provider does not apply cannot be
+/// refused by the create and dropped by the update.
+pub(super) const AUTHORIZER_PROPERTIES: &[&str] = &[
     "AuthType",
     "AuthorizerCredentials",
     "AuthorizerResultTtlInSeconds",
@@ -318,7 +323,11 @@ fn authorizers_uri(api_id: &str) -> String {
 }
 
 /// The URI that addresses ONE authorizer: the api that holds it and its own id.
-fn authorizer_uri(api_id: &str, authorizer_id: &str) -> String {
+///
+/// Visible to this module's siblings for the reason [`AUTHORIZER_PROPERTIES`] records: the
+/// patch that applies a changed declaration addresses the authorizer exactly as its own read
+/// does ([`super::in_place`]).
+pub(super) fn authorizer_uri(api_id: &str, authorizer_id: &str) -> String {
     format!(
         "{}/{}",
         authorizers_uri(api_id),

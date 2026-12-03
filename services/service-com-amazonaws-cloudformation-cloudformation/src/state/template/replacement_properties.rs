@@ -808,6 +808,17 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // templates are the put's own body, so stating one differently is a change to the
         // customization the stack already has.
         APIGATEWAY_GATEWAY_RESPONSE => &["RestApiId", "ResponseType"],
+        // An AUTHORIZER lives inside the api its `RestApiId` names, exactly as the records
+        // above do: that id is an `@httpLabel` of every call API Gateway publishes for one —
+        // `CreateAuthorizer`, `GetAuthorizer`, `UpdateAuthorizer` and `DeleteAuthorizer`
+        // alike — and that service publishes no call that moves an authorizer to another api,
+        // so a declaration naming another api asks for a DIFFERENT authorizer, which is what
+        // that property's "Update requires: Replacement" says. Every other property of the
+        // type is a pointer `UpdateAuthorizer`'s patch surface writes, so stating one
+        // differently is a change to the authorizer the stack already has
+        // ([`crate::state::provisioning::apigateway_rest_api`]) — its NAME included, which is
+        // why [`name_is_create_only`] does not put that property in this position either.
+        APIGATEWAY_AUTHORIZER => &["RestApiId"],
         // An api's PROTOCOL is fixed when API Gateway v2 makes it: `ProtocolType` is a member
         // of `CreateApi` and of no member of `UpdateApi` — and no other call of that service
         // changes an api's protocol — so a declaration stating another protocol asks for a

@@ -3,7 +3,8 @@
 //! Applying a CHANGED declaration to a record of this control plane that API Gateway
 //! publishes a PATCH call for: the five a REST API is built out of — the api itself, a
 //! resource of it, a method on that resource, a deployment of them and the stage that serves
-//! one — and the client certificate a stage presents to its backend.
+//! one — the client certificate a stage presents to its backend, and the authorizer that
+//! decides who reaches a stage at all.
 //!
 //! ## The rule this module implements
 //!
@@ -40,6 +41,7 @@
 
 use super::*;
 
+use super::access_control::{authorizer_uri, AUTHORIZER_PROPERTIES};
 use super::client_certificate::{client_certificate_uri, CLIENT_CERTIFICATE_PROPERTIES};
 
 /// One property a patch call writes: the property a declaration states it under, the JSON
@@ -76,6 +78,11 @@ pub(super) async fn update(
         // part of an api: `UpdateClientCertificate` re-describes the certificate the stack
         // minted ([`update_client_certificate`]).
         Kind::ClientCertificate => update_client_certificate(ctx, region, resource, declared).await,
+        // The authorizer of an api, whose own patch call is `UpdateAuthorizer`
+        // ([`update_authorizer`]).
+        Kind::AccessControl(access_control::Kind::Authorizer) => {
+            update_authorizer(ctx, region, resource, declared).await
+        }
         // Every other kind is answered by its own module, which [`super::update`] reaches
         // directly; nothing dispatches them here.
         Kind::VpcLink
@@ -790,6 +797,92 @@ fn client_certificate_arn(region: &str, client_certificate_id: &str) -> String {
         "arn:aws:{API_GATEWAY_SIGNING_NAME}:{region}::/clientcertificates/\
          {client_certificate_id}"
     )
+}
+
+// ---------------------------------------------------------------------------
+// AWS::ApiGateway::Authorizer
+// ---------------------------------------------------------------------------
+
+/// The single-valued properties `UpdateAuthorizer` writes, each on the pointer that call names
+/// it by.
+///
+/// Source: that operation's own patch surface — one pointer per updateable member of the
+/// `Authorizer` shape — against the type's property set. An authorizer always reports a name
+/// and a type, so neither can be cleared, and so can the window its results are cached for
+/// ("if this field is not set, the default value is 300"), which is why a declaration that
+/// drops the TTL asks for a value no patch of that pointer states. The members an authorizer
+/// may simply not have — the field an OpenAPI export carries, the function it calls and the
+/// credentials to call it with, the source it reads an identity from and the expression it
+/// validates that identity against — are cleared with `remove`, the op a member that may be
+/// absent takes.
+const AUTHORIZER_UPDATED: &[Patchable] = &[
+    ("AuthType", "/authType", Some(REMOVE)),
+    (
+        "AuthorizerCredentials",
+        "/authorizerCredentials",
+        Some(REMOVE),
+    ),
+    (
+        "AuthorizerResultTtlInSeconds",
+        "/authorizerResultTtlInSeconds",
+        None,
+    ),
+    ("AuthorizerUri", "/authorizerUri", Some(REMOVE)),
+    ("IdentitySource", "/identitySource", Some(REMOVE)),
+    (
+        "IdentityValidationExpression",
+        "/identityValidationExpression",
+        Some(REMOVE),
+    ),
+    ("Name", "/name", None),
+    ("Type", "/type", None),
+];
+
+/// The list-valued property of an authorizer that same call writes one ENTRY at a time: the
+/// user pools whose tokens it accepts, which an `add` puts there and a `remove` takes away.
+const AUTHORIZER_PROVIDERS: (&str, &str) = ("ProviderARNs", "/providerARNs");
+
+/// Apply a changed `AWS::ApiGateway::Authorizer` declaration to the authorizer that exists,
+/// through `UpdateAuthorizer` — the PATCH that service publishes for one.
+///
+/// The authorizer keeps the identifier API Gateway assigned it: that id addresses this very
+/// call, and every reference the stack published for the resource — a method's `authorizerId`,
+/// an output, an exported value — goes on naming the record the patch changed. The api that
+/// HOLDS the authorizer is no pointer of that call, so a declaration naming another api is a
+/// replacement and never reaches here
+/// ([`crate::state::template::replacement_properties`]).
+async fn update_authorizer(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    refuse_unpublished_properties(&resource.resource_type, declared, AUTHORIZER_PROPERTIES)?;
+    let handled: Vec<&str> = AUTHORIZER_UPDATED
+        .iter()
+        .map(|(property, _, _)| *property)
+        .chain([AUTHORIZER_PROVIDERS.0])
+        .collect();
+    if changed_elsewhere(&resource.properties, declared, &handled) {
+        return Ok(None);
+    }
+    let Some(mut patches) = scalar_patches(&resource.properties, declared, AUTHORIZER_UPDATED)
+    else {
+        return Ok(None);
+    };
+    patches.extend(list_patches(
+        &resource.properties,
+        declared,
+        AUTHORIZER_PROVIDERS.0,
+        AUTHORIZER_PROVIDERS.1,
+    ));
+    patched(
+        ctx,
+        region,
+        &authorizer_uri(&required(resource, REST_API_ID)?, own_id(resource)?),
+        patches,
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
