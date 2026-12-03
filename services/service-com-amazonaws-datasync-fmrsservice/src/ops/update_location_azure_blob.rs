@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateLocationAzureBlob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateLocationAzureBlob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateLocationAzureBlob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Modifies the Azure Blob Storage transfer location this service holds under the ARN the
+//! request names (empty output): every member the request declares replaces what the
+//! location held, and the members it leaves out keep the values the create (or an earlier
+//! update) gave them — so the next `DescribeLocationAzureBlob` reports what this call set,
+//! the new `Subdirectory` as the trailing path of `LocationUri` included. The credential
+//! the location holds follows the authentication method it ends up with: an update that
+//! moves it to a method needing no DataSync-held signature leaves it with no secret to
+//! report. An ARN naming no location, an ARN naming another kind of location, an
+//! `AgentArn` this account holds no agent under and a contradictory pair of credential
+//! members are each `InvalidRequestException` (HTTP 400), checked before anything is
+//! stored.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +170,186 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateLocationAzureBlob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateLocationAzureBlobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateLocationAzureBlob"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateLocationAzureBlobErrorModeled::InternalException(
+                InternalException {
+                    message: Some(
+                        "the DataSync emulator could not reach its state store".to_string(),
+                    ),
+                    error_code: None,
+                },
+            )
+            .into());
+        };
+
+        // The credential rules the create applies to the members naming where a
+        // credential is, applied here for the same reason: they are dependencies BETWEEN
+        // the request's members, so they hold whenever a request carries them. Evaluated
+        // before the store is reached, so a refused update changes nothing at all.
+        if let Some(message) = credential_parameter_refusal(&input) {
+            return Err(invalid_request(message));
+        }
+
+        let region = crate::state::request_region(ctx);
+
+        let mut store = state.lock();
+        store.advance_clock(crate::state::clock_now(&*self.engine));
+
+        // What the location holds now, and the two refusals its ARN itself can earn: an
+        // ARN addresses one location of one kind, so an ARN this service never minted and
+        // an ARN naming another kind of location are both refused, worded in
+        // `crate::state`.
+        let (agentless, current_secret, current_authentication_type) =
+            match store.azure_blob_location(&input.location_arn) {
+                Ok((location, azure_blob)) => (
+                    location.agent_arns.is_empty(),
+                    azure_blob.secret.clone(),
+                    azure_blob.authentication_type.clone(),
+                ),
+                Err(refusal) => return Err(refused(refusal)),
+            };
+
+        // A location created without an agent is agentless for life: an agentless
+        // cross-cloud transfer has no agent to reach, so naming agents for it later is
+        // refused rather than converting the location ("You cannot add or remove agents
+        // from a storage location after you initially create it", `AgentArns`' own
+        // documentation).
+        if input.agent_arns.is_some() && agentless {
+            return Err(invalid_request(
+                "Invalid parameter: Updating AgentArns is not permitted for agentless \
+                 Azure Blob Storage locations."
+                    .to_string(),
+            ));
+        }
+
+        // The agents this update names, resolved against the agents this account has
+        // activated: an `AgentArn` this account holds no agent under is refused — in the
+        // words the agent surface refuses that same ARN with — before anything changes.
+        if let Err(refusal) = store.resolve_agents(input.agent_arns.as_deref().unwrap_or(&[])) {
+            return Err(
+                UpdateLocationAzureBlobErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
+        // The authentication method the location ends up with: the one this request
+        // names, else the one it already authenticates with.
+        let authentication_type = input
+            .authentication_type
+            .clone()
+            .unwrap_or(current_authentication_type);
+
+        // Where the location's credential ends up. Resolved before the location is
+        // borrowed for writing, because minting a DataSync-managed secret draws on the
+        // same store. An update naming none of the credential members leaves the secret
+        // the location already has — and an update that moves the location to an
+        // authentication method needing no credential of DataSync's takes its secret
+        // away, because there is nothing left for DataSync to hold.
+        let secret = if crate::state::azure_blob_authentication_carries_credential(
+            &authentication_type,
+        ) {
+            store.location_secret(
+                &region,
+                &current_secret,
+                crate::state::carries_credential(
+                    input
+                        .sas_configuration
+                        .as_ref()
+                        .map(|sas_configuration| sas_configuration.token.as_str()),
+                ),
+                input.cmk_secret_config.as_ref(),
+                input.custom_secret_config.as_ref(),
+            )
+        } else {
+            crate::state::LocationSecret::None
+        };
+
+        let location = match store.azure_blob_location_mut(&input.location_arn) {
+            Ok(location) => location,
+            Err(refusal) => return Err(refused(refusal)),
+        };
+
+        // Every member the request names replaces what the location held; the rest keep
+        // the value the create (or an earlier update) gave them.
+        location.config.authentication_type = authentication_type;
+        if let Some(blob_type) = input.blob_type {
+            location.config.blob_type = blob_type;
+        }
+        if let Some(access_tier) = input.access_tier {
+            location.config.access_tier = access_tier;
+        }
+        if input.federated_identity.is_some() {
+            location.config.federated_identity = input.federated_identity;
+        }
+        location.config.secret = secret;
+        if let Some(subdirectory) = input.subdirectory {
+            *location.subdirectory = Some(subdirectory);
+        }
+        if let Some(agent_arns) = input.agent_arns {
+            *location.agent_arns = agent_arns;
+        }
+
+        // The URI reports where the location now points — the container it has always
+        // addressed, limited to the virtual directory it is limited to NOW — so it is
+        // rebuilt from what the location holds after the update.
+        *location.location_uri = crate::state::LocationKind::AzureBlob.location_uri(
+            super::create_location_azure_blob::container_global_id(&location.config.container_url),
+            location.subdirectory.as_deref(),
+        );
+
+        Ok(UpdateLocationAzureBlobOutput {})
     }
+}
+
+/// The refusal this request earns from the credential parameters it names, if any.
+///
+/// The three dependencies BETWEEN those members that no shape can state, each holding of
+/// a request that carries them whether it creates a location or changes one: a federated
+/// identity is what DataSync reaches a container with INSTEAD of a shared access
+/// signature, so a request naming both names two credentials for one location; and the
+/// two secret-configuration members are alternatives, so a request can name neither both
+/// of them nor the caller-managed one together with an inline token.
+///
+/// The one rule this update does NOT apply is the create's demand that a
+/// shared-access-signature location name a credential: the secret the location already
+/// holds is that credential, and `CmkSecretConfig` on its own re-encrypts it
+/// (`crate::state::ComAmazonawsDatasyncFmrsserviceState::location_secret`).
+fn credential_parameter_refusal(input: &UpdateLocationAzureBlobInput) -> Option<String> {
+    let cmk = input.cmk_secret_config.is_some();
+    let custom = input.custom_secret_config.is_some();
+    let sas = input.sas_configuration.is_some();
+
+    if input.federated_identity.is_some() && sas {
+        return Some(super::create_location_azure_blob::FEDERATED_IDENTITY_RULE.to_string());
+    }
+    let rule = crate::state::credential_parameter_rule("UpdateLocationAzureBlob");
+    if cmk && custom {
+        return Some(format!(
+            "{rule} Do not provide both parameters for the same request."
+        ));
+    }
+    if custom && sas {
+        return Some(format!(
+            "{rule} Do not provide CustomSecretConfig with SasConfiguration."
+        ));
+    }
+    None
+}
+
+/// A 400 refusal of this request, as every DataSync client failure is modelled, with the
+/// class discriminator every parameter refusal of this service carries.
+fn invalid_request(message: String) -> UpdateLocationAzureBlobError {
+    let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
+    UpdateLocationAzureBlobErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: Some(message),
+        error_code: code.clone(),
+        datasync_error_code: code,
+    })
+    .into()
+}
+
+/// A refusal this request earned from resolving its `LocationArn`, reported through the
+/// modelled client error with the class discriminator `crate::state` gave it.
+fn refused(refusal: crate::state::LocationRefusal) -> UpdateLocationAzureBlobError {
+    UpdateLocationAzureBlobErrorModeled::InvalidRequestException(refusal.into_invalid_request())
+        .into()
 }

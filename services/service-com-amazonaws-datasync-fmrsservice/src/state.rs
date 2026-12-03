@@ -137,6 +137,14 @@ const ARN_NAMESPACE: &str = "datasync";
 /// (`^(arn:…:secretsmanager:<region>:<account>:secret:.*|)$`).
 const SECRETS_MANAGER_ARN_NAMESPACE: &str = "secretsmanager";
 
+/// What the name of a secret DataSync manages on a caller's behalf opens with.
+///
+/// A secret a service manages for a caller is named in a namespace reserved for that
+/// service — the service's own prefix, then `!`, then the identifier it tells its secrets
+/// apart by — which is what keeps such a secret distinguishable from one the caller
+/// created itself and is why the two cannot collide.
+const MANAGED_SECRET_NAME_PREFIX: &str = "datasync!";
+
 /// A `List*` operation's page size when the request declares none.
 ///
 /// `MaxResults` is modelled `0..100` on every one of this service's list operations, so
@@ -596,6 +604,15 @@ impl LocationConfig {
     pub fn as_object_storage_mut(&mut self) -> Option<&mut ObjectStorageLocationConfig> {
         match self {
             Self::ObjectStorage(object_storage) => Some(object_storage),
+            _ => None,
+        }
+    }
+
+    /// The Azure Blob Storage configuration for writing, when that is this location's
+    /// kind — what `UpdateLocationAzureBlob` changes.
+    pub fn as_azure_blob_mut(&mut self) -> Option<&mut AzureBlobLocationConfig> {
+        match self {
+            Self::AzureBlob(azure_blob) => Some(azure_blob),
             _ => None,
         }
     }
@@ -1079,7 +1096,6 @@ pub struct ComAmazonawsDatasyncFmrsserviceState {
     next_location_seq: u64,
     next_task_seq: u64,
     next_execution_seq: u64,
-    next_secret_seq: u64,
 }
 
 impl ComAmazonawsDatasyncFmrsserviceState {
@@ -1102,13 +1118,25 @@ impl ComAmazonawsDatasyncFmrsserviceState {
     }
 
     /// Mint the ARN of the DataSync-managed Secrets Manager secret that holds a
-    /// location's access credential: `secret:datasync-<17 hex digits>`.
+    /// location's access credential.
+    ///
+    /// The secret lives in Secrets Manager and DataSync manages it on the caller's
+    /// behalf, so the ARN has both halves of the form such a secret's ARN carries: a name
+    /// in the namespace the managing service reserves for its own secrets
+    /// ([`MANAGED_SECRET_NAME_PREFIX`]), and the hyphen and six characters Secrets Manager
+    /// "automatically adds … after the secret name" in every ARN it hands out. That
+    /// suffix is part of the ARN a client parses or passes back, so a client that resolves
+    /// the reported ARN, or strips the six characters to recover the secret's name, reads
+    /// the same shape it would have read from Secrets Manager itself.
     pub fn mint_managed_secret_arn(&mut self, region: &str) -> String {
-        self.next_secret_seq += 1;
         ::engine::emulator_arn(
             SECRETS_MANAGER_ARN_NAMESPACE,
             region,
-            &format!("secret:datasync-{seq:017x}", seq = self.next_secret_seq),
+            &format!(
+                "secret:{MANAGED_SECRET_NAME_PREFIX}{name}-{suffix}",
+                name = ::uuid::Uuid::new_v4().hyphenated(),
+                suffix = secrets_manager_arn_suffix(),
+            ),
         )
     }
 
@@ -1365,6 +1393,39 @@ impl ComAmazonawsDatasyncFmrsserviceState {
         &mut self,
         arn: &str,
     ) -> Result<ObjectStorageLocationMut<'_>, LocationRefusal> {
+        self.located_mut(
+            arn,
+            LocationKind::ObjectStorage,
+            LocationConfig::as_object_storage_mut,
+        )
+    }
+
+    /// The Azure Blob Storage location stored under `arn`, borrowed for an update to
+    /// write to. Refused in the same words as the reading lookup.
+    pub fn azure_blob_location_mut(
+        &mut self,
+        arn: &str,
+    ) -> Result<AzureBlobLocationMut<'_>, LocationRefusal> {
+        self.located_mut(
+            arn,
+            LocationKind::AzureBlob,
+            LocationConfig::as_azure_blob_mut,
+        )
+    }
+
+    /// The location stored under `arn` borrowed for WRITING, projected through `pick` —
+    /// the accessor for the kind of location the asking update changes.
+    ///
+    /// The writing half of [`Self::located`], refused on the same two readings and in the
+    /// same words: an ARN this service never minted and an ARN naming another kind of
+    /// location are client errors rather than silent no-ops, so every
+    /// `UpdateLocation*` words those refusals identically.
+    fn located_mut<'a, C>(
+        &'a mut self,
+        arn: &str,
+        kind: LocationKind,
+        pick: fn(&'a mut LocationConfig) -> Option<&'a mut C>,
+    ) -> Result<LocationMut<'a, C>, LocationRefusal> {
         let Location {
             location_uri,
             subdirectory,
@@ -1375,10 +1436,8 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             .locations
             .get_mut(arn)
             .ok_or_else(|| LocationRefusal::not_found(arn))?;
-        let config = config.as_object_storage_mut().ok_or_else(|| {
-            LocationRefusal::kind_mismatch(arn, LocationKind::ObjectStorage)
-        })?;
-        Ok(ObjectStorageLocationMut {
+        let config = pick(config).ok_or_else(|| LocationRefusal::kind_mismatch(arn, kind))?;
+        Ok(LocationMut {
             location_uri,
             subdirectory,
             agent_arns,
@@ -1555,6 +1614,55 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
 /// [`ComAmazonawsDatasyncFmrsserviceState::location_secret`] from the same question.
 pub fn carries_credential(token: Option<&str>) -> bool {
     token.is_some_and(|token| !token.is_empty())
+}
+
+/// The authentication method that makes an Azure Blob Storage location's access depend on
+/// a credential DataSync holds, as the modelled `AzureBlobAuthenticationType` enum spells
+/// it (`SAS | NONE | OIDC`).
+pub const AZURE_BLOB_SAS_AUTHENTICATION_TYPE: &str = "SAS";
+
+/// Whether an Azure Blob Storage location authenticating this way holds a credential of
+/// its own at all.
+///
+/// The credential such a location keeps is a shared access signature, which DataSync
+/// presents only under the authentication method named for it: the other modelled values
+/// reach the container without one — `NONE` anonymously, `OIDC` with a token DataSync
+/// exchanges the federated identity for — so a location authenticating any other way
+/// holds no secret, and a read of it reports none.
+pub fn azure_blob_authentication_carries_credential(authentication_type: &str) -> bool {
+    authentication_type == AZURE_BLOB_SAS_AUTHENTICATION_TYPE
+}
+
+/// The rule both secret-configuration members document, as they word it, for the
+/// `operation` whose request names them.
+///
+/// It opens every refusal a combination of those members earns, so the create and the
+/// update of one kind of location word that refusal identically apart from the operation
+/// each names.
+pub fn credential_parameter_rule(operation: &str) -> String {
+    let article = if operation.starts_with(['A', 'E', 'I', 'O', 'U']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!(
+        "You can use either CmkSecretConfig (with SasConfiguration) or CustomSecretConfig \
+         (without SasConfiguration) to provide credentials for {article} {operation} request."
+    )
+}
+
+/// The six characters Secrets Manager ends a secret's ARN with.
+///
+/// Drawn from the ASCII letters and digits that service's own suffixes carry, from the
+/// random bytes of a version-4 UUID, so two secrets minted in a row carry unrelated
+/// suffixes the way Secrets Manager's do.
+fn secrets_manager_arn_suffix() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const SUFFIX_LEN: usize = 6;
+    ::uuid::Uuid::new_v4().as_bytes()[..SUFFIX_LEN]
+        .iter()
+        .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
+        .collect()
 }
 
 /// A `SystemTime` as the modelled `Time` timestamp.
@@ -1876,16 +1984,27 @@ impl LocationRefusal {
     }
 }
 
-/// An object storage location borrowed for an update: the members every location has
-/// that `UpdateLocationObjectStorage` can change, beside the object storage
-/// configuration it changes the rest of.
+/// A location borrowed for an update: the members EVERY location has that an
+/// `UpdateLocation*` can change, beside the per-kind configuration `C` it changes the
+/// rest of.
+///
+/// One reading for every kind of location whose update is implemented, so each of them
+/// writes the shared members the same way.
 #[derive(Debug)]
-pub struct ObjectStorageLocationMut<'a> {
+pub struct LocationMut<'a, C> {
     pub location_uri: &'a mut String,
     pub subdirectory: &'a mut Option<String>,
     pub agent_arns: &'a mut Vec<String>,
-    pub config: &'a mut ObjectStorageLocationConfig,
+    pub config: &'a mut C,
 }
+
+/// An object storage location borrowed for an update — what
+/// `UpdateLocationObjectStorage` writes.
+pub type ObjectStorageLocationMut<'a> = LocationMut<'a, ObjectStorageLocationConfig>;
+
+/// An Azure Blob Storage location borrowed for an update — what
+/// `UpdateLocationAzureBlob` writes.
+pub type AzureBlobLocationMut<'a> = LocationMut<'a, AzureBlobLocationConfig>;
 
 /// The task options a `CreateTask` that declared none ends up with.
 ///

@@ -260,8 +260,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // Where this location's credential ends up. The SAS token itself is neither
             // stored nor reported: DataSync keeps it in a Secrets Manager secret, and
-            // the location record holds only that secret's ARN.
-            let secret = if let Some(custom) = input.custom_secret_config {
+            // the location record holds only that secret's ARN. A location whose
+            // authentication method needs no credential of DataSync's keeps none
+            // whatever the request named
+            // (`crate::state::azure_blob_authentication_carries_credential`).
+            let secret = if !crate::state::azure_blob_authentication_carries_credential(
+                &input.authentication_type,
+            ) {
+                crate::state::LocationSecret::None
+            } else if let Some(custom) = input.custom_secret_config {
                 crate::state::LocationSecret::Customer {
                     secret_arn: custom.secret_arn,
                     secret_access_role_arn: custom.secret_access_role_arn,
@@ -324,10 +331,6 @@ const DEFAULT_BLOB_TYPE: &str = "BLOCK";
 /// objects into the hot tier unless the request asks for one of the colder ones.
 const DEFAULT_ACCESS_TIER: &str = "HOT";
 
-/// The authentication method that makes a location's access depend on a credential, as
-/// the modelled `AzureBlobAuthenticationType` enum spells it (`SAS | NONE | OIDC`).
-const SAS_AUTHENTICATION_TYPE: &str = "SAS";
-
 /// The refusal a request earns from the credential parameters it names, if any.
 ///
 /// Three rules, each of them a dependency between members that the shapes alone cannot
@@ -353,22 +356,27 @@ fn credential_parameter_refusal(input: &CreateLocationAzureBlobInput) -> Option<
     if input.federated_identity.is_some() && sas {
         return Some(FEDERATED_IDENTITY_RULE.to_string());
     }
-    if input.authentication_type == SAS_AUTHENTICATION_TYPE && !sas && !cmk && !custom {
+    if input.authentication_type == crate::state::AZURE_BLOB_SAS_AUTHENTICATION_TYPE
+        && !sas
+        && !cmk
+        && !custom
+    {
         return Some(MISSING_SAS_CREDENTIAL_REFUSAL.to_string());
     }
+    let rule = crate::state::credential_parameter_rule("CreateLocationAzureBlob");
     if cmk && custom {
         return Some(format!(
-            "{CREDENTIAL_PARAMETER_RULE} Do not provide both parameters for the same request."
+            "{rule} Do not provide both parameters for the same request."
         ));
     }
     if custom && sas {
         return Some(format!(
-            "{CREDENTIAL_PARAMETER_RULE} Do not provide CustomSecretConfig with SasConfiguration."
+            "{rule} Do not provide CustomSecretConfig with SasConfiguration."
         ));
     }
     if cmk && !sas {
         return Some(format!(
-            "{CREDENTIAL_PARAMETER_RULE} Do not provide CmkSecretConfig without SasConfiguration."
+            "{rule} Do not provide CmkSecretConfig without SasConfiguration."
         ));
     }
     None
@@ -381,19 +389,17 @@ const MISSING_SAS_CREDENTIAL_REFUSAL: &str = "Invalid parameter: SasConfiguratio
      CustomConfiguration needs to be provided when authentication type is SAS for Azure \
      Blob locations..";
 
-/// The rule the `FederatedIdentity` member documents, as it words it.
-const FEDERATED_IDENTITY_RULE: &str =
+/// The rule the `FederatedIdentity` member documents, as it words it. The update of an
+/// Azure Blob Storage location refuses the same pair with the same sentence.
+pub const FEDERATED_IDENTITY_RULE: &str =
     "Provide either FederatedIdentity or SasConfiguration, but not both.";
-
-/// The rule both secret-configuration members document, as they word it, and the first
-/// sentence of every refusal above.
-const CREDENTIAL_PARAMETER_RULE: &str = "You can use either CmkSecretConfig (with \
-     SasConfiguration) or CustomSecretConfig (without SasConfiguration) to provide \
-     credentials for a CreateLocationAzureBlob request.";
 
 /// The GLOBAL_ID of an Azure Blob Storage container: everything after the scheme of the
 /// modelled `ContainerUrl`, which is `https://<host>/<container>`.
-fn container_global_id(container_url: &str) -> &str {
+///
+/// `UpdateLocationAzureBlob` rebuilds the same URI from the container the location
+/// already holds, so both operations read the container the one way.
+pub fn container_global_id(container_url: &str) -> &str {
     container_url
         .split_once("://")
         .map_or(container_url, |(_, after_scheme)| after_scheme)

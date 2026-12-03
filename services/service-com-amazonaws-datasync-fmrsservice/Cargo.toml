@@ -36,6 +36,9 @@ aws-sdk-s3 = { version = "1", default-features = false }
 # Percent-encodes the `x-amz-tagging` a transfer writes a destination object's tag set
 # in: that header's value is URL-encoded query parameters (`state::transfer`).
 percent-encoding = "2"
+# The random bytes of the six-character suffix every Secrets Manager secret ARN ends in,
+# which the ARN of a DataSync-managed secret carries too (`state::mint_managed_secret_arn`).
+uuid = { version = "1", features = ["v4"] }
 # The AWS SDK for Amazon EFS, driven over the same in-process callback: the file system an
 # Amazon EFS location references is a resource of THAT service, so the create resolves it
 # with `DescribeFileSystems` before it stores the location (`state::efs_file_system`). Only
