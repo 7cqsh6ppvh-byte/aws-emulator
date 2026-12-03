@@ -606,19 +606,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             // that is already locked, you will receive a
                             // ResourceInUseException error."
                             //
+                            // Being in use is a property of the ENTITY, so the
+                            // question asked here is whether anything this
+                            // catalog runs over that entity is still in flight
+                            // (`crate::state::entity_in_use`): a change set
+                            // targeting it, or an assessment of it, whose run
+                            // the changes of this set would rewrite the entity
+                            // underneath. Either answer refuses the start with
+                            // the resource-in-use fault this operation models,
+                            // naming the run that holds the entity.
+                            //
                             // The lock is held on the entity ID, and a running
                             // change set holds the ids of the entities it is
                             // still CREATING as well as the ids of the ones it
                             // found: a change set writes its entities into the
-                            // catalog only once it succeeds. So the lock is
+                            // catalog only once it succeeds. So this is
                             // consulted BEFORE the catalog is read — an id a
                             // change set in flight holds names an entity being
                             // worked on, not a missing one.
-                            if let Some(holder) = store.locking_change_set(entity_id) {
-                                return Err(StartChangeSetErrorModeled::ResourceInUseException(
-                                    crate::state::entity_locked(entity_id, holder),
-                                )
-                                .into());
+                            if let Some(in_use) = store.entity_in_use(entity_id, now) {
+                                return Err(
+                                    StartChangeSetErrorModeled::ResourceInUseException(in_use)
+                                        .into(),
+                                );
                             }
                             let Some(entity) = store.resolve_identifier(identifier) else {
                                 return Err(
@@ -661,10 +671,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            // The lock is judged where the entity is resolved, above: an id
-            // this call MINTED is held by nothing (`mint_entity_id` skips
-            // every id a running change set reserved), and an id a change
-            // NAMED was refused there if a change set in flight holds it.
+            // The entity each change acts on is judged in use where it is
+            // resolved, above: an id this call MINTED is held by nothing
+            // (`mint_entity_id` skips every id a running change set reserved,
+            // and no assessment can name an id the catalog has never held),
+            // and an id a change NAMED was refused there if a change set or an
+            // assessment in flight holds it.
 
             changes.push(crate::state::ChangeRecord {
                 change_type: change.change_type.clone(),

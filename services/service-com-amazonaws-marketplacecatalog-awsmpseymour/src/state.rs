@@ -2810,6 +2810,32 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
             .map(|record| record.id.as_str())
     }
 
+    /// What holds the entity `entity_id` in use as of `now`, as the modelled
+    /// `ResourceInUseException` a start against it is refused with — `None`
+    /// when nothing holds it.
+    ///
+    /// Being in use is a property of the ENTITY and not of one operation: the
+    /// entity is in use while work this catalog runs over it is in flight, of
+    /// either kind it runs — a change set targeting it
+    /// ([`Self::locking_change_set`]) or an assessment of it
+    /// ([`Self::running_assessment_of`]). Every start that would write that
+    /// entity asks this one question, so the two halves of the rule are
+    /// answered together wherever it is asked and neither start can see the
+    /// entity as free while the other kind of run holds it. A change set in
+    /// flight is reported first because it holds the ids of the entities it is
+    /// still creating too, so it answers for ids no assessment could name.
+    pub fn entity_in_use(
+        &self,
+        entity_id: &str,
+        now: SystemTime,
+    ) -> Option<ResourceInUseException> {
+        if let Some(holder) = self.locking_change_set(entity_id) {
+            return Some(entity_locked(entity_id, holder));
+        }
+        self.running_assessment_of(entity_id, now)
+            .map(|running| assessment_in_progress(entity_id, running))
+    }
+
     /// How many assessments of this account are still running as of `now` —
     /// the open requests [`OPEN_ASSESSMENT_LIMIT`] bounds.
     pub fn open_assessments(&self, now: SystemTime) -> usize {

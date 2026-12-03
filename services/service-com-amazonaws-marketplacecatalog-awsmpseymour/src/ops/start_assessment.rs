@@ -330,24 +330,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "when a ChangeSet is running, all the entities targeted by the
         // different changes are locked until the change set has completed
-        // (either succeeded, cancelled, or failed)". The lock is held on the
-        // ENTITY, not on starting another change set: an assessment is a run
-        // over the delivery option that entity delivers, which a change set in
-        // flight is still rewriting, so starting one against a locked entity is
-        // refused with the resource-in-use fault this operation models — stated
-        // the way the sibling start states it
-        // (`crate::state::entity_locked`), naming the change set that holds the
-        // lock so the caller can read it back with `DescribeChangeSet`.
+        // (either succeeded, cancelled, or failed)". Being in use is a property
+        // of the ENTITY rather than of one operation, so the question asked
+        // here is the one the sibling start asks
+        // (`crate::state::entity_in_use`): whether anything this catalog runs
+        // over that entity is still in flight — a change set targeting it,
+        // which is still rewriting the delivery option this run would assess,
+        // or an assessment of it already running. Either answer refuses the
+        // start with the resource-in-use fault this operation models, naming
+        // the run that holds the entity so the caller can read it back.
         //
-        // Consulted BEFORE the catalog is read, for the reason the sibling
+        // Consulted BEFORE the catalog is read, for the reason the lock half
         // gives: a running change set holds the ids of the entities it is still
         // CREATING as well as the ids of the ones it found, so an id it holds
         // names an entity being worked on, not a missing one.
-        if let Some(holder) = store.locking_change_set(&input.entity_id) {
-            return Err(StartAssessmentErrorModeled::ResourceInUseException(
-                crate::state::entity_locked(&input.entity_id, holder),
-            )
-            .into());
+        if let Some(in_use) = store.entity_in_use(&input.entity_id, now) {
+            return Err(StartAssessmentErrorModeled::ResourceInUseException(in_use).into());
         }
 
         let Some(entity) = store.entities.get(&input.entity_id) else {
@@ -370,17 +368,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "FrameworkId",
                     format!("the {framework} framework does not assess a {entity_type}"),
                 ),
-            )
-            .into());
-        }
-
-        // The entity is in use for as long as an assessment of it is running,
-        // so a second start against the same entity is refused with the
-        // resource-in-use fault this operation models.
-        if let Some(running) = store.running_assessment_of(&input.entity_id, now) {
-            let running = running.to_string();
-            return Err(StartAssessmentErrorModeled::ResourceInUseException(
-                crate::state::assessment_in_progress(&input.entity_id, &running),
             )
             .into());
         }
