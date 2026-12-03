@@ -5,20 +5,23 @@
 //! for again, deleted, waited out — and then the refusals the name it no longer holds is owed.
 //!
 //! RULE: a report of this service answers the state the clock owes its records at the instant
-//! it answers, so the ONE read a client takes after a mutating call reports the settled state;
-//! an integer member a request set is reported back exactly as it was sent, at every stage and
-//! by every answer that carries it; a member the request leaves out keeps the value the
-//! resource was running; and once the resource is gone, every operation addressing its name is
-//! refused with the modelled not-found fault naming it.
+//! it answers — it waits for nothing and it schedules nothing — so ONE read taken once the
+//! outstanding change has fallen due reports the settled state; an integer member a request set
+//! is reported back exactly as it was sent, at every stage and by every answer that carries it;
+//! a member the request leaves out keeps the value the resource was running; and once the
+//! resource is gone, every operation addressing its name is refused with the modelled not-found
+//! fault naming it.
 //!
 //! Why a suite of its own: a client written against AWS waits for a lifecycle status by polling
 //! the matching report on an AWS-sized interval (tens of seconds), so a flow that chains three
-//! such waits — create, modify, delete — costs that client three whole intervals if a report
-//! answers the transient status while the change it is waiting for is already scheduled, and is
-//! indistinguishable from a resource that never settles. What this suite counts is CALLS, not
-//! seconds: exactly one read per stage, which is a property of the emulator and not of how fast
-//! the host runs. The integer round trip rides along, because the stage a client cannot reach
-//! without converging first is the one where it reads back the value it just set.
+//! such waits — create, modify, delete — is where a report that answered the transient status
+//! for a change already carried through would cost that client a whole interval per stage. What
+//! this suite counts is CALLS, not seconds: exactly one read per stage, taken after the span
+//! the clock owes that stage is MADE due rather than waited out
+//! ([`release_pending_changes`], the harness's own time compression), so what it asserts is a
+//! property of the emulator and not of how fast the host runs. The integer round trip rides
+//! along, because the stage a client cannot reach without converging first is the one where it
+//! reads back the value it just set.
 //!
 //! What it adds to its siblings: [`crate::report_converges_without_a_poll_interval`] counts the
 //! reads of a CREATE (and of the snapshot round trip) and

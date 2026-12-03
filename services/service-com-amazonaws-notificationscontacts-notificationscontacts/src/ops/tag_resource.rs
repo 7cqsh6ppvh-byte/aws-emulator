@@ -6,9 +6,13 @@
 //! This is a MUTATING operation: the pairs are MERGED into the tag set already on the
 //! record — a key the request repeats takes the request's value, and a key the request
 //! does not mention keeps the value it had — so two tag calls naming different keys
-//! both survive. A well-formed ARN naming no stored contact is the modelled 404, and
-//! the stored set is kept inside the modelled `TagMap` bound, because
-//! `ListTagsForResource` reports it through a member carrying that same bound.
+//! both survive. A well-formed ARN naming no stored contact is refused by the shared
+//! tagging frontend in front of this service, under ITS own unmodelled
+//! `NotFoundException` at 404 — NOT this operation's modelled
+//! `ResourceNotFoundException` (see `crate::state::tagged_resource_not_found`, which
+//! words that refusal for every ARN-addressed tag operation). The stored set is kept
+//! inside the modelled `TagMap` bound, because `ListTagsForResource` reports it through
+//! a member carrying that same bound.
 //!
 //! Tags are resource metadata held beside the contact: the modelled `EmailContact`
 //! shape reports none of them, so tagging leaves every member of the contact itself —

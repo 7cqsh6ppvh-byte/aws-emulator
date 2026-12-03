@@ -18,7 +18,9 @@
 //!   contact never carried removes nothing and still succeeds.
 //! * Both are writes to the contact's tag set only: the members the `EmailContact`
 //!   shape reports — including `updateTime` — are untouched, and a well-formed ARN
-//!   naming no stored contact is the modelled 404.
+//!   naming no stored contact is the shared tagging frontend's own 404
+//!   ([`TAGGING_NOT_FOUND_CODE`]) rather than the `ResourceNotFoundException` this
+//!   model declares for the two.
 //!
 //! Both successes answer [`TAG_MUTATION_SUCCESS_STATUS`]; the suite that owns that
 //! rule, and the framing of a bodyless answer, is `tests/all/tag_mutation_success_status.rs`.
@@ -28,10 +30,11 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use crate::email_contacts::{
-    as_millis, call, create_ok, emulator, error_code, get_ok, label, unknown_arn, Emulator,
+    as_millis, call, create_ok, delete, emulator, error_code, get, get_ok, label, unknown_arn,
+    Emulator,
 };
 use crate::resource_tags::{
-    create_tagged, pair, tag_map, tags_ok, MAX_TAGS, MAX_TAG_KEY_LEN, MAX_TAG_VALUE_LEN,
+    create_tagged, list_tags, pair, tag_map, tags_ok, MAX_TAGS, MAX_TAG_KEY_LEN, MAX_TAG_VALUE_LEN,
     TAGGING_NOT_FOUND_CODE, TAGGING_NOT_FOUND_STATUS,
 };
 
@@ -569,5 +572,117 @@ async fn a_merge_past_the_modelled_tag_map_maximum_is_refused_and_persists_nothi
         reported.contains_key("one-too-many") && !reported.contains_key("stored-000"),
         "case \"a new key into the freed slot\": the freed key must be gone and the new one \
          present, got {reported:?}"
+    );
+}
+
+/// RULE: which not-found shape a refusal carries follows from the PLANE that answered, not
+/// from the resource that went missing. An ARN-addressed tag call whose well-formed ARN
+/// resolves to no stored resource is refused by the shared tagging frontend in front of this
+/// service, under that frontend's own [`TAGGING_NOT_FOUND_CODE`] at
+/// [`TAGGING_NOT_FOUND_STATUS`], carrying neither of the resource members this model's
+/// `ResourceNotFoundException` has; the very same ARN handed to an operation that resolves
+/// the CONTACT is refused under `ResourceNotFoundException`, which does name the ARN the
+/// request carried. Neither refusal writes anything, so the ARN stays unresolvable on both
+/// planes and the contact that does exist keeps its tag set and its reported members.
+///
+/// The rows differ along what the rule generalises over: the plane that answers (the tag
+/// plane and the contact plane), the operation and its HTTP method (POST, DELETE, GET), and
+/// how the ARN came to resolve to nothing (two well-formed ids this store never minted, and
+/// one it minted and then deleted).
+#[tokio::test]
+async fn the_not_found_shape_follows_from_the_plane_that_answers() {
+    let em = emulator();
+    let kept = tag_map([pair("keep", "me")]);
+    let keeper = create_tagged(&em, "keeper", Some(&kept)).await;
+    let before = get_ok(&em, &keeper).await;
+
+    let removed = create_ok(&em, "doomed", "doomed@example.com").await;
+    assert_eq!(
+        delete(&em, &removed).await.0,
+        200,
+        "the delete that makes {removed} unresolvable must succeed"
+    );
+
+    for (origin, arn) in [
+        ("this store never minted", unknown_arn('m')),
+        ("this store never minted, with another well-formed id", unknown_arn('4')),
+        ("this store minted and then deleted", removed.clone()),
+    ] {
+        for (operation, (status, body)) in [
+            (
+                "TagResource",
+                tag(&em, &arn, &tag_map([pair("team", "ghost")])).await,
+            ),
+            ("UntagResource", untag(&em, &arn, &keys(&["team"])).await),
+            ("ListTagsForResource", list_tags(&em, &arn).await),
+        ] {
+            let case = format!("{operation} on an arn {origin}");
+            assert_eq!(
+                status, TAGGING_NOT_FOUND_STATUS,
+                "case {case:?}: the tag plane must answer {TAGGING_NOT_FOUND_STATUS}, got \
+                 {status} / {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                TAGGING_NOT_FOUND_CODE,
+                "case {case:?}: expected {TAGGING_NOT_FOUND_CODE}, got {body:?}"
+            );
+            // The tagging frontend's shape is not this model's, so it has neither of the
+            // members `ResourceNotFoundException` reports.
+            assert_eq!(
+                (body.get("resourceId"), body.get("resourceType")),
+                (None, None),
+                "case {case:?}: the tagging frontend's refusal carries no resource members, \
+                 got {body:?}"
+            );
+        }
+
+        for (operation, (status, body)) in [
+            ("GetEmailContact", get(&em, &arn).await),
+            ("DeleteEmailContact", delete(&em, &arn).await),
+        ] {
+            let case = format!("{operation} on an arn {origin}");
+            assert_eq!(
+                status, 404,
+                "case {case:?}: an unresolvable contact must be a 404, got {status} / {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {case:?}: the contact plane must answer its modelled shape, got {body:?}"
+            );
+            assert_eq!(
+                body.get("resourceId").and_then(Value::as_str),
+                Some(arn.as_str()),
+                "case {case:?}: resourceId must name the arn the request carried, got {body:?}"
+            );
+        }
+
+        // No refused call brought a record into existence: the ARN still resolves to
+        // nothing on either plane.
+        let (status, body) = list_tags(&em, &arn).await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (TAGGING_NOT_FOUND_STATUS, TAGGING_NOT_FOUND_CODE.to_string()),
+            "case {origin:?}: a refused tag call must persist no resource, got {status} / {body:?}"
+        );
+        let (status, body) = get(&em, &arn).await;
+        assert_eq!(
+            status, 404,
+            "case {origin:?}: a refused tag call must create no contact, got {status} / {body:?}"
+        );
+    }
+
+    // The contact that does exist is untouched by every refusal above.
+    let reported = tags_ok(&em, &keeper).await;
+    assert_eq!(
+        reported, kept,
+        "the surviving contact must still report its own tags, got {reported:?}"
+    );
+    let after = get_ok(&em, &keeper).await;
+    assert_eq!(
+        as_millis(&after, "updateTime"),
+        as_millis(&before, "updateTime"),
+        "a refusal elsewhere must not touch updateTime, got {after:?}"
     );
 }

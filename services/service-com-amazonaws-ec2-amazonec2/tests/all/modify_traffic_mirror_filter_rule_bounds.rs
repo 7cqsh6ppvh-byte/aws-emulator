@@ -302,6 +302,14 @@ async fn every_published_bound_of_an_assigned_value_is_honoured() {
             )]),
         },
         BoundCase {
+            case: "a rule number one past the ceiling of the set",
+            assigned: vec![param("RuleNumber", &(MAX_RULE_NUMBER + 1).to_string())],
+            outcome: Outcome::Refused(
+                ec2::state::INVALID_PARAMETER_VALUE,
+                vec![rule_number_out_of_range_message(MAX_RULE_NUMBER + 1)],
+            ),
+        },
+        BoundCase {
             case: "a protocol at the bottom of the protocol space",
             assigned: vec![param("Protocol", "0")],
             outcome: Outcome::Committed(vec![("protocol", Some("0".to_string()))]),

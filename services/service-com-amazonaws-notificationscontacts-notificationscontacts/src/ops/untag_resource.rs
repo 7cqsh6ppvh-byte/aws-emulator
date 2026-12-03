@@ -6,7 +6,11 @@
 //! MUTATING operation, and it is `@idempotent`: every key the request names is absent
 //! from the contact's tag set afterwards, so naming a key the contact does not carry
 //! removes nothing and still succeeds, while every key the request does NOT name keeps
-//! its value. A well-formed ARN naming no stored contact is the modelled 404.
+//! its value. A well-formed ARN naming no stored contact is refused by the shared
+//! tagging frontend in front of this service, under ITS own unmodelled
+//! `NotFoundException` at 404 — NOT this operation's modelled `ResourceNotFoundException`
+//! (see `crate::state::tagged_resource_not_found`, which words that refusal for every
+//! ARN-addressed tag operation).
 //!
 //! Tags are resource metadata held beside the contact: the modelled `EmailContact`
 //! shape reports none of them, so untagging leaves every member of the contact itself —

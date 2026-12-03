@@ -226,7 +226,7 @@ async fn each_contact_reports_only_its_own_tags() {
 }
 
 #[tokio::test]
-async fn an_arn_naming_no_stored_contact_is_a_modelled_404() {
+async fn an_arn_naming_no_stored_contact_is_the_tag_planes_404() {
     let em = emulator();
     let tagged = create_tagged(&em, "survivor", Some(&tag_map([pair("keep", "me")]))).await;
 

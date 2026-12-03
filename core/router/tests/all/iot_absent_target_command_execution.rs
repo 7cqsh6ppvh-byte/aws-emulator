@@ -26,8 +26,10 @@
 //! nothing of it at all, and the authorization refusal is what addressing it earns again.
 //!
 //! The rows differ along what the rule generalises over: whether the start arms a timer and
-//! how long for (the modelled minimum of 1 second, none at all, and a span no case waits
-//! out), the form of the absent device's name (`ThingName`: len 1..128,
+//! how long for (none at all, and a span no walk outlasts — with the modelled minimum of 1
+//! second armed on an execution of its own, beside the row that waits a timer out, so the
+//! calls that read an execution BEFORE it fires never share that one-second budget), the form
+//! of the absent device's name (`ThingName`: len 1..128,
 //! `^[a-zA-Z0-9:_-]+$`), and whether a device ever reports an outcome for the execution.
 //!
 //! Assembling the router costs stack (see `boot_serve.rs`), so it is built — and the
@@ -61,6 +63,17 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long the poll waits between two looks.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The shortest timer `StartCommandExecution$executionTimeoutSeconds` admits
+/// (`CommandExecutionTimeoutInSeconds`, `range 1..`), which is the one the row that waits a
+/// timer out arms — on an execution of its OWN, started immediately before that wait.
+const SHORTEST_TIMER_SECONDS: i64 = 1;
+
+/// A timer far longer than any walk of this suite takes, for a row whose assertions are about
+/// an execution that has NOT timed out: the span a row arms is the only tight one in this
+/// suite, so an execution the walk reads as `CREATED` carries a timer that cannot fire while
+/// it is being read, however loaded the host is.
+const TIMER_NO_WALK_OUTLASTS: i64 = 1_800;
 
 /// The service's wording for a delete of an execution that has not become deletable,
 /// spelled out here rather than read from the crate under test.
@@ -101,10 +114,11 @@ struct AbsentTargetCase {
 
 const ABSENT_TARGET_CASES: &[AbsentTargetCase] = &[
     AbsentTargetCase {
-        case: "the shortest timer the model admits, which no device ever picks up",
+        case: "a timer the walk cannot outlast, with the shortest the model admits waited out \
+               beside it",
         command_id: "ghost-reboot",
         thing_name: "ghost-laser-1",
-        timeout_seconds: Some(1),
+        timeout_seconds: Some(TIMER_NO_WALK_OUTLASTS),
         waits_for_the_timer: true,
         device_reports_an_outcome: false,
     },
@@ -120,7 +134,7 @@ const ABSENT_TARGET_CASES: &[AbsentTargetCase] = &[
         case: "a timer no case waits out, so the execution stays CREATED",
         command_id: "ghost-eject",
         thing_name: "GHOST-laser-3",
-        timeout_seconds: Some(1_800),
+        timeout_seconds: Some(TIMER_NO_WALK_OUTLASTS),
         waits_for_the_timer: false,
         device_reports_an_outcome: false,
     },
@@ -335,12 +349,41 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                 );
 
                 if case.waits_for_the_timer {
+                    // The MINIMUM timer the model admits gets an execution of its OWN,
+                    // started here and waited out at once. Every assertion above is about an
+                    // execution that has NOT timed out, so none of them may share a budget
+                    // with a timer that is about to fire: on a loaded host any of those calls
+                    // could land after one second had passed, and the walk would read
+                    // `TIMED_OUT` where it asked about `CREATED`.
+                    let armed = json!({
+                        "targetArn": target,
+                        "commandArn": command,
+                        "parameters": { "mode": { "S": "reboot" } },
+                        "executionTimeoutSeconds": SHORTEST_TIMER_SECONDS,
+                    });
+                    let (status, _, rendered, parsed) =
+                        device("POST", "/command-executions".to_string(), armed.to_string());
+                    assert_eq!(
+                        status, 200,
+                        "case {label:?}: a start arming the shortest timer the model admits \
+                         must answer 200, got {status} with {rendered}"
+                    );
+                    let armed_id = parsed["executionId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    assert!(
+                        !armed_id.is_empty() && armed_id != execution_id,
+                        "case {label:?}: that start must mint an executionId of its own, got \
+                         {rendered}"
+                    );
+
                     // "A timer is started as soon as the command execution is created…it
                     // will automatically update to TIMED_OUT": the poll looks again until
                     // the transition the deadline owes is reported.
                     let started_looking = Instant::now();
                     let last = loop {
-                        let (status, _, rendered, polled) = read(&execution_id, &target);
+                        let (status, _, rendered, polled) = read(&armed_id, &target);
                         let seen = format!("{status} with {rendered}");
                         if status == 200 && polled["status"].as_str() == Some("TIMED_OUT") {
                             break None;
@@ -354,6 +397,29 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                         last.is_none(),
                         "case {label:?}: an execution no device picked up must reach \
                          TIMED_OUT, last answer was {last:?}"
+                    );
+
+                    // The timer it was given is the one it was reported with, and the
+                    // transition is the clock's: the execution the walk goes on with is
+                    // untouched by it.
+                    let (status, _, rendered, timed_out) = read(&armed_id, &target);
+                    assert_eq!(
+                        (
+                            status,
+                            timed_out["executionTimeoutSeconds"].as_i64(),
+                            timed_out["targetArn"].as_str(),
+                        ),
+                        (200, Some(SHORTEST_TIMER_SECONDS), Some(target.as_str())),
+                        "case {label:?}: the timed-out execution must report the timer it was \
+                         given and the target it was started against, got {status} with \
+                         {rendered}"
+                    );
+                    let (status, _, rendered, still_created) = read(&execution_id, &target);
+                    assert_eq!(
+                        (status, still_created["status"].as_str()),
+                        (200, Some("CREATED")),
+                        "case {label:?}: a sibling execution's timer must not move this one, \
+                         got {status} with {rendered}"
                     );
                 }
 

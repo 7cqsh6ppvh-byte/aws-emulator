@@ -381,7 +381,7 @@ async fn one_refused_element_refuses_the_whole_list() {
 
 /// An element outside the pattern fails the INPUT shape, so it is refused whatever
 /// resource the ARN names — while the same list with every element admitted earns the
-/// modelled 404 for an ARN naming no contact.
+/// tagging frontend's own 404 ([`TAGGING_NOT_FOUND_CODE`]) for an ARN naming no contact.
 #[tokio::test]
 async fn a_refused_element_is_judged_before_the_contact_is_resolved() {
     let em = emulator();

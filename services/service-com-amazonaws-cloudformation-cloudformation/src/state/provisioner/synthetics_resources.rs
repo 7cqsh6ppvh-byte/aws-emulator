@@ -309,15 +309,18 @@ pub(super) async fn create_synthetics_group(
 ///
 /// `StartCanaryAfterCreation` is no member of `CreateCanary`: it is the `StartCanary` call a
 /// client makes once the canary is `READY`, which is what this makes — made ONCE, whichever
-/// pass of the walk gets there first, because that service refuses the second start of a
-/// canary that is already running.
+/// pass of the walk gets there first, because that service refuses the second start of a canary
+/// that is already running. The readiness of one resource is asked for as often as the wait on
+/// it is advanced, so a refused start is judged on the state that service reports AFTERWARDS
+/// rather than taken for the provider's failure: a canary the refusal left out of `READY` was
+/// started, and only one still resting there was not started at all.
 pub(super) async fn canary_readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     physical_resource_id: &str,
     declared: Option<&Value>,
 ) -> Result<Readiness, Refusal> {
-    let Some(canary) = held_canary(ctx, region, physical_resource_id).await? else {
+    let Some(reported) = reported_canary_state(ctx, region, physical_resource_id).await? else {
         // The canary the create answered for is gone: nothing is going to bring it up.
         return Ok(Readiness::Failed(unstabilised_reason(
             SYNTHETICS_CANARY,
@@ -325,50 +328,87 @@ pub(super) async fn canary_readiness(
             None,
         )));
     };
-    let status = canary.get("Status").cloned().unwrap_or(Value::Null);
-    let state = reported_text(&status, "State").unwrap_or_default();
-    match state.as_str() {
-        CANARY_READY => {
-            if starts_after_creation(declared) {
-                if let Err(refusal) = start_canary(ctx, region, physical_resource_id).await {
-                    // The start a creation owes a canary is owed ONCE, and this readiness
-                    // question is asked again on every pass of the stabilisation walk — two
-                    // passes that both find the canary `READY` therefore both ask for the
-                    // start, and that service resolves concurrent starts of one canary to a
-                    // single winner, refusing the loser the conflict of a canary that is
-                    // already running. So what a refused start means is read off the canary
-                    // itself: one that service now reports RUNNING (or STOPPED, having
-                    // finished the run) was started, by this pass or by the one beside it, and
-                    // the resource is up. Every other refusal is the provider's failure and is
-                    // reported as the refusal it is.
-                    let state = held_canary(ctx, region, physical_resource_id)
-                        .await?
-                        .map(|canary| {
-                            reported_text(&canary.get("Status").cloned().unwrap_or(Value::Null), "State")
-                                .unwrap_or_default()
-                        })
-                        .unwrap_or_default();
-                    return match state.as_str() {
-                        CANARY_RUNNING | CANARY_STOPPED => Ok(Readiness::Ready),
-                        _ => Ok(Readiness::Refused(refusal)),
-                    };
+    if reported.state != CANARY_READY || !starts_after_creation(declared) {
+        return Ok(readiness_of(&reported, physical_resource_id));
+    }
+    match start_canary(ctx, region, physical_resource_id).await {
+        Ok(()) => Ok(Readiness::Ready),
+        Err(refusal) => {
+            // The start this probe's own read admitted was refused, so something moved the
+            // canary between the two calls: this readiness question is asked again on every
+            // pass of the stabilisation walk, two passes that both find the canary `READY`
+            // both ask for the start, and that service resolves concurrent starts of one
+            // canary to a single winner — refusing the loser the conflict of a canary that is
+            // already running. What decides is therefore the state that service reports NOW,
+            // which is the whole evidence about the canary: one no longer resting in `READY`
+            // was started, by this pass or by the one beside it, and is judged exactly as it
+            // would have been without this call; the refusal stands only where that service
+            // still has the canary resting there, which is a start that did not happen.
+            let settled = reported_canary_state(ctx, region, physical_resource_id).await;
+            Ok(match settled {
+                Ok(Some(settled)) if settled.state != CANARY_READY => {
+                    readiness_of(&settled, physical_resource_id)
                 }
-            }
-            Ok(Readiness::Ready)
+                // A canary that service no longer holds means the same thing here as it does
+                // to the read above: nothing is going to bring it up.
+                Ok(None) => Readiness::Failed(unstabilised_reason(
+                    SYNTHETICS_CANARY,
+                    physical_resource_id,
+                    None,
+                )),
+                // Still resting in `READY`, or a re-read that service did not answer: the
+                // start is the only evidence in hand, so its refusal stands.
+                Ok(Some(_)) | Err(_) => Readiness::Refused(refusal),
+            })
         }
-        // A canary a client asked to start, or one that has finished the run its schedule
-        // asked for, is up: the creation is finished either way.
-        CANARY_RUNNING | CANARY_STOPPED => Ok(Readiness::Ready),
-        CANARY_ERROR => Ok(Readiness::Failed(unstabilised_reason(
+    }
+}
+
+/// What Synthetics reports about the canary's lifecycle: the state it holds the canary in and
+/// the reason it states for that state, which are the two readings every judgement below is
+/// made from. `None` for a canary that service no longer holds.
+#[derive(Debug)]
+struct ReportedCanary {
+    state: String,
+    state_reason: Option<String>,
+}
+
+/// The canary's lifecycle as that service reports it now ([`ReportedCanary`]).
+async fn reported_canary_state(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+) -> Result<Option<ReportedCanary>, Refusal> {
+    let Some(canary) = held_canary(ctx, region, name).await? else {
+        return Ok(None);
+    };
+    let status = canary.get("Status").cloned().unwrap_or(Value::Null);
+    Ok(Some(ReportedCanary {
+        state: reported_text(&status, "State").unwrap_or_default(),
+        state_reason: reported_text(&status, "StateReason"),
+    }))
+}
+
+/// What one reported lifecycle state says about the resource: that it is up, that it is not
+/// coming up, or that it is still in flight.
+///
+/// Written once, because the state is read both before the start this provider may make and
+/// after a refusal of it ([`canary_readiness`]), and one state cannot mean two things.
+fn readiness_of(reported: &ReportedCanary, name: &str) -> Readiness {
+    match reported.state.as_str() {
+        // A canary resting where `CreateCanary` left it, one a client asked to start, and one
+        // that has finished the run its schedule asked for are all up.
+        CANARY_READY | CANARY_RUNNING | CANARY_STOPPED => Readiness::Ready,
+        CANARY_ERROR => Readiness::Failed(unstabilised_reason(
             SYNTHETICS_CANARY,
-            physical_resource_id,
-            reported_text(&status, "StateReason").as_deref(),
-        ))),
+            name,
+            reported.state_reason.as_deref(),
+        )),
         // `CREATING`, and every other state that service reports a canary in flight in.
-        _ => Ok(Readiness::Pending(match state.is_empty() {
+        _ => Readiness::Pending(match reported.state.is_empty() {
             true => CANARY_CREATING.to_string(),
-            false => state,
-        })),
+            false => reported.state.clone(),
+        }),
     }
 }
 
