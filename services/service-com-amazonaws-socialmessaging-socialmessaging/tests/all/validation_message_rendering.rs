@@ -16,7 +16,10 @@
 //!    all — never as a byte count, which is a form AWS never emits;
 //! 3. a list-valued member is quoted AS THE LIST — `[<element>, <element>, …]`, with a
 //!    structure element rendered `<ShapeName>(<member>=<value>, …)` — never as an element
-//!    count.
+//!    count;
+//! 4. a clause about a member the model marks `@sensitive` carries NO value segment at all
+//!    — `Value at '<member path>' …` — whether the caller sent a value or sent none, so the
+//!    `null` an absent member is otherwise stated with is left out too.
 //!
 //! Every row drives one emulator through the real router dispatch (the same path a
 //! socket-served request takes) and asserts the whole message, so a clause that lost a
@@ -35,6 +38,15 @@ const WELL_FORMED_WABA: &str = "waba-00000000000000000000000000000000";
 /// A well-formed `WhatsAppPhoneNumberId`, for the same reason.
 const WELL_FORMED_PHONE: &str = "phone-number-id-00000000000000000000000000000000";
 
+/// A well-formed `WhatsAppDatasetId` (`@length` 10..20, `@pattern` `^[0-9]+$`), for the same
+/// reason.
+const WELL_FORMED_DATASET: &str = "1234567890";
+
+/// A Meta Graph API version, the form `metaApiVersion` carries. The member declares no
+/// constraint of its own, so any value satisfies it: the rows that send one are refused on
+/// another member.
+const META_API_VERSION: &str = "v23.0";
+
 /// The longest value this service quotes back in a clause (`MAX_QUOTED_VALUE` in
 /// `src/service.rs`): at it the value is quoted, one byte past it the clause states the
 /// member alone.
@@ -52,6 +64,19 @@ struct Case {
 /// The envelope a single-clause refusal carries, over the subject and the requirement.
 fn one(subject: &str, requirement: &str) -> String {
     format!("1 validation error detected: {subject} failed to satisfy constraint: {requirement}")
+}
+
+/// The envelope a TWO-clause refusal carries, each clause over its own subject and
+/// requirement, in the order the validating walk finds them (a `@length` bound before a
+/// `@pattern` on the same member).
+fn two(clauses: [(&str, &str); 2]) -> String {
+    let stated: Vec<String> = clauses
+        .iter()
+        .map(|(subject, requirement)| {
+            format!("{subject} failed to satisfy constraint: {requirement}")
+        })
+        .collect();
+    format!("2 validation errors detected: {}", stated.join("; "))
 }
 
 /// The requirement a `@pattern` violation states, over the expression AWS reports.
@@ -371,6 +396,169 @@ async fn a_clause_states_an_absent_member_and_a_numeric_bound() {
             expected: one(
                 "Value '0' at 'maxResults'",
                 "Member must have value greater than or equal to 1",
+            ),
+        },
+    ];
+
+    run(cases).await;
+}
+
+/// RULE 4: a clause about a member the model marks `@sensitive` states NO value segment —
+/// `Value at '<member path>' …` — whatever the caller sent, and whatever the violation
+/// class, the `null` an absent member is otherwise stated with included. A member the model
+/// does NOT mark is unaffected.
+///
+/// The rows are every `@sensitive` INPUT member this service declares, read from the model
+/// (`smithy_query(query="operation", operation="GetWhatsAppCallPermission,
+/// SendWhatsAppCallEvent,SendWhatsAppMessage,SendWhatsAppConversionEvent,
+/// PostWhatsAppMessageMedia,GetWhatsAppMessageMedia")`, plus
+/// `smithy_query(query="shape", shape="S3File")` for the members inside one), so they span
+/// what the rule generalises over: the member's TYPE (a string, a blob, a structure whose
+/// `@sensitive` mark covers the members it holds), how the value reached the clause (sent
+/// and renderable, sent with no text rendering, never sent at all), and the violation CLASS
+/// (a `@pattern`, either `@length` bound, an absent `@required` member, and two clauses of
+/// one message at once). The last two rows are the control: a member the model leaves
+/// unmarked still quotes its value, and still states `null` when it was not sent.
+#[tokio::test]
+async fn a_sensitive_member_is_stated_without_its_value() {
+    let phone_pattern = ".*(^phone-number-id-.*$)|(^arn:.*:phone-number-id/[0-9a-zA-Z]+$).*";
+    let destination_pattern = r"\+[1-9]\d{1,14}";
+    // 21 characters: one past `WhatsAppDestinationPhoneNumber`'s 20 maximum, and outside its
+    // pattern too — no value can be both longer than 16 characters and inside that
+    // expression, so this member's length maximum is only ever broken alongside it.
+    let over_long_number = format!("+{}", "1".repeat(20));
+    let cases: Vec<Case> = vec![
+        Case {
+            case: "a sensitive phone number outside its pattern",
+            method: "POST",
+            uri: "/v1/whatsapp/call/permission/get".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "destinationPhoneNumber": "12065550142",
+            })),
+            expected: one(
+                "Value at 'destinationPhoneNumber'",
+                &pattern(destination_pattern),
+            ),
+        },
+        Case {
+            case: "a sensitive phone number whose leading digit the pattern excludes",
+            method: "POST",
+            uri: "/v1/whatsapp/call/permission/get".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "destinationPhoneNumber": "+0123456789",
+            })),
+            expected: one(
+                "Value at 'destinationPhoneNumber'",
+                &pattern(destination_pattern),
+            ),
+        },
+        Case {
+            case: "a sensitive phone number past its length maximum, which breaks both",
+            method: "POST",
+            uri: "/v1/whatsapp/call/permission/get".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "destinationPhoneNumber": over_long_number,
+            })),
+            expected: two([
+                ("Value at 'destinationPhoneNumber'", &at_most(20)),
+                (
+                    "Value at 'destinationPhoneNumber'",
+                    &pattern(destination_pattern),
+                ),
+            ]),
+        },
+        Case {
+            case: "a sensitive business-scoped user id past its length maximum",
+            method: "POST",
+            uri: "/v1/whatsapp/call/permission/get".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "endUserBsuid": "b".repeat(101),
+            })),
+            expected: one("Value at 'endUserBsuid'", &at_most(100)),
+        },
+        Case {
+            case: "a sensitive required blob the request never sent",
+            method: "POST",
+            uri: "/v1/whatsapp/call/event".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "metaApiVersion": META_API_VERSION,
+            })),
+            expected: one("Value at 'callEvent'", "Member must not be null"),
+        },
+        Case {
+            case: "a sensitive blob below its length minimum",
+            method: "POST",
+            uri: "/v1/whatsapp/call/event".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "metaApiVersion": META_API_VERSION,
+                "callEvent": base64::encode(""),
+            })),
+            expected: one(
+                "Value at 'callEvent'",
+                "Member must have length greater than or equal to 1",
+            ),
+        },
+        Case {
+            case: "another operation's sensitive required blob, never sent",
+            method: "POST",
+            uri: "/v1/whatsapp/send".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "metaApiVersion": META_API_VERSION,
+            })),
+            expected: one("Value at 'message'", "Member must not be null"),
+        },
+        Case {
+            case: "a third operation's sensitive required blob, never sent",
+            method: "POST",
+            uri: "/v1/whatsapp/waba/dataset/events".to_string(),
+            body: Some(json!({
+                "id": WELL_FORMED_WABA,
+                "datasetId": WELL_FORMED_DATASET,
+            })),
+            expected: one("Value at 'eventData'", "Member must not be null"),
+        },
+        Case {
+            case: "a member inside a sensitive structure",
+            method: "POST",
+            uri: "/v1/whatsapp/media".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "sourceS3File": { "bucketName": "Not_A_Bucket", "key": "media/" },
+            })),
+            expected: one(
+                "Value at 'sourceS3File.bucketName'",
+                &pattern("[a-z0-9][a-z0-9.-]*[a-z0-9]"),
+            ),
+        },
+        Case {
+            case: "a required member the model does not mark, never sent",
+            method: "POST",
+            uri: "/v1/whatsapp/call/event".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": WELL_FORMED_PHONE,
+                "callEvent": base64::encode("a recorded call event"),
+            })),
+            expected: one("Value null at 'metaApiVersion'", "Member must not be null"),
+        },
+        Case {
+            case: "a member the model does not mark, sent and quoted back",
+            method: "POST",
+            uri: "/v1/whatsapp/call/event".to_string(),
+            body: Some(json!({
+                "originationPhoneNumberId": "not-a-phone-number-id",
+                "metaApiVersion": META_API_VERSION,
+                "callEvent": base64::encode("a recorded call event"),
+            })),
+            expected: one(
+                "Value 'not-a-phone-number-id' at 'originationPhoneNumberId'",
+                &pattern(phone_pattern),
             ),
         },
     ];

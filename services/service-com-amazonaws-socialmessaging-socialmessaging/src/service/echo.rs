@@ -12,10 +12,13 @@
 //! from `services/common`'s single walk over the built input
 //! ([`service_common::validation::refusing_violations_with_echoes`]).
 //!
-//! The three parts this service does not take from the framework's own wording:
+//! The four parts this service does not take from the framework's own wording:
 //!
 //! * a `@pattern` requirement names the expression AWS reports, not the model literal
 //!   ([`rendered_pattern`]);
+//! * a clause about a member the model marks `@sensitive` carries NO value segment at all —
+//!   `Value at '<member path>' …`, never the value and never the `null` an absent member is
+//!   otherwise stated with ([`clause`]);
 //! * the value is quoted only when the service HAS it as text and it is short enough to
 //!   carry; a blob member, and anything past [`MAX_QUOTED_VALUE`], is stated as
 //!   `Value at '<member path>' …` with no value at all, never as a byte count or an
@@ -105,20 +108,34 @@ fn rendered_pattern(pattern: &str) -> String {
 
 /// Render one constraint violation the way this service states it.
 ///
-/// `echo` decides the subject: a member the request never sent keeps `Value null at
-/// '<path>'`, because the `null` is a fact of the request's SHAPE rather than a rendering
+/// A member the model marks `@sensitive` ([`Violation::sensitive`], which `service.rs`
+/// completes for a member the request OMITTED) has NO value segment: the clause names the
+/// member and the requirement alone, whether the caller sent a value or sent none, because
+/// the value of such a member is not part of the message at all — and the `null` an absent
+/// member is otherwise stated with is a value segment too.
+///
+/// Otherwise `echo` decides the subject: a member the request never sent keeps `Value null
+/// at '<path>'`, because the `null` is a fact of the request's SHAPE rather than a rendering
 /// of anything the caller sent; a value this service holds as text, and is willing to
 /// quote, is stated back verbatim; anything else — a blob's bytes, an oversize value — is
 /// stated as `Value at '<path>'`, with the value left out rather than summarised.
 fn clause(violation: &Violation, echo: &SubmittedEcho) -> Option<String> {
     let requirement = requirement(&violation.kind)?;
     let path = &violation.path;
-    let subject = match echo {
-        SubmittedEcho::Absent => format!("Value null at '{path}'"),
-        SubmittedEcho::Rendered(value) if value.len() <= MAX_QUOTED_VALUE => {
-            format!("Value '{value}' at '{path}'")
+    let subject = if violation.sensitive {
+        // A `@sensitive` member: the value is not part of the message, and neither is the
+        // `null` that would otherwise stand in for one the request did not send.
+        format!("Value at '{path}'")
+    } else {
+        match echo {
+            SubmittedEcho::Absent => format!("Value null at '{path}'"),
+            SubmittedEcho::Rendered(value) if value.len() <= MAX_QUOTED_VALUE => {
+                format!("Value '{value}' at '{path}'")
+            }
+            SubmittedEcho::Rendered(_) | SubmittedEcho::Unrendered => {
+                format!("Value at '{path}'")
+            }
         }
-        SubmittedEcho::Rendered(_) | SubmittedEcho::Unrendered => format!("Value at '{path}'"),
     };
     Some(format!(
         "{subject} failed to satisfy constraint: {requirement}"
@@ -252,6 +269,71 @@ mod tests {
                 },
                 sensitive: false,
             };
+            let actual = clause(&violation, &echo);
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a clause about a member the model marks `@sensitive` states NO value segment —
+    /// `Value at '<path>' …` — whatever the caller sent and whatever class the violation
+    /// is, the absent member's `null` included.
+    ///
+    /// The rows span what the rule generalises over: how the value reached the clause (a
+    /// rendering this service holds, one it does not, none at all because the member was
+    /// absent) and the violation class (a pattern, a length bound at either end, an absent
+    /// `@required` member).
+    #[test]
+    fn a_sensitive_member_states_no_value_segment() {
+        let rows: [(&str, &str, ViolationKind, SubmittedEcho, &str); 5] = [
+            (
+                "a pattern violation whose value the walk withheld",
+                "destinationPhoneNumber",
+                ViolationKind::Pattern(r"^\+[1-9]\d{1,14}$".to_string()),
+                SubmittedEcho::Rendered("12065550142".to_string()),
+                "Member must satisfy regular expression pattern: \\+[1-9]\\d{1,14}",
+            ),
+            (
+                "a length maximum on a sensitive scalar",
+                "endUserBsuid",
+                ViolationKind::MaxLength(100),
+                SubmittedEcho::Rendered("b".repeat(101)),
+                "Member must have length less than or equal to 100",
+            ),
+            (
+                "a length minimum on a sensitive blob",
+                "callEvent",
+                ViolationKind::MinLength(1),
+                SubmittedEcho::Unrendered,
+                "Member must have length greater than or equal to 1",
+            ),
+            (
+                "a sensitive required member the request omitted",
+                "callEvent",
+                ViolationKind::MissingRequiredMember,
+                SubmittedEcho::Absent,
+                "Member must not be null",
+            ),
+            (
+                "a sensitive member whose value is past the quoting bound",
+                "message",
+                ViolationKind::MaxLength(2_048_000),
+                SubmittedEcho::Rendered("x".repeat(MAX_QUOTED_VALUE + 1)),
+                "Member must have length less than or equal to 2048000",
+            ),
+        ];
+        for (case, path, kind, echo, requirement) in rows {
+            let violation = Violation {
+                path: path.to_string(),
+                kind,
+                value: None,
+                sensitive: true,
+            };
+            let expected =
+                format!("Value at '{path}' failed to satisfy constraint: {requirement}");
             let actual = clause(&violation, &echo);
             assert_eq!(
                 actual.as_deref(),

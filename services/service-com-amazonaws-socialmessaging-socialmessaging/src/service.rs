@@ -50,6 +50,10 @@
 //! * a `@pattern` requirement names the expression AWS reports, not the model literal:
 //!   the outer `^`/`$` anchors are dropped, and an expression that is not outer-anchored
 //!   is wrapped in `.*` … `.*` ([`rendered_pattern`]);
+//! * a clause about a member the model marks `@sensitive` states no value at all — the
+//!   `null` an absent member is otherwise stated with included — which is why
+//!   [`WordedRefusals`] completes [`Violation::sensitive`] from this service's own model
+//!   ([`WITHHELD_MEMBERS`]) for a member the request omitted;
 //! * the value is quoted only when the service HAS the value as text and it is short
 //!   enough to quote; a blob member, and anything past [`MAX_QUOTED_VALUE`], is stated
 //!   as `Value at '<member path>' …` with no value at all, never as a byte count or an
@@ -62,17 +66,34 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::ProtocolError;
+use service_common::sensitive_members::WithheldMembers;
 use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho};
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
     Refused, Service, Violation,
 };
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 mod echo;
 mod error_type_locator;
 
 use echo::envelope;
+
+/// This service's Smithy model, as it ships beside this crate: the one source for which of
+/// its members are `@sensitive`, and so for which of them a clause states no value.
+const MODEL_JSON: &str =
+    include_str!("../smithy-model/com-amazonaws-socialmessaging-socialmessaging.json");
+
+/// The members of this model whose value a clause WITHHOLDS, read off [`MODEL_JSON`] by the
+/// tree's shared reading of that rule rather than listed here.
+///
+/// Read from the model rather than from the violation's own flag alone, because the flag is
+/// raised only where the validating walk DROPPED a value it had already read: a member the
+/// request never sent reaches this service unmarked, and the `null` its clause would
+/// otherwise carry is a value segment too. The flag is still honoured beside this, so a
+/// value the walk withheld keeps its clause valueless whatever the model reading says.
+static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
 
 /// The error code this service names an input-constraint violation with. It is the code
 /// the framework's own refusal renderer picks, and the one the recorded responses carry;
@@ -219,8 +240,17 @@ where
             // The protocol is read, used and dropped inside this one statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
             // await below would make this future non-`Send`.
-            let refused =
+            let mut refused =
                 refusing_violations_with_echoes::<O>(svc.definition().protocol(), req);
+            // The one fact about a `@sensitive` member the collecting walk cannot state:
+            // it marks a violation where it DROPPED a value it had read, so a member the
+            // request OMITTED arrives unmarked. This service states no value for such a
+            // member either way (`echo::clause`), so the mark is completed here from this
+            // service's own model ([`WITHHELD_MEMBERS`]) — the model deciding, per
+            // violation, rather than any member being named.
+            for (violation, _) in &mut refused {
+                violation.sensitive |= WITHHELD_MEMBERS.withholds_value(&violation.path);
+            }
             if let Some(message) = envelope(&refused) {
                 let violations: Vec<Violation> = refused
                     .into_iter()
@@ -357,16 +387,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     //! The one thing a wire test cannot see: that the hand-maintained `wrap_operations!`
-    //! list is the WHOLE surface. How a clause is worded is `echo`'s own tests.
+    //! list is the WHOLE surface, and which members this service's model withholds the
+    //! value of. How a clause is worded is `echo`'s own tests.
 
     use super::*;
 
-    /// This service's Smithy model, as it ships beside this crate. Read at test time
-    /// rather than embedded: it is megabytes of JSON that no non-test build needs.
-    const MODEL_PATH: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/smithy-model/com-amazonaws-socialmessaging-socialmessaging.json"
-    );
+    /// This service's model, parsed: the same text [`MODEL_JSON`] the service itself reads
+    /// the withheld members off, so a test and the service cannot be asking two models.
+    fn model() -> serde_json::Value {
+        serde_json::from_str(MODEL_JSON).expect("the model that generated this crate is JSON")
+    }
 
     /// RULE applied to the whole surface: every operation the model declares is served
     /// behind [`WordedRefusals`], under the same key the generated routing table is keyed
@@ -377,10 +407,7 @@ mod tests {
     /// answering a constraint refusal in the framework's wording.
     #[test]
     fn every_modelled_operation_words_its_own_refusals() {
-        let model = std::fs::read_to_string(MODEL_PATH)
-            .expect("the model that generated this crate ships beside it");
-        let model: serde_json::Value =
-            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let model = model();
         let shapes = model["shapes"]
             .as_object()
             .expect("a Smithy model declares shapes");
@@ -407,6 +434,84 @@ mod tests {
                  WordedRefusals; this one is missing from wrap_operations!, so a \
                  constraint refusal of it is worded by the framework instead of by this \
                  service"
+            );
+        }
+    }
+
+    /// RULE applied to the whole surface: the members whose value a clause withholds are
+    /// exactly the ones the MODEL marks `@sensitive` among those an operation's input can
+    /// reach — no member name is listed in this crate's code.
+    ///
+    /// The expected set is derived from the model here, member by member, rather than
+    /// spelled out: a model that marks one more member withholds one more value with no
+    /// change to this service, and a member that lost its mark stops being withheld.
+    #[test]
+    fn the_withheld_members_are_the_ones_the_model_marks() {
+        let model = model();
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        // The INPUT shapes of this service's operations: a refusal is reported at a member
+        // of one of those, never at an output's.
+        let inputs: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter_map(|(_, shape)| shape["input"]["target"].as_str())
+            .collect();
+        assert!(
+            inputs.len() > 10,
+            "case the model's surface: expected this service's operation inputs, got \
+             {inputs:?}"
+        );
+        // One level deep is enough for this model: every member it marks sits directly on
+        // an operation input (`smithy_query(query="operation", …)`), and the shared reading
+        // withholds a nested member of a marked one through the marked segment itself.
+        let mut marked: Vec<String> = Vec::new();
+        let mut unmarked: Vec<String> = Vec::new();
+        for input in inputs {
+            let Some(members) = shapes[input]["members"].as_object() else {
+                continue;
+            };
+            for (name, member) in members {
+                let traits = |node: &serde_json::Value| {
+                    node["traits"]
+                        .as_object()
+                        .is_some_and(|traits| traits.contains_key("smithy.api#sensitive"))
+                };
+                let target = member["target"].as_str().unwrap_or_default();
+                // A prelude target (`smithy.api#String`) is not a shape of this model, and
+                // the prelude marks nothing `@sensitive`.
+                let sensitive =
+                    traits(member) || shapes.get(target).is_some_and(traits);
+                let path = aws_smithy_schema_server::constraints::path::member(name);
+                if sensitive {
+                    marked.push(path);
+                } else {
+                    unmarked.push(path);
+                }
+            }
+        }
+        assert!(
+            !marked.is_empty(),
+            "case the model's surface: this service's model marks members @sensitive; none \
+             was found"
+        );
+        // A member NAME the model marks on one input and not on another cannot be told
+        // apart by a refusal path, so the shared reading withholds a name only when every
+        // input-reachable member of it is marked; the expected set mirrors that rule rather
+        // than either list on its own.
+        for member in marked.iter().filter(|name| !unmarked.contains(name)) {
+            assert!(
+                WITHHELD_MEMBERS.withholds_value(member),
+                "case {member:?}: the model marks it @sensitive wherever an input reaches \
+                 it, so a clause about it must state no value"
+            );
+        }
+        for member in unmarked.iter().filter(|name| !marked.contains(name)) {
+            assert!(
+                !WITHHELD_MEMBERS.withholds_value(member),
+                "case {member:?}: the model marks it nowhere, so a clause about it states \
+                 the value it was sent"
             );
         }
     }
