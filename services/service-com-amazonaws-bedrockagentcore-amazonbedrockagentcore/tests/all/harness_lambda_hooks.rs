@@ -101,14 +101,33 @@ const UNREADABLE_HOOK_SOURCE: &str =
 const POINT_HOOK_SOURCE: &str = "def handler(event, context):\n\
      \x20   return {\"decision\": \"allow\", \"reason\": \"point:\" + str(event.get(\"event\"))}\n";
 
-/// A hook function stating `decision`, whose reason is built from the TOOL REQUEST its own
-/// event carried.
+/// A hook function stating `decision`, whose reason is built from the TOOL CALL its own
+/// event said it was being asked about: the point of the loop, the tool proposed, the kind
+/// of tool it is, the id the request was issued under and the names of the arguments it
+/// carries, joined. A segment that comes back as Python's `None` is a member the event did
+/// not carry, so this is a per-tool policy's view of the call it is deciding.
 fn tool_hook_source(decision: &str) -> String {
     format!(
         "def handler(event, context):\n\
-         \x20   held = (event.get(\"context\") or {{}}).get(\"toolUse\") or {{}}\n\
-         \x20   return {{\"decision\": \"{decision}\", \"reason\": \"tool:\" + (held.get(\"name\") or \"\")}}\n"
+         \x20   ctx = event.get(\"context\") or {{}}\n\
+         \x20   held = [str(event.get(\"event\")), str(ctx.get(\"toolName\")),\n\
+         \x20           str(ctx.get(\"toolType\")), str(ctx.get(\"toolUseId\")),\n\
+         \x20           \",\".join(sorted((ctx.get(\"toolInput\") or {{}}).keys()))]\n\
+         \x20   return {{\"decision\": \"{decision}\", \"reason\": \"|\".join(held)}}\n"
     )
+}
+
+/// The reason [`tool_hook_source`] builds out of the event it was handed, for a hook raised
+/// at `point` about a call to the tool `name` of kind `tool_type`, issued under
+/// `tool_use_id` and carrying the arguments `arguments` (their names, comma-separated).
+fn tool_hook_reason(
+    point: &str,
+    name: &str,
+    tool_type: &str,
+    tool_use_id: &str,
+    arguments: &str,
+) -> String {
+    format!("{point}|{name}|{tool_type}|{tool_use_id}|{arguments}")
 }
 
 type Control =
@@ -297,22 +316,37 @@ fn hook(event: &str, name: &str, target: Value) -> Value {
     json!({event: {"name": name, "target": target}})
 }
 
-/// The inline-function tool a harness registers: its description and the schema its input
-/// takes (`HarnessInlineFunctionConfig`, whose `description` and `inputSchema` are both
-/// `@required`).
+/// The inline-function tool a harness registers.
 fn registered_tool() -> Value {
-    json!({
-        "type": "inline_function",
-        "name": TOOL_NAME,
-        "config": {"inlineFunction": {
+    registered_tool_of("inline_function", TOOL_NAME)
+}
+
+/// One tool a harness registers: the KIND it is (`HarnessTool$type`, a `HarnessToolType`
+/// member), the name it is registered under, and the configuration
+/// `HarnessToolConfiguration` holds for that kind.
+fn registered_tool_of(tool_type: &str, name: &str) -> Value {
+    let config = match tool_type {
+        // `HarnessInlineFunctionConfig`, whose `description` and `inputSchema` are both
+        // `@required`; the schema is what a request's arguments instantiate.
+        "inline_function" => json!({"inlineFunction": {
             "description": "look up a station code",
             "inputSchema": {
                 "type": "object",
                 "properties": {"station": {"type": "string"}},
                 "required": ["station"],
             },
-        }},
-    })
+        }}),
+        // `HarnessAgentCoreGatewayConfig$gatewayArn` is `@required`, inside `GatewayArn`'s
+        // own pattern.
+        "agentcore_gateway" => json!({"agentCoreGateway": {
+            "gatewayArn":
+                format!("arn:aws:bedrock-agentcore:{REGION}:000000000000:gateway/station-0123456789"),
+        }}),
+        // `HarnessRemoteMcpConfig$url` is `@required`.
+        "remote_mcp" => json!({"remoteMcp": {"url": "https://mcp.example.test/mcp"}}),
+        other => panic!("the suite configures no {other:?} tool"),
+    };
+    json!({"type": tool_type, "name": name, "config": config})
 }
 
 /// Create a harness carrying `hooks`, and `tools` when the row registers any; answer its
@@ -455,6 +489,16 @@ fn event_kinds(frames: &[Frame]) -> Vec<String> {
         .iter()
         .map(|(event_type, _)| event_type.clone())
         .collect()
+}
+
+/// The TOOL REQUEST the turn made, as the block that opened carries it, or `Null` for a
+/// turn that asked for no tool.
+fn requested_tool_use(frames: &[Frame]) -> Value {
+    frames
+        .iter()
+        .find(|(event_type, _)| event_type == "contentBlockStart")
+        .map(|(_, payload)| payload["start"]["toolUse"].clone())
+        .unwrap_or(Value::Null)
 }
 
 /// RULES 1-3 over the hooks of `before_invocation`: every hook fires, every applied decision
@@ -651,7 +695,6 @@ async fn the_tool_a_turn_asks_for_is_decided_by_the_before_tool_call_hooks() {
     let router = router();
     let allowing = create_function(&router, "tool-allowing", &tool_hook_source("allow")).await;
     let denying = create_function(&router, "tool-denying", &tool_hook_source("deny")).await;
-    let decided = format!("tool:{TOOL_NAME}");
 
     /// One row: the case, the hooks configured, the decision expected and the stop reasons.
     type Row = (&'static str, Value, &'static str, Vec<&'static str>);
@@ -701,11 +744,7 @@ async fn the_tool_a_turn_asks_for_is_decided_by_the_before_tool_call_hooks() {
             "case {case:?}: expected the turn to request {TOOL_NAME:?}, got the event kinds \
              {kinds:?}"
         );
-        let requested = frames
-            .iter()
-            .find(|(event_type, _)| event_type == "contentBlockStart")
-            .map(|(_, payload)| payload["start"]["toolUse"].clone())
-            .unwrap_or(Value::Null);
+        let requested = requested_tool_use(&frames);
         assert!(
             requested["toolUseId"]
                 .as_str()
@@ -729,7 +768,15 @@ async fn the_tool_a_turn_asks_for_is_decided_by_the_before_tool_call_hooks() {
              {arguments}"
         );
 
-        // The hooks of the call decided on THAT request, and the decision is reported.
+        // The hooks of the call decided on THAT request, and the decision is reported: the
+        // reason each one answered is built out of the call its own event named.
+        let decided = tool_hook_reason(
+            "before_tool_call",
+            TOOL_NAME,
+            "inline_function",
+            requested["toolUseId"].as_str().unwrap_or_default(),
+            "station",
+        );
         assert_eq!(
             hook_events(&frames),
             vec![(
@@ -801,4 +848,80 @@ async fn a_turn_handed_a_tool_result_asks_for_no_tool() {
         vec![STOP_END_TURN.to_string()],
         "case {case:?}: expected the turn to answer in text, got the event kinds {kinds:?}"
     );
+}
+
+/// RULE 3, on the TOOL a hook of a tool call decides about: the event names the call it is
+/// being asked about — which tool, the kind of tool it is, the id the request was issued
+/// under and the arguments it carries — so one function can allow one tool and deny
+/// another, whatever kind the harness configured the tool as.
+///
+/// One function serves every row, so what differs between them is only the tool the harness
+/// registered: the reason it answers is the view of the call its own event gave it, and a
+/// reason carrying `None` is an event that named no tool at all.
+#[tokio::test]
+async fn the_event_a_tool_hook_is_handed_names_the_tool_it_decides_on() {
+    let router = router();
+    let reporting = create_function(&router, "tool-context", &tool_hook_source("deny")).await;
+
+    /// One row: the case, the `HarnessToolType` member the tool is configured as, the name
+    /// it is registered under, and the argument names the request carries.
+    type Row = (&'static str, &'static str, &'static str, &'static str);
+
+    // The kinds come from the control plane's `smithy_query(query="shape",
+    // shape="HarnessToolType")`; only an `inline_function` declares the schema its input
+    // takes, so only its request carries arguments.
+    let rows: Vec<Row> = vec![
+        (
+            "an inline function declaring the schema its input takes",
+            "inline_function",
+            TOOL_NAME,
+            "station",
+        ),
+        (
+            "a tool served by an AgentCore gateway",
+            "agentcore_gateway",
+            "charge-card",
+            "",
+        ),
+        (
+            "a tool served by a remote MCP server",
+            "remote_mcp",
+            "open_page",
+            "",
+        ),
+    ];
+    for (index, (case, tool_type, name, arguments)) in rows.into_iter().enumerate() {
+        let harness = create_harness(
+            &router,
+            &format!("tooltyped{index}"),
+            json!([hook(
+                "beforeToolCall",
+                "guard",
+                lambda_target(&reporting, None)
+            )]),
+            Some(json!([registered_tool_of(tool_type, name)])),
+        )
+        .await;
+        let frames = invoke_harness(&router, case, &harness, conversation()).await;
+        let kinds = event_kinds(&frames);
+        let requested = requested_tool_use(&frames);
+        assert_eq!(
+            requested["name"].as_str(),
+            Some(name),
+            "case {case:?}: expected the turn to request {name:?}, got {requested} from the \
+             event kinds {kinds:?}"
+        );
+        let tool_use_id = requested["toolUseId"].as_str().unwrap_or_default();
+        assert_eq!(
+            hook_events(&frames),
+            vec![(
+                "guard".to_string(),
+                "before_tool_call".to_string(),
+                "deny".to_string(),
+                tool_hook_reason("before_tool_call", name, tool_type, tool_use_id, arguments),
+            )],
+            "case {case:?}: expected the hook to read the call it was asked about, got the \
+             event kinds {kinds:?}"
+        );
+    }
 }

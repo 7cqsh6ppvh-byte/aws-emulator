@@ -261,6 +261,9 @@ fn content_block_json(block: &HarnessContentBlock) -> Value {
 pub struct HookToolCall {
     pub tool_use_id: String,
     pub name: String,
+    /// The KIND of tool it is, as `HarnessToolType` spells it: what serves the tool the
+    /// call is for, which is what a policy on tool calls decides on beside its name.
+    pub tool_type: String,
     /// The arguments the tool was requested with.
     pub input: Value,
 }
@@ -408,8 +411,6 @@ fn bounded_reason(reason: &str) -> String {
 ///
 /// Carries nothing the invocation did not: no credential of this emulator's, and nothing
 /// beyond the invocation's own input and the tool request a tool hook exists to decide on.
-/// A tool request is named by the members the model gives it (`HarnessToolUseBlock`:
-/// `name`, `toolUseId`, `input`), so a target reads it in the form the API states.
 fn hook_event_payload(
     event_id: &str,
     hook: &ConfiguredHook,
@@ -418,14 +419,13 @@ fn hook_event_payload(
 ) -> Vec<u8> {
     let mut decided_on = json!({"messages": context.messages});
     if let (Some(members), Some(call)) = (decided_on.as_object_mut(), tool_call) {
+        members.insert(TOOL_NAME_CONTEXT_MEMBER.to_string(), json!(call.name));
+        members.insert(TOOL_TYPE_CONTEXT_MEMBER.to_string(), json!(call.tool_type));
         members.insert(
-            TOOL_USE_CONTEXT_MEMBER.to_string(),
-            json!({
-                "toolUseId": call.tool_use_id,
-                "name": call.name,
-                "input": call.input,
-            }),
+            TOOL_USE_ID_CONTEXT_MEMBER.to_string(),
+            json!(call.tool_use_id),
         );
+        members.insert(TOOL_INPUT_CONTEXT_MEMBER.to_string(), call.input.clone());
     }
     let mut payload = json!({
         "hookEventId": event_id,
@@ -456,11 +456,26 @@ fn hook_event_payload(
 /// is handed an event whose `event` member is that point's own name.
 const HOOK_POINT_PAYLOAD_MEMBER: &str = "event";
 
-/// The member of a hook event's `context` that carries the tool request a hook about a
-/// tool call decides on, beside the `messages` every hook event carries, under the name the
-/// model gives a tool request wherever it appears on this wire
-/// (`HarnessContentBlock$toolUse`, `HarnessContentBlockStart$toolUse`).
-const TOOL_USE_CONTEXT_MEMBER: &str = "toolUse";
+/// The members of a hook event's `context` that carry the tool request a hook about a tool
+/// call decides on, beside the `messages` every hook event carries: WHICH tool is being
+/// proposed ([`TOOL_NAME_CONTEXT_MEMBER`]), what serves it ([`TOOL_TYPE_CONTEXT_MEMBER`], a
+/// `HarnessToolType` value), the id the request was issued under
+/// ([`TOOL_USE_ID_CONTEXT_MEMBER`]) and the arguments it was requested with
+/// ([`TOOL_INPUT_CONTEXT_MEMBER`]) — everything a policy that allows one tool and denies
+/// another needs to decide the call it is being asked about.
+///
+/// The event a hook function receives is a Lambda event rather than a modelled shape, so
+/// these member NAMES come from the behaviour recorded for a `lambda` hook target at a tool
+/// point, which is handed the proposed tool's name, type and use id under the event's
+/// `context`; the VALUES are the request's own, the type being the one `HarnessToolType`
+/// gives the tool the harness was configured with.
+const TOOL_NAME_CONTEXT_MEMBER: &str = "toolName";
+/// See [`TOOL_NAME_CONTEXT_MEMBER`].
+const TOOL_TYPE_CONTEXT_MEMBER: &str = "toolType";
+/// See [`TOOL_NAME_CONTEXT_MEMBER`].
+const TOOL_USE_ID_CONTEXT_MEMBER: &str = "toolUseId";
+/// See [`TOOL_NAME_CONTEXT_MEMBER`].
+const TOOL_INPUT_CONTEXT_MEMBER: &str = "toolInput";
 
 /// The `hookEventId` one applied decision is reported under.
 ///
@@ -527,6 +542,127 @@ mod tests {
                 Some(hook.name.as_str()),
                 "case {point:?}: expected the event to name the hook, got {handed}"
             );
+        }
+    }
+
+    /// RULE: the event a hook about a TOOL CALL is handed names the tool it is being asked
+    /// about — the tool's own name, the kind of tool it is and the id the request was issued
+    /// under — beside the arguments it was requested with, for every kind a harness can
+    /// configure a tool as.
+    #[test]
+    fn a_tool_hooks_event_names_the_tool_it_decides_on() {
+        let messages = json!([{"role": "user", "content": [{"text": "hello"}]}]);
+        let context = HookEventContext {
+            harness_arn: "arn:aws:bedrock-agentcore:us-east-1:000000000000:harness/h-0123456789",
+            harness_id: "h-0123456789",
+            runtime_session_id: "session",
+            actor_id: None,
+            messages: &messages,
+        };
+        // Every member of `HarnessToolType` (source: the control plane's
+        // `smithy_query(query="shape", shape="HarnessToolType")`), each with a tool name and
+        // a request id of its own.
+        let rows: Vec<(&str, &str, &str)> = vec![
+            ("remote_mcp", "lookup_code", "tooluse_0000000000000001"),
+            ("agentcore_browser", "open_page", "tooluse_000000000000002a"),
+            ("agentcore_gateway", "charge-card", "tooluse_00000000000003e8"),
+            ("inline_function", "write_note", "tooluse_000000000000ffff"),
+            (
+                "agentcore_code_interpreter",
+                "run_cell",
+                "tooluse_ffffffffffffffff",
+            ),
+        ];
+        for (tool_type, name, tool_use_id) in rows {
+            let call = HookToolCall {
+                tool_use_id: tool_use_id.to_string(),
+                name: name.to_string(),
+                tool_type: tool_type.to_string(),
+                input: json!({"station": "dock-5"}),
+            };
+            for point in [HOOK_EVENT_BEFORE_TOOL_CALL, HOOK_EVENT_AFTER_TOOL_CALL] {
+                let hook = ConfiguredHook {
+                    name: "guard".to_string(),
+                    event: point,
+                    target: ConfiguredHookTarget::Asynchronous,
+                };
+                let payload = hook_event_payload("event-id", &hook, context, Some(&call));
+                let handed: Value =
+                    ::serde_json::from_slice(&payload).expect("the event is a JSON document");
+                let decided_on = handed.get("context").cloned().unwrap_or(Value::Null);
+                let member = |name: &str| {
+                    decided_on
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let case = format!("{point} of a {tool_type} tool");
+                assert_eq!(
+                    (
+                        handed
+                            .get(HOOK_POINT_PAYLOAD_MEMBER)
+                            .and_then(Value::as_str),
+                        member(TOOL_NAME_CONTEXT_MEMBER).as_str(),
+                        member(TOOL_TYPE_CONTEXT_MEMBER).as_str(),
+                        member(TOOL_USE_ID_CONTEXT_MEMBER).as_str(),
+                    ),
+                    (Some(point), name, tool_type, tool_use_id),
+                    "case {case:?}: expected the event to name the point and the tool it \
+                     decides on, got {handed}"
+                );
+                assert_eq!(
+                    decided_on.get(TOOL_INPUT_CONTEXT_MEMBER),
+                    Some(&call.input),
+                    "case {case:?}: expected the arguments the tool was requested with, got \
+                     {decided_on}"
+                );
+                // The conversation stays part of what a tool hook decides on: the tool
+                // request is carried BESIDE it, not instead of it.
+                assert_eq!(
+                    decided_on.get("messages"),
+                    Some(&messages),
+                    "case {case:?}: expected the conversation beside the tool request, got \
+                     {decided_on}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a hook event raised at a point that decides about no tool call carries no tool
+    /// in its context.
+    #[test]
+    fn an_invocation_hooks_event_carries_no_tool() {
+        let messages = json!([{"role": "user", "content": [{"text": "hello"}]}]);
+        let context = HookEventContext {
+            harness_arn: "arn:aws:bedrock-agentcore:us-east-1:000000000000:harness/h-0123456789",
+            harness_id: "h-0123456789",
+            runtime_session_id: "session",
+            actor_id: None,
+            messages: &messages,
+        };
+        for point in [HOOK_EVENT_BEFORE_INVOCATION, HOOK_EVENT_AFTER_INVOCATION] {
+            let hook = ConfiguredHook {
+                name: "screen".to_string(),
+                event: point,
+                target: ConfiguredHookTarget::Asynchronous,
+            };
+            let payload = hook_event_payload("event-id", &hook, context, None);
+            let handed: Value =
+                ::serde_json::from_slice(&payload).expect("the event is a JSON document");
+            let decided_on = handed.get("context").cloned().unwrap_or(Value::Null);
+            for member in [
+                TOOL_NAME_CONTEXT_MEMBER,
+                TOOL_TYPE_CONTEXT_MEMBER,
+                TOOL_USE_ID_CONTEXT_MEMBER,
+                TOOL_INPUT_CONTEXT_MEMBER,
+            ] {
+                assert!(
+                    decided_on.get(member).is_none(),
+                    "case {point:?}: expected no {member} where there is no tool call, got \
+                     {decided_on}"
+                );
+            }
         }
     }
 

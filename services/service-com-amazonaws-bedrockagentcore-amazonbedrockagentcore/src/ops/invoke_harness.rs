@@ -356,6 +356,7 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         let hook_call = crate::state::HookToolCall {
             tool_use_id: tool.tool_use_id.clone(),
             name: tool.name.clone(),
+            tool_type: tool.tool_type.clone(),
             input: tool.input_json(),
         };
         let before_tool_call = crate::state::apply_hooks(

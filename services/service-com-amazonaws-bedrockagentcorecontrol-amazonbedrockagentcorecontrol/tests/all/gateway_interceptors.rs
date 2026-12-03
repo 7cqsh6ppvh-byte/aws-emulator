@@ -101,6 +101,7 @@ def _seen(event):
         "hasAnswer": answered is not None,
         "answeredStatus": (answered or {}).get("statusCode"),
         "answeredBodyIsNull": (answered or {}).get("body") is None,
+        "isStreaming": (answered or {}).get("isStreamingResponse"),
     }
 
 
@@ -203,6 +204,17 @@ async fn call(
 /// holding that URL does — including a header of the caller's own, which an interceptor
 /// sees only where the configuration passes the caller's headers.
 async fn mcp(router: &MultiServiceRouter, url: &str, message: &Value) -> (u16, Value) {
+    mcp_accepting(router, url, message, "application/json").await
+}
+
+/// The same call, by a client that states it accepts `accept`: which transport the answer
+/// travels on is the client's own statement of what it can read.
+async fn mcp_accepting(
+    router: &MultiServiceRouter,
+    url: &str,
+    message: &Value,
+    accept: &str,
+) -> (u16, Value) {
     let rest = url
         .strip_prefix("https://")
         .expect("the published gateway URL is an https URL");
@@ -215,7 +227,7 @@ async fn mcp(router: &MultiServiceRouter, url: &str, message: &Value) -> (u16, V
         .uri(path)
         .header("host", host)
         .header("content-type", "application/json")
-        .header("accept", "application/json")
+        .header("accept", accept)
         .header("mcp-protocol-version", "2025-03-26")
         .header("x-probe", "a header of the caller's own")
         .header("authorization", authorization("bedrock-agentcore"))
@@ -223,12 +235,18 @@ async fn mcp(router: &MultiServiceRouter, url: &str, message: &Value) -> (u16, V
         .expect("the test request is well formed");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    let parsed = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
-    (status, parsed)
+    (status, jsonrpc_message(response.body()))
+}
+
+/// The JSON-RPC message one answer carries, on either transport: the document itself for a
+/// buffered answer, and the `data` of the single SSE event for an event-stream one.
+fn jsonrpc_message(body: &[u8]) -> Value {
+    let read = String::from_utf8_lossy(body);
+    let document = read
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or(&read);
+    serde_json::from_str(document).unwrap_or(Value::Null)
 }
 
 fn text(body: &Value, member: &str) -> String {
@@ -313,20 +331,28 @@ async fn create_gateway(
     name: &str,
     interceptors: Value,
 ) -> (String, String) {
-    let (status, created) = call(
-        router,
-        "bedrock-agentcore",
-        "POST",
-        "/gateways/",
-        json!({
-            "name": name,
-            "roleArn": ROLE_ARN,
-            "protocolType": "MCP",
-            "authorizerType": "AWS_IAM",
-            "interceptorConfigurations": interceptors,
-        }),
-    )
-    .await;
+    create_gateway_configured(router, name, interceptors, None).await
+}
+
+/// The same create, carrying the `protocolConfiguration` the gateway serves MCP under when
+/// the row states one.
+async fn create_gateway_configured(
+    router: &MultiServiceRouter,
+    name: &str,
+    interceptors: Value,
+    protocol_configuration: Option<Value>,
+) -> (String, String) {
+    let mut body = json!({
+        "name": name,
+        "roleArn": ROLE_ARN,
+        "protocolType": "MCP",
+        "authorizerType": "AWS_IAM",
+        "interceptorConfigurations": interceptors,
+    });
+    if let (Some(members), Some(configuration)) = (body.as_object_mut(), protocol_configuration) {
+        members.insert("protocolConfiguration".to_string(), configuration);
+    }
+    let (status, created) = call(router, "bedrock-agentcore", "POST", "/gateways/", body).await;
     assert_eq!(
         status, 202,
         "setup: CreateGateway({name:?}) must be accepted, got {status} with {created}"
@@ -564,6 +590,89 @@ async fn a_request_interceptors_transformed_body_is_what_the_target_receives() {
                     .all(|c| c.is_ascii_hexdigit() || c == '-'),
             "case {case:?}: the client context must name the gateway's own request, got \
              {request_id:?}"
+        );
+    }
+}
+
+/// RULE: a RESPONSE interceptor runs over the answer of every `tools/call` the gateway
+/// serves — whatever transport the caller negotiated, and whatever the gateway's own
+/// streaming configuration says — and the answer it returns is the one the caller reads. The
+/// buffered answer it is handed states which transport that answer travels on, so an
+/// interceptor can branch on it.
+#[tokio::test]
+async fn a_response_interceptors_rewrite_is_served_on_either_transport() {
+    let router = router();
+    let target_fn = create_function(&router, "starget", TARGET_HANDLER, "echo").await;
+    let interceptor_fn = create_function(&router, "sint", INTERCEPTOR_HANDLER, "rewrite").await;
+    // A gateway that streams responses from its targets back to the client: the RESPONSE
+    // point runs for a caller that reads the stream and for one that does not.
+    let (gateway_id, url) = create_gateway_configured(
+        &router,
+        "stgw",
+        interceptor(&interceptor_fn, json!(["RESPONSE"]), false, false),
+        Some(json!({"mcp": {"streamingConfiguration": {"enableResponseStreaming": true}}})),
+    )
+    .await;
+    let target_name = "sttarget";
+    create_target(&router, &gateway_id, target_name, &target_fn).await;
+    let (status, read) = call(
+        &router,
+        "bedrock-agentcore",
+        "GET",
+        &format!("/gateways/{gateway_id}/"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            read.pointer("/protocolConfiguration/mcp/streamingConfiguration")
+                .cloned()
+        ),
+        (200, Some(json!({"enableResponseStreaming": true}))),
+        "setup: the gateway must read back the streaming configuration it was created with, \
+         got {status} with {read}"
+    );
+
+    // (case, the Accept the caller states, whether the answer travels on the event stream)
+    let rows: [(&str, &str, bool); 4] = [
+        ("a caller that accepts JSON only", "application/json", false),
+        ("a caller that states no media type at all", "", false),
+        (
+            "a caller that accepts the event stream",
+            "text/event-stream",
+            true,
+        ),
+        (
+            "a caller that accepts both",
+            "application/json, text/event-stream;q=0.9",
+            true,
+        ),
+    ];
+    for (case, accept, streaming) in rows {
+        let (status, answer) = mcp_accepting(&router, &url, &tools_call(target_name), accept).await;
+        // The interceptor's own answer, status and all, is what the caller reads: the
+        // target's result is gone.
+        assert_eq!(
+            status, 203,
+            "case {case:?}: expected the interceptor's own answer, got {status} with {answer}"
+        );
+        let seen = result_text(&answer);
+        assert_eq!(
+            (
+                seen["hasAnswer"].as_bool(),
+                seen["answeredStatus"].as_u64(),
+                seen["isStreaming"].as_bool(),
+            ),
+            (Some(true), Some(200), Some(streaming)),
+            "case {case:?}: the RESPONSE point must see the buffered answer and the transport \
+             it travels on, it reported {seen}"
+        );
+        assert_eq!(
+            seen["method"].as_str(),
+            Some("tools/call"),
+            "case {case:?}: the interceptor must be handed the call it is answering, it \
+             reported {seen}"
         );
     }
 }

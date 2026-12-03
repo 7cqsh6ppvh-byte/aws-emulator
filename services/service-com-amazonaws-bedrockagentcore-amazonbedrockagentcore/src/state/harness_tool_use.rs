@@ -44,6 +44,10 @@ pub struct RegisteredTool {
     /// The tool's own name, which a request for it carries. `HarnessTool$name` is
     /// optional, so a tool configured without one offers nothing a request could name.
     pub name: String,
+    /// The KIND of tool it is, as `HarnessToolType` spells it (`HarnessTool$type`,
+    /// `@required`): what serves the tool, which is what a policy deciding on a call to it
+    /// reads beside its name.
+    pub tool_type: String,
     /// The JSON Schema the tool declares its input with, when it declares one.
     pub input_schema: Option<serde_json::Value>,
 }
@@ -67,7 +71,11 @@ pub fn registered_tools(tools: &[control_plane::ops::types::HarnessTool]) -> Vec
                 }
                 Some(_) | None => None,
             };
-            Some(RegisteredTool { name, input_schema })
+            Some(RegisteredTool {
+                name,
+                tool_type: tool.r#type.clone(),
+                input_schema,
+            })
         })
         .collect()
 }
@@ -99,6 +107,9 @@ pub struct RequestedTool {
     pub tool_use_id: String,
     /// The tool being requested.
     pub name: String,
+    /// The kind of tool it is, as the harness configured it
+    /// ([`RegisteredTool::tool_type`]).
+    pub tool_type: String,
     /// The arguments it is requested with: the instantiation of its declared schema.
     pub input: ::aws_smithy_types::Document,
 }
@@ -134,6 +145,7 @@ pub fn tool_request_for_turn(
     Some(RequestedTool {
         tool_use_id: mint_tool_use_id(seq),
         name: tool.name.clone(),
+        tool_type: tool.tool_type.clone(),
         input,
     })
 }
@@ -167,6 +179,7 @@ mod tests {
     fn tool(name: &str) -> RegisteredTool {
         RegisteredTool {
             name: name.to_string(),
+            tool_type: "inline_function".to_string(),
             input_schema: None,
         }
     }
@@ -279,5 +292,86 @@ mod tests {
             requested.is_none(),
             "case \"a harness with no tools\": expected no tool request, got {requested:?}"
         );
+    }
+
+    /// RULE: the KIND the harness configured a tool as is what the loop reads for it, for
+    /// every kind the model declares, and the request the turn makes carries that kind.
+    #[test]
+    fn the_kind_a_tool_is_configured_as_is_what_the_loop_reads() {
+        use control_plane::ops::types::{
+            HarnessAgentCoreBrowserConfig, HarnessAgentCoreCodeInterpreterConfig,
+            HarnessAgentCoreGatewayConfig, HarnessInlineFunctionConfig, HarnessRemoteMcpConfig,
+            HarnessTool, HarnessToolConfiguration,
+        };
+        // Every member of `HarnessToolType` (source: the control plane's
+        // `smithy_query(query="shape", shape="HarnessToolType")`), each configured the way
+        // `HarnessToolConfiguration` configures that kind.
+        let rows: Vec<(&str, Option<HarnessToolConfiguration>)> = vec![
+            (
+                "remote_mcp",
+                Some(HarnessToolConfiguration::remoteMcp(HarnessRemoteMcpConfig {
+                    url: "https://mcp.example.test/mcp".to_string(),
+                    headers: None,
+                })),
+            ),
+            (
+                "agentcore_browser",
+                Some(HarnessToolConfiguration::agentCoreBrowser(
+                    HarnessAgentCoreBrowserConfig::default(),
+                )),
+            ),
+            (
+                "agentcore_gateway",
+                Some(HarnessToolConfiguration::agentCoreGateway(
+                    HarnessAgentCoreGatewayConfig::default(),
+                )),
+            ),
+            (
+                "inline_function",
+                Some(HarnessToolConfiguration::inlineFunction(
+                    HarnessInlineFunctionConfig {
+                        description: "look up a station code".to_string(),
+                        input_schema: ::aws_smithy_types::Document::Object(Default::default()),
+                    },
+                )),
+            ),
+            (
+                "agentcore_code_interpreter",
+                Some(HarnessToolConfiguration::agentCoreCodeInterpreter(
+                    HarnessAgentCoreCodeInterpreterConfig::default(),
+                )),
+            ),
+            // A tool the harness configured with no configuration at all is still of the
+            // kind it declared: the kind is `HarnessTool$type`, which is `@required`.
+            ("inline_function", None),
+        ];
+        for (tool_type, config) in rows {
+            let configured = vec![HarnessTool {
+                r#type: tool_type.to_string(),
+                name: Some("lookup_code".to_string()),
+                config,
+            }];
+            let registered = registered_tools(&configured);
+            assert_eq!(
+                registered
+                    .first()
+                    .map(|tool| (tool.name.as_str(), tool.tool_type.as_str())),
+                Some(("lookup_code", tool_type)),
+                "case {tool_type:?}: expected the configured kind to be read, got {registered:?}"
+            );
+            let messages = vec![message(
+                "user",
+                vec![HarnessContentBlock::Text("look it up".to_string())],
+            )];
+            let requested = tool_request_for_turn(&registered, &[], &messages, 3);
+            assert_eq!(
+                requested
+                    .as_ref()
+                    .map(|tool| (tool.name.as_str(), tool.tool_type.as_str())),
+                Some(("lookup_code", tool_type)),
+                "case {tool_type:?}: expected the request to carry the tool's kind, got \
+                 {requested:?}"
+            );
+        }
     }
 }
