@@ -205,8 +205,7 @@ async fn a_resource_reports_its_timestamps_as_iso_8601() {
         create_body: fn() -> Value,
         describe_path: &'static str,
         /// The list operation whose entries repeat the stored timestamps, when this
-        /// crate implements one; `None` where it is still a scaffold stub with its own
-        /// issue (`ListRouteCalculators`).
+        /// crate implements one.
         list_path: Option<&'static str>,
     }
 
@@ -223,7 +222,7 @@ async fn a_resource_reports_its_timestamps_as_iso_8601() {
             create_path: "/routes/v0/calculators",
             create_body: || json!({ "CalculatorName": "router", "DataSource": "Esri" }),
             describe_path: "/routes/v0/calculators/router",
-            list_path: None,
+            list_path: Some("/routes/v0/list-calculators"),
         },
     ];
 

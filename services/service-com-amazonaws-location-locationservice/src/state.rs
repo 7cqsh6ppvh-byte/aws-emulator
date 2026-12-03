@@ -957,6 +957,11 @@ pub const TRACKERS_CURSOR: &str = "trackers";
 /// The cursor tag for `ListGeofenceCollections`.
 pub const GEOFENCE_COLLECTIONS_CURSOR: &str = "geofence-collections";
 
+/// The cursor tag for `ListRouteCalculators`, whose page key is the
+/// `CalculatorName` of the next page's first entry: the account holds its route
+/// calculators keyed by that name.
+pub const ROUTE_CALCULATORS_CURSOR: &str = "route-calculators";
+
 /// The cursor tag for `ListGeofences`, whose page key is the `GeofenceId` of the
 /// next page's first geofence: a collection holds its geofences keyed by that id.
 pub const GEOFENCES_CURSOR: &str = "geofences";

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRouteCalculators
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRouteCalculators`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRouteCalculators::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one entry per route calculator resource stored in
+//! [`crate::state::ComAmazonawsLocationLocationserviceState::route_calculators`], in
+//! calculator-name order, a page at a time: a page carries at most the request's
+//! `MaxResults` entries and, when a further calculator follows it, a `NextToken`
+//! naming that calculator as the next page's inclusive start key.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +158,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRouteCalculators` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRouteCalculatorsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRouteCalculators"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListRouteCalculatorsErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // A cursor this service did not mint is refused rather than read as a
+        // calculator name: a client cannot be silently handed the wrong page.
+        let start = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_next_token(crate::state::ROUTE_CALCULATORS_CURSOR, token)
+                    .map_err(|why| {
+                        ListRouteCalculatorsErrorModeled::ValidationException(
+                            crate::state::field_validation_exception("NextToken", why),
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let limit = crate::state::page_size(input.max_results);
+
+        let store = state.lock();
+        let lower = match start.as_deref() {
+            Some(key) => ::std::ops::Bound::Included(key),
+            None => ::std::ops::Bound::Unbounded,
+        };
+
+        let mut entries = Vec::new();
+        let mut next_token = None;
+        for calculator in store
+            .route_calculators
+            .range::<str, _>((lower, ::std::ops::Bound::Unbounded))
+            .map(|(_, calculator)| calculator)
+        {
+            if entries.len() == limit {
+                // One calculator beyond the page: its name is the next page's
+                // inclusive start key.
+                next_token = Some(crate::state::encode_next_token(
+                    crate::state::ROUTE_CALCULATORS_CURSOR,
+                    &calculator.name,
+                ));
+                break;
+            }
+            entries.push(ListRouteCalculatorsResponseEntry {
+                calculator_name: calculator.name.clone(),
+                description: calculator.description.clone(),
+                data_source: calculator.data_source.clone(),
+                // `ListRouteCalculatorsResponseEntry$PricingPlan` is documented fixed
+                // on this entry: "Always returns RequestBasedUsage".
+                pricing_plan: Some(crate::state::ALWAYS_PRICING_PLAN.to_string()),
+                create_time: crate::state::to_date_time(calculator.create_time),
+                update_time: crate::state::to_date_time(calculator.update_time),
+            });
+        }
+
+        Ok(ListRouteCalculatorsOutput {
+            entries,
+            next_token,
+        })
     }
 }
