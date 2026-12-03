@@ -662,6 +662,19 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // (X-Ray's own Smithy model) — the same bound a sampling rule's name carries, and
         // one a generated name is already inside the characters of but far longer than.
         XRAY_GROUP => rules(32, Characters::AsGenerated),
+        // Amazon CloudWatch Synthetics `CreateCanary.Name`: `CanaryName`,
+        // `@length(min: 1, max: 255)` with pattern `^[0-9a-z_\-]+$` (that service's own Smithy
+        // model), which admits no upper case and no character a generated name carries beyond
+        // lower-case letters, digits and the hyphen.
+        crate::state::provisioner::synthetics_resources::SYNTHETICS_CANARY => {
+            rules(255, Characters::LowercaseAlphanumeric)
+        }
+        // The same service's `CreateGroup.Name`: `GroupName`, `@length(min: 1, max: 64)` with
+        // no pattern — a group name "can include any Unicode characters" — so a generated name
+        // is already inside the characters it admits but may be longer than the bound.
+        crate::state::provisioner::synthetics_resources::SYNTHETICS_GROUP => {
+            rules(64, Characters::AsGenerated)
+        }
         // Amazon Location Service `CreateGeofenceCollection.CollectionName`,
         // `CreateMap.MapName`, `CreatePlaceIndex.IndexName`,
         // `CreateRouteCalculator.CalculatorName`, `CreateTracker.TrackerName` and

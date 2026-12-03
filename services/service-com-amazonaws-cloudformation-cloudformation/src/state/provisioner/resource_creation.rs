@@ -1384,6 +1384,16 @@ impl Provisioner {
             // `CreateGroup`'s own `Tags` member takes, so a group a stack creates carries
             // the tags CloudFormation gives it beside the ones the declaration asks for.
             Self::XrayGroup => create_xray_group(ctx, region, resource, propagated).await,
+            // `AWS::Synthetics::Canary` and `AWS::Synthetics::Group` each publish `Tags`,
+            // which `CreateCanary` and `CreateGroup` each take as their own tag MAP, so a
+            // canary and a group a stack creates carry the tags CloudFormation gives them
+            // beside the ones their declaration asks for.
+            Self::SyntheticsCanary => {
+                create_synthetics_canary(ctx, region, resource, propagated).await
+            }
+            Self::SyntheticsGroup => {
+                create_synthetics_group(ctx, region, resource, propagated).await
+            }
             // `AWS::Detective::Graph` publishes `Tags` as a LIST of pairs, which `CreateGraph`
             // takes as the `TagMap` of its own `Tags` member, so a behavior graph a stack
             // creates carries the tags CloudFormation gives it beside the ones the declaration
@@ -1831,7 +1841,17 @@ impl Provisioner {
         // the owning service but simply never recorded, so the resource carries the stack's own
         // tags and the declaration's and nothing else. `AWS::CloudHSM::Cluster` is one: a
         // cluster a stack creates carries exactly the tags a client can see it asked for.
-        let carries_no_system_tags = matches!(self, Self::CloudHsmCluster);
+        let carries_no_system_tags = matches!(
+            self,
+            Self::CloudHsmCluster
+                // Both Amazon CloudWatch Synthetics types are in that position too: each
+                // type's registry schema states `cloudFormationSystemTags: false` beside its
+                // `tagProperty`, so a canary and a group a stack creates carry the stack's own
+                // tags and the declaration's and nothing else — which is what that service's
+                // own `GetCanary` and `GetGroup` answer for the handles the stack publishes.
+                | Self::SyntheticsCanary
+                | Self::SyntheticsGroup
+        );
         // ...and a type whose PROVIDER applies only the tag set the declaration's own tag
         // property states takes none of the propagated tags at all, rather than all but the
         // three: CloudFormation hands a resource provider the stack's tags beside its own, and a

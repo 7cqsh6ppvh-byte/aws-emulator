@@ -1086,6 +1086,12 @@ impl Provisioner {
             Self::XraySamplingRule => describe_sampling_rule(ctx, region, resource).await,
             // X-Ray's own read of ONE group, by the identity that service minted for it.
             Self::XrayGroup => describe_xray_group(ctx, region, resource).await,
+            // Synthetics' own reads of the two resources a stack declares in it, each by the
+            // name it was created under.
+            Self::SyntheticsCanary => {
+                describe_synthetics_canary(ctx, region, physical_resource_id).await
+            }
+            Self::SyntheticsGroup => describe_synthetics_group(ctx, region, resource).await,
             // Amazon Detective publishes no read of ONE behavior graph's configuration, so
             // the graph is only confirmed to still be there, out of the listing that service
             // answers its own graphs in, by the ARN it drew for it.

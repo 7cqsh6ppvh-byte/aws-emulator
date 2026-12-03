@@ -20,7 +20,7 @@
 //! Every assertion goes over the wire through the same `MultiServiceRouter` the emulator
 //! boots, through the harness the lifecycle suite already defines.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
@@ -715,4 +715,122 @@ async fn every_create_group_call_emits_one_structured_audit_record() {
         "case quota-exceeded: expected the refusal's outcome in the audit record, got {:?}",
         records[0]
     );
+}
+
+/// `ListGroups` reports every group the account holds, in the total order the store keys
+/// them by, bounded by `MaxResults`, with a `NextToken` only while entries remain — and
+/// refuses a token it never issued.
+///
+/// The rule asserted here, one row per page size rather than one recorded request: the
+/// listing is a function of the group store, so paging it to the end yields exactly the
+/// groups `CreateGroup` persisted, each once, whatever page size the caller asks for. The
+/// sizes span `MaxGroupResults`' own `@range(min: 1, max: 20)` — its minimum, a size inside
+/// it, its maximum, and the omitted parameter, whose documented default is that same 20
+/// (`smithy_query(query="doc",shape="ListGroupsRequest",member="MaxResults")`).
+#[tokio::test]
+async fn list_groups_pages_every_group_the_account_holds() {
+    let aws = Synthetics::new("eu-west-1");
+
+    // Named so the store's key order is NOT the creation order: the listing's order is the
+    // store's, so a suite that created them in order could not tell the two apart.
+    let names = ["zulu-group", "alpha-group", "mike-group", "bravo-group"];
+    let mut created: BTreeMap<String, String> = BTreeMap::new();
+    for name in names {
+        let answer = aws
+            .call("POST", "/group", Some(json!({ "Name": name })))
+            .await;
+        assert_eq!(
+            answer.status, 200,
+            "case create-{name}: expected 200, got {} ({:?})",
+            answer.status, answer.body
+        );
+        created.insert(name.to_string(), answer.string_at("Group.Id"));
+    }
+
+    for max_results in [Some(1), Some(3), Some(20), None] {
+        let case = format!("max-results-{max_results:?}");
+        let mut paged: Vec<(String, String)> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut request = Map::new();
+            if let Some(max) = max_results {
+                request.insert("MaxResults".to_string(), json!(max));
+            }
+            if let Some(next) = &token {
+                request.insert("NextToken".to_string(), json!(next));
+            }
+            let answer = aws
+                .call("POST", "/groups", Some(Value::Object(request)))
+                .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case}: expected 200, got {} ({:?})",
+                answer.status, answer.body
+            );
+            let page = answer
+                .at("Groups")
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case}: expected a Groups list, got {:?}", answer.body))
+                .clone();
+            if let Some(max) = max_results {
+                assert!(
+                    page.len() <= max,
+                    "case {case}: expected at most {max} groups a page, got {}",
+                    page.len()
+                );
+            }
+            for summary in &page {
+                let name = summary["Name"].as_str().unwrap_or_default().to_string();
+                let id = summary["Id"].as_str().unwrap_or_default().to_string();
+                assert!(
+                    is_group_id(&id),
+                    "case {case}: expected {name:?} to be summarised with a legal group id, got \
+                     {id:?}"
+                );
+                let arn = summary["Arn"].as_str().unwrap_or_default();
+                assert_eq!(
+                    arn,
+                    format!("arn:aws:synthetics:eu-west-1:000000000000:group:{id}"),
+                    "case {case}: expected {name:?} to be summarised with the group's own ARN, \
+                     got {arn:?}"
+                );
+                paged.push((name, id));
+            }
+            token = answer.at("NextToken").as_str().map(str::to_string);
+            match token.is_some() {
+                // A token is issued only while entries remain, so a full page that ends the
+                // listing ends it.
+                true => assert!(
+                    !page.is_empty(),
+                    "case {case}: expected no token after an empty page, got one"
+                ),
+                false => break,
+            }
+        }
+        let listed: Vec<(String, String)> = created.clone().into_iter().collect();
+        assert_eq!(
+            paged, listed,
+            "case {case}: expected every created group once, in name order, got {paged:?}"
+        );
+    }
+
+    // A token this operation never ISSUED is a bad request, not an empty page: a client that
+    // forged one, or replayed one another paged operation issued, is told so rather than
+    // silently losing the rest of the listing.
+    for forged in ["not-a-token", "ag#alpha-group", "ix#9999"] {
+        let answer = aws
+            .call("POST", "/groups", Some(json!({ "NextToken": forged })))
+            .await;
+        assert_eq!(
+            answer.status, 400,
+            "case forged-{forged}: expected 400, got {} ({:?})",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code.as_deref(),
+            Some("ValidationException"),
+            "case forged-{forged}: expected the modelled ValidationException, got {:?}",
+            answer.error_code
+        );
+    }
 }

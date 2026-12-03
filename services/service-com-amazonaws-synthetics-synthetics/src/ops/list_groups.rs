@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListGroups
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListGroups`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListGroups::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages over every group this account holds, in group-name order — the one listing of the
+//! group store `CreateGroup` writes and `GetGroup` reads a single record out of.
 //!
 //! ## Shape of an operation
 //!
@@ -76,6 +69,18 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use crate::state::{PageStart, MAX_TOKEN_LEN, STORE_UNAVAILABLE};
+
+/// `ListGroupsRequest$MaxResults`: "If you omit this parameter, the default of 20 is used."
+/// (which is also `MaxGroupResults`' modelled `@range` maximum, so the boundary walk refuses
+/// anything outside 1..20 before this handler runs).
+const DEFAULT_MAX_RESULTS: usize = 20;
+
+/// This operation's own page-token prefix, so a token issued over the account's whole group
+/// store does not decode over another collection. The token FORM, its length ceiling and the
+/// offset fallback are the service's shared ones: [`crate::state::encode_page_token`].
+const TOKEN_GROUP_PREFIX: &str = "lg#";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -146,18 +151,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListGroups` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListGroupsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListGroups"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(internal_error)?;
+
+        // Reporting only: a group carries no status and so no transition the clock owes it,
+        // so this call writes nothing.
+        let guard = state.lock();
+        // The store is keyed by group name, and "the names for all groups in your account,
+        // across all Regions, must be unique", so this listing has a total, stable order and
+        // a page boundary in it means the same thing on the next call. "The groups from all
+        // Regions are returned", which is every record the store holds — a group "is not
+        // constrained to any Region", so nothing is filtered by the Region this call was
+        // signed for.
+        let names: Vec<&str> = guard.groups.keys().map(String::as_str).collect();
+
+        let start = match input.next_token.as_deref() {
+            None => PageStart::Offset(0),
+            Some(token) => crate::state::decode_page_token(
+                TOKEN_GROUP_PREFIX,
+                token,
+                names.len(),
+                // The only keys this operation ever puts in a token are the group names it
+                // paged over, and the shared encoder emits a key token only while the prefix
+                // and the key fit the modelled token length.
+                |name| !name.is_empty() && name.len() <= MAX_TOKEN_LEN,
+            )
+            .ok_or_else(|| {
+                ListGroupsError::from(ListGroupsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some("NextToken is not a token this operation issued".to_string()),
+                    },
+                ))
+            })?,
+        };
+        let page_size = crate::state::page_size(input.max_results, DEFAULT_MAX_RESULTS);
+
+        let from = match &start {
+            PageStart::Offset(offset) => (*offset).min(names.len()),
+            PageStart::Key(name) => names
+                .iter()
+                .position(|held| *held >= name.as_str())
+                .unwrap_or(names.len()),
+        };
+        let until = from.saturating_add(page_size).min(names.len());
+        let groups: Vec<GroupSummary> = guard
+            .groups
+            .values()
+            .skip(from)
+            .take(until.saturating_sub(from))
+            .map(crate::state::StoredGroup::to_group_summary)
+            .collect();
+        // A token only when entries actually remain, so a client stops paging.
+        let next_token = names
+            .get(until)
+            .map(|next| crate::state::encode_page_token(TOKEN_GROUP_PREFIX, until, next));
+
+        Ok(ListGroupsOutput {
+            groups: Some(groups),
+            next_token,
+        })
     }
+}
+
+/// The modelled 500 for a store that cannot be reached. Never a fresh engine: a private
+/// store would report a listing nothing in this emulator ever wrote.
+fn internal_error() -> ListGroupsError {
+    ListGroupsErrorModeled::InternalServerException(InternalServerException {
+        message: Some(STORE_UNAVAILABLE.to_string()),
+    })
+    .into()
 }

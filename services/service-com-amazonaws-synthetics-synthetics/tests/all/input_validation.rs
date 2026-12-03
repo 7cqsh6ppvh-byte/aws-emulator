@@ -353,9 +353,11 @@ async fn a_request_the_model_accepts_reaches_its_operation() {
     );
 
     // A model-valid request to an operation that has no implementation yet must still
-    // reach the scaffold channel rather than being refused as invalid. `ListGroups` is
-    // one of the operations still carrying the scaffold marker.
-    let stub = aws.call("POST", "/groups", Some(json!({}))).await;
+    // reach the scaffold channel rather than being refused as invalid.
+    // `DescribeCanariesLastRun` is one of the operations still carrying the scaffold marker.
+    let stub = aws
+        .call("POST", "/canaries/last-run", Some(json!({})))
+        .await;
     assert_eq!(
         stub.status, 501,
         "case valid-request-to-a-stub: expected the scaffold's 501, got {} ({:?})",

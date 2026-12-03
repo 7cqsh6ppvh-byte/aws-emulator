@@ -518,6 +518,14 @@ impl Provisioner {
             Self::ElasticBeanstalkEnvironment => {
                 eb_environment_readiness(ctx, region, physical_resource_id).await
             }
+            // "The canary is created in the `CREATING` state" and runs nothing in it, so the
+            // resource's creation is finished once Synthetics reports the canary out of that
+            // state — and a declared `StartCanaryAfterCreation` is the `StartCanary` call the
+            // provider makes then, which is why this arm reads the declaration
+            // ([`synthetics_resources::canary_readiness`]).
+            Self::SyntheticsCanary => {
+                canary_readiness(ctx, region, physical_resource_id, declared).await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -762,6 +770,12 @@ impl Provisioner {
                     physical_resource_id,
                 ))
                 .await
+            }
+            // A canary's `Status.State` is `CREATING` when its create answers, so the state
+            // the type publishes is read off the canary again once Synthetics reports it up —
+            // which is what a stack output reading it publishes.
+            Self::SyntheticsCanary => {
+                canary_ready_attributes(ctx, region, physical_resource_id).await
             }
             _ => Ok(BTreeMap::new()),
         }

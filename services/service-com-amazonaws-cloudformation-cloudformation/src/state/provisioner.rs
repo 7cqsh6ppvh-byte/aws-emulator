@@ -1810,6 +1810,20 @@ pub(super) enum Provisioner {
     /// `GroupARN` that type's `Ref` returns — "Ref returns the group ARN" — which is also
     /// its one published `Fn::GetAtt` attribute and a handle every call on a group takes.
     XrayGroup,
+    /// `AWS::Synthetics::Canary`: the CloudWatch Synthetics canary that service's own
+    /// `CreateCanary` makes under the name the template states and `DeleteCanary` removes. The
+    /// name IS the handle every operation on a canary takes, so it is the physical id the
+    /// naming rules already compute for the type; the `Id` Synthetics mints for the canary and
+    /// the layer ARN it stores the script in are read off that create's own answer. That create
+    /// answers the canary `CREATING`, in which it runs nothing, so the resource's creation is
+    /// held open on that service's own report of it ([`synthetics_resources`]).
+    SyntheticsCanary,
+    /// `AWS::Synthetics::Group`: the group of that same service, which `CreateGroup` makes
+    /// under the name the template states and `DeleteGroup` removes. The name is the handle
+    /// every operation on a group takes and what the type's `Ref` returns, so it is the
+    /// physical id the naming rules compute; the `Id` that service mints — the type's one
+    /// published `Fn::GetAtt` attribute — is read off the create's answer.
+    SyntheticsGroup,
     /// `AWS::Detective::Graph`: the behavior graph Amazon Detective's own `CreateGraph` makes
     /// for the calling account and `DeleteGraph` removes. That service DRAWS the `GraphArn`
     /// this type's `Ref` returns — "Ref returns the ARN of the behavior graph", which is also
@@ -2422,6 +2436,8 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
 
         XRAY_SAMPLING_RULE => Some(Provisioner::XraySamplingRule),
         XRAY_GROUP => Some(Provisioner::XrayGroup),
+        SYNTHETICS_CANARY => Some(Provisioner::SyntheticsCanary),
+        SYNTHETICS_GROUP => Some(Provisioner::SyntheticsGroup),
         DETECTIVE_GRAPH => Some(Provisioner::DetectiveGraph),
         CONFIG_CONFIGURATION_RECORDER => Some(Provisioner::ConfigConfigurationRecorder),
         CONFIG_DELIVERY_CHANNEL => Some(Provisioner::ConfigDeliveryChannel),
@@ -3663,6 +3679,13 @@ impl Provisioner {
             // A group is addressed by its name or by the ARN X-Ray minted, and the ARN is
             // this resource's physical id.
             Self::XrayGroup => delete_xray_group(ctx, region, resource).await,
+            // A canary is addressed by the name it was created under, which is this
+            // resource's physical id, and is stopped first where that service still reports
+            // it running.
+            Self::SyntheticsCanary => delete_synthetics_canary(ctx, region, resource).await,
+            // A group is addressed by its name, one of the three forms `GroupIdentifier`
+            // takes, which is this resource's physical id.
+            Self::SyntheticsGroup => delete_synthetics_group(ctx, region, resource).await,
             // A behavior graph is addressed by the ARN Amazon Detective drew for it, which is
             // this resource's physical id.
             Self::DetectiveGraph => {
@@ -4080,6 +4103,14 @@ pub(in crate::state) mod mediapackagev2_resources;
 /// [`platform_services`]: a group's identity is an ARN X-Ray draws per group, so its create,
 /// delete and read are their own concern.
 mod xray_groups;
+/// The Amazon CloudWatch Synthetics arms: the canary an `AWS::Synthetics::Canary` declares and
+/// the group an `AWS::Synthetics::Group` declares, each created in that service so a client's
+/// own `GetCanary`, `GetGroup` and `ListGroups` resolve the identities the stack publishes.
+/// Visible to the rest of this service's state because both types' own NAMES live there,
+/// beside the arms that provision them, and the catalogue of declarable types and the naming
+/// rules key their entries for them by those names.
+pub(in crate::state) mod synthetics_resources;
+use synthetics_resources::*;
 mod route53_policies;
 /// The FLEET types a stack launches instances with — the Amazon EC2 launch template and the
 /// Auto Scaling group that launches from one: visible to the rest of this service's state

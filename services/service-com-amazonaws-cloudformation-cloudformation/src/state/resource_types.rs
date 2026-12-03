@@ -102,6 +102,7 @@ use super::provisioner::ssm_maintenance_windows::{
 use super::provisioner::ssm_ops_items::SSM_OPS_ITEM;
 use super::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY;
 use super::provisioner::ssm_service_settings::SSM_SERVICE_SETTING;
+use super::provisioner::synthetics_resources::{SYNTHETICS_CANARY, SYNTHETICS_GROUP};
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
 use super::provisioning::ec2_ipam::{EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE};
 use super::provisioning::s3files_resources::{
@@ -1298,9 +1299,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::StepFunctions::StateMachine",
     "AWS::StepFunctions::StateMachineAlias",
     "AWS::StepFunctions::StateMachineVersion",
-    // Amazon CloudWatch Synthetics
-    "AWS::Synthetics::Canary",
-    "AWS::Synthetics::Group",
+    // Amazon CloudWatch Synthetics. The canary and the group are each created in that
+    // service (`super::provisioner::synthetics_resources`), so both type names live beside
+    // those arms.
+    SYNTHETICS_CANARY,
+    SYNTHETICS_GROUP,
     // Amazon Timestream
     "AWS::Timestream::Database",
     "AWS::Timestream::Table",
