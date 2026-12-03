@@ -172,6 +172,30 @@ async fn untag(router: &MultiServiceRouter, arn: &str, keys: &[String]) -> Answe
     call(router, "DELETE", &untag_uri(arn, keys), None).await
 }
 
+/// Look again at the workspace `id` until `DescribeWorkspace` reports `status`, or the
+/// deadline passes: the wait for a state the clock owes it, with nothing asserted about how
+/// long it took.
+///
+/// A workspace whose create is still in flight refuses a further change with
+/// `ConflictException`, so a case that goes on to change one waits for the status it rests
+/// in first — exactly as a client driving a change right after a create has to.
+async fn await_status(router: &MultiServiceRouter, id: &str, status: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.body["workspace"]["status"].as_str() == Some(status) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached {status}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 async fn list_tags(router: &MultiServiceRouter, arn: &str) -> Answer {
     call(router, "GET", &tags_uri(arn), None).await
 }
@@ -450,6 +474,7 @@ async fn a_removed_key_can_be_associated_again() {
 async fn an_arn_naming_no_stored_workspace_is_a_resource_not_found() {
     let router = emulator();
     let created = create_workspace(&router, &pairs(&[("env", "dev")])).await;
+    await_status(&router, &created, "ACTIVE").await;
     let deleted = call(&router, "DELETE", &format!("/workspaces/{created}"), None).await;
     assert_eq!(
         deleted.status, 202,

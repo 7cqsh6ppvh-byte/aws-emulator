@@ -191,6 +191,49 @@ async fn active_workspace(router: &MultiServiceRouter, request: Value) -> String
     id
 }
 
+/// How long a case waits for something the clock owes a workspace before giving up, and
+/// how often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = LIFECYCLE_TRANSITION.saturating_mul(40);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Look again at the workspace `id` until it reports `status`, or the deadline passes: the
+/// wait for a state the clock owes it, with nothing asserted about how long it took.
+async fn await_status(router: &MultiServiceRouter, id: &str, status: &str, what: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe(router, id).await;
+        if described.workspace()["status"].as_str() == Some(status) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}: workspace {id} never reached {status}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Look again until the workspace `id` names nothing: the removal an accepted delete owes
+/// the store, which the clock makes due.
+async fn await_removed(router: &MultiServiceRouter, id: &str, what: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe(router, id).await;
+        if described.status == 404 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}: the deleted workspace {id} was never released, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// The ids `ListWorkspaces` reported, in the order it reported them.
 fn listed_ids(answer: &Answer) -> Vec<String> {
     answer.body["workspaces"]
@@ -834,17 +877,20 @@ async fn the_workspace_store_is_bounded_by_its_quota() {
     );
 
     // Deleting one frees room for exactly one more — once the removal the delete owes the
-    // store has fallen due, which is when the workspace stops occupying it.
+    // store has fallen due, which is when the workspace stops occupying it. The delete is
+    // refused while the workspace's own create is still in flight, so the record settles
+    // first, exactly as a client deleting straight after a create has to.
     let first = listed_ids(&list(&router, "?maxResults=1").await)
         .first()
         .cloned()
         .expect("the store holds workspaces");
+    await_status(&router, &first, "ACTIVE", "the workspace that frees quota").await;
     assert_eq!(
         delete(&router, &first).await.status,
         202,
         "the delete that frees quota must be accepted"
     );
-    settled().await;
+    await_removed(&router, &first, "the workspace that frees quota").await;
     assert_eq!(
         create(&router, minimal_create()).await.status,
         202,

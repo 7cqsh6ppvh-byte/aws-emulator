@@ -45,6 +45,11 @@ const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \
      SignedHeaders=host, Signature=abc";
 
+/// How long a case waits for something the clock owes a workspace before giving up, and
+/// how often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = LIFECYCLE_TRANSITION.saturating_mul(40);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
 /// One emulator: a router carrying only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -153,6 +158,49 @@ async fn delete_key(router: &MultiServiceRouter, workspace_id: &str, name: &str)
         None,
     )
     .await
+}
+
+/// Look again at the workspace `id` until `DescribeWorkspace` reports `status`, or the
+/// deadline passes: the wait for a state the clock owes it, with nothing asserted about how
+/// long it took.
+///
+/// A workspace whose create is still in flight refuses a further change with
+/// `ConflictException`, so a case that goes on to change one waits for the status it rests
+/// in first — exactly as a client driving a change right after a create has to.
+async fn await_status(router: &MultiServiceRouter, id: &str, status: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.body["workspace"]["status"].as_str() == Some(status) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached {status}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Look again until the workspace `id` names nothing: the removal an accepted delete owes
+/// the store, which the clock makes due.
+async fn await_removed(router: &MultiServiceRouter, id: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.status == 404 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the deleted workspace {id} was never released, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// The rows of the main table: a key name, a role and a lifetime, differing along every
@@ -426,6 +474,7 @@ async fn keys_exist_only_on_a_workspace_that_exists() {
         200,
         "the second workspace's key must be created while it exists"
     );
+    await_status(&router, &deleted, "ACTIVE").await;
     assert_eq!(
         call(&router, "DELETE", &format!("/workspaces/{deleted}"), None)
             .await
@@ -434,8 +483,9 @@ async fn keys_exist_only_on_a_workspace_that_exists() {
         "DeleteWorkspace must accept the deletion"
     );
     // The delete is ACCEPTED, not finished: the workspace is removed from the store once
-    // the removal the clock owes it falls due, and only then does its id name nothing.
-    tokio::time::sleep(LIFECYCLE_TRANSITION + Duration::from_millis(200)).await;
+    // the removal the clock owes it falls due, and only then does its id name nothing. So
+    // look again until the read reports it gone rather than waiting a span of time.
+    await_removed(&router, &deleted).await;
 
     let cases = [
         ("an id naming no workspace", "g-0123456789", "absent"),

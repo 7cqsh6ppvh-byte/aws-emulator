@@ -178,6 +178,30 @@ async fn workspace(emulator: &Emulator) -> String {
         .to_string()
 }
 
+/// Look again at the workspace `id` until `DescribeWorkspace` reports `status`, or the
+/// deadline passes: the wait for a state the clock owes it, with nothing asserted about how
+/// long it took.
+///
+/// A workspace whose create is still in flight refuses a further change with
+/// `ConflictException`, so a case that goes on to change one waits for the status it rests
+/// in first — exactly as a client driving a change right after a create has to.
+async fn await_status(emulator: &Emulator, id: &str, status: &str) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let described = call(emulator, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.body["workspace"]["status"].as_str() == Some(status) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "workspace {id} never reached {status}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// One `UpdateInstruction`: `action` on `role` for each `(userType, id)` in `users`.
 fn instruction(action: &str, role: &str, users: &[(&str, &str)]) -> Value {
     json!({
@@ -936,6 +960,7 @@ async fn permissions_belong_to_the_workspace_that_holds_them() {
         stored(&emulator, &second)
     );
 
+    await_status(&emulator, &deleted, "ACTIVE").await;
     let accepted = call(&emulator, "DELETE", &format!("/workspaces/{deleted}"), None).await;
     assert_eq!(
         accepted.status, 202,

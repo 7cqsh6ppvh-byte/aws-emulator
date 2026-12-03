@@ -178,6 +178,29 @@ async fn describe(router: &MultiServiceRouter, id: &str) -> Answer {
     call(router, "GET", &format!("/workspaces/{id}"), None).await
 }
 
+/// Look again at the workspace `id` until it reports `status`, or the deadline passes: the
+/// wait for a state the clock owes it, with nothing asserted about how long it took.
+///
+/// A workspace whose create is still in flight refuses a further change with
+/// `ConflictException`, so a case that goes on to change one waits for the status it rests
+/// in first — exactly as a client driving a change right after a create has to.
+async fn await_status(router: &MultiServiceRouter, id: &str, status: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe(router, id).await;
+        if described.body["workspace"]["status"].as_str() == Some(status) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached {status}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// What one call answered on the wire, unparsed: the status, the length it states for its
 /// body, and the body bytes themselves — so a body a renderer wrote is visible whatever it
 /// holds.
@@ -663,6 +686,7 @@ async fn a_request_past_the_tag_maximum_is_refused_and_stores_nothing() {
 async fn an_arn_naming_no_stored_workspace_is_a_resource_not_found() {
     let router = emulator();
     let created = create_workspace(&router, &BTreeMap::new()).await;
+    await_status(&router, &created, "ACTIVE").await;
     let deleted = call(&router, "DELETE", &format!("/workspaces/{created}"), None).await;
     assert_eq!(
         deleted.status, 202,

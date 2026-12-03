@@ -375,6 +375,10 @@ async fn every_projection_reports_the_one_endpoint_the_workspace_is_announced_at
                 })
                 .unwrap_or(Value::Null);
 
+            // The accepted update is still in flight, which a delete is refused for
+            // (`ConflictException`), so the record settles first — as a client deleting
+            // after an update has to.
+            await_active(&router, region, host, id).await;
             let deleted = call(
                 &router,
                 region,

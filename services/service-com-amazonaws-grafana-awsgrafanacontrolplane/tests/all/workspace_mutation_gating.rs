@@ -17,20 +17,21 @@
 //!    record rather than refused. Once the removal falls due the id names nothing and
 //!    every workspace operation answers `ResourceNotFoundException`.
 //! 2. **A change to a workspace whose previous change is still in flight is a conflict.**
-//!    Every operation that mutates a workspace asynchronously (the two the model gives
+//!    Every operation that mutates a workspace asynchronously (the three the model gives
 //!    both a 202 success status and a `ConflictException`) refuses a workspace in one of
 //!    the progressive `WorkspaceStatus` values with HTTP 409 `ConflictException`, naming
-//!    the status it is in, and stores nothing; once the clock has settled the workspace
-//!    the same call is accepted.
+//!    the status it is in, and stores nothing — the one exception being the `@idempotent`
+//!    operation meeting the very change it asks for, rule 1's repeated delete; once the
+//!    clock has settled the workspace the same call is accepted.
 //!
 //! The tables span what the rules generalise over: the in-flight status the workspace is
 //! in (`CREATING`, `UPDATING`, `DELETING`, each reached through the call that leaves it
-//! there), the mutating operation (both of them), the settled status a change is accepted
-//! in, and — for the delete lifecycle — every workspace operation that reads or changes
-//! the record.
+//! there), the mutating operation (all three of them), the settled status a change is
+//! accepted in, and — for the delete lifecycle — every workspace operation that reads or
+//! changes the record.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -49,6 +50,11 @@ const CONFLICT_CODE: &str = "ConflictException";
 
 /// The `resourceType` a workspace refusal names.
 const WORKSPACE_TYPE: &str = "Workspace";
+
+/// How long a case waits for something the clock owes a workspace before giving up, and
+/// how often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = LIFECYCLE_TRANSITION.saturating_mul(40);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One emulator: a router carrying only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -174,11 +180,56 @@ async fn list(router: &MultiServiceRouter) -> Vec<String> {
         .collect()
 }
 
-/// Wait out the span the clock owes a workspace its next state in: `ACTIVE` after a create
-/// or an update, its REMOVAL after an accepted delete. The transition is owed by the clock,
-/// not by a call: nothing is done here but wait.
-async fn settled() {
-    tokio::time::sleep(LIFECYCLE_TRANSITION + Duration::from_millis(200)).await;
+/// Look again at the workspace `id` until it reports `status`, or the deadline passes: the
+/// wait for a state the clock owes it — `ACTIVE` after a create or an update — with
+/// nothing asserted about how long it took.
+async fn await_status(router: &MultiServiceRouter, id: &str, status: &str, what: &str) {
+    let deadline = Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe(router, id).await;
+        if described.status_member() == status {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: workspace {id} never reached {status}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Look again until the workspace `id` names nothing: the removal an accepted delete owes
+/// the store, which the clock makes due.
+async fn await_removed(router: &MultiServiceRouter, id: &str, what: &str) -> Answer {
+    await_not_found(router, "GET", &format!("/workspaces/{id}"), what).await
+}
+
+/// Look again with `method` at `uri` until it answers 404, or the deadline passes: the
+/// wait for the removal an accepted delete owes the store, materialised by whichever read
+/// first sees it fall due — this one.
+async fn await_not_found(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    what: &str,
+) -> Answer {
+    let deadline = Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let answer = call(router, method, uri, None).await;
+        if answer.status == 404 {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: {method} {uri} never reported the deleted workspace gone, last read \
+             {} with {:?}",
+            answer.status,
+            answer.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Create a workspace and hand it over settled, so the case decides what state it is in.
@@ -190,45 +241,54 @@ async fn active_workspace(router: &MultiServiceRouter) -> String {
         created.status, created.body
     );
     let id = created.id();
-    settled().await;
-    assert_eq!(
-        describe(router, &id).await.status_member(),
-        "ACTIVE",
-        "the fixture workspace must settle before the case runs"
-    );
+    await_status(router, &id, "ACTIVE", "the fixture workspace").await;
     id
 }
 
 /// The operations that change a workspace asynchronously: the ones the model gives both a
-/// 202 success status and a `ConflictException`
-/// (`smithy_query(query="digest")` — `UpdateWorkspace` and `UpdateWorkspaceConfiguration`).
-/// Each row carries a request the operation would otherwise accept, and a reader of the
-/// member it would have written.
+/// 202 success status and a `ConflictException` (`smithy_query(query="digest")` —
+/// `UpdateWorkspace`, `UpdateWorkspaceConfiguration` and `DeleteWorkspace`).
+/// Each row carries a request the operation would otherwise accept, and whether the model
+/// marks the operation `@idempotent`.
 struct Mutation {
     operation: &'static str,
-    request: fn() -> Value,
+    /// The body the operation carries, and `None` for the one that carries none.
+    request: Option<fn() -> Value>,
+    /// `@idempotent`: a repeat of the change this operation starts is accepted again
+    /// rather than meeting the in-flight gate, because the change in flight IS the one
+    /// the request asks for.
+    idempotent: bool,
 }
 
-/// The two mutating operations under the conflict rule.
+/// The three mutating operations under the conflict rule.
 fn mutations() -> Vec<Mutation> {
     vec![
         Mutation {
             operation: "UpdateWorkspace",
-            request: || json!({"workspaceDescription": "written-by-the-case"}),
+            request: Some(|| json!({"workspaceDescription": "written-by-the-case"})),
+            idempotent: false,
         },
         Mutation {
             operation: "UpdateWorkspaceConfiguration",
-            request: || json!({"configuration": "{\"written\":\"by-the-case\"}"}),
+            request: Some(|| json!({"configuration": "{\"written\":\"by-the-case\"}"})),
+            idempotent: false,
+        },
+        Mutation {
+            operation: "DeleteWorkspace",
+            request: None,
+            idempotent: true,
         },
     ]
 }
 
 /// Drive one mutation against `id`.
 async fn mutate(router: &MultiServiceRouter, mutation: &Mutation, id: &str) -> Answer {
-    let request = (mutation.request)();
     match mutation.operation {
-        "UpdateWorkspace" => update(router, id, request).await,
-        "UpdateWorkspaceConfiguration" => update_configuration(router, id, request).await,
+        "UpdateWorkspace" => update(router, id, (mutation.request.expect("a body"))()).await,
+        "UpdateWorkspaceConfiguration" => {
+            update_configuration(router, id, (mutation.request.expect("a body"))()).await
+        }
+        "DeleteWorkspace" => delete(router, id).await,
         other => panic!("this suite drives no operation named {other:?}"),
     }
 }
@@ -258,6 +318,18 @@ enum StartedBy {
     Delete,
 }
 
+impl StartedBy {
+    /// The operation that starts this change: what tells a mutation meeting the change it
+    /// asks for from one meeting somebody else's.
+    fn operation(self) -> &'static str {
+        match self {
+            StartedBy::Create => "CreateWorkspace",
+            StartedBy::Update => "UpdateWorkspace",
+            StartedBy::Delete => "DeleteWorkspace",
+        }
+    }
+}
+
 /// THE RULE: a workspace whose previous accepted change is still in flight refuses another
 /// one with HTTP 409 `ConflictException` naming the status it is in, and stores nothing.
 #[tokio::test]
@@ -271,6 +343,12 @@ async fn a_change_to_a_workspace_with_one_in_flight_is_a_conflict() {
 
     for (case, started_by, status) in in_flight {
         for mutation in mutations() {
+            // An `@idempotent` operation meeting the very change it asks for is the one
+            // row the gate does not refuse: it is accepted again, which rule 1's
+            // `a_repeated_delete_of_a_deletion_in_flight_is_accepted` covers.
+            if mutation.idempotent && mutation.operation == started_by.operation() {
+                continue;
+            }
             let case = format!("{} refused for {case:?}", mutation.operation);
             // A fresh store per row: no row can pass on another's write.
             let router = emulator();
@@ -343,9 +421,12 @@ async fn a_change_to_a_workspace_with_one_in_flight_is_a_conflict() {
 
 /// THE SAME RULE from the other side: a workspace the clock has settled accepts the very
 /// call it refused while the change was in flight, and the change is then readable.
+///
+/// The `@idempotent` operation is left out: a repeat of the change it asks for is accepted
+/// again rather than refused, which its own test below covers.
 #[tokio::test]
 async fn the_same_change_is_accepted_once_the_workspace_has_settled() {
-    for mutation in mutations() {
+    for mutation in mutations().into_iter().filter(|one| !one.idempotent) {
         let router = emulator();
         let id = active_workspace(&router).await;
 
@@ -367,13 +448,7 @@ async fn the_same_change_is_accepted_once_the_workspace_has_settled() {
             refused.body
         );
 
-        settled().await;
-        assert_eq!(
-            describe(&router, &id).await.status_member(),
-            "ACTIVE",
-            "case {:?}: the clock must settle the workspace back to ACTIVE",
-            mutation.operation
-        );
+        await_status(&router, &id, "ACTIVE", mutation.operation).await;
         let again = mutate(&router, &mutation, &id).await;
         assert_eq!(
             again.status, 202,
@@ -435,8 +510,7 @@ async fn a_repeated_delete_of_a_deletion_in_flight_is_accepted() {
 
         // The removal is owed by the CLOCK, not by the number of deletes: once it falls
         // due the id names nothing, and nothing but that workspace went with it.
-        settled().await;
-        let gone = describe(&router, &id).await;
+        let gone = await_removed(&router, &id, &format!("case {repeats}")).await;
         assert_eq!(
             (gone.status, gone.error_code()),
             (404, "ResourceNotFoundException"),
@@ -483,8 +557,7 @@ async fn every_workspace_read_follows_the_deleting_then_removed_lifecycle() {
             reading.status, reading.body
         );
 
-        settled().await;
-        let gone = call(&router, method, &format!("/workspaces/{id}{suffix}"), None).await;
+        let gone = await_not_found(&router, method, &format!("/workspaces/{id}{suffix}"), case).await;
         assert_eq!(
             gone.status, 404,
             "case {case:?}: a removed workspace answers 404, got {} with {:?}",
@@ -494,6 +567,84 @@ async fn every_workspace_read_follows_the_deleting_then_removed_lifecycle() {
             gone.error_code(),
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            gone.body
+        );
+    }
+}
+
+/// THE RULE from the delete side: the refused delete leaves the transition the earlier
+/// `202` owed the record where it was, so the workspace still settles into the status that
+/// accepted change was owed — and the delete, issued again from there, is accepted and the
+/// removal follows.
+///
+/// The rows span the in-flight statuses a delete is refused in and the call that leaves the
+/// workspace in each.
+#[tokio::test]
+async fn a_refused_delete_leaves_the_change_in_flight_to_settle() {
+    // (case, how the workspace got there, the status it reports)
+    let in_flight: [(&str, StartedBy, &str); 2] = [
+        ("a workspace whose create is in flight", StartedBy::Create, "CREATING"),
+        ("a workspace whose update is in flight", StartedBy::Update, "UPDATING"),
+    ];
+
+    for (case, started_by, status) in in_flight {
+        // A fresh store per row: no row can pass on another's write.
+        let router = emulator();
+        let id = match started_by {
+            StartedBy::Create => create(&router).await.id(),
+            StartedBy::Update => {
+                let id = active_workspace(&router).await;
+                let accepted = update(&router, &id, json!({"workspaceName": "first"})).await;
+                assert_eq!(
+                    accepted.status, 202,
+                    "case {case:?}: the first update must be accepted, got {} with {:?}",
+                    accepted.status, accepted.body
+                );
+                id
+            }
+            StartedBy::Delete => unreachable!("a delete in flight is the idempotent repeat"),
+        };
+
+        let refused = delete(&router, &id).await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (409, CONFLICT_CODE),
+            "case {case:?}: the delete must be refused while the change is in flight, \
+             got {} with {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            format!("Workspace operation failed. Workspace is currently in the {status} state."),
+            "case {case:?}: expected the conflict to name the status, got {:?}",
+            refused.message()
+        );
+
+        // The change in flight is still owed: it settles the workspace as if nothing had
+        // been refused, rather than being replaced by a deletion.
+        await_status(&router, &id, "ACTIVE", case).await;
+        assert!(
+            list(&router).await.contains(&id),
+            "case {case:?}: the workspace the refused delete left alone is still listed"
+        );
+
+        // And from the settled status the delete is accepted, with the removal following.
+        let accepted = delete(&router, &id).await;
+        assert_eq!(
+            (accepted.status, accepted.status_member().to_string()),
+            (202, "DELETING".to_string()),
+            "case {case:?}: the same delete must be accepted once the workspace has \
+             settled, got {} with {:?}",
+            accepted.status,
+            accepted.body
+        );
+        let gone = await_removed(&router, &id, case).await;
+        assert_eq!(
+            gone.error_code(),
+            "ResourceNotFoundException",
+            "case {case:?}: the removed workspace must answer ResourceNotFoundException, \
+             got {:?}",
             gone.body
         );
     }
@@ -553,8 +704,7 @@ async fn every_other_read_of_a_workspace_also_follows_the_removal() {
             reading.status, reading.body
         );
 
-        settled().await;
-        let gone = call(&router, method, &uri(account, &id), None).await;
+        let gone = await_not_found(&router, method, &uri(account, &id), case).await;
         assert_eq!(
             (gone.status, gone.error_code()),
             (404, "ResourceNotFoundException"),

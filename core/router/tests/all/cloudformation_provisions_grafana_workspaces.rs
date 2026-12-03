@@ -188,6 +188,51 @@ async fn create_and_settle(
     body
 }
 
+/// How long a wait for something the clock owes a resource runs before giving up, and how
+/// often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(30);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Look again at the workspace `id` until Amazon Managed Grafana reports `status`, or the
+/// deadline passes.
+///
+/// A change to a workspace whose previous accepted change is still in flight is refused as
+/// a conflict, so a case driving the next change waits for the status the workspace rests
+/// in rather than for a span of time.
+async fn await_workspace_status(router: &MultiServiceRouter, id: &str, status: &str, case: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let (code, described) = grafana(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.pointer("/workspace/status") == Some(&json!(status)) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: workspace {id} never reached {status}, last read {code} with \
+             {described}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Look again until the workspace `id` names nothing, answering what the read said: the
+/// removal an accepted delete owes the store, which the clock makes due.
+async fn await_workspace_gone(router: &MultiServiceRouter, id: &str, case: &str) -> Value {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let (code, described) = grafana(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if code == 404 {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: workspace {id} was never released, last read {code} with \
+             {described}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Whether `id` matches `WorkspaceId`'s published pattern (`^g-[0-9a-f]{10}$`) — the form
 /// of an id Amazon Managed Grafana minted, which is what distinguishes it from a name the
 /// template or CloudFormation chose. Checked here rather than through the owning crate's
@@ -563,20 +608,18 @@ async fn a_direct_update_persists_and_deleting_the_stack_deletes_the_workspace()
         "case {case:?}: expected the direct update to persist, got {described}"
     );
 
-    // Deleting the stack deletes the workspace it created.
+    // Deleting the stack deletes the workspace it created. The direct update above is
+    // still in flight, and a delete of a workspace whose accepted change has not settled
+    // is refused as a conflict, so the teardown runs from the settled record — as a client
+    // tearing down after an update has to.
+    await_workspace_status(&router, &id, "ACTIVE", case).await;
     let (status, body) = cloudformation(&router, "DeleteStack", &[("StackName", stack_name)]).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_THE_SPANS).await;
 
-    let (status, described) = grafana(&router, "GET", &format!("/workspaces/{id}"), None).await;
-    assert_eq!(
-        status, 404,
-        "case {case:?}: expected DescribeWorkspace to answer 404 for the torn-down \
-         workspace, got {status} with {described}"
-    );
+    let described = await_workspace_gone(&router, &id, case).await;
     assert_eq!(
         grafana_error_code(&described),
         "ResourceNotFoundException",

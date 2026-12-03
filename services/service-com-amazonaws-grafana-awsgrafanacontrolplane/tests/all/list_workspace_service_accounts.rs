@@ -42,6 +42,11 @@ const EVERY_ROLE: [&str; 3] = ["ADMIN", "EDITOR", "VIEWER"];
 const MIN_MAX_RESULTS: i64 = 1;
 const MAX_MAX_RESULTS: i64 = 100;
 
+/// How long a case waits for something the clock owes a workspace before giving up, and
+/// how often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = LIFECYCLE_TRANSITION.saturating_mul(40);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
 /// The emulator under test: the router a client talks to, beside the one shared engine
 /// its handlers write through, so a test can read the state back as stored.
 struct Emulator {
@@ -150,6 +155,53 @@ async fn workspace_on(emulator: &Emulator, version: Option<&str>) -> String {
 
 async fn workspace(emulator: &Emulator) -> String {
     workspace_on(emulator, None).await
+}
+
+/// `DescribeWorkspace` over HTTP.
+async fn describe(emulator: &Emulator, id: &str) -> Answer {
+    call(&emulator.router, "GET", &format!("/workspaces/{id}"), None).await
+}
+
+/// Look again at the workspace `id` until it reports `status`, or the deadline passes: the
+/// wait for a state the clock owes it, with nothing asserted about how long it took.
+///
+/// A workspace whose create is still in flight refuses a further change with
+/// `ConflictException`, so a case that goes on to change one waits for the status it rests
+/// in first — exactly as a client driving a change right after a create has to.
+async fn await_status(emulator: &Emulator, id: &str, status: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe(emulator, id).await;
+        if described.body["workspace"]["status"].as_str() == Some(status) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached {status}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Look again until the workspace `id` names nothing: the removal an accepted delete owes
+/// the store, which the clock makes due.
+async fn await_removed(emulator: &Emulator, id: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe(emulator, id).await;
+        if described.status == 404 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the deleted workspace {id} was never released, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Create `name` as `role` on `workspace_id` and answer the minted id.
@@ -484,6 +536,7 @@ async fn a_list_is_scoped_to_the_workspace_it_names() {
     create_account(&emulator, &first, "only-in-first", "EDITOR").await;
     create_account(&emulator, &second, "shared-name", "VIEWER").await;
     create_account(&emulator, &deleted, "doomed", "ADMIN").await;
+    await_status(&emulator, &deleted, "ACTIVE").await;
     assert_eq!(
         call(
             &emulator.router,
@@ -497,8 +550,9 @@ async fn a_list_is_scoped_to_the_workspace_it_names() {
         "DeleteWorkspace must accept the delete this case needs"
     );
     // The delete is ACCEPTED, not finished: the workspace is removed from the store once
-    // the removal the clock owes it falls due, and only then does its id name nothing.
-    tokio::time::sleep(LIFECYCLE_TRANSITION + Duration::from_millis(200)).await;
+    // the removal the clock owes it falls due, and only then does its id name nothing. So
+    // look again until the read reports it gone rather than waiting a span of time.
+    await_removed(&emulator, &deleted).await;
 
     for (case, workspace_id, names) in [
         ("the workspace holding two accounts", &first, vec!["shared-name", "only-in-first"]),

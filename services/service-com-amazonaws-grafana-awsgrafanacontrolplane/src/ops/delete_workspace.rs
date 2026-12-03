@@ -4,8 +4,10 @@
 //! Accepts the deletion of the workspace in [`crate::state`]: the record is marked
 //! `DELETING` and the clock owes the store its removal, so a poller still observes the
 //! `DELETING` state the API promises and a repeated delete of a deletion already in
-//! flight is accepted again (`@idempotent`) with the same record. Once the removal falls
-//! due the id names nothing: a following describe, update or delete answers
+//! flight is accepted again (`@idempotent`) with the same record. A workspace whose
+//! previous accepted change is still in flight has that change in the way, so the
+//! deletion is refused with the modelled `ConflictException` instead. Once the removal
+//! falls due the id names nothing: a following describe, update or delete answers
 //! `ResourceNotFoundException`, and `ListWorkspaces` no longer carries it.
 //!
 //! ## Shape of an operation
@@ -187,6 +189,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DELETING`, leaving the removal due at the instant the first accepted delete
         // set it. Only the first one starts the deletion.
         if !workspace.deletion_in_flight() {
+            // Any OTHER change still in flight is in the way: the workspace is in an
+            // inconsistent state until the clock settles it, which is the state
+            // `ConflictException` is modelled for, so the deletion is refused rather
+            // than written over the transition the earlier `202` owes the record.
+            // Taken before anything is written, so the refused call leaves the stored
+            // workspace exactly as it was.
+            if let Some(conflict) = crate::state::workspace_in_flight(workspace) {
+                return Err(DeleteWorkspaceErrorModeled::ConflictException(conflict).into());
+            }
             // Accepted, not finished: the workspace reports `DELETING` and the clock
             // owes the store its removal, after which the id names nothing.
             workspace.status = crate::state::WORKSPACE_DELETING.to_string();
