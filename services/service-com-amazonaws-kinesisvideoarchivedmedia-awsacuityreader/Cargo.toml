@@ -76,6 +76,9 @@ mpeg2ts = "0.6"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so this crate's single integration-test
+# target is rooted at `tests/all/main.rs` and a new suite is a new file there.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # Reads the MP4 clip back through a maintained ISO base media reader, so what a suite
