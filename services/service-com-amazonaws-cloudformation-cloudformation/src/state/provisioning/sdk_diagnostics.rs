@@ -1529,6 +1529,22 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         "DescribeListenerCertificates",
         SdkDiagnostic::Proxied,
     ),
+    // The `AWS::Route53::TrafficPolicy` type's provider ([`provisioner::route53_policies`]) words
+    // the semicolon-separated shape that NAMES the call and the error code it was refused with,
+    // where that service's entry above carries the ATTEMPT-counting one its RECORD SET provider
+    // words. Read from the recorded `ResourceStatusReason` of an `AWS::Route53::TrafficPolicy`
+    // whose declared `Document` names a start reference the document does not declare (in the
+    // behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__route53.deploy-route53-trafficpolicy-invalid-document-rejected`, whose
+    // reason reads `Resource handler returned message: "<the service's sentence> (Service:
+    // Route 53; Operation: CreateTrafficPolicy; Status Code: 400; Error Code:
+    // InvalidTrafficPolicyDocument; Request ID: …)" (RequestToken: …, HandlerErrorCode:
+    // InvalidRequest)`, with no attempt count past the closing parenthesis). The rows beside the
+    // create are the same provider's other calls — the read its drift detection makes and the
+    // delete that removes the policy — which word the shape it words.
+    ("route53", "CreateTrafficPolicy", SdkDiagnostic::Operation),
+    ("route53", "GetTrafficPolicy", SdkDiagnostic::Operation),
+    ("route53", "DeleteTrafficPolicy", SdkDiagnostic::Operation),
     // Amazon RDS has NO row here: its DB instance's and its two parameter-group types'
     // providers were recorded wording the ATTEMPT-counting shape while that service's entry
     // carried the bare envelope, and the DB subnet group's provider — the one that envelope was
@@ -1583,7 +1599,18 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
         "DescribeListenerCertificates",
         LEGACY_ELB_SDK_NAME,
     ),
+    // The `AWS::Route53::TrafficPolicy` type's provider reports Amazon Route 53 as `Route 53` —
+    // that model's own `sdkId` verbatim, with the space — where that service's entry names it
+    // `Route53` for the RECORD SET provider its own reason was read from. Read from the same
+    // recorded reason its rows of [`SDK_PROVIDER_SHAPES`] cite, and keyed by the same calls.
+    ("route53", "CreateTrafficPolicy", ROUTE53_SDK_ID_NAME),
+    ("route53", "GetTrafficPolicy", ROUTE53_SDK_ID_NAME),
+    ("route53", "DeleteTrafficPolicy", ROUTE53_SDK_ID_NAME),
 ];
+
+/// See [`SDK_PROVIDER_SERVICE_NAMES`]: Amazon Route 53's `sdkId` as the traffic policy
+/// provider's own SDK client spells it.
+const ROUTE53_SDK_ID_NAME: &str = "Route 53";
 
 /// See [`SDK_PROVIDER_SERVICE_NAMES`].
 const LEGACY_ELB_SDK_NAME: &str = "AmazonElasticLoadBalancing";

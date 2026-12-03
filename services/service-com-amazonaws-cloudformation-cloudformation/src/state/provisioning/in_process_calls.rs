@@ -555,6 +555,40 @@ pub(crate) async fn call_rest_xml(
     sent: &[(&'static str, String)],
     answered: &[&str],
 ) -> Result<(String, BTreeMap<String, String>), Refusal> {
+    call_rest_xml_named(
+        ctx,
+        signing_name,
+        region,
+        None,
+        method,
+        uri,
+        body,
+        sent,
+        answered,
+    )
+    .await
+}
+
+/// [`call_rest_xml`] for a caller that also states WHICH operation of that service the method
+/// and URI name.
+///
+/// The binding alone does not say it — a REST URI is a resource, not an operation — and the
+/// diagnostic the SDK of some services appends to a refused call's message NAMES the
+/// operation ([`super::SdkDiagnostic::Operation`]), exactly as it does on the REST-JSON wire
+/// ([`call_rest_json_named`]). An arm whose provider reports such a diagnostic passes the
+/// operation its own model names; `None` is [`call_rest_xml`], the call that states none.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn call_rest_xml_named(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    operation: Option<&str>,
+    method: &'static str,
+    uri: &str,
+    body: Option<&str>,
+    sent: &[(&'static str, String)],
+    answered: &[&str],
+) -> Result<(String, BTreeMap<String, String>), Refusal> {
     let payload = body.map(str::as_bytes).unwrap_or_default().to_vec();
     let mut request_headers = vec![("content-type", REST_XML.to_string())];
     request_headers.extend(sent.iter().cloned());
@@ -585,7 +619,7 @@ pub(crate) async fn call_rest_xml(
     Err(Refusal {
         message: sdk_message_of(
             signing_name,
-            None,
+            operation,
             Some(uri),
             status,
             &code,

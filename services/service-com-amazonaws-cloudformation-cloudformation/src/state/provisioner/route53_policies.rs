@@ -511,6 +511,17 @@ pub(super) async fn describe_delegation_set(
 /// (`TrafficPolicy$Type`).
 const TRAFFIC_POLICY_PROPERTIES: &[&str] = &["Comment", "Document", "Name"];
 
+/// The three Route 53 operations the `AWS::Route53::TrafficPolicy` arms call, as that model
+/// names them.
+///
+/// This type's provider reports a refusal through a diagnostic that NAMES the call
+/// ([`super::super::provisioning::SdkDiagnostic::Operation`]), which a REST URI does not say,
+/// so each call states its own operation ([`call_route53_named`]) — written once here so the
+/// create, the delete and the read cannot name one operation two ways.
+const CREATE_TRAFFIC_POLICY: &str = "CreateTrafficPolicy";
+const GET_TRAFFIC_POLICY: &str = "GetTrafficPolicy";
+const DELETE_TRAFFIC_POLICY: &str = "DeleteTrafficPolicy";
+
 /// Create the traffic policy an `AWS::Route53::TrafficPolicy` declares, so a traffic policy
 /// instance built on it — and a client reading the policy back — reaches the configuration
 /// the template declared.
@@ -543,9 +554,10 @@ pub(super) async fn create_traffic_policy(
     if let Some(comment) = property(resource, "Comment") {
         members.push_str(&xml_leaf("Comment", &comment));
     }
-    let answered = call_route53(
+    let answered = call_route53_named(
         ctx,
         region,
+        CREATE_TRAFFIC_POLICY,
         "POST",
         "/trafficpolicy",
         Some(&route53_request("CreateTrafficPolicyRequest", &members)),
@@ -606,9 +618,10 @@ pub(super) async fn delete_traffic_policy(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
-    match call_route53(
+    match call_route53_named(
         ctx,
         region,
+        DELETE_TRAFFIC_POLICY,
         "DELETE",
         &format!(
             "/trafficpolicy/{}/{FIRST_TRAFFIC_POLICY_VERSION}",
@@ -635,9 +648,10 @@ pub(super) async fn describe_traffic_policy(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let answered = match call_route53(
+    let answered = match call_route53_named(
         ctx,
         region,
+        GET_TRAFFIC_POLICY,
         "GET",
         &format!(
             "/trafficpolicy/{}/{FIRST_TRAFFIC_POLICY_VERSION}",

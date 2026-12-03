@@ -908,10 +908,38 @@ pub(super) async fn call_route53(
     uri: &str,
     body: Option<&str>,
 ) -> Result<String, Refusal> {
-    call_rest_xml(
+    route53_call(ctx, region, None, method, uri, body).await
+}
+
+/// [`call_route53`] for an arm whose provider reports a diagnostic that NAMES the operation it
+/// called ([`super::super::provisioning::SdkDiagnostic::Operation`]): a REST URI is a resource
+/// rather than an operation, so the binding alone does not say which call was refused.
+pub(super) async fn call_route53_named(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    operation: &str,
+    method: &'static str,
+    uri: &str,
+    body: Option<&str>,
+) -> Result<String, Refusal> {
+    route53_call(ctx, region, Some(operation), method, uri, body).await
+}
+
+/// The one Route 53 call both of the two above are: `operation` is the called operation's own
+/// name where the caller stated it.
+async fn route53_call(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    operation: Option<&str>,
+    method: &'static str,
+    uri: &str,
+    body: Option<&str>,
+) -> Result<String, Refusal> {
+    call_rest_xml_named(
         ctx,
         ROUTE53_SIGNING_NAME,
         region,
+        operation,
         method,
         &format!("{ROUTE53_URI_PREFIX}{uri}"),
         body,

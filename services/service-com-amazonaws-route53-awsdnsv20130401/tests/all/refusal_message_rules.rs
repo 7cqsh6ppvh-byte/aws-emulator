@@ -500,6 +500,11 @@ pub(crate) const ENTRY_POINT: &str =
 /// own table lives, and it reads the clause from here).
 pub(crate) const RECORD_TYPE: &str = "Policy RecordType is missing or not supported.";
 
+/// The ONE clause a document whose declared entry point resolves to nothing the
+/// document declares is refused with (`crate::state`'s
+/// `NO_START_REFERENCE_CLAUSE`), whichever of the two references carried it.
+pub(crate) const NO_START_REFERENCE: &str = "No start reference was found.";
+
 #[tokio::test]
 async fn a_faulty_document_reports_every_constraint_it_violates() {
     // The rows differ along HOW MANY constraints one document breaks (one, two,
@@ -539,8 +544,9 @@ async fn a_faulty_document_reports_every_constraint_it_violates() {
                 ),
                 NO_ENDPOINT.to_string(),
                 ENTRY_POINT.to_string(),
-                "StartEndpoint first does not reference a declared endpoint.".to_string(),
-                "StartRule second does not reference a declared rule.".to_string(),
+                // ONE clause for the two references that resolve to nothing:
+                // the clause states the constraint, not the reference.
+                NO_START_REFERENCE.to_string(),
                 RECORD_TYPE.to_string(),
             ],
         },
@@ -571,7 +577,7 @@ async fn a_faulty_document_reports_every_constraint_it_violates() {
                  \"RecordType\":\"AAAA\",\"StartRule\":\"switch\",\
                  \"Endpoints\":{{\"only\":{{\"Type\":\"value\",\"Value\":\"2001:db8::1\"}}}}}}"
             ),
-            clauses: vec!["StartRule switch does not reference a declared rule.".to_string()],
+            clauses: vec![NO_START_REFERENCE.to_string()],
         },
         DocumentRow {
             // A document nothing can be checked inside is the whole refusal on

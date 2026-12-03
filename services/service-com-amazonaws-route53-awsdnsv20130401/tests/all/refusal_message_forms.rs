@@ -39,7 +39,9 @@ use service_com_amazonaws_route53_awsdnsv20130401::ops::types::R_R_TYPE_VALUES;
 use service_com_amazonaws_route53_awsdnsv20130401::state::TRAFFIC_POLICY_FORMAT_VERSION;
 
 use crate::hosted_zone_records::router;
-use crate::refusal_message_rules::{message_of, ENTRY_POINT, NO_ENDPOINT, RECORD_TYPE};
+use crate::refusal_message_rules::{
+    message_of, ENTRY_POINT, NO_ENDPOINT, NO_START_REFERENCE, RECORD_TYPE,
+};
 use crate::reusable_delegation_sets::{create_set, set_count};
 use crate::traffic_policies::{
     create_policy, document_with_start_endpoint, policy_of, policy_count,
@@ -453,8 +455,7 @@ async fn the_record_type_clause_covers_both_faults_and_is_reported_last() {
             clauses: vec![
                 NO_ENDPOINT,
                 ENTRY_POINT,
-                "StartEndpoint first does not reference a declared endpoint.",
-                "StartRule second does not reference a declared rule.",
+                NO_START_REFERENCE,
                 RECORD_TYPE,
             ],
         },

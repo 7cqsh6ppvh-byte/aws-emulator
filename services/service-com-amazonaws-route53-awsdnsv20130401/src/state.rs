@@ -4136,13 +4136,24 @@ pub fn traffic_policy_record_type(document: &str) -> Result<String, Vec<String>>
     // document has to declare the one it names. A block that is not an object
     // declares nothing, and has already been reported as the fault it is, so
     // the reference is checked against the entries the document really
-    // declares.
+    // declares. Whichever of the two references fails to resolve, the
+    // constraint broken is the one [`NO_START_REFERENCE_CLAUSE`] states, and it
+    // earns that clause ONCE: the clause names no reference, so a document
+    // whose StartEndpoint and whose StartRule both resolve to nothing has
+    // broken one constraint, not two.
+    //
+    // A document that declares NO `Endpoints` block at all has already earned
+    // the clause for that ("At least one endpoint must be declared."), which is
+    // the whole of what is wrong with its endpoints — so its `StartEndpoint` is
+    // not reported a second time for pointing into the block the document is
+    // already being refused for not having. `Rules` is not such a block: a
+    // document declares one only when it starts at a rule, so an absent block
+    // is no violation of its own and a `StartRule` naming something is the one
+    // thing wrong.
     let undeclared_start_endpoint = start_endpoint
-        .filter(|name| endpoints.is_some_and(|endpoints| !endpoints.contains_key(*name)));
-    if let Some(name) = undeclared_start_endpoint {
-        violations.push(format!(
-            "StartEndpoint {name} does not reference a declared endpoint."
-        ));
+        .is_some_and(|name| endpoints.is_some_and(|endpoints| !endpoints.contains_key(name)));
+    if undeclared_start_endpoint {
+        violations.push(NO_START_REFERENCE_CLAUSE.to_string());
     }
     let rules = match root.get("Rules") {
         None => None,
@@ -4158,11 +4169,9 @@ pub fn traffic_policy_record_type(document: &str) -> Result<String, Vec<String>>
         violations.push(format!("The rule {name} must be declared as a JSON object."));
     }
     let undeclared_start_rule =
-        start_rule.filter(|name| rules.is_none_or(|rules| !rules.contains_key(*name)));
-    if let Some(name) = undeclared_start_rule {
-        violations.push(format!(
-            "StartRule {name} does not reference a declared rule."
-        ));
+        start_rule.is_some_and(|name| rules.is_none_or(|rules| !rules.contains_key(name)));
+    if undeclared_start_rule && !undeclared_start_endpoint {
+        violations.push(NO_START_REFERENCE_CLAUSE.to_string());
     }
 
     match record_type {
@@ -4191,6 +4200,18 @@ pub fn traffic_policy_record_type(document: &str) -> Result<String, Vec<String>>
 /// was is visible in the document the caller submitted. It is reported after
 /// every other clause the document earns.
 const RECORD_TYPE_CLAUSE: &str = "Policy RecordType is missing or not supported.";
+
+/// The ONE clause a document whose declared entry point resolves to nothing the
+/// document declares is refused with.
+///
+/// A document's entry point is a REFERENCE — `StartEndpoint` names one of the
+/// `Endpoints`, `StartRule` one of the `Rules` — so the constraint is that the
+/// start the document declares is one it also declares the definition of, and
+/// this sentence states exactly that. One clause for BOTH references, naming
+/// neither the member that carried the reference nor the name it carried: which
+/// it was is visible in the document the caller submitted, and the refusal
+/// quotes nothing of it back.
+const NO_START_REFERENCE_CLAUSE: &str = "No start reference was found.";
 
 /// The names of the entries of a traffic policy document's `Endpoints` or
 /// `Rules` block that are not themselves JSON objects: both blocks map a name

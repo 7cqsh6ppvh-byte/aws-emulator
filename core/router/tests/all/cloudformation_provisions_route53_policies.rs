@@ -27,7 +27,7 @@
 //! created.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::json;
@@ -39,9 +39,34 @@ use super::query_wire::{
     element, elements, form_encode, members_of, opt_element, outputs_of, physical_ids_of,
 };
 
-/// Long enough for the stack's own clock-owed span (`STATUS_TRANSITION_DELAY`, 500 ms) to
-/// come due, so the stack reports the template it deployed.
-const PAST_PROVISIONING_SPANS: Duration = Duration::from_millis(900);
+/// How long a row looks for a stack to SETTLE — to report a status that is not a transition —
+/// before the suite calls it a failure. Many times the clock-owed spans those stacks have of
+/// their own, so what decides a row is the status the stack reaches and never how fast this
+/// host runs; the deadline is only here so a failure is a failure rather than a hang.
+const SETTLED_BY: Duration = Duration::from_secs(30);
+
+/// How long a poll waits before it looks again.
+const LOOK_AGAIN: Duration = Duration::from_millis(25);
+
+/// Look again until `stack` reports a status that is not a transition, and answer the
+/// `DescribeStacks` document it last reported. Waits on that CONDITION rather than on a span.
+async fn settled_stack(router: &MultiServiceRouter, region: &str, stack: &str) -> String {
+    let giving_up_at = Instant::now() + SETTLED_BY;
+    loop {
+        let (status, described) =
+            cloudformation(router, region, "DescribeStacks", &[("StackName", stack)]).await;
+        assert_eq!(
+            status, 200,
+            "stack {stack:?}: expected HTTP 200 from DescribeStacks, got {status} with body \
+             {described}"
+        );
+        let reported = opt_element(&described, "StackStatus").unwrap_or_default();
+        if !reported.ends_with("_IN_PROGRESS") || Instant::now() >= giving_up_at {
+            return described;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
 
 /// The version `CreateTrafficPolicy` assigns the policy a stack creates: "for a new traffic
 /// policy, the value of `Version` is always 1" (`TrafficPolicy$Version`).
@@ -358,14 +383,7 @@ async fn a_stack_provisions_the_three_route53_policy_resources() {
             "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
         );
 
-        tokio::time::sleep(PAST_PROVISIONING_SPANS).await;
-        let (status, described) =
-            cloudformation(&router, region, "DescribeStacks", &[("StackName", &stack_name)]).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body \
-             {described}"
-        );
+        let described = settled_stack(&router, region, &stack_name).await;
         assert_eq!(
             opt_element(&described, "StackStatus").as_deref(),
             Some("CREATE_COMPLETE"),
@@ -691,7 +709,9 @@ async fn an_invalid_traffic_policy_document_fails_the_resource() {
                 "StartEndpoint": "missing",
                 "Endpoints": { "main": { "Type": "value", "Value": "192.0.2.10" } }
             }),
-            "StartEndpoint missing does not reference a declared endpoint.",
+            // The document's entry point names an endpoint it does not declare, so the
+            // reference resolves to nothing — the constraint this sentence states.
+            "No start reference was found.",
         ),
         (
             "a policy whose record type is not a DNS type",
@@ -729,14 +749,7 @@ async fn an_invalid_traffic_policy_document_fails_the_resource() {
             "case {case:?}: expected HTTP 200 from CreateStack — the template is valid, the \
              document is Route 53's to judge — got {status} with body {body}"
         );
-        tokio::time::sleep(PAST_PROVISIONING_SPANS).await;
-        let (status, described) =
-            cloudformation(&router, region, "DescribeStacks", &[("StackName", &stack_name)]).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body \
-             {described}"
-        );
+        let described = settled_stack(&router, region, &stack_name).await;
         assert_eq!(
             opt_element(&described, "StackStatus").as_deref(),
             Some("ROLLBACK_COMPLETE"),
@@ -765,17 +778,21 @@ async fn an_invalid_traffic_policy_document_fails_the_resource() {
                 )
             });
         // The refusal reaches the event as the called service's own SDK raises it: that
-        // service's message followed by the SDK's diagnostic of the call.
-        for fragment in [
-            "(Service: Route53, Status Code: 400, Request ID: ",
-            ") (SDK Attempt Count: 1)",
-        ] {
-            assert!(
-                refused.contains(fragment),
-                "case {case:?}: expected the reason to carry the SDK clause {fragment:?}, got \
-                 {refused:?}"
-            );
-        }
+        // service's message followed by the SDK's diagnostic of the call, which for this
+        // type's provider NAMES the operation it called and the error code that call was
+        // refused with.
+        assert!(
+            refused.contains(
+                "(Service: Route 53; Operation: CreateTrafficPolicy; Status Code: 400; Error \
+                 Code: InvalidTrafficPolicyDocument; Request ID: "
+            ),
+            "case {case:?}: expected the reason to carry the SDK diagnostic naming the call and \
+             its error code, got {refused:?}"
+        );
+        assert!(
+            !refused.contains("SDK Attempt Count"),
+            "case {case:?}: this provider's diagnostic counts no attempts, got {refused:?}"
+        );
         // ...and nothing was created: the account lists no traffic policy.
         let (status, listed) = route53(&router, region, "GET", "/2013-04-01/trafficpolicies").await;
         assert_eq!(
