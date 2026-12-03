@@ -54,7 +54,7 @@ pub struct SystemRecord {
     /// The minted ARN; also this record's key in
     /// [`super::ComAmazonawsResiliencehubv2NgrhservicecoreState::systems`].
     pub system_arn: String,
-    /// The minted `systemId` — the resource id the ARN carries after `system/`, so the
+    /// The minted `systemId` — the short id the ARN carries after `system/`, so the
     /// two identifiers of one system always name the same resource.
     pub system_id: String,
     pub name: String,
@@ -297,15 +297,23 @@ pub fn system_in_use_message(system_id: &str) -> String {
 }
 
 /// Mint a fresh system id and the ARN that carries it:
-/// `arn:aws:resiliencehub:<region>:<account>:system/<uuid>`.
+/// `arn:aws:resiliencehub:<region>:<account>:system/<id>`.
 ///
-/// The account segment is the emulator's canonical one, through `engine`'s
-/// [`emulator_arn`](::engine::emulator_arn); the id is a fresh UUID, which satisfies
-/// `SystemId`'s modelled `len 1..255` / `^\S{1,255}$`, so two systems never collide even
-/// under the same name after a delete. The id is RETURNED beside the ARN rather than
-/// discarded, because `System$systemId` reports it on its own.
+/// The id is a freshly minted SHORT identifier ([`mint_short_id`](super::mint_short_id)):
+/// six lower-case alphanumerics, the one minted-id alphabet and width this service hands
+/// out, which satisfies `SystemId`'s modelled `len 1..255` / `^\S{1,255}$`. Nothing of it
+/// comes from the account, the Region or the request — `System$systemId` is "System ID for
+/// cross-account use without exposing account structure", so the id a client carries a
+/// system by exposes neither where the system lives nor what the caller named it, and two
+/// systems never collide even under the same name after a delete.
+///
+/// The account segment of the ARN is the emulator's canonical one, through `engine`'s
+/// [`emulator_arn`](::engine::emulator_arn), and its resource segment is that same id after
+/// the `system/` qualifier. The id is RETURNED beside the ARN rather than discarded, because
+/// `System$systemId` reports it on its own and every refusal naming a missing system names
+/// it (see [`super::refusal_resource_id`]).
 pub fn mint_system_arn(region: &str) -> (String, String) {
-    let system_id = super::mint_uuid(region);
+    let system_id = super::mint_short_id(region);
     let system_arn = ::engine::emulator_arn(
         ARN_SERVICE_NAMESPACE,
         region,

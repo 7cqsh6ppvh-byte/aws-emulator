@@ -735,7 +735,7 @@ pub fn to_date_time(instant: SystemTime) -> ::aws_smithy_types::DateTime {
 ///
 /// The account segment is the emulator's canonical one, through `engine`'s
 /// [`emulator_arn`](::engine::emulator_arn). The resource segment NAMES the service it
-/// identifies: the `name` the create request supplied, then the minted suffix
+/// identifies: the `name` the create request supplied, then the minted id
 /// [`mint_named_resource_id`] appends — so the name a client reads back out of the ARN, or
 /// matches an ARN-shaped resource pattern against, is the one it created the service under.
 pub fn mint_service_arn(region: &str, name: &str) -> String {
@@ -749,47 +749,50 @@ pub fn mint_service_arn(region: &str, name: &str) -> String {
     )
 }
 
-/// How many characters the minted suffix of a named resource's identifier carries.
-pub const NAMED_RESOURCE_SUFFIX_LEN: usize = 6;
+/// How many characters a minted SHORT identifier of this service carries.
+pub const MINTED_ID_LEN: usize = 6;
 
-/// The characters that suffix may be built from: the lower-case alphanumerics, so the whole
+/// The characters a short identifier may be built from: the lower-case alphanumerics, so the
 /// identifier stays within the `Arn` pattern's resource segment
-/// (`[A-Za-z0-9/][A-Za-z0-9:_/+.-]{0,1023}`) and within `EntityId`'s `^\S{1,255}$`.
-const NAMED_RESOURCE_SUFFIX_ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+/// (`[A-Za-z0-9/][A-Za-z0-9:_/+.-]{0,1023}`), within `EntityId`'s `^\S{1,255}$` and within
+/// `SystemId`'s `^\S{1,255}$`.
+const MINTED_ID_ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
 /// The identifier a resource created under the caller-supplied `name` is known by: that
-/// name, a `:`, and a freshly minted suffix of [`NAMED_RESOURCE_SUFFIX_LEN`] lower-case
-/// alphanumerics.
+/// name, a `:`, and a freshly minted [`mint_short_id`].
 ///
-/// The name makes the identifier say WHICH resource it names; the suffix makes it unique, so
-/// a resource created under a name a deleted one used still gets an identifier of its own.
-/// The suffix is minted from [`mint_digest`] — nothing in it comes from the request — and is
-/// never derived from the name, so two creates under one name never share an identifier.
+/// The name makes the identifier say WHICH resource it names; the minted id makes it unique,
+/// so a resource created under a name a deleted one used still gets an identifier of its own.
+/// Nothing in the minted part comes from the request, and it is never derived from the name,
+/// so two creates under one name never share an identifier.
 pub fn mint_named_resource_id(name: &str, region: &str) -> String {
-    format!("{name}:{}", mint_named_resource_suffix(region))
+    format!("{name}:{}", mint_short_id(region))
 }
 
-/// The minted suffix of a [`mint_named_resource_id`]: the leading bytes of a fresh
-/// [`mint_digest`] rendered in [`NAMED_RESOURCE_SUFFIX_ALPHABET`].
-fn mint_named_resource_suffix(region: &str) -> String {
+/// A fresh SHORT identifier: [`MINTED_ID_LEN`] characters of [`MINTED_ID_ALPHABET`],
+/// rendered from the leading bytes of a fresh [`mint_digest`].
+///
+/// This is the one minted token behind every short identifier this service hands out — a
+/// system's own `systemId`, and the minted field of a named resource's identifier
+/// ([`mint_named_resource_id`]) — so they are drawn from one alphabet and one width. It
+/// carries nothing of the account, the Region or the request, which is what lets an
+/// identifier built from it be passed around without exposing where the resource lives.
+pub fn mint_short_id(region: &str) -> String {
     let digest = mint_digest(region);
     let mut leading = [0u8; 8];
     leading.copy_from_slice(&digest[..8]);
     let mut value = u64::from_be_bytes(leading);
-    let alphabet = NAMED_RESOURCE_SUFFIX_ALPHABET.len() as u64;
-    let mut suffix = String::with_capacity(NAMED_RESOURCE_SUFFIX_LEN);
-    for _ in 0..NAMED_RESOURCE_SUFFIX_LEN {
+    let alphabet = MINTED_ID_ALPHABET.len() as u64;
+    let mut minted = String::with_capacity(MINTED_ID_LEN);
+    for _ in 0..MINTED_ID_LEN {
         let index = usize::try_from(value % alphabet).unwrap_or(0);
         // A remainder of the alphabet's own length is always inside it, so the fallback is
         // unreachable; it is there so no arithmetic can panic on a request path.
-        let rendered = NAMED_RESOURCE_SUFFIX_ALPHABET
-            .get(index)
-            .copied()
-            .unwrap_or(b'0');
-        suffix.push(char::from(rendered));
+        let rendered = MINTED_ID_ALPHABET.get(index).copied().unwrap_or(b'0');
+        minted.push(char::from(rendered));
         value /= alphabet;
     }
-    suffix
+    minted
 }
 
 /// Mint a fresh `serviceFunctionId`.
@@ -812,8 +815,9 @@ static IDS_MINTED: ::std::sync::atomic::AtomicU64 = ::std::sync::atomic::AtomicU
 /// and templates that validate a resource id as a version-4 UUID — and it is also the only
 /// version the model's own `Uuid` shape admits in that position (its pattern pins the nibble
 /// to `0..=5`), so ONE minting path serves both the UUID-carrying ARN segments and the ids
-/// typed by that shape. An identifier that NAMES its resource instead carries the caller's
-/// name and a short minted suffix — see [`mint_named_resource_id`].
+/// typed by that shape. The identifiers that are NOT UUIDs are the short minted ones — a
+/// system's own id, and the minted field of a resource whose identifier carries the caller's
+/// name — see [`mint_short_id`] and [`mint_named_resource_id`].
 const UUID_VERSION: u8 = 0x40;
 
 /// A fresh UUID for a minted resource id, in the canonical lower-case 8-4-4-4-12 form.

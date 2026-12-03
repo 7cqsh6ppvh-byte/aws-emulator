@@ -1056,8 +1056,13 @@ async fn a_query_id_the_named_monitor_has_no_query_for_is_refused_by_both_reader
             "owning-monitor",
             {
                 let mut flipped = owned.clone();
-                flipped.pop();
-                format!("{flipped}0")
+                // The last character becomes one it is NOT, so the mutated id is never the
+                // owned id itself whatever the mint drew for that position — both
+                // replacements are of the minted alphabet (unpadded base64url), so the row
+                // stays an id of the minted form that names no query.
+                let last = flipped.pop();
+                let replacement = if last == Some('0') { '1' } else { '0' };
+                format!("{flipped}{replacement}")
             },
         ),
     ];

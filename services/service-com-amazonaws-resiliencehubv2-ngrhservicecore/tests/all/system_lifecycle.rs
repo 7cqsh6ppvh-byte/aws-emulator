@@ -24,7 +24,10 @@
 //!    still associated with it — after which every reader answers 404 and its name is free.
 //! 7. A user journey is created within a system, reads back unchanged, and goes with the
 //!    system when that is deleted.
-//! 8. Every identifier this service mints is a lower-case version-4 UUID.
+//! 8. Every identifier this service mints as a UUID is a lower-case version-4 UUID. The
+//!    identifiers minted in the service's SHORT id form instead (a system's own `systemId`,
+//!    the minted field of a service ARN's resource segment) are covered by
+//!    `system_id_names_the_system` and `service_arn_names_the_service`.
 //!
 //! Every suite drives the real wire path (`MultiServiceRouter::dispatch`), so the modelled
 //! constraints, the restJson1 (de)serializers and the HTTP status codes are exercised
@@ -1312,15 +1315,16 @@ async fn a_user_journey_is_only_found_within_its_own_system() {
     }
 }
 
-/// RULE: every identifier this service mints for a resource it does NOT name after the
-/// caller's name — the `systemId`, the id in a minted policy ARN's resource segment, and
-/// the ids of the resources a parent holds — is a lower-case version-4 UUID, the form AWS
-/// hands out for them.
+/// RULE: every identifier this service mints AS A UUID — the id in a minted policy ARN's
+/// resource segment, and the ids of the resources a parent holds — is a lower-case version-4
+/// UUID, the form the recorded responses carry for them (a policy ARN's recorded resource
+/// segment is `policy/<uuid>`).
 ///
-/// The rows span those resources, not only the one the issue cited, and the systems row
-/// repeats so a second mint under the same rule is covered. A SERVICE's ARN is not among
-/// them: its resource segment names the service (`service/<name>:<id>`), which
-/// `service_arn_names_the_service` covers.
+/// The rows span those resources, not only the one the issue cited, and the journeys row
+/// repeats so a second mint under the same rule is covered. The identifiers minted in this
+/// service's SHORT id form are not among them: a system's own id is a six-character minted
+/// token and a service ARN's resource segment is `service/<name>:<token>`, which
+/// `system_id_names_the_system` and `service_arn_names_the_service` cover.
 #[tokio::test]
 async fn every_minted_identifier_is_a_version_4_uuid() {
     let router = emulator();
@@ -1338,7 +1342,6 @@ async fn every_minted_identifier_is_a_version_4_uuid() {
             system_id,
             "case {case:?}: the ARN must carry the systemId it reports, got {system_arn:?}"
         );
-        identifiers.push((format!("{case} systemId"), system_id.clone()));
 
         let (status, journey) = create_user_journey(
             &router,

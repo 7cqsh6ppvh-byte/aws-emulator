@@ -75,9 +75,9 @@ pub fn not_found_message(resource_type: &str, identifier: &str) -> String {
 ///
 /// A system is the one resource of this store that carries an identifier of its OWN beside
 /// its ARN — `System$systemId`, typed `SystemId` ("System ID for cross-account use without
-/// exposing account structure") and reported by every reader of a system — and that id is
-/// the ARN's resource segment WITHOUT the `system/` qualifier, so a refusal naming a system
-/// names that same value.
+/// exposing account structure"), minted as a short opaque id (`super::mint_short_id`) and
+/// reported by every reader of a system — and that id is the ARN's resource segment WITHOUT
+/// the `system/` qualifier, so a refusal naming a system names that same value.
 ///
 /// Every other resource here is addressed by its ARN alone, and what identifies one is the
 /// MINTED field of that ARN's resource segment: the segment of a named resource is
