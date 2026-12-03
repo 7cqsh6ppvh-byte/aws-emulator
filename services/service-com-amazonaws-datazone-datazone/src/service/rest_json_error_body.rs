@@ -152,8 +152,8 @@ impl ServerProtocol for DataZoneRestJson {
         operation_name: &str,
         success_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
-        // A SUCCESS is the framework's own, with the one member the live wire renders that
-        // the model snapshot does not declare (see [`super::recorded_response_members`]).
+        // A SUCCESS is the framework's own, with the members the live wire renders that the
+        // model snapshot does not declare (see [`super::recorded_response_members`]).
         let resp = self
             .inner
             .serialize_output(output, output_schema, operation_name, success_status)?;
@@ -170,6 +170,11 @@ impl ServerProtocol for DataZoneRestJson {
         error_code: &str,
         http_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
+        // A call that resolved a response member the model does not declare and then raised an
+        // error leaves nothing behind for the next answer: a failure body carries no such
+        // member, so whatever was resolved is dropped here (see
+        // [`super::recorded_response_members`]).
+        super::recorded_response_members::forget_asset_forms_metadata();
         let resp = self
             .inner
             .serialize_error(error, error_schema, error_code, http_status)?;

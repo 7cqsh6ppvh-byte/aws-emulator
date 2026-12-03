@@ -205,7 +205,10 @@ struct RequestCase {
     /// The listing item's `forms`, parsed back from the modelled `Forms` string; absent
     /// when the published entity carries no form.
     expect_item_forms: Option<Value>,
-    /// The `metadataForms` the response must report back.
+    /// The `metadataForms` the response must report back — each form with the members
+    /// `FormOutput` declares and, where it names a form type, that type's rendering
+    /// configuration, which the live wire reports for a form of a type and this model
+    /// declares nowhere.
     expect_metadata_forms: Option<Value>,
 }
 
@@ -268,9 +271,11 @@ fn request_cases() -> Vec<RequestCase> {
                     "typeName": "amazon.datazone.JustificationFormType",
                     "typeRevision": "1",
                     "content": "{\"ticket\":\"DZ-42\"}",
+                    "renderingConfig": { "collapse": false },
                 },
                 // A form naming no type has no type revision either, by the rule
-                // `crate::state::stored_forms` states.
+                // `crate::state::stored_forms` states — and no type to report a rendering
+                // configuration of.
                 {
                     "formName": "ReviewNote",
                     "content": "needed for the quarterly report",

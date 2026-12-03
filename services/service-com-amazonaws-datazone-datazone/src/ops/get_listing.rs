@@ -16,7 +16,8 @@
 //! The `item` is built by [`crate::state::listing_item`]: every LIST member of a
 //! published asset's listing is reported as a list, empty where the published entity has
 //! nothing of that kind, and its metadata forms are reported as the modelled `forms`
-//! string.
+//! string — and, under the member the live wire renders that this model declares nowhere,
+//! as one metadata entry per form ([`crate::service::recorded_response_members`]).
 //!
 //! The listing's own members — when it was created and last changed, by whom, and its
 //! `status` — belong to the listing rather than to one snapshot of it, so they are the
@@ -227,6 +228,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: ResourceKind::Listing.not_found_message(),
             })
         })?;
+
+        // The form metadata the live wire reports beside the modelled item, which no
+        // generated shape can carry a member for: the forms the reported SNAPSHOT recorded,
+        // resolved here — this read is what knows which revision it answers with — and
+        // written where a body is rendered (see
+        // [`crate::service::recorded_response_members`]).
+        crate::service::recorded_response_members::hold_asset_forms_metadata(
+            crate::service::recorded_response_members::ServedListing {
+                domain_id: listing.domain_id.clone(),
+                listing_id: listing.id.clone(),
+                listing_revision: revision.revision.to_string(),
+            },
+            revision
+                .forms
+                .iter()
+                .map(
+                    |form| crate::service::recorded_response_members::ServedFormMetadata {
+                        form_name: form.form_name.clone(),
+                        type_name: form.type_name.clone(),
+                        type_revision: form.type_revision.clone(),
+                    },
+                )
+                .collect(),
+        );
 
         Ok(GetListingOutput {
             domain_id: listing.domain_id.clone(),

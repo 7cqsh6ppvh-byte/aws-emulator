@@ -3,11 +3,11 @@
 //! Replacing the BODY of a response this service has already rendered.
 //!
 //! Two seams of this service restate a body the framework renderer wrote: what a FAILURE
-//! carries ([`super::rest_json_error_body`]) and the member name a domain listing's summaries
-//! are served under ([`super::recorded_response_members`]). Both hand back a response whose
-//! body is not the bytes its renderer produced, and both owe the same thing to the transport —
-//! a `content-length` that describes what is actually being sent — so that framing concern is
-//! stated once here rather than in each of them.
+//! carries ([`super::rest_json_error_body`]) and the members the live wire renders that this
+//! model declares nowhere ([`super::recorded_response_members`]). Both hand back a response
+//! whose body is not the bytes its renderer produced, and both owe the same thing to the
+//! transport — a `content-length` that describes what is actually being sent — so that
+//! framing concern is stated once here rather than in each of them.
 
 use aws_smithy_runtime_api::http::Response;
 use aws_smithy_types::body::SdkBody;

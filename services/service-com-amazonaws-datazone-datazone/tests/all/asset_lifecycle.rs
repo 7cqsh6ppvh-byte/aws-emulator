@@ -832,11 +832,13 @@ fn form_report_cases() -> Vec<FormReportCase> {
 }
 
 /// The form outputs the responses must carry for `forms`, the `formsInput` entries a
-/// request listed: a form is reported with exactly the members `FormOutput` declares —
+/// request listed: a form is reported with the members `FormOutput` declares —
 /// `formName`/`typeName`/`typeRevision`/`content` (smithy_query shape="FormOutput") —
-/// projected from what the request set. A form that names a form type but pins no
-/// revision is bound to that type's FIRST revision; one that names no type reports
-/// neither a type name nor a type revision.
+/// projected from what the request set, and a form that names a form TYPE also with that
+/// type's rendering configuration, which the live wire reports and this model declares
+/// nowhere. A form that names a form type but pins no revision is bound to that type's FIRST
+/// revision; one that names no type reports neither a type name, a type revision, nor a
+/// rendering configuration.
 fn expected_form_outputs(forms: &Value) -> Vec<Value> {
     forms
         .as_array()
@@ -852,6 +854,9 @@ fn expected_form_outputs(forms: &Value) -> Vec<Value> {
                     "typeRevision".to_string(),
                     form.get("typeRevision").cloned().unwrap_or(json!("1")),
                 );
+                // No call of this model sets a form type's rendering configuration, so a
+                // form of one is reported with the all-defaults configuration.
+                expected.insert("renderingConfig".to_string(), json!({ "collapse": false }));
             }
             if let Some(content) = form.get("content") {
                 expected.insert("content".to_string(), content.clone());
@@ -862,9 +867,9 @@ fn expected_form_outputs(forms: &Value) -> Vec<Value> {
 }
 
 /// Assert the rule on one answer: `formsOutput` reports every form the request attached,
-/// each with the members `FormOutput` declares and nothing else, and
-/// `readOnlyFormsOutput` is a list — empty for an asset that has no read-only form, never
-/// a missing member.
+/// each with the members `FormOutput` declares and, where it names a form type, that type's
+/// rendering configuration, and `readOnlyFormsOutput` is a list — empty for an asset that
+/// has no read-only form, never a missing member.
 fn assert_form_members(body: &Value, case: &FormReportCase, operation: &str) {
     let expected = expected_form_outputs(&case.forms);
     let forms = body
@@ -883,7 +888,8 @@ fn assert_form_members(body: &Value, case: &FormReportCase, operation: &str) {
     assert_eq!(
         forms,
         expected,
-        "case {:?} ({operation}): every form output carries exactly the modelled members, got {:?}",
+        "case {:?} ({operation}): every form output carries the modelled members and, for a \
+         form of a form type, that type's rendering configuration, got {:?}",
         case.label,
         body.get("formsOutput")
     );
