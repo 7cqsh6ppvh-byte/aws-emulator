@@ -38,9 +38,10 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_outposts_outpostsolafservice::ops::types::AssetInfo;
 use service_com_amazonaws_outposts_outpostsolafservice::state::{
-    asset_not_found, capacity_above_available, instance_type_not_run, order_not_found,
-    outpost_not_found, CAPACITY_TASK_COMPLETED, CAPACITY_TASK_FAILED,
+    asset_not_found, capacity_above_available, identifier_not_found, instance_type_not_run,
+    order_not_found, CAPACITY_TASK_COMPLETED, CAPACITY_TASK_FAILED,
     CAPACITY_TASK_FAILURE_UNSUPPORTED_CONFIGURATION, CAPACITY_TASK_STATUS_REASON_MAX,
+    OUTPOST_ID_MEMBER,
 };
 
 use crate::blocking_instances::{instance, own_account, OTHER_ACCOUNT};
@@ -100,20 +101,20 @@ async fn a_dry_run_is_refused_for_a_reference_that_resolves_to_nothing() {
 
     // Each row: the Outpost the call is addressed to, the request without its `DryRun`
     // member, and the exact refusal body — the wording of the KIND of resource the row
-    // could not resolve: the Outpost sentence, the order sentence, or the asset
-    // sentence.
+    // could not resolve: the Outpost identifier echo this route states, the order
+    // sentence, or the asset sentence.
     let cases: Vec<(&str, &str, Value, String)> = vec![
         (
             "an Outpost nothing holds, named by bare id",
             ABSENT_OUTPOST_ID,
             json!({ "InstancePools": [pool("m5.4xlarge", 1)] }),
-            outpost_not_found(ABSENT_OUTPOST_ID),
+            identifier_not_found(OUTPOST_ID_MEMBER, ABSENT_OUTPOST_ID),
         ),
         (
             "an Outpost nothing holds, named by full ARN",
             &absent_outpost_arn,
             json!({ "InstancePools": [pool("m5.4xlarge", 1)] }),
-            outpost_not_found(&absent_outpost_arn),
+            identifier_not_found(OUTPOST_ID_MEMBER, &absent_outpost_arn),
         ),
         (
             "an OrderId this store holds no order for",

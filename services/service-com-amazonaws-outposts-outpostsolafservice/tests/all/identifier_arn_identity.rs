@@ -455,10 +455,11 @@ fn outpost_calls(outpost: &str, capacity_task_id: &str) -> Vec<Call> {
             "POST",
             at("/capacity"),
             Some(json!({ "InstancePools": [pool("m5.4xlarge", 1)] })),
-            "outpostIdentifier",
+            // This route states its refusal as the `outpostId` echo of the value as
+            // supplied, whichever member the identifier arrived in.
+            "outpostId",
             outpost,
-        )
-        .worded(no_outpost_with(outpost)),
+        ),
         Call::new(
             format!("StartOutpostDecommission {outpost}"),
             "POST",

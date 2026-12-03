@@ -3309,7 +3309,8 @@ pub fn apply<T>(stored: &mut Option<T>, update: Option<T>) {
 //   answers with on the path that could not resolve the identifier: ONE fixed
 //   text per kind of resource, whose only variable part is the identifier taken
 //   from the request. The texts are [`order_not_found`], [`quote_not_found`],
-//   [`asset_not_found`], [`outpost_not_found`] and [`outpost_arn_not_found`] for
+//   [`asset_not_found`], [`capacity_task_not_found`], [`outpost_not_found`] and
+//   [`outpost_arn_not_found`] for
 //   the kinds that are worded as a sentence or by the resolved ARN,
 //   [`resource_not_found`] for the tagging paths, whose sentence has no variable
 //   part at all, and the identifier ECHO `<member>=<value as supplied>` on the
@@ -3363,7 +3364,8 @@ fn echoes<const N: usize>(fixed: usize, parts: [&str; N]) -> [String; N] {
 /// resource that could not be resolved is what fixes a not-found text, and the
 /// order, quote, asset and capacity paths word theirs differently
 /// ([`order_not_found`], [`quote_not_found`], [`asset_not_found`],
-/// [`outpost_not_found`], [`outpost_arn_not_found`], [`resource_not_found`]).
+/// [`capacity_task_not_found`], [`outpost_not_found`], [`outpost_arn_not_found`],
+/// [`resource_not_found`]).
 ///
 /// The one thing it does to the value is FIT it: the echo is cut to the room
 /// `<member>=` leaves inside [`ERROR_MESSAGE_MAX`] ([`echoes`]), so an identifier
@@ -3432,6 +3434,21 @@ pub fn asset_not_found(asset_id: &str) -> String {
     format!("{OPENING}{asset_id}{CLOSING}")
 }
 
+/// How a refusal states that the Outpost a request resolved holds no CAPACITY TASK
+/// under the id it named: `CapacityTask <capacityTaskId> not found`.
+///
+/// The fixed text is AWS's own, and the only variable part is the `CapacityTaskId`
+/// the request supplied — a bare `cap-…` id in every operation that takes one, since
+/// `CapacityTaskId` is modelled `^cap-[a-f0-9]{17}$` with no ARN form. Shared by
+/// every route that resolves a task under its Outpost, so the cancel and the two
+/// reads cannot drift apart on it. See [`order_not_found`] for the bound.
+pub fn capacity_task_not_found(capacity_task_id: &str) -> String {
+    const OPENING: &str = "CapacityTask ";
+    const CLOSING: &str = " not found";
+    let [capacity_task_id] = echoes(OPENING.len() + CLOSING.len(), [capacity_task_id]);
+    format!("{OPENING}{capacity_task_id}{CLOSING}")
+}
+
 /// How a refusal states that the site a request named has no ADDRESS of the type it
 /// asked for recorded: `<AddressType> not found for SiteId=<siteId>`.
 ///
@@ -3497,14 +3514,16 @@ pub fn site_details_incomplete() -> String {
     "The site details are incomplete. Reach out to AWS Support for assistance.".to_string()
 }
 
-/// How the CAPACITY paths of this service state that no Outpost is held under
-/// the identifier a request named: `No Outpost with outpostId=<outpostId>`.
+/// How the capacity-task READ and CANCEL paths of this service state that no
+/// Outpost is held under the identifier a request named: `No Outpost with
+/// outpostId=<outpostId>`.
 ///
 /// AWS names the member `outpostId` here whichever member the identifier arrived
 /// in ([`OUTPOST_ID_MEMBER`]), and the value is the bare `op-…` id — read out of
 /// the ARN when the request named the Outpost by one, since the sentence reports
-/// the Outpost rather than echoing the request. See [`order_not_found`] for the
-/// bound.
+/// the Outpost rather than echoing the request. The capacity-task CREATE path words
+/// the same failure as the bare identifier echo instead ([`identifier_not_found`]),
+/// which is the wording recorded for it. See [`order_not_found`] for the bound.
 pub fn outpost_not_found(identifier: &str) -> String {
     const OPENING: &str = "No Outpost with ";
     const SEPARATOR: &str = "=";
@@ -3516,9 +3535,9 @@ pub fn outpost_not_found(identifier: &str) -> String {
     format!("{OPENING}{OUTPOST_ID_MEMBER}{SEPARATOR}{outpost_id}")
 }
 
-/// How the order and Outpost MANAGEMENT paths of this service state that no
-/// Outpost is held under the identifier a request named: `outpostId=<the Outpost
-/// ARN that identifier resolves to>`.
+/// How the order, Outpost MANAGEMENT and private-connectivity paths of this
+/// service state that no Outpost is held under the identifier a request named:
+/// `outpostId=<the Outpost ARN that identifier resolves to>`.
 ///
 /// These paths resolve the identifier to an Outpost ARN before looking anything
 /// up, and it is that resolved ARN the refusal names: an identifier that arrived

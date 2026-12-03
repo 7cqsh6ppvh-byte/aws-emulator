@@ -3,17 +3,18 @@
 //! @op StartCapacityTask
 //! IMPLEMENTED: mints a capacity task on the Outpost the `OutpostIdentifier` names,
 //! persists everything the caller requested, and answers it from what was persisted;
-//! `GetCapacityTask` reads the same record back. A task configures the capacity of the
-//! Outpost's installed hardware, so an Outpost that has not reached the terminal
-//! `ACTIVE` lifecycle status is refused with the modelled `ValidationException`
-//! ([`crate::state::capacity_task_lifecycle_report`]) and no task is created. The
-//! optional `OrderId` and `AssetId`
+//! `GetCapacityTask` reads the same record back. The optional `OrderId` and `AssetId`
 //! name OTHER resources of this service, so both are resolved against the store
 //! before anything is created — the `OrderId` among the orders placed on the named
 //! Outpost in the region the request is addressed to, the `AssetId` among that same
 //! Outpost's own hardware — and a reference that
 //! resolves to nothing is refused with the modelled `NotFoundException` rather than
-//! stored on the task. The task
+//! stored on the task. A task configures the capacity of the Outpost's installed
+//! hardware, so an Outpost that has not reached the terminal `ACTIVE` lifecycle
+//! status is refused with the modelled `ValidationException`
+//! ([`crate::state::capacity_task_lifecycle_report`]) and no task is created — judged
+//! AFTER those references have been resolved, so a request naming a resource that
+//! does not exist is answered about that resource. The task
 //! starts in the non-terminal
 //! `REQUESTED` status and takes the course the configuration it asks for is weighed
 //! into ([`crate::state::ComAmazonawsOutpostsOutpostsolafserviceState::capacity_task_course`]),
@@ -249,10 +250,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // task on.
         let outpost_not_found = || {
             StartCapacityTaskErrorModeled::NotFoundException(NotFoundException {
-                // Worded as every capacity refusal about an Outpost this service
-                // holds none of is: the sentence names the Outpost's own bare id,
-                // whichever identifier form the request supplied.
-                message: Some(crate::state::outpost_not_found(&input.outpost_identifier)),
+                // Worded as the identifier ECHO: `outpostId=` and the value exactly
+                // as the request supplied it, with no sentence around it, so a
+                // caller reads back the identifier it sent.
+                message: Some(crate::state::identifier_not_found(
+                    crate::state::OUTPOST_ID_MEMBER,
+                    &input.outpost_identifier,
+                )),
             })
         };
         let outpost_id = crate::state::resolve_outpost_id(&input.outpost_identifier, &region)
@@ -276,33 +280,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = store.outpost(&region, &outpost_id) else {
             return Err(outpost_not_found().into());
         };
-        // A capacity task configures the instance capacity of the Outpost's INSTALLED
-        // HARDWARE, so there is capacity to configure only once that hardware is in
-        // service: the terminal `ACTIVE` lifecycle status. An Outpost in any other
-        // status — one whose hardware was never installed — is one no capacity task can
-        // be created for, which is the bad request the modelled `ValidationException`
-        // (HTTP 400) states, naming the Outpost and the status it holds. Judged as the
-        // operation's precondition: after the request's own values have been validated
-        // and the Outpost resolved, and before anything is read of the tasks already
-        // stored or any task is minted, so `ListCapacityTasks` for the Outpost stays
-        // empty. It holds for a DRY RUN too: the verdict a dry run reports is weighed
-        // against the capacity of that same hardware, so an Outpost holding none has
-        // nothing to weigh a plan against either.
-        if !record.is_active() {
-            let message =
-                crate::state::capacity_task_lifecycle_report(&outpost_id, record.life_cycle_status());
-            return Err(
-                StartCapacityTaskErrorModeled::ValidationException(ValidationException {
-                    message: Some(message),
-                })
-                .into(),
-            );
-        }
+        // What the Outpost's lifecycle precondition below is judged on, read off the
+        // record here and judged after the request's own references have been
+        // resolved: holding the two values rather than the borrow is what lets the
+        // resolution in between read the store.
+        let (outpost_is_active, life_cycle_status) =
+            (record.is_active(), record.life_cycle_status().to_string());
         // The two OPTIONAL references a capacity task carries name other resources
         // of this service, so each is resolved against what the store holds before
         // anything is created: a reference that resolves to nothing is the not-found
         // error this operation models, worded as every refusal about that KIND of
-        // resource is, and no task is stored carrying it. Each is resolved in the scope
+        // resource is, and no task is stored carrying it. They are resolved BEFORE the
+        // Outpost's own lifecycle precondition is judged, because a request naming a
+        // resource that does not exist is answered about that resource: which
+        // resources a request names either exist or they do not, whatever state the
+        // Outpost they were named under is in. Each is resolved in the scope
         // the model gives it, coarsest member first:
         //
         // * an `OrderId` names an Amazon Web Services Outposts ORDER, a resource of
@@ -347,6 +339,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+        // A capacity task configures the instance capacity of the Outpost's INSTALLED
+        // HARDWARE, so there is capacity to configure only once that hardware is in
+        // service: the terminal `ACTIVE` lifecycle status. An Outpost in any other
+        // status — one whose hardware was never installed — is one no capacity task can
+        // be created for, which is the bad request the modelled `ValidationException`
+        // (HTTP 400) states, naming the Outpost and the status it holds. Judged as the
+        // operation's precondition: after the request's own values have been validated,
+        // the Outpost resolved and the resources the request NAMES resolved, and before
+        // anything is read of the tasks already stored or any task is minted, so
+        // `ListCapacityTasks` for the Outpost stays empty. It holds for a DRY RUN too:
+        // the verdict a dry run reports is weighed against the capacity of that same
+        // hardware, so an Outpost holding none has nothing to weigh a plan against
+        // either.
+        if !outpost_is_active {
+            let message =
+                crate::state::capacity_task_lifecycle_report(&outpost_id, &life_cycle_status);
+            return Err(
+                StartCapacityTaskErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
         }
         // A dry run reports whether the requested pools are above or below the
         // instance capacity available to them, and changes nothing: "requesting a dry

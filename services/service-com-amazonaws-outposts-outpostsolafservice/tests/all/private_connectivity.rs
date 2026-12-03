@@ -24,9 +24,10 @@
 //!    create against an already configured Outpost is refused with 409
 //!    `ConflictException` naming that Outpost, and the stored configuration is left
 //!    exactly as it was.
-//! 5. An Outpost identifier that names nothing is 404 `NotFoundException` whose body
-//!    is this service's identifier echo; a request outside a modelled constraint is
-//!    400 `ValidationException` and persists nothing.
+//! 5. An Outpost identifier that names nothing is 404 `NotFoundException`: the read
+//!    names the Outpost by the ARN that identifier resolves to, the create echoes it
+//!    as supplied; a request outside a modelled constraint is 400
+//!    `ValidationException` and persists nothing.
 
 use serde_json::{json, Value};
 
@@ -563,22 +564,34 @@ async fn refusals_are_classified_and_persist_nothing() {
          unfilled, got {output:?}"
     );
 
-    // The 404 body is this service's identifier echo: the member the identifier
-    // arrived in and the value EXACTLY as supplied, so the ARN form reads its ARN
-    // back rather than the bare id it resolved to. The create answers the same echo,
-    // because the Outpost the call acts on is resolved before anything its body names
-    // — including the VPC, which `valid` names one of and the account holds none of.
-    for (case, supplied) in [
-        ("by bare id", ABSENT_OUTPOST_ID.to_string()),
-        ("by Outpost ARN", absent_outpost_arn.clone()),
+    // The 404 body names the Outpost the way the route that refused it does: the READ
+    // names it by the Outpost ARN the identifier resolves to — the ARN supplied, or
+    // the one this endpoint mints for a bare id — while the CREATE echoes the
+    // identifier exactly as supplied. The `@httpLabel` Outpost is resolved before
+    // anything the body names — including the VPC, which `valid` names one of and the
+    // account holds none of — so each is the refusal a request naming neither a held
+    // Outpost nor a held VPC is answered with.
+    for (case, supplied, resolved) in [
+        (
+            "by bare id",
+            ABSENT_OUTPOST_ID.to_string(),
+            absent_outpost_arn.clone(),
+        ),
+        (
+            "by Outpost ARN",
+            absent_outpost_arn.clone(),
+            absent_outpost_arn.clone(),
+        ),
     ] {
-        for (method, body) in [("GET", None), ("POST", Some(valid.clone()))] {
+        for (method, body, expected) in [
+            ("GET", None, &resolved),
+            ("POST", Some(valid.clone()), &supplied),
+        ] {
             let reply = outposts.call(method, &route(&supplied), body.as_ref()).await;
             assert_eq!(
                 text(&reply.body, "Message"),
-                format!("outpostId={supplied}"),
-                "case {case:?} ({method}): the 404 body must echo the identifier as supplied, \
-                 got {}",
+                format!("outpostId={expected}"),
+                "case {case:?} ({method}): expected $.Message \"outpostId={expected}\", got {}",
                 reply.body
             );
         }

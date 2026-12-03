@@ -14,9 +14,13 @@
 //! * a quote: `Could not find Quote with identifier <quoteIdentifier>`, naming the
 //!   identifier as supplied, so the ARN form reads its ARN back;
 //! * an installed asset: `No such asset id <assetId> found.`;
-//! * the parent Outpost of a CAPACITY route: `No Outpost with outpostId=<outpostId>`,
+//! * a capacity task: `CapacityTask <capacityTaskId> not found`, naming the task id
+//!   the request supplied;
+//! * the parent Outpost of a capacity-task READ or CANCEL route: `No Outpost with
+//!   outpostId=<outpostId>`,
 //!   naming the Outpost's own bare id whichever form the request supplied;
-//! * the Outpost an ORDER is placed on, or the one a DELETE names: `outpostId=<the
+//! * the Outpost an ORDER is placed on, the one a DELETE names, and the one a
+//!   private-connectivity READ names: `outpostId=<the
 //!   Outpost ARN the identifier resolves to>` — the ARN supplied, or the one this
 //!   endpoint mints for a bare id.
 //!
@@ -92,9 +96,14 @@ fn no_such_asset(asset_id: &str) -> String {
     format!("No such asset id {asset_id} found.")
 }
 
-/// AWS's text for the parent Outpost of a capacity route.
+/// AWS's text for the parent Outpost of a capacity-task read or cancel route.
 fn no_such_outpost(outpost_id: &str) -> String {
     format!("No Outpost with outpostId={outpost_id}")
+}
+
+/// AWS's text for a capacity task the Outpost a request resolved holds none of.
+fn no_such_capacity_task(capacity_task_id: &str) -> String {
+    format!("CapacityTask {capacity_task_id} not found")
 }
 
 /// AWS's text for the Outpost an order is placed on, and for the one a delete names:
@@ -154,6 +163,10 @@ async fn expect_not_found(outposts: &Outposts, cases: &[Case]) {
 /// The capacity routes nested under an Outpost that resolve the parent first: the two
 /// reads, the cancel and the start, each as `(name, method, path, body)` for one
 /// Outpost identifier.
+///
+/// The two reads and the cancel state the Outpost sentence; the start states the
+/// `outpostId` echo of the identifier as supplied, which is the wording recorded for
+/// it.
 fn capacity_routes(outpost_identifier: &str, capacity_task_id: &str) -> Vec<Case> {
     let task = task_route(outpost_identifier, capacity_task_id);
     let expected = no_such_outpost(bare_outpost_id(outpost_identifier));
@@ -177,14 +190,14 @@ fn capacity_routes(outpost_identifier: &str, capacity_task_id: &str) -> Vec<Case
             "GET",
             format!("{task}/blockingInstances"),
             None,
-            expected.clone(),
+            expected,
         ),
         case(
             format!("StartCapacityTask on {outpost_identifier}"),
             "POST",
             capacity_route(outpost_identifier),
             Some(json!({ "InstancePools": [pool("m5.4xlarge", 1)] })),
-            expected,
+            format!("outpostId={outpost_identifier}"),
         ),
     ]
 }
@@ -448,9 +461,10 @@ async fn every_route_that_resolves_an_asset_states_the_asset_wording() {
     );
 }
 
-/// Every CAPACITY route states the Outpost sentence for a parent Outpost it holds
+/// Every capacity-task route states the Outpost sentence for a parent Outpost it holds
 /// none of, naming that Outpost's own bare id whichever identifier form the request
-/// supplied — including an ARN of another endpoint, which names no Outpost here.
+/// supplied — including an ARN of another endpoint, which names no Outpost here —
+/// while the start route echoes the identifier as supplied.
 #[tokio::test]
 async fn every_capacity_route_states_the_outpost_sentence() {
     let outposts = Outposts::new();
@@ -476,13 +490,13 @@ async fn every_capacity_route_states_the_outpost_sentence() {
         cases.extend(capacity_routes(&identifier, &task_id));
     }
     // A task id this store holds nothing for is a refusal about the TASK, not about
-    // the Outpost, so it keeps the capacity-task identifier echo.
+    // the Outpost, so it states the capacity-task sentence.
     cases.push(case(
         format!("GetCapacityTask for task {ABSENT_CAPACITY_TASK_ID}"),
         "GET",
         task_route(&outpost_id, ABSENT_CAPACITY_TASK_ID),
         None,
-        format!("capacityTaskId={ABSENT_CAPACITY_TASK_ID}"),
+        no_such_capacity_task(ABSENT_CAPACITY_TASK_ID),
     ));
 
     expect_not_found(&outposts, &cases).await;

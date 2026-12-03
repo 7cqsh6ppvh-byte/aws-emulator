@@ -7,8 +7,9 @@
 //!
 //! * the `OutpostId` label names the Outpost either way the modelled pattern
 //!   `^(arn:…:outpost/)?op-[a-f0-9]{17}$` allows — bare id or full Outpost ARN;
-//! * an Outpost this store does not hold is 404 `NotFoundException`, worded by the
-//!   service's identifier-echo rule;
+//! * an Outpost this store does not hold is 404 `NotFoundException`, naming the
+//!   Outpost by the ARN the supplied identifier resolves to
+//!   ([`crate::state::outpost_arn_not_found`]);
 //! * an Outpost that holds a configuration answers exactly what
 //!   `CreatePrivateConnectivityConfig` persisted for it, and an Outpost that holds
 //!   none answers 200 with the `PrivateConnectivityConfig` member PRESENT and
@@ -164,13 +165,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved.
         let region = crate::state::request_region(ctx.parts());
         // How this operation states that the `OutpostId` names no Outpost this
-        // endpoint holds: the identifier echo of the value AS SUPPLIED — not of the
-        // bare id an ARN resolved to.
+        // endpoint holds: `outpostId=` and the Outpost ARN the identifier resolves
+        // to — the ARN the request supplied, or the one this endpoint mints for a
+        // bare id, which is the same ARN the success path of an Outpost reports as
+        // its `OutpostArn`. The order and Outpost management paths word it the same
+        // way ([`crate::state::outpost_arn_not_found`]).
         let not_found = || {
             GetPrivateConnectivityConfigErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::identifier_not_found(
-                    crate::state::OUTPOST_ID_MEMBER,
+                message: Some(crate::state::outpost_arn_not_found(
                     &input.outpost_id,
+                    &region,
                 )),
             })
         };

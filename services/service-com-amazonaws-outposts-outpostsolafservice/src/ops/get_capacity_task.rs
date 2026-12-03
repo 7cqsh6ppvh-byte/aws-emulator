@@ -220,15 +220,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(outpost_not_found().into());
         }
         // A task belongs to exactly one Outpost, so one named under another
-        // Outpost's route names nothing: the task identifier is what is not found.
+        // Outpost's route names nothing: the task identifier is what is not found,
+        // worded as every refusal about a capacity task this service holds none of
+        // is ([`crate::state::capacity_task_not_found`]).
         let task = store
             .capacity_tasks
             .get(&input.capacity_task_id)
             .filter(|task| task.outpost_id == outpost_id)
             .ok_or_else(|| {
                 GetCapacityTaskErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::identifier_not_found(
-                        crate::state::CAPACITY_TASK_ID_MEMBER,
+                    message: Some(crate::state::capacity_task_not_found(
                         &input.capacity_task_id,
                     )),
                 })

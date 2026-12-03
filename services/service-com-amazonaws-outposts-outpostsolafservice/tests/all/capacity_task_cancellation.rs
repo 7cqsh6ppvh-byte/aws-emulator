@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_outposts_outpostsolafservice::ops::types::CAPACITY_TASK_STATUS_VALUES;
 use service_com_amazonaws_outposts_outpostsolafservice::state::{
-    capacity_task_conflict, capacity_task_status_conflict, identifier_not_found,
+    capacity_task_conflict, capacity_task_not_found, capacity_task_status_conflict,
     outpost_not_found, CAPACITY_TASK_CANCELLATION_IN_PROGRESS, CAPACITY_TASK_CANCELLED,
     CAPACITY_TASK_COMPLETED, CAPACITY_TASK_FAILED, CAPACITY_TASK_ID_MEMBER,
     CAPACITY_TASK_IN_PROGRESS, CAPACITY_TASK_REQUESTED, CAPACITY_TASK_STEP,
@@ -598,10 +598,10 @@ async fn an_identifier_this_region_holds_nothing_for_is_not_found() {
             reply.body
         );
         // Each refusal carries the wording of the kind of resource it is about: the
-        // capacity-task identifier echo for a task, and the Outpost sentence — which
-        // names the Outpost's own bare id — for the parent Outpost.
+        // capacity-task sentence for a task, and the Outpost sentence — which names
+        // the Outpost's own bare id — for the parent Outpost.
         let expected = match *member == CAPACITY_TASK_ID_MEMBER {
-            true => identifier_not_found(member, capacity_task_id),
+            true => capacity_task_not_found(capacity_task_id),
             false => outpost_not_found(outpost_identifier),
         };
         assert_eq!(

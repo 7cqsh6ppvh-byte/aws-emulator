@@ -897,8 +897,8 @@ async fn an_absent_outpost_or_task_is_not_found_and_bad_input_is_refused() {
 /// Rule 4's message half: a not-found refusal carries the wording the kind of
 /// resource that could not be resolved is refused by — `No Outpost with
 /// outpostId=<the Outpost's own bare id>` for the parent Outpost of this nested
-/// list, whichever identifier form the caller sent, and the identifier echo
-/// `capacityTaskId=<value as supplied>` for the task itself.
+/// list, whichever identifier form the caller sent, and the sentence
+/// `CapacityTask <capacityTaskId> not found` for the task itself.
 #[tokio::test]
 async fn a_not_found_refusal_states_the_wording_of_the_resource_it_is_about() {
     let outposts = Outposts::new();
@@ -922,12 +922,12 @@ async fn a_not_found_refusal_states_the_wording_of_the_resource_it_is_about() {
         (
             "an absent capacity task",
             route(&live, ABSENT_CAPACITY_TASK_ID, ""),
-            format!("capacityTaskId={ABSENT_CAPACITY_TASK_ID}"),
+            format!("CapacityTask {ABSENT_CAPACITY_TASK_ID} not found"),
         ),
         (
             "a capacity task of another Outpost",
             route(&live, &elsewhere_task, ""),
-            format!("capacityTaskId={elsewhere_task}"),
+            format!("CapacityTask {elsewhere_task} not found"),
         ),
     ];
 

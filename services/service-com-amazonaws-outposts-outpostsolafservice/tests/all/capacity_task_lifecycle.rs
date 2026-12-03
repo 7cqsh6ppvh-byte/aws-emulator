@@ -50,9 +50,10 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_outposts_outpostsolafservice::ops::types::AssetInfo;
 use service_com_amazonaws_outposts_outpostsolafservice::state::{
-    asset_not_found, order_not_found, outpost_not_found, store_full, CapacityTaskRecord,
-    CAPACITY_TASK_COMPLETED, CAPACITY_TASK_IN_PROGRESS, CAPACITY_TASK_REQUESTED,
-    CAPACITY_TASK_STEP, MAX_RESOURCES,
+    asset_not_found, capacity_task_not_found, identifier_not_found, order_not_found,
+    outpost_not_found, store_full, CapacityTaskRecord, CAPACITY_TASK_COMPLETED,
+    CAPACITY_TASK_IN_PROGRESS, CAPACITY_TASK_REQUESTED, CAPACITY_TASK_STEP, MAX_RESOURCES,
+    OUTPOST_ID_MEMBER,
 };
 
 use crate::outpost_assets::{asset, compute, record};
@@ -1008,7 +1009,7 @@ async fn capacity_task_refusals_name_the_identifier_and_the_constraint() {
             body: None,
             status: 404,
             code: "NotFoundException",
-            message: Some(format!("capacityTaskId={ABSENT_CAPACITY_TASK_ID}")),
+            message: Some(capacity_task_not_found(ABSENT_CAPACITY_TASK_ID)),
         },
         Refused {
             case: "GetCapacityTask for a task of another Outpost",
@@ -1017,7 +1018,7 @@ async fn capacity_task_refusals_name_the_identifier_and_the_constraint() {
             body: None,
             status: 404,
             code: "NotFoundException",
-            message: Some(format!("capacityTaskId={task_id}")),
+            message: Some(capacity_task_not_found(&task_id)),
         },
         Refused {
             case: "GetCapacityTask with a task id outside its pattern",
@@ -1049,7 +1050,7 @@ async fn capacity_task_refusals_name_the_identifier_and_the_constraint() {
             body: Some(request.clone()),
             status: 404,
             code: "NotFoundException",
-            message: Some(outpost_not_found(ABSENT_OUTPOST_ID)),
+            message: Some(identifier_not_found(OUTPOST_ID_MEMBER, ABSENT_OUTPOST_ID)),
         },
         Refused {
             case: "StartCapacityTask with an instance type outside its pattern",
