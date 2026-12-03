@@ -810,6 +810,126 @@ fn xml_charset_violation(request: &Request, input_schema: &Schema) -> Option<Vio
 pub(crate) const XML_CHARACTER_SET: &str =
     "#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]";
 
+/// The violation to refuse `request` with when its body is an XML DOCUMENT that is not
+/// WELL-FORMED, or `None` for a request whose body is not a document, one that carries none,
+/// and one whose document is well-formed.
+///
+/// A document that does not match XML 1.0's `document` production ([`XML_WELL_FORMED_DOCUMENT`])
+/// is not an XML document at all — a start tag nothing closes, an end tag naming another
+/// element, a reference that never ends, anything but layout outside the single root element —
+/// so nothing it appears to say about the resource it was sent for was really said. S3 answers
+/// such a body with the one refusal it publishes for a payload it cannot take
+/// ([`crate::state::MALFORMED_XML_CODE`], whose sentence states exactly "not well-formed or did
+/// not validate against our published schema"), and the request changes nothing.
+///
+/// Refused HERE, before the codec reads the body, for two reasons the codec cannot serve:
+/// it reads a document only as far as the members it is looking for, so a document that stops
+/// or continues outside them is READ AS IF it had been well-formed and the request is then
+/// SERVED — the state change applied from a document the service never read whole — and the
+/// failures it does report carry the parser's own diagnostic under the framework's generic code,
+/// which is no S3 error code at all.
+///
+/// Scoped to a STRUCTURED `@httpPayload` member, exactly as [`xml_charset_violation`] is: the
+/// bytes of an object's body are not a document and must never be judged as one.
+fn xml_well_formedness_violation(request: &Request, input_schema: &Schema) -> Option<Violation> {
+    let payload = input_schema
+        .members()
+        .iter()
+        .find(|member| is_xml_document_payload(member))?;
+    let body = request.body().bytes()?;
+    // A body carrying no document says nothing about one: where the operation REQUIRES a
+    // document that is the refusal above ([`missing_request_body_violation`]), and where the
+    // model leaves it optional the request sent none, which is the request its own handler
+    // reads.
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    if well_formed_xml_document(body) {
+        return None;
+    }
+    Some(Violation {
+        path: path::member(payload.member_name()?),
+        kind: ViolationKind::Pattern(XML_WELL_FORMED_DOCUMENT.to_string()),
+        // No value to echo: what the request has to replace is the document, not a value in
+        // it, and the sentence this refusal carries has no variable part.
+        value: None,
+        sensitive: false,
+    })
+}
+
+/// The XML 1.0 `document` production, as the refusal above names the rule a body broke (W3C
+/// XML 1.0, §2.1 "Well-Formed XML Documents": a textual object is a well-formed XML document
+/// if, taken as a whole, it matches the production labeled `document`).
+///
+/// `pub(crate)` for the same reason [`XML_CHARACTER_SET`] is: it is what tells
+/// `crate::service::violation_is_in_request_document` that a violation naming the payload
+/// member ALONE is about the DOCUMENT rather than about a scalar binding of a member of the
+/// same name.
+pub(crate) const XML_WELL_FORMED_DOCUMENT: &str = "document ::= prolog element Misc*";
+
+/// Whether `document` matches XML 1.0's `document` production ([`XML_WELL_FORMED_DOCUMENT`]).
+///
+/// The whole of it is read by the XML crate this module normalizes a document with (`quick-xml`,
+/// which is also what the framework's own codec reads a request document with), so nothing here
+/// parses XML itself and what is judged is what the codec behind this will read. The two things
+/// that reader reports as it goes are both answered: a parse failure (a tag, an attribute or a
+/// reference the grammar
+/// does not admit, an end tag naming another element, an element nothing closes) is not a
+/// document, and so is a document that does not hold EXACTLY ONE root element with nothing but
+/// layout and the prolog's own markup outside it.
+///
+/// A leading byte-order mark is a document's own encoding signature rather than content, so it
+/// is taken off before the read ([`without_byte_order_mark`]).
+fn well_formed_xml_document(document: &[u8]) -> bool {
+    let mut reader = Reader::from_reader(without_byte_order_mark(document));
+    reader.config_mut().trim_text(false);
+    // How many elements are open, and how many ROOT elements the document has held so far.
+    let mut open = 0usize;
+    let mut roots = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(_)) => {
+                roots += usize::from(open == 0);
+                open += 1;
+            }
+            Ok(Event::Empty(_)) => roots += usize::from(open == 0),
+            Ok(Event::End(_)) => match open {
+                // An end tag outside every element closes nothing. The reader reports most
+                // such documents itself; this is what makes the count below reachable only
+                // from a document that really is balanced.
+                0 => return false,
+                _ => open -= 1,
+            },
+            // Content OUTSIDE the root element: only layout whitespace may appear there
+            // (`Misc` admits comments, processing instructions and white space alone), and
+            // text, character data and a reference are all content.
+            Ok(Event::Text(text)) if open == 0 => {
+                if !text.iter().all(u8::is_ascii_whitespace) {
+                    return false;
+                }
+            }
+            Ok(Event::CData(_) | Event::GeneralRef(_)) if open == 0 => return false,
+            // The document ends well-formed only with its one root element closed.
+            Ok(Event::Eof) => return open == 0 && roots == 1,
+            // The prolog's own markup, a comment and a processing instruction: the reader has
+            // already judged each against the grammar.
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// `document` without the UTF-8 byte-order mark it may open with.
+///
+/// The mark is an encoding signature, not content — XML 1.0 Appendix F — so a document
+/// carrying one is well-formed and the bytes to read are the ones after it.
+fn without_byte_order_mark(document: &[u8]) -> &[u8] {
+    document.strip_prefix(UTF8_BYTE_ORDER_MARK).unwrap_or(document)
+}
+
+/// The UTF-8 encoding of U+FEFF, the byte-order mark a document may open with.
+const UTF8_BYTE_ORDER_MARK: &[u8] = &[0xEF, 0xBB, 0xBF];
+
 /// The violation to refuse `request` with when the DOCUMENT its operation requires in the
 /// body did not arrive at all — the body carries no bytes — or `None` for a request whose
 /// body is not a required document, or one that carries something.
@@ -4129,6 +4249,12 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // carries a character XML cannot hold, before any codec reads it. See
         // [`xml_charset_violation`].
         if let Some(violation) = xml_charset_violation(request, input_schema) {
+            return Err(ProtocolError::Invalid(vec![violation]));
+        }
+        // And when that document is not WELL-FORMED XML at all, before anything is read out
+        // of it and so before any handler can act on it. See
+        // [`xml_well_formedness_violation`].
+        if let Some(violation) = xml_well_formedness_violation(request, input_schema) {
             return Err(ProtocolError::Invalid(vec![violation]));
         }
         // And when a UNION member of that document does not carry exactly one member, which

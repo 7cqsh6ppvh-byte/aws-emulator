@@ -617,6 +617,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             if named_etag != crate::state::etag_value(&held.etag) {
                 return Err(invalid_part());
             }
+            // And by the DIGEST that part upload answered, where this list states one: a
+            // part's checksum member carries "the Base64 encoded … checksum of the part"
+            // (`CompletedPart$ChecksumCRC32` and its nine siblings), so a value that is not
+            // the digest the part really has describes other bytes than the ones the upload
+            // holds under that number — which is the same `InvalidPart` a tag that is not
+            // that part's earns, refused before anything is assembled, so the upload and
+            // every part it holds are still there for the caller to re-send the completion
+            // with the values the part uploads answered ([`part_checksum_mismatched`]).
+            if part_checksum_mismatched(part_checksums(named), held.checksum.as_ref()) {
+                return Err(invalid_part());
+            }
             // Each named part carries its OWN checksum when the upload's checksum is
             // composed of them: the value has to be IN the request, because the composition
             // the completion answers is over the parts' digests. A part whose member for
@@ -1033,6 +1044,31 @@ fn part_checksums(part: &CompletedPart) -> crate::state::DeclaredChecksums<'_> {
         xxhash3: part.checksum_xxhash3.as_deref(),
         xxhash128: part.checksum_xxhash128.as_deref(),
     }
+}
+
+/// Whether `stated` — the `Checksum*` members ONE `CompletedPart` of a completion's list
+/// carried — states a digest that is not the one the part the upload HOLDS really has.
+///
+/// A part's recorded checksum is the digest of that part's own bytes under the algorithm its
+/// write settled (`crate::state::UploadedPart::checksum`), which is the value `UploadPart`
+/// answered and every `ListParts` reports, so a completion naming the part by a value under
+/// THAT algorithm is naming it by the digest the upload answered and a differing value
+/// describes other bytes.
+///
+/// Nothing is compared for a part the upload recorded no checksum for, and nothing for a
+/// member under another algorithm: neither states the digest of the bytes held, and what the
+/// completion must state about a COMPOSED checksum is judged against the upload's own
+/// algorithm instead ([`missing_part_checksum_message`]).
+fn part_checksum_mismatched(
+    stated: crate::state::DeclaredChecksums<'_>,
+    held: Option<&crate::state::ObjectChecksum>,
+) -> bool {
+    let Some(held) = held else {
+        return false;
+    };
+    stated
+        .for_algorithm(&held.algorithm)
+        .is_some_and(|value| value != held.value)
 }
 
 /// The `<Message>` S3 refuses a completion of a checksum-composed upload that left one

@@ -718,9 +718,9 @@ fn violation_is_the_absent_request_document(violation: &Violation) -> bool {
 /// inwards, so its FIRST segment is the input member the value came in on and everything
 /// below it travelled INSIDE that member — which is why a value refused in the document
 /// always names a member of the container, and so always has a path that descends past
-/// it. A path that is the member ALONE is either the DOCUMENT itself, which is the one
-/// refusal this service mints for a body (the XML charset rule in
-/// [`wire::xml_charset_violation`]), or a SCALAR binding of a member whose name another
+/// it. A path that is the member ALONE is either the DOCUMENT itself, which is what the two
+/// refusals this service mints for a body name ([`violation_is_about_the_document_itself`]),
+/// or a SCALAR binding of a member whose name another
 /// operation uses for its document — `Tagging` is the one such name in this service, the
 /// `@httpPayload` of the two tagging writes and the `x-amz-tagging` HEADER of the three
 /// object writes — and a header is not a document.
@@ -732,8 +732,25 @@ fn violation_is_in_request_document(violation: &Violation) -> bool {
     if !XML_DOCUMENT_PAYLOAD_MEMBERS.contains(&root) {
         return false;
     }
-    segments.next().is_some()
-        || violation.kind == ViolationKind::Pattern(wire::XML_CHARACTER_SET.to_string())
+    segments.next().is_some() || violation_is_about_the_document_itself(violation)
+}
+
+/// Whether `violation` is about the DOCUMENT a request carried rather than about a value
+/// inside it: one of the two rules this service judges a body against before any codec reads
+/// it — the characters XML admits ([`wire::XML_CHARACTER_SET`]) and the grammar a well-formed
+/// document matches ([`wire::XML_WELL_FORMED_DOCUMENT`]).
+///
+/// Both name a published production of the XML specification as the rule the body broke, which
+/// is what tells them from a `@pattern` the MODEL states on a member: a document that is not
+/// XML is a document that did not validate against the published schema, whatever member it
+/// was bound to.
+fn violation_is_about_the_document_itself(violation: &Violation) -> bool {
+    matches!(
+        &violation.kind,
+        ViolationKind::Pattern(production)
+            if production == wire::XML_CHARACTER_SET
+                || production == wire::XML_WELL_FORMED_DOCUMENT
+    )
 }
 
 /// The S3 error code and message for one boundary refusal.
