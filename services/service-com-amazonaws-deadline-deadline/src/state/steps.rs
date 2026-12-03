@@ -24,6 +24,12 @@ use super::{
 };
 use crate::ops::types::TaskParameterValue;
 
+/// `resourceType` this service reports for a task in `ResourceNotFoundException`.
+///
+/// Spelled the way the API path spells that resource, like every other type this service
+/// refuses — the segment `/tasks/` names it `task`.
+pub const RESOURCE_TYPE_TASK: &str = "task";
+
 /// `StepLifecycleStatus` a step carries once its job has been assembled.
 ///
 /// From `smithy_query(query="shape", shape="StepLifecycleStatus")`: `CREATE_COMPLETE`,
