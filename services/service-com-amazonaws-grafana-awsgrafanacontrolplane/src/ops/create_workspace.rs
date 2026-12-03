@@ -318,21 +318,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal for exactly this.
         if store.workspaces.len() >= crate::state::WORKSPACE_QUOTA {
             return Err(CreateWorkspaceErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: format!(
-                        "this account already holds the maximum of {} workspaces",
-                        crate::state::WORKSPACE_QUOTA
-                    ),
-                    // The quota is per account, so the account is the resource
-                    // that reached it.
-                    resource_id: ::engine::emulator_account_id().to_string(),
-                    resource_type: crate::state::WORKSPACE_RESOURCE_TYPE.to_string(),
-                    service_code: "grafana".to_string(),
+                // The quota is per account, so the ACCOUNT is the resource that
+                // reached it — and it is the account that both `resourceId` and
+                // `resourceType` describe.
+                crate::state::account_quota_exceeded(
                     // Named for what it bounds: an AWS quota code is an
                     // identifier Service Quotas issues, which this emulator does
                     // not model and so must not invent one of.
-                    quota_code: "WorkspacesPerAccount".to_string(),
-                },
+                    "WorkspacesPerAccount",
+                    format!(
+                        "this account already holds the maximum of {} workspaces",
+                        crate::state::WORKSPACE_QUOTA
+                    ),
+                ),
             )
             .into());
         }

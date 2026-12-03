@@ -240,22 +240,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if workspace.api_keys.len() >= crate::state::API_KEY_QUOTA {
             return Err(
                 CreateWorkspaceApiKeyErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: format!(
+                    // The quota is per workspace, so the WORKSPACE is the resource
+                    // that reached it, and the pair describes that one workspace.
+                    crate::state::workspace_quota_exceeded(
+                        &input.workspace_id,
+                        // Named for what it bounds: an AWS quota code is an identifier
+                        // Service Quotas issues, which this emulator does not model and
+                        // so must not invent one of.
+                        "ApiKeysPerWorkspace",
+                        format!(
                             "workspace {} already holds the maximum of {} API keys",
                             input.workspace_id,
                             crate::state::API_KEY_QUOTA
                         ),
-                        // The quota is per workspace, so the workspace is the resource
-                        // that reached it.
-                        resource_id: input.workspace_id.clone(),
-                        resource_type: crate::state::WORKSPACE_RESOURCE_TYPE.to_string(),
-                        service_code: "grafana".to_string(),
-                        // Named for what it bounds: an AWS quota code is an identifier
-                        // Service Quotas issues, which this emulator does not model and
-                        // so must not invent one of.
-                        quota_code: "ApiKeysPerWorkspace".to_string(),
-                    },
+                    ),
                 )
                 .into(),
             );

@@ -15,8 +15,9 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     AuthenticationDescription, AuthenticationSummary, AwsSsoAuthentication, ConflictException,
     NetworkAccessConfiguration, ResourceNotFoundException, SamlAuthentication, SamlConfiguration,
-    ServiceAccountSummary, ServiceAccountTokenSummary, ValidationException,
-    ValidationExceptionField, VpcConfiguration, WorkspaceDescription, WorkspaceSummary,
+    ServiceAccountSummary, ServiceAccountTokenSummary, ServiceQuotaExceededException,
+    ValidationException, ValidationExceptionField, VpcConfiguration, WorkspaceDescription,
+    WorkspaceSummary,
 };
 
 /// WHERE a workspace's Grafana console and HTTP API are announced — the address every
@@ -133,9 +134,16 @@ pub const SAML_CONFIGURED: &str = "CONFIGURED";
 /// enabled but has not been configured".
 pub const SAML_NOT_CONFIGURED: &str = "NOT_CONFIGURED";
 
-/// The `resourceType` a `ResourceNotFoundException` reports for a workspace id
-/// that names no workspace.
+/// The `resourceType` an error reports for a workspace — the id it pairs with is
+/// a `WorkspaceId`.
 pub const WORKSPACE_RESOURCE_TYPE: &str = "Workspace";
+
+/// The `resourceType` an error reports for the ACCOUNT this emulator serves — the
+/// id it pairs with is an account id, not a resource the account holds.
+///
+/// It is what a quota measured over the whole account is reported against: the
+/// account is the thing that reached such a quota.
+pub const ACCOUNT_RESOURCE_TYPE: &str = "Account";
 
 /// `WorkspaceStatus$ACTIVE`: the status a workspace carries once it is up. Its
 /// native Grafana HTTP API serves requests only from then on.
@@ -309,6 +317,11 @@ pub const WORKSPACE_ARN_RESOURCE_TYPE: &str = "workspaces";
 /// service segment of every ARN it publishes, and the prefix of every IAM action
 /// it is authorized against.
 pub const GRAFANA_ARN_NAMESPACE: &str = "grafana";
+
+/// The `serviceCode` a quota refusal of this service reports — its
+/// `arnNamespace` / `sigv4Name` (`smithy_query(query="service_info")`), which is
+/// the code this service's quotas are published under.
+pub const GRAFANA_SERVICE_CODE: &str = GRAFANA_ARN_NAMESPACE;
 
 /// The region a request that names none is served in — the region a generated
 /// emulator defaults to. See [`request_region`].
@@ -1301,6 +1314,77 @@ pub fn workspace_in_flight(workspace: &Workspace) -> Option<ConflictException> {
             resource_id: workspace.id.clone(),
             resource_type: WORKSPACE_RESOURCE_TYPE.to_string(),
         })
+}
+
+/// The modelled `ServiceQuotaExceededException` for a request that would take a
+/// quota of this service past its bound.
+///
+/// `resourceId` is "The ID of the resource that is associated with the error" and
+/// `resourceType` "The type of the resource that is associated with the error":
+/// the two members describe ONE resource, so the type has to name the KIND of
+/// thing the id identifies. The resource a quota refusal is about is the one that
+/// HOLDS the exhausted quota, so this is private and reached through the wrapper
+/// naming that kind of holder ([`account_quota_exceeded`],
+/// [`workspace_quota_exceeded`], [`service_account_quota_exceeded`]) — each fills
+/// BOTH members from the same resource, which is what keeps an id of one kind from
+/// being reported under the type of another.
+fn quota_exceeded(
+    resource_id: String,
+    resource_type: &str,
+    quota_code: &str,
+    message: String,
+) -> ServiceQuotaExceededException {
+    ServiceQuotaExceededException {
+        message,
+        resource_id,
+        resource_type: resource_type.to_string(),
+        service_code: GRAFANA_SERVICE_CODE.to_string(),
+        quota_code: quota_code.to_string(),
+    }
+}
+
+/// The quota refusal for a bound measured over the whole ACCOUNT: the account is
+/// the resource that reached it, so the pair reports the account's id under
+/// [`ACCOUNT_RESOURCE_TYPE`].
+pub fn account_quota_exceeded(quota_code: &str, message: String) -> ServiceQuotaExceededException {
+    quota_exceeded(
+        ::engine::emulator_account_id().to_string(),
+        ACCOUNT_RESOURCE_TYPE,
+        quota_code,
+        message,
+    )
+}
+
+/// The quota refusal for a bound measured over ONE WORKSPACE: the workspace is the
+/// resource that reached it, so the pair reports its `WorkspaceId` under
+/// [`WORKSPACE_RESOURCE_TYPE`].
+pub fn workspace_quota_exceeded(
+    workspace_id: &str,
+    quota_code: &str,
+    message: String,
+) -> ServiceQuotaExceededException {
+    quota_exceeded(
+        workspace_id.to_string(),
+        WORKSPACE_RESOURCE_TYPE,
+        quota_code,
+        message,
+    )
+}
+
+/// The quota refusal for a bound measured over ONE SERVICE ACCOUNT of a workspace:
+/// the service account is the resource that reached it, so the pair reports its id
+/// under [`SERVICE_ACCOUNT_RESOURCE_TYPE`].
+pub fn service_account_quota_exceeded(
+    service_account_id: &str,
+    quota_code: &str,
+    message: String,
+) -> ServiceQuotaExceededException {
+    quota_exceeded(
+        service_account_id.to_string(),
+        SERVICE_ACCOUNT_RESOURCE_TYPE,
+        quota_code,
+        message,
+    )
 }
 
 /// The ARN of this account's WORKSPACES COLLECTION in `region`:

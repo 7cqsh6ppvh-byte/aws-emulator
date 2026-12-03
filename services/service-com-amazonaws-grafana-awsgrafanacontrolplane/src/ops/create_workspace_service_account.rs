@@ -243,22 +243,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if workspace.service_accounts.len() >= crate::state::SERVICE_ACCOUNT_QUOTA {
             return Err(
                 CreateWorkspaceServiceAccountErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: format!(
+                    // The quota is per workspace, so the WORKSPACE is the resource
+                    // that reached it — the kind `resourceType` has to name, since
+                    // the two members describe one resource.
+                    crate::state::workspace_quota_exceeded(
+                        &workspace.id,
+                        // Named for what it bounds: a Service Quotas code is an
+                        // identifier AWS issues, which this emulator does not model and
+                        // so must not invent one of.
+                        "ServiceAccountsPerWorkspace",
+                        format!(
                             "workspace {} already holds the maximum of {} service accounts",
                             workspace.id,
                             crate::state::SERVICE_ACCOUNT_QUOTA
                         ),
-                        // The quota is per workspace, so the workspace is the resource
-                        // that reached it.
-                        resource_id: workspace.id.clone(),
-                        resource_type: crate::state::SERVICE_ACCOUNT_RESOURCE_TYPE.to_string(),
-                        service_code: "grafana".to_string(),
-                        // Named for what it bounds: a Service Quotas code is an
-                        // identifier AWS issues, which this emulator does not model and
-                        // so must not invent one of.
-                        quota_code: "ServiceAccountsPerWorkspace".to_string(),
-                    },
+                    ),
                 )
                 .into(),
             );

@@ -69,6 +69,14 @@ mod pagination_token_refusals;
 #[path = "workspace_refusal_messages/validation_exception_reason.rs"]
 mod validation_exception_reason;
 
+/// The same question asked of this service's QUOTA refusals: WHICH resource the
+/// `resourceId` / `resourceType` pair of a `ServiceQuotaExceededException` describes.
+///
+/// A child module of this suite for the same reason as the two above, and sharing the same
+/// `emulator`, `call` and `Answer`.
+#[path = "workspace_refusal_messages/quota_refusal_resources.rs"]
+mod quota_refusal_resources;
+
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \

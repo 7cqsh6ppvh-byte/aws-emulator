@@ -254,23 +254,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if held >= crate::state::SERVICE_ACCOUNT_TOKEN_QUOTA {
             return Err(
                 CreateWorkspaceServiceAccountTokenErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: format!(
+                    // The quota is per service account, so the SERVICE ACCOUNT is the
+                    // resource that reached it, and the pair describes that account.
+                    crate::state::service_account_quota_exceeded(
+                        &input.service_account_id,
+                        // Named for what it bounds: a Service Quotas code is an
+                        // identifier AWS issues, which this emulator does not model and
+                        // so must not invent one of.
+                        "TokensPerServiceAccount",
+                        format!(
                             "service account {} of workspace {workspace_id} already holds the \
                              maximum of {} tokens",
                             input.service_account_id,
                             crate::state::SERVICE_ACCOUNT_TOKEN_QUOTA
                         ),
-                        // The quota is per service account, so the account is the
-                        // resource that reached it.
-                        resource_id: input.service_account_id.clone(),
-                        resource_type: crate::state::SERVICE_ACCOUNT_RESOURCE_TYPE.to_string(),
-                        service_code: "grafana".to_string(),
-                        // Named for what it bounds: a Service Quotas code is an
-                        // identifier AWS issues, which this emulator does not model and
-                        // so must not invent one of.
-                        quota_code: "TokensPerServiceAccount".to_string(),
-                    },
+                    ),
                 )
                 .into(),
             );
