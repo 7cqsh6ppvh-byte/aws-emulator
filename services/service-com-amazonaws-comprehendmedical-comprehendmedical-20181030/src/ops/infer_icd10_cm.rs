@@ -2605,7 +2605,12 @@ fn traits_json(traits: Option<&[ICD10CMTrait]>) -> ::serde_json::Value {
 /// `members` as a JSON object, WITHOUT the ones that carry no value: a member the
 /// analysis placed nothing in is absent from the document, exactly as the wire protocol
 /// leaves an absent optional member out of the synchronous answer.
-fn object<const N: usize>(members: [(&str, ::serde_json::Value); N]) -> ::serde_json::Value {
+///
+/// Shared with the sibling ontology-linking pass, which renders its own shapes the same
+/// way ([`crate::ops::infer_snomedct`]).
+pub(crate) fn object<const N: usize>(
+    members: [(&str, ::serde_json::Value); N],
+) -> ::serde_json::Value {
     let mut object = ::serde_json::Map::with_capacity(N);
     for (member, value) in members {
         if !value.is_null() {

@@ -163,10 +163,12 @@ struct Family {
     describe: &'static str,
 }
 
-/// The families the rule covers — the two whose start operation is implemented. The other
-/// three (`StartICD10CMInferenceJob`, `StartRxNormInferenceJob`,
-/// `StartSNOMEDCTInferenceJob`) are still scaffold stubs that answer 501, so they resolve
-/// nothing and are left to the issues that implement them.
+/// The families this suite drives the rule through. The other families whose start
+/// operation is implemented — ICD-10-CM and SNOMED CT — are driven by their own suites
+/// (`tests/all/icd10_cm_inference.rs`, `tests/all/snomedct_inference.rs` and
+/// `core/router/tests/all/comprehendmedical_snomedct_batch_job_output_in_s3.rs`), and the
+/// RxNorm family is still a scaffold stub that answers 501, so it resolves nothing and is
+/// left to the issue that implements it.
 fn families() -> [Family; 2] {
     [
         Family {

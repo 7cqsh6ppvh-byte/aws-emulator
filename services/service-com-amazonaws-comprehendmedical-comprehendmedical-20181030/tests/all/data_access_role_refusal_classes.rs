@@ -157,11 +157,14 @@ fn account_of(role_arn: &str) -> &str {
         .unwrap_or_else(|| panic!("IAM's own role ARN must carry an account field: {role_arn:?}"))
 }
 
-/// One job family whose start operation is implemented: the rule is about the member every
-/// `Start*Job` declares, so every row is asserted through each of them. The other three
-/// families (`StartICD10CMInferenceJob`, `StartRxNormInferenceJob`,
-/// `StartSNOMEDCTInferenceJob`) are still scaffold stubs answering 501 and are left to the
-/// issues that implement them.
+/// One job family the rule is asserted through: the rule is about the member every
+/// `Start*Job` declares, so every row is asserted through each family named here. The two
+/// below are the ones this suite drives; the other families whose start operation is
+/// implemented — ICD-10-CM and SNOMED CT — are driven by their own suites
+/// (`tests/all/icd10_cm_inference.rs`, `tests/all/snomedct_inference.rs` and
+/// `core/router/tests/all/comprehendmedical_snomedct_batch_job_output_in_s3.rs`), and the
+/// RxNorm family is still a scaffold stub answering 501, left to the issue that implements
+/// it.
 struct Family {
     name: &'static str,
     start: &'static str,

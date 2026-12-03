@@ -116,7 +116,7 @@ use std::sync::OnceLock;
 use crate::ops::infer_icd10_cm::{
     age_spans, candidate_scores, catalogue_of, character_offset, character_starts,
     completed_candidates, cue_governs, cue_trait_names, first_family_cues, is_count,
-    lexicon_matches, linked_candidates, span_confidence, span_ids, split_leading,
+    lexicon_matches, linked_candidates, object, span_confidence, span_ids, split_leading,
     subtype_qualifier_tokens, term_confidence, tokenize, Candidate, Catalogued, Span, Token,
     ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS, DIRECTION_MODIFIERS, FIRST_ID, QUALITY_MODIFIERS,
     RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER, WEIGHT_PATTERN,
@@ -2722,6 +2722,102 @@ pub fn infer_snomedct(text: &str) -> Vec<SNOMEDCTEntity> {
         });
     }
     reported
+}
+
+/// The JSON one analysed document contributes to a SNOMED CT inference job's output: the
+/// entities this pass placed in THAT document's text, as the synchronous answer reports
+/// them, beside the version of the model that placed them and the revision of the ontology
+/// they were linked against.
+///
+/// One function, so a batch job's output and the synchronous answer are the same analysis
+/// of the same text and cannot drift: the member names are the model's own
+/// (`smithy_query(query="shape",shape="SNOMEDCTEntity,SNOMEDCTDetails")`).
+pub(crate) fn snomedct_analysis_entry(text: &str) -> ::serde_json::Value {
+    let entities: Vec<::serde_json::Value> =
+        infer_snomedct(text).iter().map(entity_json).collect();
+    ::serde_json::json!({
+        "Entities": entities,
+        "ModelVersion": MODEL_VERSION,
+        "SNOMEDCTDetails": {
+            "Edition": DETAILS_EDITION,
+            "Language": DETAILS_LANGUAGE,
+            "VersionDate": DETAILS_VERSION_DATE,
+        },
+    })
+}
+
+/// One placed entity as the model spells it on the wire.
+fn entity_json(entity: &SNOMEDCTEntity) -> ::serde_json::Value {
+    object([
+        ("Id", ::serde_json::json!(entity.id)),
+        ("Text", ::serde_json::json!(entity.text)),
+        ("Category", ::serde_json::json!(entity.category)),
+        ("Type", ::serde_json::json!(entity.r#type)),
+        ("Score", ::serde_json::json!(entity.score)),
+        ("BeginOffset", ::serde_json::json!(entity.begin_offset)),
+        ("EndOffset", ::serde_json::json!(entity.end_offset)),
+        (
+            "Attributes",
+            ::serde_json::json!(entity
+                .attributes
+                .as_ref()
+                .map(|attributes| attributes.iter().map(attribute_json).collect::<Vec<_>>())),
+        ),
+        ("Traits", traits_json(entity.traits.as_deref())),
+        (
+            "SNOMEDCTConcepts",
+            concepts_json(entity.snomedct_concepts.as_deref()),
+        ),
+    ])
+}
+
+/// One of an entity's attributes as the model spells it on the wire.
+fn attribute_json(attribute: &SNOMEDCTAttribute) -> ::serde_json::Value {
+    object([
+        ("Category", ::serde_json::json!(attribute.category)),
+        ("Type", ::serde_json::json!(attribute.r#type)),
+        ("Score", ::serde_json::json!(attribute.score)),
+        (
+            "RelationshipScore",
+            ::serde_json::json!(attribute.relationship_score),
+        ),
+        (
+            "RelationshipType",
+            ::serde_json::json!(attribute.relationship_type),
+        ),
+        ("Id", ::serde_json::json!(attribute.id)),
+        ("BeginOffset", ::serde_json::json!(attribute.begin_offset)),
+        ("EndOffset", ::serde_json::json!(attribute.end_offset)),
+        ("Text", ::serde_json::json!(attribute.text)),
+        ("Traits", traits_json(attribute.traits.as_deref())),
+        (
+            "SNOMEDCTConcepts",
+            concepts_json(attribute.snomedct_concepts.as_deref()),
+        ),
+    ])
+}
+
+/// The traits a span carries, as the model spells them on the wire.
+fn traits_json(traits: Option<&[SNOMEDCTTrait]>) -> ::serde_json::Value {
+    ::serde_json::json!(traits.map(|carried| carried
+        .iter()
+        .map(|carried| object([
+            ("Name", ::serde_json::json!(carried.name)),
+            ("Score", ::serde_json::json!(carried.score)),
+        ]))
+        .collect::<Vec<_>>()))
+}
+
+/// The SNOMED CT concepts a span is linked to, as the model spells them on the wire.
+fn concepts_json(concepts: Option<&[SNOMEDCTConcept]>) -> ::serde_json::Value {
+    ::serde_json::json!(concepts.map(|linked| linked
+        .iter()
+        .map(|concept| object([
+            ("Description", ::serde_json::json!(concept.description)),
+            ("Code", ::serde_json::json!(concept.code)),
+            ("Score", ::serde_json::json!(concept.score)),
+        ]))
+        .collect::<Vec<_>>()))
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative

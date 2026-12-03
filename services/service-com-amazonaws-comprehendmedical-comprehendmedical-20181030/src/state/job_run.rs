@@ -102,6 +102,7 @@ pub enum JobFamily {
     EntitiesDetectionV2,
     PhiDetection,
     Icd10CmInference,
+    SnomedCtInference,
 }
 
 impl JobFamily {
@@ -114,6 +115,7 @@ impl JobFamily {
             Self::EntitiesDetectionV2 => &mut state.entities_detection_v2_jobs,
             Self::PhiDetection => &mut state.phi_detection_jobs,
             Self::Icd10CmInference => &mut state.icd10_cm_inference_jobs,
+            Self::SnomedCtInference => &mut state.snomedct_inference_jobs,
         }
     }
 
@@ -124,6 +126,11 @@ impl JobFamily {
             Self::EntitiesDetectionV2 => "EntitiesDetection",
             Self::PhiDetection => "PHI",
             Self::Icd10CmInference => "ICD10CMInference",
+            // Each ontology-linking family names its own analysis after the ontology the
+            // job links to, as the model names the operation that runs it
+            // (`InferICD10CM` -> `ICD10CMInference`, `InferSNOMEDCT` ->
+            // `SNOMEDCTInference`).
+            Self::SnomedCtInference => "SNOMEDCTInference",
         }
     }
 }
