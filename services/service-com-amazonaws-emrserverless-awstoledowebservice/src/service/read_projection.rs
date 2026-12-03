@@ -34,6 +34,13 @@
 //! written a second time under its other name; inside a session and inside a job run, the
 //! extended-support flag is appended. Every other member, at every depth, is the framework's
 //! own bytes.
+//!
+//! One structure is reached by its SHAPE rather than by the member carrying it: a job-run
+//! attempt summary, which a response carries as the elements of a list rather than as a
+//! member of its own. The projection follows a list into its elements and extends every
+//! attempt summary it finds there with the same extended-support flag a job run itself
+//! reports, so an attempt is reported with the flag wherever this service reports
+//! attempts and whatever the operation listing them.
 
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
@@ -55,6 +62,11 @@ const SESSION_MEMBER: &str = "session";
 /// The output member that carries a `JobRun`, as the model's own `GetJobRun` output structure
 /// names it.
 const JOB_RUN_MEMBER: &str = "jobRun";
+
+/// The shape one ATTEMPT of a job run is reported as (`JobRunAttemptSummary`), matched on
+/// the shape rather than on a member name because a response carries attempt summaries as
+/// the elements of a list.
+const JOB_RUN_ATTEMPT_SUMMARY_SHAPE: &str = "JobRunAttemptSummary";
 
 /// `Application$autoStartConfiguration`, the modelled spelling of the auto-start block.
 const AUTO_START_CONFIGURATION_MEMBER: &str = "autoStartConfiguration";
@@ -197,6 +209,26 @@ static M_JOB_RUN_EXTENDED_SUPPORT_ENABLED: Schema = Schema::new_member(
     SYNTHETIC_INDEX,
 );
 
+/// The same flag of one ATTEMPT of a job run: an attempt runs under the extended support
+/// its run does, and the service's own wire response carries the flag on every attempt
+/// summary it reports, which this service's Smithy model does not declare either.
+static M_JOB_RUN_ATTEMPT_EXTENDED_SUPPORT_ENABLED: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.emrserverless#JobRunAttemptSummary$extendedSupportEnabled",
+        NAMESPACE,
+        "extendedSupportEnabled",
+    ),
+    ShapeType::Boolean,
+    "extendedSupportEnabled",
+    SYNTHETIC_INDEX,
+);
+
+/// Whether `schema` is the shape one job-run attempt is reported as.
+fn is_job_run_attempt_summary(schema: &Schema) -> bool {
+    let id = schema.shape_id();
+    id.namespace() == NAMESPACE && id.shape_name() == JOB_RUN_ATTEMPT_SUMMARY_SHAPE
+}
+
 /// Which shape's members are being written, and therefore what the projection adds to
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +242,8 @@ enum Level {
     Session,
     /// One `JobRun`.
     JobRun,
+    /// One `JobRunAttemptSummary` — one attempt of one job run.
+    JobRunAttempt,
     /// One `AutoStopConfig`, inside either of its spellings.
     AutoStop,
 }
@@ -268,6 +302,10 @@ impl SerializableStruct for ReadProjection<'_> {
                 &M_JOB_RUN_EXTENDED_SUPPORT_ENABLED,
                 crate::state::EXTENDED_SUPPORT_ENABLED,
             ),
+            Level::JobRunAttempt => s.write_boolean(
+                &M_JOB_RUN_ATTEMPT_EXTENDED_SUPPORT_ENABLED,
+                crate::state::EXTENDED_SUPPORT_ENABLED,
+            ),
             // The timeout under its other name, and only when the block reported one:
             // the projection restates the value the record holds, never invents one.
             Level::AutoStop => match idle_timeout_minutes {
@@ -317,6 +355,14 @@ impl ShapeSerializer for Projecting<'_> {
         schema: &Schema,
         value: &dyn SerializableStruct,
     ) -> Result<(), SerdeError> {
+        // An attempt summary is reached by its SHAPE, at whatever depth and under
+        // whichever member a response carries it — it travels as a list element, which
+        // carries no member name of its own.
+        if is_job_run_attempt_summary(schema) {
+            return self
+                .inner
+                .write_struct(schema, &ReadProjection::at(value, Level::JobRunAttempt));
+        }
         match (self.level, schema.member_name()) {
             // Descend into the resource an output carries, so the rest of this
             // projection applies to the resource rather than to the output.
@@ -349,7 +395,18 @@ impl ShapeSerializer for Projecting<'_> {
         schema: &Schema,
         write_elements: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
-        self.inner.write_list(schema, write_elements)
+        // A list's ELEMENTS are written through the serializer the list hands the element
+        // writer, so the projection has to follow them into it; the level is the one the
+        // list itself was written at, since a list adds nothing of its own.
+        let level = self.level;
+        self.inner.write_list(schema, &|elements| {
+            let mut projecting = Projecting {
+                inner: elements,
+                level,
+                idle_timeout_minutes: None,
+            };
+            write_elements(&mut projecting)
+        })
     }
 
     fn write_map(

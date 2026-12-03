@@ -1324,12 +1324,18 @@ impl ApplicationRecord {
 
     /// Mint an unused job run id matching `JobRunId`'s `^[0-9a-z]+$`.
     ///
-    /// Sixteen lowercase hex digits, like the ids EMR Serverless issues; the loop
-    /// skips an id already taken, which is what makes the counter's wrap safe.
+    /// Lowercase hex digits padded to [`RESOURCE_ID_CHARS`], like the fixed-width ids EMR
+    /// Serverless issues — the same constant [`is_resource_id_form`] measures an id
+    /// against, so a minted id can never be one the service refuses; the loop skips an id
+    /// already taken, which is what makes the counter's wrap safe.
     pub fn mint_job_run_id(&mut self) -> String {
         loop {
             self.next_job_run_seq = self.next_job_run_seq.wrapping_add(1);
-            let id = format!("{:016x}", self.next_job_run_seq);
+            let id = format!(
+                "{:0width$x}",
+                self.next_job_run_seq,
+                width = RESOURCE_ID_CHARS
+            );
             if !self.job_runs.contains_key(&id) {
                 return id;
             }
@@ -1432,11 +1438,16 @@ pub struct ComAmazonawsEmrserverlessAwstoledowebserviceState {
 }
 
 impl ComAmazonawsEmrserverlessAwstoledowebserviceState {
-    /// Mint an unused application id matching `ApplicationId`'s `^[0-9a-z]+$`.
+    /// Mint an unused application id matching `ApplicationId`'s `^[0-9a-z]+$`: lowercase
+    /// hex digits padded to [`RESOURCE_ID_CHARS`], as every id this service issues is.
     pub fn mint_application_id(&mut self) -> String {
         loop {
             self.next_application_seq = self.next_application_seq.wrapping_add(1);
-            let id = format!("{:016x}", self.next_application_seq);
+            let id = format!(
+                "{:0width$x}",
+                self.next_application_seq,
+                width = RESOURCE_ID_CHARS
+            );
             if !self.applications.contains_key(&id) {
                 return id;
             }
@@ -1445,12 +1456,16 @@ impl ComAmazonawsEmrserverlessAwstoledowebserviceState {
 
     /// Mint a session id matching `SessionId`'s `^[0-9a-z]+$` that NO application holds
     /// a session under, the same way [`Self::mint_application_id`] mints an application
-    /// id: sixteen lowercase hex digits, with the loop skipping an id already taken,
-    /// which is what makes the counter's wrap safe.
+    /// id: lowercase hex digits padded to [`RESOURCE_ID_CHARS`], with the loop skipping an
+    /// id already taken, which is what makes the counter's wrap safe.
     pub fn mint_session_id(&mut self) -> String {
         loop {
             self.next_session_seq = self.next_session_seq.wrapping_add(1);
-            let id = format!("{:016x}", self.next_session_seq);
+            let id = format!(
+                "{:0width$x}",
+                self.next_session_seq,
+                width = RESOURCE_ID_CHARS
+            );
             if !self.holds_session(&id) {
                 return id;
             }
@@ -2351,6 +2366,27 @@ pub fn is_resource_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
 }
 
+/// How many characters an id this service mints carries.
+///
+/// Every id it issues is formatted to this ONE width, an application, a job run and a
+/// session alike ([`ComAmazonawsEmrserverlessAwstoledowebserviceState::mint_application_id`],
+/// [`ApplicationRecord::mint_job_run_id`],
+/// [`ComAmazonawsEmrserverlessAwstoledowebserviceState::mint_session_id`], which all take
+/// their padding from this constant), as the fixed-width ids EMR Serverless itself issues
+/// are.
+pub const RESOURCE_ID_CHARS: usize = 16;
+
+/// True when `value` has the FORM an id of this service takes: that one width, over the
+/// characters [`is_resource_id`] admits.
+///
+/// A value of another width sits inside the modelled `@length 1..64` and `^[0-9a-z]+$` and
+/// is still no id this service could have issued, so it addresses no resource at all rather
+/// than one that is absent — which is a fault in the request, not a resource that went
+/// missing.
+pub fn is_resource_id_form(value: &str) -> bool {
+    value.len() == RESOURCE_ID_CHARS && is_resource_id(value)
+}
+
 /// Encode the id a page resumes at as an opaque `nextToken`.
 ///
 /// `NextToken`'s pattern is `^[A-Za-z0-9_=-]+$`, which the `v1_` prefix and lowercase
@@ -2481,6 +2517,24 @@ pub fn job_run_not_found() -> ResourceNotFoundException {
 pub fn job_run_attempt_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: JOB_RUN_ATTEMPT_NOT_FOUND_MESSAGE.to_string(),
+    }
+}
+
+/// The lead of what a `ValidationException` says when a request carries an identifier
+/// that is not of this service's id form at all ([`is_resource_id_form`]).
+///
+/// RECORDED behaviour, on the attempts listing of a job run: such a request is refused as
+/// client input (HTTP 400) and the message is this fixed lead followed by ONE variable
+/// part — the identifier exactly as the request's URI label carried it. It is the one
+/// refusal of this API that echoes the identifier it was given, because the identifier's
+/// own form is what it refuses, rather than a resource being absent: a caller told only
+/// the resource class would be left without the datum that names the fault.
+pub const INVALID_ID_LEAD: &str = "Invalid ID: ";
+
+/// The `ValidationException` payload for such an identifier.
+pub fn invalid_id(id: &str) -> ValidationException {
+    ValidationException {
+        message: format!("{INVALID_ID_LEAD}{id}"),
     }
 }
 
