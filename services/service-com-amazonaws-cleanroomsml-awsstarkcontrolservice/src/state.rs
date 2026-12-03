@@ -1660,24 +1660,54 @@ pub const KIND_ML_CONFIGURATION: &str = "ML Configuration";
 /// was looked for and the identifier the request carried for it. The SENTENCE the
 /// two are stated in belongs to the kind rather than to the service — Clean Rooms ML
 /// grew a resource type at a time, and each type's own control plane words its
-/// not-found refusal ([`KINDS_WORDED_AS_NOT_FOUND`]) — so a new kind brings the
+/// not-found refusal ([`NOT_FOUND_SENTENCES`]) — so a new kind brings the
 /// wording recorded for it rather than inheriting one.
 pub fn resource_not_found(kind: &str, identifier: &str) -> ResourceNotFoundException {
-    let message = if KINDS_WORDED_AS_NOT_FOUND.contains(&kind) {
-        format!("{kind}: {identifier} not found.")
-    } else {
-        format!("{kind} {identifier} does not exist.")
+    let sentence = NOT_FOUND_SENTENCES
+        .iter()
+        .find_map(|(worded, sentence)| (*worded == kind).then_some(*sentence))
+        .unwrap_or(NotFoundSentence::KindBeforeIdentifier);
+    let message = match sentence {
+        NotFoundSentence::KindBeforeIdentifier => format!("{kind} {identifier} does not exist."),
+        NotFoundSentence::KindColonIdentifier => format!("{kind}: {identifier} not found."),
+        NotFoundSentence::NotFoundForMembershipId => {
+            format!("{kind} not found for membership ID: {identifier}.")
+        }
     };
     ResourceNotFoundException { message }
 }
 
-/// The kinds whose not-found refusal is worded `<kind>: <identifier> not found.` rather
-/// than `<kind> <identifier> does not exist.`
+/// The sentence one kind's control plane states a not-found refusal in.
+#[derive(Debug, Clone, Copy)]
+enum NotFoundSentence {
+    /// `<kind> <identifier> does not exist.`
+    KindBeforeIdentifier,
+    /// `<kind>: <identifier> not found.`
+    KindColonIdentifier,
+    /// `<kind> not found for membership ID: <identifier>.` — the wording of a kind whose
+    /// resource is addressed by the MEMBERSHIP it belongs to rather than by an identifier
+    /// of its own, so the refusal states that identifier as the membership id it is.
+    NotFoundForMembershipId,
+}
+
+/// The kinds whose not-found refusal is worded otherwise than
+/// `<kind> <identifier> does not exist.`, which is the sentence of every kind left out.
 ///
-/// Recorded behavior, kind by kind: the configured-model-algorithm resource answers the
-/// first wording — wherever one is resolved, both on a read of the algorithm itself and on
-/// a create that references one — and the kinds left out of this list answer the second.
-const KINDS_WORDED_AS_NOT_FOUND: [&str; 1] = [KIND_CONFIGURED_MODEL_ALGORITHM];
+/// Recorded behavior, kind by kind: the configured-model-algorithm resource answers
+/// `<kind>: <identifier> not found.` wherever one is resolved — both on a read of the
+/// algorithm itself and on a create that references one — and the ML configuration of a
+/// membership answers `<kind> not found for membership ID: <identifier>.` on both the read
+/// and the delete that resolve one.
+const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 2] = [
+    (
+        KIND_CONFIGURED_MODEL_ALGORITHM,
+        NotFoundSentence::KindColonIdentifier,
+    ),
+    (
+        KIND_ML_CONFIGURATION,
+        NotFoundSentence::NotFoundForMembershipId,
+    ),
+];
 
 /// The message the TAGGING path's not-found refusal carries.
 ///
