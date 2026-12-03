@@ -358,6 +358,24 @@ impl ComAmazonawsBillingAwsbillingState {
         true
     }
 
+    /// Clear the account's association with the private pricing contract stored
+    /// under `arn`, answering the association the record HELD — `Some(true)` for
+    /// one the account held, `Some(false)` for one it did not — or `None` when
+    /// this store holds no contract under that ARN.
+    ///
+    /// Writes nothing for an ARN no contract is stored under, so a caller refuses
+    /// that ARN as the resource it could not resolve rather than reporting a
+    /// removal nothing backs. The instant the account last associated the
+    /// contract ([`PrivatePricingContract::last_associated_at`]) SURVIVES the
+    /// removal, because the association it dates did happen; only whether the
+    /// account holds one now moves. Clearing an association the account does not
+    /// hold leaves the record exactly as it was, which is what makes repeating
+    /// the removal safe.
+    pub fn clear_contract_association(&mut self, arn: &str) -> Option<bool> {
+        let contract = self.private_pricing_contracts.get_mut(arn)?;
+        Some(std::mem::replace(&mut contract.associated, false))
+    }
+
     /// The private pricing contracts `account_id` is an eligible payer account
     /// of, ascending by ARN — the sequence `ListContracts` walks.
     ///

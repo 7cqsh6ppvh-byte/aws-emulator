@@ -40,7 +40,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// A 12-digit account that is NOT the caller: the account whose contracts
 /// belong to its own answer and to nobody else's.
-const OTHER_ACCOUNT_ID: &str = "123456789012";
+pub(crate) const OTHER_ACCOUNT_ID: &str = "123456789012";
 
 /// One router over ONE shared engine — what `core/router` builds in production,
 /// so every call in a test observes the same state.
@@ -48,7 +48,7 @@ const OTHER_ACCOUNT_ID: &str = "123456789012";
 /// The agreements the store is provisioned with are dropped first: every case
 /// below asserts the whole answer of the read, and what it asserts is the
 /// contracts its own row recorded.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     {
         let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
@@ -89,7 +89,7 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
 }
 
 /// One `ListContracts` call.
-async fn list(router: &MultiServiceRouter, request: &Value) -> (u16, Value) {
+pub(crate) async fn list(router: &MultiServiceRouter, request: &Value) -> (u16, Value) {
     call(router, "ListContracts", request).await
 }
 
@@ -107,20 +107,20 @@ fn error_code(body: &Value) -> String {
 /// An RFC 3339 UTC instant as the epoch seconds the modeled `Timestamp` carries
 /// on the awsJson wire — read from the date text, so an expected bound is never
 /// computed by the code under test.
-fn secs(rfc3339: &str) -> f64 {
+pub(crate) fn secs(rfc3339: &str) -> f64 {
     DateTime::from_str(rfc3339, Format::DateTime)
         .unwrap_or_else(|error| panic!("{rfc3339:?} is an instant: {error}"))
         .as_secs_f64()
 }
 
 /// The same instant as the `SystemTime` the store holds.
-fn at(rfc3339: &str) -> SystemTime {
+pub(crate) fn at(rfc3339: &str) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs_f64(secs(rfc3339))
 }
 
 /// A contract of the caller's own account, recorded with the term and
 /// classification the row names and no association yet.
-fn eligible(
+pub(crate) fn eligible(
     contract_id: &str,
     term_start: &str,
     term_end: &str,
@@ -147,7 +147,7 @@ fn eligible(
 /// The same ARN with the account segment replaced by `account_id`: the account
 /// an ARN names is the fifth colon-separated segment, and it is what decides
 /// whose contract the record is.
-fn contract_arn_of(account_id: &str, contract_id: &str) -> String {
+pub(crate) fn contract_arn_of(account_id: &str, contract_id: &str) -> String {
     let mine = contract_arn(contract_id);
     let mut segments: Vec<&str> = mine.split(':').collect();
     assert!(
@@ -159,7 +159,7 @@ fn contract_arn_of(account_id: &str, contract_id: &str) -> String {
 }
 
 /// Persist the contracts, asserting the store took each one.
-fn record(engine: &Arc<engine::InMemoryEngine>, contracts: &[PrivatePricingContract]) {
+pub(crate) fn record(engine: &Arc<engine::InMemoryEngine>, contracts: &[PrivatePricingContract]) {
     let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
     let mut state = state.lock();
     for contract in contracts {

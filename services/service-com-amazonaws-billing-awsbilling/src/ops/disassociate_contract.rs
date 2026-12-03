@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateContract
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateContract`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateContract::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the caller account's association with the private pricing contract its
+//! `contractArn` names: the record's own association moves to "not held", while the
+//! instant the account last took one is kept, because that association did happen.
+//! The removal is therefore repeatable — a contract the account does not hold
+//! associated is answered the same success, since nothing about it would change.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +143,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateContract` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateContractErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The modeled `contractArn` length and pattern are refused by the request
+        // boundary before this runs; what is left to decide is whose contract the
+        // ARN names and whether this store holds it.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateContract"))
+        // The account boundary comes first, as it does for every operation of this
+        // service that identifies a resource by ARN: a well-formed ARN outside the
+        // caller's own account is refused before the store is consulted, so the
+        // answer never depends on what another account holds.
+        if !crate::state::is_caller_account_arn(&input.contract_arn) {
+            return Err(DisassociateContractErrorModeled::AccessDeniedException(
+                crate::state::cross_account_access_denied(
+                    Self::NAME,
+                    &input.contract_arn,
+                    &*self.engine,
+                    ctx,
+                ),
+            )
+            .into());
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DisassociateContractErrorModeled::InternalServerException(InternalServerException {
+                message: "the private pricing contract store is unavailable".to_string(),
+            })
+        })?;
+        let mut state = state.lock();
+
+        // The association is cleared on the stored record, so a later read reports
+        // the contract as one the account does not hold. An ARN this account holds
+        // no contract under is the modeled 404 instead, with the sentence the model
+        // documents for the error class and the ARN and resource type in the error's
+        // own members. A contract the account is not currently associated with is
+        // left exactly as it was and answered the same success, which is what makes
+        // repeating the removal safe.
+        let was_associated = state.clear_contract_association(&input.contract_arn).ok_or_else(
+            || {
+                DisassociateContractErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+                        resource_id: input.contract_arn.clone(),
+                        resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
+                    },
+                )
+            },
+        )?;
+
+        // The record of a state-changing call: whose association was removed from
+        // which contract, and whether the account held one at all. The id printed
+        // on the contract document is `@sensitive` and is recorded nowhere.
+        tracing::info!(
+            operation = Self::NAME,
+            account_id = %crate::state::caller_account_id(),
+            contract_arn = %input.contract_arn,
+            was_associated,
+            outcome = "disassociated",
+            "removed the account's association with a private pricing contract"
+        );
+
+        Ok(DisassociateContractOutput {})
     }
 }
