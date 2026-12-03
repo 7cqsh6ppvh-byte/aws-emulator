@@ -19,7 +19,7 @@
 //!    overriding any `StartingBlockIndex` beside it ("If you specify NextToken, then
 //!    StartingBlockIndex is ignored"). Anything else is refused with the modelled
 //!    `ValidationException` carrying the `INVALID_PAGE_TOKEN` reason and the one sentence
-//!    naming the snapshot the listing is of. Because each listing reports a different set,
+//!    naming the REJECTED TOKEN. Because each listing reports a different set,
 //!    the same token can be issued for one and not for the other, and each listing judges it
 //!    against its own set.
 //!
@@ -53,11 +53,31 @@ const SMALLEST_MAX_RESULTS: i32 = 100;
 /// The largest `MaxResults` the model admits (`range 100..10000`).
 const LARGEST_MAX_RESULTS: i32 = 10_000;
 
+/// The `@length` maximum of `ErrorMessage`, the shape every modelled error's `Message`
+/// member targets (`smithy_query(query="shape",shape="com.amazonaws.ebs#ErrorMessage")`
+/// reports `@length` 0..256), which the sentence below is rendered inside.
+const ERROR_MESSAGE_MAX_LENGTH: usize = 256;
+
+/// The fixed halves of the sentence a token this service did not issue is refused with,
+/// which the refusal must carry WHOLE however long the token is.
+const TOKEN_PREFIX: &str = "The pagination token ";
+const TOKEN_SUFFIX: &str = " is invalid.";
+
 /// The sentence a token this service did not issue is refused with: fixed text around the
-/// one variable part, the snapshot the listing is of. Written out here so both listings are
+/// one variable part, the rejected token itself. Written out here so both listings are
 /// pinned to the same words.
-fn invalid_page_token_message(snapshot_id: &str) -> String {
-    format!("NextToken is not a page token this service issued for snapshot {snapshot_id}")
+///
+/// `PageToken` is `@length` 0..256, which is the whole budget the `Message` member carrying
+/// the sentence has, so a token too long to be echoed whole arrives as the prefix that fits
+/// plus the elision naming its full length — the one rendering this service holds every
+/// echoed value to, stated by the suite that owns that rule
+/// ([`crate::refusal_messages_fit_the_modelled_length::expected_message`]).
+fn invalid_page_token_message(next_token: &str) -> String {
+    crate::refusal_messages_fit_the_modelled_length::expected_message(
+        TOKEN_PREFIX,
+        next_token,
+        TOKEN_SUFFIX,
+    )
 }
 
 /// Which listing a row asks. Both page by the one rule; they differ in what they list and
@@ -152,9 +172,9 @@ fn assert_page(case: &str, listing: Listing, reply: &Reply, expected: &[i32]) ->
 }
 
 /// Assert a listing refused the `pageToken` it was handed: the modelled validation, the
-/// `INVALID_PAGE_TOKEN` reason, the one sentence naming `snapshot_id`, and no entries at
-/// all.
-fn assert_page_token_refused(case: &str, listing: Listing, reply: &Reply, snapshot_id: &str) {
+/// `INVALID_PAGE_TOKEN` reason, the one sentence naming the rejected `token`, and no entries
+/// at all.
+fn assert_page_token_refused(case: &str, listing: Listing, reply: &Reply, token: &str) {
     assert_eq!(
         reply.status,
         VALIDATION_STATUS,
@@ -174,11 +194,18 @@ fn assert_page_token_refused(case: &str, listing: Listing, reply: &Reply, snapsh
         "case {case:?}: expected the {INVALID_PAGE_TOKEN_REASON} reason, got {}",
         reply.json()
     );
+    let message = member(reply, "Message");
     assert_eq!(
-        member(reply, "Message"),
-        invalid_page_token_message(snapshot_id),
-        "case {case:?}: expected the shared page-token refusal wording, got {}",
-        reply.json()
+        message,
+        invalid_page_token_message(token),
+        "case {case:?}: expected the shared page-token refusal wording around the rejected \
+         token, got {message:?}"
+    );
+    assert!(
+        message.chars().count() <= ERROR_MESSAGE_MAX_LENGTH,
+        "case {case:?}: expected a Message of at most {ERROR_MESSAGE_MAX_LENGTH} characters, \
+         got {} characters: {message:?}",
+        message.chars().count()
     );
     assert!(
         reply.json().get(listing.entries_member()).is_none(),
@@ -305,14 +332,22 @@ async fn both_listings_page_at_max_results_or_at_the_shared_default() {
     }
 }
 
-/// One row of the page-token table: the case, which listing is asked, the query it carries,
-/// and the indexes the page must report — or `None` where the token is not one this service
-/// issued for that listing, so the listing must refuse it.
-type PageTokenRow = (&'static str, Listing, String, Option<Vec<i32>>);
+/// One row of the page-token table: the case, which listing is asked, any query the request
+/// carries BESIDE the page token, the token itself, and the indexes the page must report —
+/// or `None` where the token is not one this service issued for that listing, so the listing
+/// must refuse it, naming that token.
+type PageTokenRow = (&'static str, Listing, &'static str, String, Option<Vec<i32>>);
 
 /// RULE 2: a `NextToken` is accepted exactly when it is one this service issued for the
-/// listing it is handed to, and refused in the one shared wording otherwise — asserted
-/// through BOTH listings, including the index one of them reports and the other does not.
+/// listing it is handed to, and refused in the one shared wording — the sentence worded
+/// around the rejected token — otherwise. Asserted through BOTH listings, including the
+/// index one of them reports and the other does not.
+///
+/// Rows differ along what the rule generalises over: which listing is asked, how the token
+/// fails to be one this service issued (not hex at all, hex that is not a page token, a
+/// token of another snapshot, an index the listing does not report), whether a
+/// `StartingBlockIndex` travels beside it, and how long the rejected token is — up to the
+/// `@length` maximum `PageToken` itself declares.
 #[tokio::test]
 async fn both_listings_check_a_page_token_against_what_they_report() {
     let router = router();
@@ -324,106 +359,156 @@ async fn both_listings_check_a_page_token_against_what_they_report() {
     // one listing reports and the other does not.
     let child = sealed_snapshot(&router, case, 1, Some(&base), &[(1, 2), (3, 4)]).await;
 
+    // Tokens the modelled `PageToken` admits (`@length` 0..256, `@pattern`
+    // `^[A-Za-z0-9+/=]+$`) that this service never minted, at the lengths that bracket what
+    // the refusal sentence can echo whole: well inside the budget, and at the member's own
+    // maximum, which is the whole budget of the `Message` member carrying the sentence.
+    let longest_token = "a".repeat(256);
+
     let rows: Vec<PageTokenRow> = vec![
         (
             "a token for an index both listings report, through the block listing",
             Listing::SnapshotBlocks,
-            format!("pageToken={}", encode_page_token(&child, 1)),
+            "",
+            encode_page_token(&child, 1),
             Some(vec![1, 3]),
         ),
         (
             "a token for an index both listings report, through the comparison",
             Listing::ChangedBlocks,
-            format!("pageToken={}", encode_page_token(&child, 1)),
+            "",
+            encode_page_token(&child, 1),
             Some(vec![1, 3]),
         ),
         (
             "a token whose index only the block listing reports, through the block listing",
             Listing::SnapshotBlocks,
-            format!("pageToken={}", encode_page_token(&child, 0)),
+            "",
+            encode_page_token(&child, 0),
             Some(vec![0, 1, 3]),
         ),
         (
             "a token whose index only the block listing reports, through the comparison",
             Listing::ChangedBlocks,
-            format!("pageToken={}", encode_page_token(&child, 0)),
+            "",
+            encode_page_token(&child, 0),
             None,
         ),
         (
             "a token beside a StartingBlockIndex it overrides, through the block listing",
             Listing::SnapshotBlocks,
-            format!(
-                "startingBlockIndex=0&pageToken={}",
-                encode_page_token(&child, 3)
-            ),
+            "startingBlockIndex=0",
+            encode_page_token(&child, 3),
             Some(vec![3]),
         ),
         (
             "a token beside a StartingBlockIndex it overrides, through the comparison",
             Listing::ChangedBlocks,
-            format!(
-                "startingBlockIndex=0&pageToken={}",
-                encode_page_token(&child, 3)
-            ),
+            "startingBlockIndex=0",
+            encode_page_token(&child, 3),
             Some(vec![3]),
         ),
         (
             "a token for an index neither listing reports, through the block listing",
             Listing::SnapshotBlocks,
-            format!("pageToken={}", encode_page_token(&child, 2)),
+            "",
+            encode_page_token(&child, 2),
             None,
         ),
         (
             "a token for an index neither listing reports, through the comparison",
             Listing::ChangedBlocks,
-            format!("pageToken={}", encode_page_token(&child, 2)),
+            "",
+            encode_page_token(&child, 2),
             None,
         ),
         (
             "a token minted for another snapshot of the lineage, through the block listing",
             Listing::SnapshotBlocks,
-            format!("pageToken={}", encode_page_token(&base, 0)),
+            "",
+            encode_page_token(&base, 0),
             None,
         ),
         (
             "a token minted for another snapshot of the lineage, through the comparison",
             Listing::ChangedBlocks,
-            format!("pageToken={}", encode_page_token(&base, 0)),
+            "",
+            encode_page_token(&base, 0),
             None,
         ),
         (
             "text no page token is spelled in, through the block listing",
             Listing::SnapshotBlocks,
-            "pageToken=notapagetoken".to_string(),
+            "",
+            "notapagetoken".to_string(),
             None,
         ),
         (
             "text no page token is spelled in, through the comparison",
             Listing::ChangedBlocks,
-            "pageToken=notapagetoken".to_string(),
+            "",
+            "notapagetoken".to_string(),
             None,
         ),
         (
             "a token spelled like one but carrying no index, through the block listing",
             Listing::SnapshotBlocks,
-            format!("pageToken={}", query_safe_token_text(b"nocolon")),
+            "",
+            query_safe_token_text(b"nocolon"),
             None,
         ),
         (
             "a token spelled like one but carrying no index, through the comparison",
             Listing::ChangedBlocks,
-            format!("pageToken={}", query_safe_token_text(b"nocolon")),
+            "",
+            query_safe_token_text(b"nocolon"),
+            None,
+        ),
+        (
+            "a token at the modelled maximum length, through the block listing",
+            Listing::SnapshotBlocks,
+            "",
+            longest_token.clone(),
+            None,
+        ),
+        (
+            "a token at the modelled maximum length, through the comparison",
+            Listing::ChangedBlocks,
+            "",
+            longest_token.clone(),
+            None,
+        ),
+        (
+            "a token beside a StartingBlockIndex it overrides and never resumes",
+            Listing::SnapshotBlocks,
+            "startingBlockIndex=0",
+            "stillnotapagetoken".to_string(),
             None,
         ),
     ];
 
-    for (case, listing, query, expected) in rows {
+    for (case, listing, beside, token, expected) in rows {
+        let query = if beside.is_empty() {
+            format!("pageToken={token}")
+        } else {
+            format!("{beside}&pageToken={token}")
+        };
         let reply = page(&router, listing, &base, &child, &query).await;
         match expected {
             Some(indexes) => {
                 assert_page(case, listing, &reply, &indexes);
             }
-            None => assert_page_token_refused(case, listing, &reply, &child),
+            None => {
+                assert_page_token_refused(case, listing, &reply, &token);
+                // The sentence names the token and nothing else of the request: the
+                // snapshot the listing is of is not part of it.
+                let message = member(&reply, "Message");
+                assert!(
+                    !message.contains(&child) && !message.contains(&base),
+                    "case {case:?}: the refusal must not interpolate a snapshot id, got \
+                     {message:?}"
+                );
+            }
         }
     }
 }

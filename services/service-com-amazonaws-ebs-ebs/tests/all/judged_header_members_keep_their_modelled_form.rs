@@ -4,27 +4,33 @@
 //! declares for it.
 //!
 //! RULE: a member whose modelled constraint traits `skip_validation` takes off the
-//! generated member schema is still judged against those traits — the `@length` and
-//! `@pattern` of the shape it targets — through the framework's own constraint walk, and
-//! that judgement comes BEFORE the service judges what the value means. So a value outside
-//! the member's declared form earns the constraint report (the clause naming the member,
-//! the requirement it failed and the value, in the envelope the request boundary would
-//! have used), and only a value the model admits reaches the question the service answers
-//! for itself — here, which checksum algorithms it supports.
+//! generated member schema is still judged against those traits — the `@length`, the
+//! `@pattern` and, where the shape it targets is an enum, the value set that enum declares
+//! — through the framework's own constraint walk, and that judgement comes BEFORE the
+//! service judges anything the value means. So a value outside the member's declared form
+//! earns the constraint report (the clause naming the member, the requirement it failed and
+//! the value, in the envelope the request boundary would have used, which carries that
+//! report and no `Reason`).
 //!
 //! Why it matters: `ChecksumAlgorithm` is `@length` 0..32 with `@pattern ^[A-Za-z0-9]+$`
+//! and one enum value, `SHA256`
 //! (`smithy_query(query="shape",shape="com.amazonaws.ebs#ChecksumAlgorithm")`), and both
-//! operations that carry it take it off the boundary so they can answer an unsupported
-//! algorithm with the modelled `ValidationException` a client branches on. A member whose
-//! traits are then never re-applied reports a malformed value as an unsupported ALGORITHM
+//! operations that carry it take it off the boundary. A member whose traits are then never
+//! re-applied reports a malformed value as an unsupported ALGORITHM
 //! — telling a caller to pick another algorithm when what it sent is not an algorithm name
 //! at all — and words that refusal around a value no declared bound has held.
 //!
+//! The two operations differ in what they do with a value the FORM admits, and each is
+//! asserted as its own recorded refusal shows it: `CompleteSnapshot` refuses a value
+//! outside the set its enum declares by that modelled constraint, in the same report and
+//! the same envelope as its sibling members, while `PutSnapshotBlock` answers an algorithm
+//! it does not support with its own sentence and the `Reason` that classifies it.
+//!
 //! Rows differ along what the rule generalises over: which modelled constraint the value
-//! breaks (the pattern, the length maximum, both at once), which character class puts it
-//! outside the pattern, how far past the length maximum it is (one character, far past the
-//! ceiling a clause echoes), which operation carries the member, and — for the in-form
-//! rows — which unsupported algorithm was asked for.
+//! breaks (the pattern, the length maximum, the enum value set, several at once), which
+//! character class puts it outside the pattern, how far past the length maximum it is (one
+//! character, far past the ceiling a clause echoes), which operation carries the member,
+//! and — for the in-form rows — which unsupported algorithm was asked for.
 //!
 //! A row sends an EMPTY header, which the pattern admits no value of; a request that omits
 //! the header altogether is a different class and belongs to the suite that owns it
@@ -39,9 +45,9 @@ use crate::declared_block_inputs::assert_validation;
 // handler-judged members: one encoding of that format per test binary, so the two suites
 // cannot drift apart on what the report looks like.
 use crate::response_bodies_and_refusals::{
-    clause, constraint_report, echoed, max_length_requirement, min_value_requirement,
-    pattern_requirement, CHANGED_BLOCKS_COUNT_MIN, CHECKSUM_PATTERN, CONSTRAINT_REFUSAL_REASON,
-    MAX_ECHOED_VALUE, SUPPORTED_ALGORITHM,
+    assert_constraint_refusal, clause, constraint_report, echoed, enum_requirement,
+    max_length_requirement, min_value_requirement, pattern_requirement, CHANGED_BLOCKS_COUNT_MIN,
+    CHECKSUM_PATTERN, CONSTRAINT_REFUSAL_REASON, MAX_ECHOED_VALUE, SUPPORTED_ALGORITHM,
 };
 use crate::snapshot_block_loop::{
     block_bytes, checksum, complete_snapshot_with_algorithm, member, put_block,
@@ -110,9 +116,9 @@ struct OutsideTheForm {
 }
 
 /// RULE: a `ChecksumAlgorithm` outside the form its member declares is refused by the
-/// MODEL's constraints — the framework's constraint report in the service's own modelled
-/// `ValidationException` — and not as an algorithm the service does not support. Asserted
-/// on both operations that carry the member, since both take it off the boundary.
+/// MODEL's constraints — the framework's constraint report — and not as an algorithm the
+/// service does not support. Asserted on both operations that carry the member, since both
+/// take it off the boundary; each is asserted in the envelope its own refusals travel in.
 #[tokio::test]
 async fn a_checksum_algorithm_outside_its_modelled_form_is_refused_by_the_modelled_constraints() {
     let router = router();
@@ -196,19 +202,31 @@ async fn a_checksum_algorithm_outside_its_modelled_form_is_refused_by_the_modell
     ];
 
     for row in &rows {
-        let report = constraint_report(&row.clauses);
-        for (operation, reply) in [
-            (
-                "PutSnapshotBlock",
-                put_with_algorithm(&router, &snapshot_id, &row.algorithm).await,
-            ),
-            (
-                "CompleteSnapshot",
-                complete_snapshot_with_algorithm(&router, &snapshot_id, 0, &row.algorithm).await,
-            ),
-        ] {
-            let case = format!("{operation} with {}", row.case);
-            assert_validation(&case, &reply, CONSTRAINT_REFUSAL_REASON, &report);
+        // `PutSnapshotBlock` judges the member's FORM alone and classifies what it refuses
+        // with a `Reason`. `CompleteSnapshot` judges the enum value set in the same walk, so
+        // a value outside the form is outside the set too and its report carries that clause
+        // as well — and the report is the whole of its refusal, with no `Reason`.
+        let put = put_with_algorithm(&router, &snapshot_id, &row.algorithm).await;
+        let put_case = format!("PutSnapshotBlock with {}", row.case);
+        assert_validation(
+            &put_case,
+            &put,
+            CONSTRAINT_REFUSAL_REASON,
+            &constraint_report(&row.clauses),
+        );
+
+        let mut with_enum = row.clauses.clone();
+        with_enum.push(clause(
+            &echoed(&row.algorithm),
+            "checksumAlgorithm",
+            &enum_requirement(&[SUPPORTED_ALGORITHM]),
+        ));
+        let completed =
+            complete_snapshot_with_algorithm(&router, &snapshot_id, 0, &row.algorithm).await;
+        let complete_case = format!("CompleteSnapshot with {}", row.case);
+        assert_constraint_refusal(&complete_case, &completed, &constraint_report(&with_enum));
+
+        for (case, reply) in [(put_case, put), (complete_case, completed)] {
             let message = member(&reply, "Message");
             assert!(
                 !message.starts_with("Unsupported Checksum Algorithm"),
@@ -244,10 +262,11 @@ async fn a_checksum_algorithm_outside_its_modelled_form_is_refused_by_the_modell
     );
 }
 
-/// RULE, the other half: a `ChecksumAlgorithm` the model DOES admit is judged on what the
-/// value means — the set of algorithms this service supports — and that refusal names the
-/// rejected algorithm and the supported set inside the `@length` the `Message` member
-/// carrying it declares.
+/// RULE, the other half: a `ChecksumAlgorithm` the model DOES admit the FORM of is judged
+/// on the value itself, and each operation answers that in the shape its own recorded
+/// refusal has — `CompleteSnapshot` by the enum clause of the same constraint report its
+/// sibling members earn, `PutSnapshotBlock` by the sentence naming the rejected algorithm
+/// and the supported set, inside the `@length` the `Message` member carrying it declares.
 ///
 /// Rows differ along which unsupported algorithm was asked for: shorter and longer names,
 /// one differing from the supported value only in case, a digit-only value, and a value at
@@ -268,19 +287,30 @@ async fn a_checksum_algorithm_inside_its_modelled_form_is_judged_on_the_supporte
     ];
 
     for algorithm in &inside {
-        let expected = unsupported_message(algorithm);
-        for (operation, reply) in [
-            (
-                "PutSnapshotBlock",
-                put_with_algorithm(&router, &snapshot_id, algorithm).await,
-            ),
-            (
-                "CompleteSnapshot",
-                complete_snapshot_with_algorithm(&router, &snapshot_id, 0, algorithm).await,
-            ),
-        ] {
-            let case = format!("{operation} with the unsupported algorithm {algorithm:?}");
-            assert_validation(&case, &reply, CONSTRAINT_REFUSAL_REASON, &expected);
+        let put = put_with_algorithm(&router, &snapshot_id, algorithm).await;
+        let put_case = format!("PutSnapshotBlock with the unsupported algorithm {algorithm:?}");
+        assert_validation(
+            &put_case,
+            &put,
+            CONSTRAINT_REFUSAL_REASON,
+            &unsupported_message(algorithm),
+        );
+
+        let completed =
+            complete_snapshot_with_algorithm(&router, &snapshot_id, 0, algorithm).await;
+        let complete_case =
+            format!("CompleteSnapshot with the algorithm {algorithm:?}, outside its enum");
+        assert_constraint_refusal(
+            &complete_case,
+            &completed,
+            &constraint_report(&[clause(
+                algorithm,
+                "checksumAlgorithm",
+                &enum_requirement(&[SUPPORTED_ALGORITHM]),
+            )]),
+        );
+
+        for (case, reply) in [(put_case, put), (complete_case, completed)] {
             let message = member(&reply, "Message");
             assert!(
                 message.chars().count() <= ERROR_MESSAGE_MAX_LENGTH,
@@ -349,10 +379,9 @@ async fn a_request_outside_two_judged_members_reports_both_in_one_envelope() {
     );
 
     let completed = complete_snapshot_with_algorithm(&router, &snapshot_id, -1, "SHA 256").await;
-    assert_validation(
+    assert_constraint_refusal(
         "CompleteSnapshot with a ChangedBlocksCount below its minimum and a malformed algorithm",
         &completed,
-        CONSTRAINT_REFUSAL_REASON,
         &constraint_report(&[
             clause(
                 "-1",
@@ -363,6 +392,11 @@ async fn a_request_outside_two_judged_members_reports_both_in_one_envelope() {
                 "SHA 256",
                 "checksumAlgorithm",
                 &pattern_requirement(ALGORITHM_PATTERN),
+            ),
+            clause(
+                "SHA 256",
+                "checksumAlgorithm",
+                &enum_requirement(&[SUPPORTED_ALGORITHM]),
             ),
         ]),
     );

@@ -102,10 +102,7 @@ use ::aws_smithy_schema_server::constraints::{
     EnumTrait, LengthTrait, PatternTrait, RangeTrait, ValidatingSerializer,
 };
 
-use crate::state::{
-    checksum_mismatch_message, unsupported_checksum_algorithm_message, SnapshotIdRefusal,
-    SnapshotStatus, CHECKSUM_ALGORITHM_SHA256,
-};
+use crate::state::{checksum_mismatch_message, SnapshotIdRefusal, SnapshotStatus};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -200,26 +197,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // first, which is where the boundary would have judged them — before any state is
         // read, so a request the boundary would have refused still reaches no snapshot.
         //
-        // Their FORM first: `ChangedBlocksCount`, `Checksum`, `ChecksumAggregationMethod`
-        // and `ChecksumAlgorithm` all carry `skip_validation`, so the constraints are the
-        // MODEL's and so is the report — the same walk and the same sentence the boundary
-        // would have produced — but it travels in the modelled error, which carries the
-        // `Reason` a client branches on.
+        // Their FORM is the MODEL's: `ChangedBlocksCount`, `Checksum`,
+        // `ChecksumAggregationMethod` and `ChecksumAlgorithm` all carry `skip_validation`,
+        // so the constraints are restated below and the report is the framework's own — the
+        // same walk and the same sentence the boundary would have produced. A violation of
+        // nothing but a modelled constraint is a violation the BOUNDARY answers, so the
+        // refusal carries the constraint report as its `Message` and NO `Reason`: the
+        // recorded refusals of this operation's header members carry none, and the two
+        // modelled enums (`ChecksumAlgorithm`'s one algorithm, `ChecksumAggregationMethod`'s
+        // one method) are part of that form rather than a question this operation answers
+        // for itself.
         if let Some(message) = header_constraint_refusal(&input) {
-            return Err(validation("INVALID_PARAMETER_VALUE", message));
-        }
-        // `ChecksumAlgorithm` is then judged on what the value MEANS, which is this
-        // service's own question rather than the boundary's: the service answers an
-        // algorithm it does not support with its own modelled `ValidationException`, which
-        // carries the `Reason` a client branches on and a message naming the rejected
-        // algorithm and the supported set. The boundary's refusal would carry neither.
-        if let Some(algorithm) = input.checksum_algorithm.as_deref() {
-            if algorithm != CHECKSUM_ALGORITHM_SHA256 {
-                return Err(validation(
-                    "INVALID_PARAMETER_VALUE",
-                    unsupported_checksum_algorithm_message(algorithm),
-                ));
-            }
+            return Err(modelled_form_refusal(message));
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(no_state)?;
@@ -333,7 +322,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `ChecksumAggregationMethod`'s `@length` 0..32, `@pattern` and the value set its enum
 /// declares, and `ChangedBlocksCount`'s `@range` min 0. The fourth such member,
 /// `ChecksumAlgorithm`, is declared once for both operations that carry it
-/// ([`crate::state::checksum_algorithm`]).
+/// ([`crate::state::checksum_algorithm`]), which is also where the value set ITS enum
+/// declares comes from.
 ///
 /// Restated here because `skip_validation` takes them off the generated member schemas,
 /// so there is none left at the boundary to read them from.
@@ -426,8 +416,10 @@ fn header_constraint_refusal(input: &CompleteSnapshotInput) -> Option<String> {
         let _ = validator.write_string(&CHECKSUM_SCHEMA, checksum);
     }
     if let Some(algorithm) = input.checksum_algorithm.as_deref() {
+        // The member's form AND the value set its enum declares: on this operation a value
+        // outside that set is a modelled-constraint violation like any other.
         let _ = validator.write_string(
-            &crate::state::checksum_algorithm::CHECKSUM_ALGORITHM_SCHEMA,
+            &crate::state::checksum_algorithm::CHECKSUM_ALGORITHM_WITH_VALUE_SET_SCHEMA,
             algorithm,
         );
     }
@@ -459,6 +451,25 @@ fn validation(reason: &str, message: String) -> CompleteSnapshotError {
     CompleteSnapshotErrorModeled::ValidationException(ValidationException {
         message: Some(message),
         reason: Some(reason.to_string()),
+    })
+    .into()
+}
+
+/// The modelled `ValidationException` (HTTP 400) carrying the constraint report ALONE.
+///
+/// `Reason` is optional on the shape (`smithy_query(query="shape",
+/// shape="com.amazonaws.ebs#ValidationException")`: `Message` and `Reason`, neither
+/// `@required`), and a violation of nothing but a member's modelled form is the refusal the
+/// request boundary words: the report names the member and the requirement it failed, which
+/// is everything there is to say about it, and no `ValidationExceptionReason` classifies it
+/// further. So this refusal carries the `Message` and leaves `Reason` unset, while every
+/// refusal this operation words about what a value MEANS — an aggregate that does not
+/// describe the snapshot's content, an id that resolves to nothing, a snapshot that can no
+/// longer be completed — goes through [`validation`] under the reason that classifies it.
+fn modelled_form_refusal(message: String) -> CompleteSnapshotError {
+    CompleteSnapshotErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+        reason: None,
     })
     .into()
 }

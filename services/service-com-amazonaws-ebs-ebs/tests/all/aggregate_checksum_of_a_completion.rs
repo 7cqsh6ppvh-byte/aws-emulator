@@ -19,6 +19,10 @@
 //! `INVALID_PARAMETER_VALUE`) naming both checksums, and seals nothing. The member is
 //! optional, so a completion that declares no aggregate is unaffected.
 //!
+//! The string the aggregation concatenates is the per-block DIGESTS, not the Base64 text a
+//! checksum travels as: a checksum is the value the algorithm produced and Base64 is only
+//! its header encoding.
+//!
 //! Only the blocks a snapshot's own producer WROTE are aggregated — "each written block" —
 //! so the blocks a snapshot inherits from its `ParentSnapshotId`, which were written to
 //! that parent, are no part of its aggregate, exactly as they are no part of its
@@ -30,9 +34,9 @@
 //! the aggregation order is the block INDEX, not the write order), whether an index was
 //! rewritten, and whether the snapshot inherited blocks from a parent. The refused rows
 //! differ along HOW the declared value misses: the aggregate of no block at all, of the
-//! same checksums in descending index order, of the raw digests instead of their Base64
-//! text, of a subset or a superset of the blocks written, one block's own per-block
-//! checksum, and a well-formed value that is the checksum of nothing.
+//! same checksums in descending index order, of the Base64 text of the checksums instead of
+//! the digests they carry, of a subset or a superset of the blocks written, one block's own
+//! per-block checksum, and a well-formed value that is the checksum of nothing.
 
 use std::collections::BTreeMap;
 
@@ -55,12 +59,18 @@ const REFUSAL_REASON: &str = "INVALID_PARAMETER_VALUE";
 
 /// The LINEAR aggregation of `block_checksums`, computed here independently of the service:
 /// the per-block checksums — already in ascending block-index order — concatenated into a
-/// single string, with the SHA256 of that whole string reported Base64.
+/// single string of digests, with the SHA256 of that whole string reported Base64. A
+/// checksum IS the digest the algorithm produced; Base64 is only how one travels in a
+/// header, so the string the aggregation concatenates is the decoded digests.
 ///
 /// `pub(crate)` so a sibling suite that completes a snapshot with the aggregate its content
 /// really has names this composition rather than growing a second copy of it.
 pub(crate) fn linear_aggregate(block_checksums: &[String]) -> String {
-    checksum(block_checksums.concat().as_bytes())
+    let digests: Vec<u8> = block_checksums
+        .iter()
+        .flat_map(|value| aws_smithy_types::base64::decode(value).expect("a Base64 checksum"))
+        .collect();
+    checksum(&digests)
 }
 
 /// `CompleteSnapshot` with `ChangedBlocksCount`, and — when the row declares one — the
@@ -335,10 +345,10 @@ struct Miss {
 /// control at the end makes is the first one it accepts.
 ///
 /// Rows differ along HOW the declared value misses, which is what pins the composition the
-/// aggregation is: order (descending instead of ascending), form of the parts (raw digests
-/// instead of their Base64 text), the set of blocks aggregated (a subset, a superset, none),
-/// whether the aggregation hashes at all (one block's own checksum), and a value that is the
-/// checksum of nothing.
+/// aggregation is: order (descending instead of ascending), form of the parts (the Base64
+/// text of the checksums instead of the digests it carries), the set of blocks aggregated (a
+/// subset, a superset, none), whether the aggregation hashes at all (one block's own
+/// checksum), and a value that is the checksum of nothing.
 #[tokio::test]
 async fn a_completion_declaring_any_other_aggregate_is_refused_and_seals_nothing() {
     let row = Row {
@@ -365,16 +375,8 @@ async fn a_completion_declaring_any_other_aggregate_is_refused_and_seals_nothing
             },
         },
         Miss {
-            case: "the raw digests aggregated instead of their Base64 text",
-            declared: |held| {
-                let raw: Vec<u8> = held
-                    .iter()
-                    .flat_map(|value| {
-                        aws_smithy_types::base64::decode(value).expect("a Base64 checksum")
-                    })
-                    .collect();
-                checksum(&raw)
-            },
+            case: "the Base64 text of the checksums aggregated instead of the digests",
+            declared: |held| checksum(held.concat().as_bytes()),
         },
         Miss {
             case: "the aggregate of a subset of the blocks written",

@@ -14,13 +14,12 @@
 //!
 //! Rows differ along what the rule generalises over: which operation words the refusal,
 //! which member the echoed value arrived in and where it travelled (a query parameter, a
-//! header), and how long the value is — inside the budget, exactly at it, one character
-//! past it, and far past it.
+//! header, a page token), and how long the value is — inside the budget, exactly at it, one
+//! character past it, and far past it.
 
 use crate::snapshot_block_loop::{
-    block_bytes, checksum, complete_snapshot_with_algorithm, get_block, list_blocks, listed_blocks,
-    member, put_block, put_block_with_algorithm, router, start_snapshot, write_snapshot, Reply,
-    BLOCK_SIZE,
+    block_bytes, checksum, get_block, list_blocks, listed_blocks, member, put_block,
+    put_block_with_algorithm, router, start_snapshot, write_snapshot, Reply, BLOCK_SIZE,
 };
 
 /// The `@length` maximum of `ErrorMessage`, the shape every modelled error's `Message`
@@ -34,9 +33,9 @@ const ERROR_MESSAGE_MAX_LENGTH: usize = 256;
 const TOKEN_PREFIX: &str = "The block token ";
 const TOKEN_SUFFIX: &str = " is invalid.";
 
-/// The fixed halves of the sentence the operations that take `ChecksumAlgorithm` off the
-/// request boundary word for an algorithm this service does not support. The supported set
-/// is the one value the modelled `ChecksumAlgorithm` enum declares
+/// The fixed halves of the sentence `PutSnapshotBlock` words for an algorithm this service
+/// does not support. The supported set is the one value the modelled `ChecksumAlgorithm`
+/// enum declares
 /// (`smithy_query(query="shape",shape="com.amazonaws.ebs#ChecksumAlgorithm")`).
 const ALGORITHM_PREFIX: &str = "Unsupported Checksum Algorithm '";
 const ALGORITHM_SUFFIX: &str = "', supported algorithms are SHA256";
@@ -48,7 +47,10 @@ const ALGORITHM_SUFFIX: &str = "', supported algorithms are SHA256";
 ///
 /// Computed here independently of the service — the shared elision holds an echo to a
 /// BYTE budget, which for the ASCII values these rows send is the character count too.
-fn expected_message(prefix: &str, value: &str, suffix: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite asserting another of this service's fitted sentences
+/// names this one rendering rather than growing a second copy of it.
+pub(crate) fn expected_message(prefix: &str, value: &str, suffix: &str) -> String {
     let fixed = prefix.chars().count() + suffix.chars().count();
     let budget = ERROR_MESSAGE_MAX_LENGTH - fixed;
     if value.chars().count() <= budget {
@@ -160,14 +162,18 @@ async fn the_invalid_block_token_refusal_fits_the_modelled_message_length() {
     );
 }
 
-/// RULE, on the other member and the other two operations: the refusal naming an
-/// unsupported `ChecksumAlgorithm` fits `ErrorMessage`'s `@length` maximum too.
+/// RULE, on the other member and the other operation: the refusal `PutSnapshotBlock` words
+/// for an unsupported `ChecksumAlgorithm` fits `ErrorMessage`'s `@length` maximum too.
 ///
 /// This sentence is reached only by a value the member's own modelled `@length` 0..32 and
 /// `@pattern` admit — a value outside them is refused by those constraints instead, in the
 /// framework's constraint report (pinned by
 /// `crate::judged_header_members_keep_their_modelled_form`) — so the rows run from the
 /// shortest name up to that maximum, and the fit is asserted on each.
+///
+/// The sibling operation that carries the same member words no such sentence: it refuses a
+/// value outside the set its enum declares by that modelled constraint, which the suite
+/// above owns.
 #[tokio::test]
 async fn the_unsupported_algorithm_refusal_fits_the_modelled_message_length() {
     let router = router();
@@ -204,30 +210,15 @@ async fn the_unsupported_algorithm_refusal_fits_the_modelled_message_length() {
             &algorithm,
         )
         .await;
-        assert_fitted(
-            &format!("PutSnapshotBlock with an algorithm of {length} characters"),
-            &written,
-            "INVALID_PARAMETER_VALUE",
-            &expected,
-        );
+        let case = format!("PutSnapshotBlock with an algorithm of {length} characters");
+        assert_fitted(&case, &written, "INVALID_PARAMETER_VALUE", &expected);
 
-        let completed = complete_snapshot_with_algorithm(&router, &pending, 0, &algorithm).await;
-        assert_fitted(
-            &format!("CompleteSnapshot with an algorithm of {length} characters"),
-            &completed,
-            "INVALID_PARAMETER_VALUE",
-            &expected,
+        // The refusal carries the service's whole sentence.
+        let message = member(&written, "Message");
+        assert!(
+            message.starts_with(ALGORITHM_PREFIX) && message.ends_with(ALGORITHM_SUFFIX),
+            "case {case:?}: the sentence must be carried whole, got {message:?}"
         );
-
-        // Both refusals carry the service's whole sentence, whichever operation worded it.
-        for (case, reply) in [("PutSnapshotBlock", &written), ("CompleteSnapshot", &completed)] {
-            let message = member(reply, "Message");
-            assert!(
-                message.starts_with(ALGORITHM_PREFIX) && message.ends_with(ALGORITHM_SUFFIX),
-                "case {case:?} with an algorithm of {length} characters: the sentence must be \
-                 carried whole, got {message:?}"
-            );
-        }
 
         // And the supported algorithm is still accepted on the same snapshot, so the rule
         // refuses only the value it is about.

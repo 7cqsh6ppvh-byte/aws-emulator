@@ -381,10 +381,16 @@ impl Snapshot {
     /// written block in ascending order of their block index, concatenate them to form a
     /// single string, and then generate the checksum on the entire string using the SHA256
     /// algorithm", reported Base64 as every `Checksum` is
-    /// ([`checksum_base64_sha256`]). The per-block checksums are the stored ones, each
-    /// computed over the bytes the write persisted, so the aggregate describes the content
-    /// this snapshot really holds and nothing the request said about it. Iteration order is
-    /// the `BTreeMap`'s, which is ascending by `BlockIndex` — the order the member names.
+    /// ([`checksum_base64_sha256`]). A checksum IS the digest the algorithm produced, and the
+    /// string the aggregation concatenates is the digests themselves — Base64 is only how one
+    /// travels in a header — so the aggregate hashes the concatenated 32-byte SHA256 digests
+    /// of the blocks, not the Base64 text they are carried in
+    /// ([`decoded_checksum`]).
+    ///
+    /// The per-block checksums are the stored ones, each computed over the bytes the write
+    /// persisted, so the aggregate describes the content this snapshot really holds and
+    /// nothing the request said about it. Iteration order is the `BTreeMap`'s, which is
+    /// ascending by `BlockIndex` — the order the member names.
     ///
     /// Only the blocks this snapshot's own producer WROTE are aggregated, for the same
     /// reason only they are counted against `ChangedBlocksCount`
@@ -393,11 +399,11 @@ impl Snapshot {
     /// block". A snapshot no block was written into therefore aggregates the empty string,
     /// which is a value like any other.
     pub fn written_blocks_linear_checksum(&self) -> String {
-        let mut concatenated = String::new();
+        let mut concatenated: Vec<u8> = Vec::new();
         for entry in self.blocks.values().filter(|entry| entry.written) {
-            concatenated.push_str(&entry.checksum);
+            concatenated.extend_from_slice(&decoded_checksum(&entry.checksum));
         }
-        checksum_base64_sha256(concatenated.as_bytes())
+        checksum_base64_sha256(&concatenated)
     }
 
     /// Accept the completion a `CompleteSnapshot` declaring `declared_changed_blocks_count`
@@ -1126,12 +1132,16 @@ pub fn checksum_mismatch_message(computed: &str, supplied: &str) -> String {
     )
 }
 
-/// The message this service answers with when a request asks for a checksum algorithm
-/// the service does not support, for ANY operation carrying `ChecksumAlgorithm`.
+/// The message `PutSnapshotBlock` answers with when a request asks for a checksum algorithm
+/// the service does not support.
 ///
 /// A request-derived template naming the rejected algorithm and the supported set, which
 /// is [`CHECKSUM_ALGORITHM_SHA256`] — the only value the modelled `ChecksumAlgorithm`
 /// enum declares.
+///
+/// Worded by the operation whose recorded refusal of an unsupported algorithm is this
+/// sentence; the sibling operation that carries the same member refuses a value outside the
+/// enum by the modelled constraint instead, in the framework's report.
 ///
 /// The algorithm is echoed through [`fitted_message`]: the sentence is worded around a
 /// value the request carried, and this service renders every such sentence through the one
@@ -1275,6 +1285,18 @@ pub fn checksum_base64_sha256(data: &[u8]) -> String {
     ::aws_smithy_types::base64::encode(Sha256::digest(data))
 }
 
+/// The DIGEST a `Checksum` carries, decoded from the Base64 text it travels as.
+///
+/// A checksum on the wire is Base64 ("An aggregated Base-64 SHA256 checksum",
+/// `CompleteSnapshotRequest$Checksum`), while the value it encodes is the digest the
+/// algorithm produced; an aggregation over checksums is therefore over those digests. Every
+/// value this service aggregates is one it computed itself
+/// ([`checksum_base64_sha256`]), so the decode cannot fail; text that is not Base64 at all
+/// contributes its own bytes rather than silently contributing nothing.
+pub fn decoded_checksum(checksum: &str) -> Vec<u8> {
+    ::aws_smithy_types::base64::decode(checksum).unwrap_or_else(|_| checksum.as_bytes().to_vec())
+}
+
 /// Hex SHA256 of `data`. Used for the `StartSnapshot` idempotency fingerprint, which is
 /// never put on the wire.
 pub fn fingerprint_hex_sha256(data: &[u8]) -> String {
@@ -1339,14 +1361,19 @@ pub const INVALID_PAGE_TOKEN_REASON: &str = "INVALID_PAGE_TOKEN";
 /// The message this service answers with when a `NextToken` is not one it issued for the
 /// listing the request asked to resume, for ANY operation that pages.
 ///
-/// A request-derived template naming ONE value, the snapshot the listing is of: `NextToken
-/// is not a page token this service issued for snapshot <snapshotId>`. It names no index
-/// and no page size — a token is the only thing that names a page, so a token that resolves
-/// to nothing is the refusal whatever the listing holds.
-pub fn invalid_page_token_message(snapshot_id: &str) -> String {
+/// A request-derived template naming ONE value, the rejected token itself: `The pagination
+/// token <NextToken> is invalid.` It names neither the snapshot the listing is of nor an
+/// index or page size — a token is the only thing that names a page, so a token that
+/// resolves to nothing is the refusal whatever the listing holds.
+///
+/// The token is echoed through [`fitted_message`]: `PageToken` is `@length` 0..256, which is
+/// the whole budget the `Message` member carrying this sentence has, so a token at its own
+/// maximum is elided to leave room for the sentence.
+pub fn invalid_page_token_message(next_token: &str) -> String {
     fitted_message(&[
-        MessagePart::Fixed("NextToken is not a page token this service issued for snapshot "),
-        MessagePart::Echoed(snapshot_id),
+        MessagePart::Fixed("The pagination token "),
+        MessagePart::Echoed(next_token),
+        MessagePart::Fixed(" is invalid."),
     ])
 }
 
@@ -1359,8 +1386,7 @@ pub fn invalid_page_token_message(snapshot_id: &str) -> String {
 pub struct PageTokenRefusal {
     /// One of `ValidationExceptionReason`'s values: [`INVALID_PAGE_TOKEN_REASON`].
     pub reason: &'static str,
-    /// The sentence [`invalid_page_token_message`] words for the listing that was asked to
-    /// resume.
+    /// The sentence [`invalid_page_token_message`] words for the rejected token.
     pub message: String,
 }
 
@@ -1392,7 +1418,7 @@ pub fn page_resume_index(
         .map(|(_, next_index)| next_index)
         .ok_or_else(|| PageTokenRefusal {
             reason: INVALID_PAGE_TOKEN_REASON,
-            message: invalid_page_token_message(snapshot_id),
+            message: invalid_page_token_message(token),
         })
 }
 

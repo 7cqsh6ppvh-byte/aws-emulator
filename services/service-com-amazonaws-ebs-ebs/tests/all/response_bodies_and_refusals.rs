@@ -14,7 +14,7 @@
 //!    later call reads `completed` back.
 //! 3. A `blockToken` is judged against the expression the SERVICE enforces, and the
 //!    refusal reports that expression in the service's own modelled `ValidationException`.
-//! 4. A checksum algorithm the service does not support is refused through its own
+//! 4. A checksum algorithm `PutSnapshotBlock` does not support is refused through its own
 //!    modelled `ValidationException`, carrying both `Message` and `Reason`.
 //! 5. A `ClientToken` conflict carries the service's fixed message and echoes nothing.
 //! 6. A `VolumeSize` the service will not accept is refused with its request-derived
@@ -22,9 +22,10 @@
 //! 7. Every "that snapshot is not stored" refusal uses ONE template, in every operation
 //!    that resolves a snapshot id.
 //! 8. Every HEADER-bound member whose modelled constraints this service takes off the
-//!    request boundary is judged by the operation that owns it, so a value outside the
-//!    member's modelled form is refused with the service's OWN modelled
-//!    `ValidationException` — carrying both the `Message` and the `Reason` a client reads.
+//!    request boundary is judged by the operation that owns it, and a value outside the
+//!    member's modelled form earns the framework's constraint report as the `Message` of
+//!    the service's own modelled `ValidationException` — with no `Reason`, exactly as the
+//!    request boundary refuses it.
 //! 9. The same shape answers EVERY member whose constraints an operation of this service
 //!    judges itself, whichever operation owns it and whichever constraint the value
 //!    breaks: one envelope for the whole class, never the framework's synthetic one.
@@ -44,8 +45,9 @@ use crate::snapshot_block_loop::{
 /// different expression would assert nothing about the refusal a caller reads.
 const BLOCK_TOKEN_PATTERN: &str = "^[A-Za-z0-9+/=_-]+$";
 
-/// The `ValidationExceptionReason` this service reports for a value outside the form its
-/// member's constraints allow — a rejected parameter value
+/// The `ValidationExceptionReason` this service reports for a value it judges on what the
+/// value MEANS rather than on the form its member's constraints allow — a rejected
+/// parameter value
 /// (`smithy_query(query="shape",shape="com.amazonaws.ebs#ValidationExceptionReason")`).
 /// Distinct from `INVALID_BLOCK_TOKEN`, which answers a WELL-FORMED token that names no
 /// block.
@@ -416,10 +418,12 @@ async fn block_token_is_judged_against_the_pattern_the_service_enforces() {
     );
 }
 
-/// RULE 4: a checksum algorithm the service does not support is refused through the
+/// RULE 4: a checksum algorithm `PutSnapshotBlock` does not support is refused through the
 /// service's OWN modelled `ValidationException` — HTTP 400 with `Message` naming the
 /// rejected algorithm and the supported set, and `Reason` carrying the
-/// `ValidationExceptionReason` a client branches on.
+/// `ValidationExceptionReason` a client branches on. The sibling operation that carries the
+/// same member refuses such a value by the modelled constraint its enum is, which is where
+/// each row below also looks.
 #[tokio::test]
 async fn an_unsupported_checksum_algorithm_is_refused_with_message_and_reason() {
     let router = router();
@@ -471,29 +475,23 @@ async fn an_unsupported_checksum_algorithm_is_refused_with_message_and_reason() 
             reply.json()
         );
 
-        // The same rule in the other operation that carries the member.
+        // The same member in the other operation that carries it, which refuses a value
+        // outside the set its enum declares by that MODELLED constraint instead: the
+        // framework's report, in the envelope the request boundary would have used, which
+        // carries no `Reason`. The suite
+        // `crate::completion_header_members_are_judged_by_their_modelled_constraints` owns
+        // that rule and its table; this is the one line that keeps the two halves of the
+        // member visible side by side.
         let case = format!("CompleteSnapshot with {algorithm}");
         let completed = complete_snapshot_with_algorithm(&router, &snapshot_id, 0, algorithm).await;
-        assert_eq!(
-            completed.status, 400,
-            "case {case:?}: an unsupported algorithm must be refused 400, got {} with body {}",
-            completed.status,
-            String::from_utf8_lossy(&completed.body)
-        );
-        assert_eq!(
-            member(&completed, "Message"),
-            format!(
-                "Unsupported Checksum Algorithm '{algorithm}', supported algorithms are \
-                 {SUPPORTED_ALGORITHM}"
-            ),
-            "case {case:?}: the refusal must name the rejected algorithm and the supported set, got {}",
-            completed.json()
-        );
-        assert_eq!(
-            member(&completed, "Reason"),
-            "INVALID_PARAMETER_VALUE",
-            "case {case:?}: the refusal must carry the matching ValidationExceptionReason, got {}",
-            completed.json()
+        assert_constraint_refusal(
+            &case,
+            &completed,
+            &constraint_report(&[clause(
+                algorithm,
+                "checksumAlgorithm",
+                &enum_requirement(&[SUPPORTED_ALGORITHM]),
+            )]),
         );
     }
 
@@ -990,6 +988,35 @@ const AGGREGATION_METHODS: &[&str] = &["LINEAR"];
 /// min 0, with no maximum).
 pub(crate) const CHANGED_BLOCKS_COUNT_MIN: i64 = 0;
 
+/// Assert `reply` is the modelled `ValidationException` whose `Message` is `expected` and
+/// which carries NO `Reason` at all: the refusal a value no modelled constraint admits
+/// earns, where the constraint report is the whole of what the service has to say.
+pub(crate) fn assert_constraint_refusal(case: &str, reply: &Reply, expected: &str) {
+    assert_eq!(
+        reply.status, 400,
+        "case {case:?}: a value outside its modelled constraints must be refused 400, got {} \
+         with body {}",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        reply.error_code().ends_with("ValidationException"),
+        "case {case:?}: expected the ValidationException error code, got {:?}",
+        reply.error_code()
+    );
+    assert_eq!(
+        member(reply, "Message"),
+        expected,
+        "case {case:?}: expected the constraint report as the Message, got {}",
+        reply.json()
+    );
+    assert!(
+        reply.json().get("Reason").is_none(),
+        "case {case:?}: a modelled-form refusal must carry no Reason member, got {}",
+        reply.json()
+    );
+}
+
 /// One clause of a constraint report: the value echoed, the member as the report names it
 /// (its Smithy name lower-camelled) and the requirement the value failed.
 pub(crate) fn clause(value: &str, member_path: &str, requirement: &str) -> String {
@@ -1020,7 +1047,7 @@ pub(crate) fn max_length_requirement(max: usize) -> String {
 }
 
 /// The requirement a value outside a member's enum value set failed.
-fn enum_requirement(values: &[&str]) -> String {
+pub(crate) fn enum_requirement(values: &[&str]) -> String {
     format!("Member must satisfy enum value set: [{}]", values.join(", "))
 }
 
@@ -1087,17 +1114,17 @@ struct JudgedHeaders {
 }
 
 /// RULE 8: a `CompleteSnapshot` header member outside its MODELLED form is refused with
-/// this service's own modelled `ValidationException` — HTTP 400, the `ValidationException`
-/// error code, `Reason` `INVALID_PARAMETER_VALUE` and the constraint report as the
-/// `Message` — exactly as the identical members on `PutSnapshotBlock` are (asserted
-/// above). A client branches on `Reason`, so a refusal that carries none tells it nothing
-/// about whether to fix its request or retry it.
+/// the framework's constraint report as the `Message` of a 400 `ValidationException` that
+/// carries NO `Reason` — the refusal the request boundary words for a value no modelled
+/// constraint admits. `Reason` classifies what a value MEANS to this service (an aggregate
+/// that does not describe the snapshot's content, an id that resolves to nothing); a member
+/// whose form the model itself rejects is reported by the constraint walk alone.
 ///
 /// Rows differ along what the rule generalises over: which member carries the bad value,
 /// which modelled constraint it breaks (a pattern, a length maximum, an enum value set, a
 /// range minimum), how far outside it is, and how many members are wrong at once.
 #[tokio::test]
-async fn a_judged_complete_snapshot_header_is_refused_through_the_modelled_error() {
+async fn a_judged_complete_snapshot_header_is_refused_by_its_modelled_constraints() {
     let router = router();
     let started = start_snapshot(&router, &serde_json::json!({ "VolumeSize": 1 })).await;
     assert_eq!(
@@ -1253,12 +1280,7 @@ async fn a_judged_complete_snapshot_header_is_refused_through_the_modelled_error
             row.aggregation_method.as_deref(),
         )
         .await;
-        assert_validation(
-            &row.case,
-            &reply,
-            "INVALID_PARAMETER_VALUE",
-            &constraint_report(&row.clauses),
-        );
+        assert_constraint_refusal(&row.case, &reply, &constraint_report(&row.clauses));
     }
 
     // The control that makes every row above mean something: the SAME request with each
@@ -1374,10 +1396,12 @@ async fn send_judged(
 
 /// RULE 9: a value this service judges in a HANDLER — every member an operation takes off
 /// the request boundary and checks itself — is refused through the service's OWN modelled
-/// `ValidationException`, carrying the `Message` and the `Reason` a client reads, and never
-/// through the framework's synthetic envelope, whose only member is a lowercase `message`.
-/// One class, one envelope: a client that branches on `ValidationExceptionReason` gets an
-/// answer for every member, not for all but one of them.
+/// `ValidationException`, carrying the `Message` a client reads, and never through the
+/// framework's synthetic envelope, whose only member is a lowercase `message`. Whether the
+/// refusal also carries a `Reason` follows from WHAT was refused: a value the service
+/// judges on what it MEANS is classified by one of `ValidationExceptionReason`'s values,
+/// while a value no modelled constraint admits is reported by the constraint walk alone,
+/// as the request boundary reports it.
 ///
 /// Rows differ along what the rule generalises over: which operation owns the member, where
 /// the member travels (a query, a header), which constraint the value breaks (a pattern, a
@@ -1408,7 +1432,10 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
     let unsupported_algorithm = "MD5";
     let outside_the_set = "NOTLINEAR";
 
-    let rows: Vec<(&str, JudgedInput, String)> = vec![
+    // Each row names the `Reason` the refusal must carry, or `None` where the value broke
+    // nothing but a modelled constraint of a `CompleteSnapshot` header member, which is
+    // reported by the constraint walk alone.
+    let rows: Vec<(&str, JudgedInput, String, Option<&str>)> = vec![
         (
             "GetSnapshotBlock with an empty blockToken",
             JudgedInput::BlockToken(String::new()),
@@ -1417,6 +1444,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "blockToken",
                 &pattern_requirement(BLOCK_TOKEN_PATTERN),
             )]),
+            Some(CONSTRAINT_REFUSAL_REASON),
         ),
         (
             "GetSnapshotBlock with a blockToken outside the enforced alphabet",
@@ -1426,6 +1454,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "blockToken",
                 &pattern_requirement(BLOCK_TOKEN_PATTERN),
             )]),
+            Some(CONSTRAINT_REFUSAL_REASON),
         ),
         (
             "GetSnapshotBlock with a blockToken one character past the modelled maximum",
@@ -1435,6 +1464,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "blockToken",
                 &max_length_requirement(BLOCK_TOKEN_MAX_LENGTH),
             )]),
+            Some(CONSTRAINT_REFUSAL_REASON),
         ),
         (
             "PutSnapshotBlock with a Checksum outside the modelled pattern",
@@ -1444,6 +1474,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "checksum",
                 &pattern_requirement(CHECKSUM_PATTERN),
             )]),
+            Some(CONSTRAINT_REFUSAL_REASON),
         ),
         (
             "PutSnapshotBlock with a Checksum one character past the modelled maximum",
@@ -1453,6 +1484,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "checksum",
                 &max_length_requirement(CHECKSUM_MAX_LENGTH),
             )]),
+            Some(CONSTRAINT_REFUSAL_REASON),
         ),
         (
             "PutSnapshotBlock with a Progress one past the modelled maximum",
@@ -1462,6 +1494,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "progress",
                 &max_value_requirement(PROGRESS_RANGE.1),
             )]),
+            Some(CONSTRAINT_REFUSAL_REASON),
         ),
         (
             "PutSnapshotBlock with a Progress one below the modelled minimum",
@@ -1471,6 +1504,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "progress",
                 &min_value_requirement(PROGRESS_RANGE.0),
             )]),
+            Some(CONSTRAINT_REFUSAL_REASON),
         ),
         (
             "PutSnapshotBlock with a ChecksumAlgorithm the service does not support",
@@ -1479,6 +1513,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "Unsupported Checksum Algorithm '{unsupported_algorithm}', supported algorithms \
                  are {SUPPORTED_ALGORITHM}"
             ),
+            Some(CONSTRAINT_REFUSAL_REASON),
         ),
         (
             "CompleteSnapshot with a Checksum outside the modelled pattern",
@@ -1488,6 +1523,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "checksum",
                 &pattern_requirement(CHECKSUM_PATTERN),
             )]),
+            None,
         ),
         (
             "CompleteSnapshot with a ChecksumAggregationMethod outside the set its enum declares",
@@ -1497,6 +1533,7 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "checksumAggregationMethod",
                 &enum_requirement(AGGREGATION_METHODS),
             )]),
+            None,
         ),
         (
             "CompleteSnapshot with a ChangedBlocksCount one below the modelled minimum",
@@ -1506,12 +1543,16 @@ async fn every_handler_judged_member_is_refused_through_the_modelled_error() {
                 "changedBlocksCount",
                 &min_value_requirement(CHANGED_BLOCKS_COUNT_MIN),
             )]),
+            None,
         ),
     ];
 
-    for (case, input, message) in &rows {
+    for (case, input, message, reason) in &rows {
         let reply = send_judged(&router, &readable, &pending, input).await;
-        assert_validation(case, &reply, CONSTRAINT_REFUSAL_REASON, message);
+        match reason {
+            Some(reason) => assert_validation(case, &reply, reason, message),
+            None => assert_constraint_refusal(case, &reply, message),
+        }
         assert!(
             member(&reply, "message").is_empty(),
             "case {case:?}: the refusal must be the service's modelled shape, not the synthetic \

@@ -11,13 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ebs-ebs.json");
 
-// `skip_validation` names the HEADER-bound members this operation judges itself, which is
-// where the recorded refusals show the service wording them: an algorithm it does not
-// support, a `Checksum` outside its modelled form, an aggregation method outside the set
-// its enum declares and a `ChangedBlocksCount` outside its modelled range are all
-// answered with the service's OWN modelled `ValidationException`, carrying the `Message`
-// and the `Reason` a client reads, where the boundary's synthetic envelope carries
-// neither.
+// `skip_validation` names the HEADER-bound members this operation judges itself, with the
+// constraints the model declares for them restated in `crate::ops::complete_snapshot` and
+// the framework's own walk doing the judging — the same walk, and the same report, the
+// boundary would have produced.
+//
+// They are taken off the boundary so that every member of this operation's input is judged
+// in ONE walk, whichever side owns the question: a request breaking several constraints at
+// once is then reported in one envelope, and the `SnapshotId` the service resolves is
+// reached only by a request whose header members the model admits. The report travels in
+// the service's modelled `ValidationException` carrying the `Message` alone: the recorded
+// refusals of these members carry no `Reason`, which is the boundary's envelope too, and
+// the enum value sets (`ChecksumAlgorithm`, `ChecksumAggregationMethod`) are part of that
+// modelled form rather than a question this operation answers for itself.
 //
 // `SnapshotId` is NOT in the list: the modelled constraints it carries are the
 // boundary's. The service's ADDITIONAL rule about an id's shape
