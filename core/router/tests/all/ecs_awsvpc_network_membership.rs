@@ -24,10 +24,10 @@
 //! asserted on `RunTask` and on `UpdateService`, the other calls that name a configuration for
 //! the same interface.
 //!
-//! The two halves are reported by different sentences, because different steps answer them:
-//! Amazon ECS resolves the SUBNETS of the request itself and states what that member requires,
-//! while a security group paired with subnets of another network is a pairing only Amazon EC2
-//! rejects, so Amazon ECS reports that service's own sentence.
+//! The two halves are reported by different sentences, because they are faults of different
+//! things: a `subnets` list spanning two VPCs has no single offending entry, so the refusal
+//! states what that member requires, while a security group outside the VPC those subnets
+//! settled IS the offending resource, so the refusal names that group.
 //!
 //! Sources: `smithy_query(query="doc", shape="AwsVpcConfiguration", member="subnets")` and
 //! `member="securityGroups"` on the ecs model for the two sentences above;
@@ -63,10 +63,11 @@ const IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
 /// The error code every refusal of this rule carries.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
-/// The sentence a placement that pairs a security group with subnets of another network earns:
-/// the pairing is Amazon EC2's to reject, so Amazon ECS reports that service's answer.
-const DIFFERENT_NETWORKS: &str = "You have specified two resources that belong to different \
-                                  networks.";
+/// The sentence a placement that names `group` beside subnets of another VPC earns: that group
+/// is the offending resource, so the fixed text carries its id as its one variable part.
+fn foreign_group_sentence(group: &str) -> String {
+    format!("Security group {group} does not appear to belong to the same VPC as the input subnets.")
+}
 
 /// The sentence a placement whose `subnets` span two VPCs earns: Amazon ECS resolves that list
 /// itself, so it states the rule the member carries ("All specified subnets must be from the
@@ -275,7 +276,7 @@ async fn fixture() -> (MultiServiceRouter, Network, Network) {
 
 /// One row of the one-network table: the case, the subnets and the security groups the
 /// placement names, and the sentence it earns — `None` when ONE VPC holds all of them.
-type NetworkRow<'a> = (&'a str, Vec<&'a String>, Vec<&'a String>, Option<&'a str>);
+type NetworkRow<'a> = (&'a str, Vec<&'a String>, Vec<&'a String>, Option<String>);
 
 /// A `networkConfiguration` naming exactly `subnets` and `groups`, with `securityGroups` left
 /// out of the request entirely when the row names none.
@@ -347,31 +348,31 @@ async fn a_service_is_refused_unless_its_subnets_and_security_groups_are_in_one_
             "a group of another VPC",
             vec![&here.subnets[0]],
             vec![&elsewhere.groups[0]],
-            Some(DIFFERENT_NETWORKS),
+            Some(foreign_group_sentence(&elsewhere.groups[0])),
         ),
         (
             "a group of this VPC followed by one of another",
             vec![&here.subnets[0]],
             vec![&here.groups[0], &elsewhere.groups[1]],
-            Some(DIFFERENT_NETWORKS),
+            Some(foreign_group_sentence(&elsewhere.groups[1])),
         ),
         (
             "a group of another VPC followed by one of this",
             vec![&here.subnets[1]],
             vec![&elsewhere.groups[1], &here.groups[1]],
-            Some(DIFFERENT_NETWORKS),
+            Some(foreign_group_sentence(&elsewhere.groups[1])),
         ),
         (
             "subnets of two VPCs",
             vec![&here.subnets[0], &elsewhere.subnets[0]],
             vec![&here.groups[0]],
-            Some(SUBNETS_OF_ONE_VPC),
+            Some(SUBNETS_OF_ONE_VPC.to_string()),
         ),
         (
             "a second subnet and a group both of another VPC",
             vec![&here.subnets[0], &elsewhere.subnets[1]],
             vec![&elsewhere.groups[0]],
-            Some(SUBNETS_OF_ONE_VPC),
+            Some(SUBNETS_OF_ONE_VPC.to_string()),
         ),
     ];
 
@@ -390,7 +391,7 @@ async fn a_service_is_refused_unless_its_subnets_and_security_groups_are_in_one_
             }),
         )
         .await;
-        let Some(expected) = refused_with else {
+        let Some(expected) = refused_with.as_deref() else {
             assert_eq!(
                 reply.status, 200,
                 "case {case:?}: expected the service to be created, got {} with {}",
@@ -427,7 +428,7 @@ async fn a_service_is_refused_unless_its_subnets_and_security_groups_are_in_one_
         );
         assert_eq!(
             (reply.error_code().as_str(), reply.message()),
-            (INVALID_PARAMETER, *expected),
+            (INVALID_PARAMETER, expected),
             "case {case:?}: expected the cross-network refusal, got {}",
             reply.body
         );
@@ -464,9 +465,10 @@ async fn a_run_task_is_held_to_the_same_one_network_rule() {
         "case {case:?}: expected the run to be refused, got {} with {}",
         reply.status, reply.body
     );
+    let foreign = foreign_group_sentence(&elsewhere.groups[0]);
     assert_eq!(
         (reply.error_code().as_str(), reply.message()),
-        (INVALID_PARAMETER, DIFFERENT_NETWORKS),
+        (INVALID_PARAMETER, foreign.as_str()),
         "case {case:?}: expected the cross-network refusal, got {}",
         reply.body
     );
@@ -548,9 +550,10 @@ async fn an_update_cannot_move_a_service_onto_a_group_of_another_vpc() {
         "case {case:?}: expected the update to be refused, got {} with {}",
         reply.status, reply.body
     );
+    let foreign = foreign_group_sentence(&elsewhere.groups[0]);
     assert_eq!(
         (reply.error_code().as_str(), reply.message()),
-        (INVALID_PARAMETER, DIFFERENT_NETWORKS),
+        (INVALID_PARAMETER, foreign.as_str()),
         "case {case:?}: expected the cross-network refusal, got {}",
         reply.body
     );

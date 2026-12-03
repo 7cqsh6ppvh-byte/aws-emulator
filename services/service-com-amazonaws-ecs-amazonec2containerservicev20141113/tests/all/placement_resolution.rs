@@ -35,6 +35,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::awsvpc_security_group_network_refusal::foreign_group_sentence;
 use crate::ecs_wire::{
     answered, cluster_with_capacity, create_cluster, ec2_element, ec2_form, emulator_with_ec2,
     list, ok, refusal, register_capacity, service, string, AWSVPC_SUBNET, SIGNED_REGION,
@@ -56,14 +57,10 @@ const BRIDGE_FAMILY: &str = "placementbridgefamily";
 /// The one error code every refusal below carries.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
-/// The sentence a placement that pairs a security group with subnets of another network
-/// earns: the pairing is Amazon EC2's to reject, so Amazon ECS reports that service's answer.
-const DIFFERENT_NETWORKS: &str = "You have specified two resources that belong to different \
-                                  networks.";
-
-/// The sentence a placement whose `subnets` span two VPCs earns: Amazon ECS resolves that
-/// list itself, so it states the rule the member carries (`AwsVpcConfiguration$subnets`:
-/// "All specified subnets must be from the same VPC").
+/// The sentence a placement whose `subnets` span two VPCs earns: that fault is about the LIST
+/// itself, so it states the rule the member carries (`AwsVpcConfiguration$subnets`: "All
+/// specified subnets must be from the same VPC"), while a group of another network is named
+/// one by one ([`foreign_group_sentence`]).
 const SUBNETS_OF_ONE_VPC: &str = "All input subnets must be from the same VPC.";
 
 /// The image every container starts from; irrelevant to every rule here, so one value.
@@ -659,6 +656,8 @@ async fn a_task_set_is_refused_unless_its_subnets_and_security_groups_are_in_one
     create_external_service(&router, NETWORK_CLUSTER, NETWORK_SERVICE, 0, case).await;
     let (here_subnet, here_group) = ec2_network(&router, "here", 70, case).await;
     let (there_subnet, there_group) = ec2_network(&router, "there", 71, case).await;
+    // A group of another VPC is the offending resource, so its refusal names that group.
+    let foreign_group = foreign_group_sentence(&there_group);
 
     // (case, the subnets named, the groups named, the refusal it earns — `None` when ONE VPC
     // holds all of them, so the placement is made)
@@ -673,13 +672,13 @@ async fn a_task_set_is_refused_unless_its_subnets_and_security_groups_are_in_one
             "a group of another VPC",
             vec![&here_subnet],
             vec![&there_group],
-            Some(DIFFERENT_NETWORKS),
+            Some(foreign_group.as_str()),
         ),
         (
             "a group of this VPC beside one of another",
             vec![&here_subnet],
             vec![&here_group, &there_group],
-            Some(DIFFERENT_NETWORKS),
+            Some(foreign_group.as_str()),
         ),
         (
             "subnets of two VPCs",

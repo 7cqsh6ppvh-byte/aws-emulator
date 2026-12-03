@@ -167,24 +167,28 @@ pub fn unresolved_subnet_refusal<Eng: Send + Sync + 'static>(
 /// `InvalidParameterException$message` for a placement whose `awsvpcConfiguration` pairs a
 /// security group with subnets of another network.
 ///
-/// The interface is created by Amazon EC2, which answers this sentence when a request pairs
-/// resources of two networks, and Amazon ECS reports that answer, the way it reports Amazon
-/// EC2's sentence for a subnet that resolves to nothing ([`subnet_lookup_message`]).
 /// `AwsVpcConfiguration$securityGroups` states the rule the sentence reports: "All specified
 /// security groups must be from the same VPC" — and a group governs the one interface the
-/// placement's subnets create, so it has to be of that interface's network too. The whole
-/// sentence is fixed text, naming nothing of the request.
-pub const AWSVPC_RESOURCES_IN_DIFFERENT_NETWORKS_MESSAGE: &str =
-    "You have specified two resources that belong to different networks.";
+/// placement's subnets create, so it has to be of that interface's network too. The sentence
+/// names the offending resource, so a caller can tell WHICH of the two lists was wrong: its
+/// fixed text is `Security group ` / ` does not appear to belong to the same VPC as the input
+/// subnets.`, and its one variable part is the group id, taken from the request exactly as it
+/// was named there.
+pub fn foreign_security_group_message(group: &str) -> String {
+    format!(
+        "Security group {group} does not appear to belong to the same VPC as the input subnets."
+    )
+}
 
 /// `InvalidParameterException$message` for a placement whose `awsvpcConfiguration` names
 /// `subnets` of more than one VPC.
 ///
-/// Amazon ECS resolves the subnets itself before any interface is created, so it answers its
-/// OWN sentence for this one rather than Amazon EC2's pairing sentence
-/// ([`AWSVPC_RESOURCES_IN_DIFFERENT_NETWORKS_MESSAGE`]): the rule the member states
-/// (`AwsVpcConfiguration$subnets`: "All specified subnets must be from the same VPC"), worded
-/// for the input it refuses. The whole sentence is fixed text, naming nothing of the request.
+/// This one is about the LIST rather than about one of its entries — no single subnet is the
+/// offending one, since each of them is only wrong beside the others — so it states the rule
+/// the member carries (`AwsVpcConfiguration$subnets`: "All specified subnets must be from the
+/// same VPC"), worded for the input it refuses, while a group of another network is named
+/// one by one ([`foreign_security_group_message`]). The whole sentence is fixed text, naming
+/// nothing of the request.
 pub const AWSVPC_SUBNETS_OF_DIFFERENT_VPCS_MESSAGE: &str =
     "All input subnets must be from the same VPC.";
 
@@ -199,13 +203,14 @@ pub const AWSVPC_SUBNETS_OF_DIFFERENT_VPCS_MESSAGE: &str =
 /// be applied to that interface. A placement spread across two networks describes an interface
 /// that could not be created, so it is refused and nothing of it is stored.
 ///
-/// The two faults are reported by different sentences, because they are answered by different
-/// steps: Amazon ECS resolves the SUBNETS of the request itself and states the member's own
-/// rule for a list that spans two of them ([`AWSVPC_SUBNETS_OF_DIFFERENT_VPCS_MESSAGE`]),
-/// while a group paired with subnets of another network is a pairing only Amazon EC2 rejects,
-/// so Amazon ECS reports that service's sentence
-/// ([`AWSVPC_RESOURCES_IN_DIFFERENT_NETWORKS_MESSAGE`]). The subnets are judged first, since
-/// where the interface goes is decided before what governs it.
+/// The two faults are reported by different sentences, so a caller can tell which of the two
+/// lists it has to correct: a `subnets` list spanning two VPCs leaves no one network for the
+/// interface, which is a fault of the list itself
+/// ([`AWSVPC_SUBNETS_OF_DIFFERENT_VPCS_MESSAGE`]), while a group outside the network those
+/// subnets settled is a fault of THAT group, so the refusal names it
+/// ([`foreign_security_group_message`]) — the first such group in the order the request named
+/// them, since the request is refused on the first fault found. The subnets are judged first,
+/// since where the interface goes is decided before what governs it.
 ///
 /// Which VPC each named resource is in is Amazon EC2's record, so both are read out of that
 /// service's own store: a subnet or a group Amazon VPC holds no VPC id for places the interface
@@ -245,15 +250,18 @@ pub fn misplaced_network_resource_refusal<Eng: Send + Sync + 'static>(
         return Some(AWSVPC_SUBNETS_OF_DIFFERENT_VPCS_MESSAGE.to_string());
     }
     // And a group outside the network the subnets name could never govern the interface
-    // Amazon EC2 would create in one of them, which is the pairing that service refuses.
-    let group_of_another_network = groups.iter().any(|group| {
-        store
-            .security_groups
-            .get(group.as_str())
-            .and_then(|held| held.vpc_id.as_deref())
-            .is_some_and(|held| held != vpc_id)
-    });
-    group_of_another_network.then(|| AWSVPC_RESOURCES_IN_DIFFERENT_NETWORKS_MESSAGE.to_string())
+    // Amazon EC2 would create in one of them: that group is the bad parameter, so the refusal
+    // names it — the first one of them in the order the request named them.
+    groups
+        .iter()
+        .find(|group| {
+            store
+                .security_groups
+                .get(group.as_str())
+                .and_then(|held| held.vpc_id.as_deref())
+                .is_some_and(|held| held != vpc_id)
+        })
+        .map(|group| foreign_security_group_message(group))
 }
 
 /// Where ONE subnet of the account is, as Amazon VPC holds it: what a placement into that

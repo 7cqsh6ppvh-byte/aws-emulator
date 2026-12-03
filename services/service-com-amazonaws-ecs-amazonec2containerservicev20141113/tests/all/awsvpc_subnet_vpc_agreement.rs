@@ -12,8 +12,8 @@
 //! Rule source: `smithy_query(query="doc", shape="AwsVpcConfiguration", member="subnets")` —
 //! "All specified subnets must be from the same VPC" — and the same query for
 //! `securityGroups` — "All specified security groups must be from the same VPC", which is the
-//! OTHER half of the one-network requirement and the pairing Amazon EC2 itself rejects, so
-//! the two faults carry different sentences.
+//! OTHER half of the one-network requirement: that fault is about ONE named group, so its
+//! refusal names that group, which is why the two faults carry different sentences.
 //!
 //! The rule belongs to the CONFIGURATION rather than to one operation, so it is asserted on a
 //! table that spans the inputs it generalises over — how many subnets the list names, how
@@ -29,6 +29,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::awsvpc_security_group_network_refusal::foreign_group_sentence;
 use crate::ecs_wire::{
     answered, create_cluster, ec2_element, ec2_form, emulator_with_ec2, list, ok, refusal,
     register_instance, string, ACCOUNT, SIGNED_REGION,
@@ -49,11 +50,6 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// The sentence a placement whose `subnets` span two VPCs earns: Amazon ECS resolves that
 /// list itself, so it states the rule the member carries.
 const SUBNETS_OF_ONE_VPC: &str = "All input subnets must be from the same VPC.";
-
-/// The sentence a placement that pairs a security group with subnets of another network
-/// earns: the pairing is Amazon EC2's to reject, so Amazon ECS reports that service's answer.
-const DIFFERENT_NETWORKS: &str = "You have specified two resources that belong to different \
-                                  networks.";
 
 /// The image the revision's container starts from; irrelevant to the rule, so one value.
 const IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
@@ -173,7 +169,7 @@ struct Row {
     case: &'static str,
     subnets: Vec<String>,
     groups: Vec<String>,
-    refusal: Option<&'static str>,
+    refusal: Option<String>,
 }
 
 /// The rows differ along how many subnets the list names, how many VPCs they come from, the
@@ -200,19 +196,19 @@ fn rows(networks: &Networks) -> Vec<Row> {
             case: "a subnet of another VPC after one of this VPC",
             subnets: vec![here.clone(), networks.there.clone()],
             groups: vec![networks.here_group.clone()],
-            refusal: Some(SUBNETS_OF_ONE_VPC),
+            refusal: Some(SUBNETS_OF_ONE_VPC.to_string()),
         },
         Row {
             case: "a subnet of another VPC before one of this VPC",
             subnets: vec![networks.there.clone(), here.clone()],
             groups: vec![networks.there_group.clone()],
-            refusal: Some(SUBNETS_OF_ONE_VPC),
+            refusal: Some(SUBNETS_OF_ONE_VPC.to_string()),
         },
         Row {
             case: "two subnets of one VPC and one of another",
             subnets: vec![here.clone(), sibling.clone(), networks.elsewhere.clone()],
             groups: vec![networks.here_group.clone()],
-            refusal: Some(SUBNETS_OF_ONE_VPC),
+            refusal: Some(SUBNETS_OF_ONE_VPC.to_string()),
         },
         Row {
             case: "subnets of three VPCs",
@@ -222,19 +218,23 @@ fn rows(networks: &Networks) -> Vec<Row> {
                 networks.elsewhere.clone(),
             ],
             groups: vec![networks.here_group.clone()],
-            refusal: Some(SUBNETS_OF_ONE_VPC),
+            refusal: Some(SUBNETS_OF_ONE_VPC.to_string()),
         },
         Row {
             case: "subnets of two VPCs and no group at all",
             subnets: vec![here.clone(), networks.there.clone()],
             groups: Vec::new(),
-            refusal: Some(SUBNETS_OF_ONE_VPC),
+            refusal: Some(SUBNETS_OF_ONE_VPC.to_string()),
         },
         Row {
+            // The OTHER half of the one-network requirement: a group outside the network the
+            // subnets settled is the offending resource, so the refusal names THAT group
+            // rather than the list (its own table is in
+            // [`crate::awsvpc_security_group_network_refusal`]).
             case: "subnets of one VPC beside a group of another",
             subnets: vec![here, sibling],
             groups: vec![networks.there_group.clone()],
-            refusal: Some(DIFFERENT_NETWORKS),
+            refusal: Some(foreign_group_sentence(&networks.there_group)),
         },
     ]
 }
@@ -335,7 +335,7 @@ async fn a_placement_is_refused_unless_every_subnet_it_names_is_of_one_vpc() {
         )
         .await;
 
-        match row.refusal {
+        match row.refusal.as_deref() {
             Some(expected) => {
                 assert_refused("RunTask", case, run_status, &run_body, expected);
                 assert_refused("CreateService", case, create_status, &create_body, expected);
