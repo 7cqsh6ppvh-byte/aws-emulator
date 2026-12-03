@@ -27,7 +27,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ::base64::Engine as _;
 use serde_json::{json, Map, Value};
 
-use super::super::data_plane::{joined_field, joined_fields, path_segments, FieldValues};
+use super::super::data_plane::{
+    joined_field, joined_fields, last_fields, path_segments, FieldValues,
+};
 
 /// The header a client carries its cookies in (RFC 6265 §5.4), which a `2.0` event lifts
 /// out of the header map into its own list: "cookies — an array of the cookies the request
@@ -555,6 +557,13 @@ pub(crate) fn authorizer_1_0(invocation: &Invocation) -> Option<Value> {
 /// event, which names the method ARN it is deciding about instead. Neither carries the
 /// request's BODY: an authorizer decides from the request's identity sources and context,
 /// and AWS sends no body to it.
+///
+/// `identity` is the value each of the authorizer's configured `IdentitySource` references
+/// resolved to, in the order the authorizer declares them. The two formats report it in the
+/// shape each defines: a `2.0` event carries the LIST, while a REST-shaped `1.0` event
+/// carries the ONE TOKEN those values make — them joined by
+/// [`IDENTITY_SOURCE_SEPARATOR`] — under `identitySource` and under `authorizationToken`
+/// alike, so a function that compares or splits a token string reads a string there.
 pub fn authorizer_event(
     request: &ProxyRequest,
     invocation: &Invocation,
@@ -583,17 +592,41 @@ pub fn authorizer_event(
     if let Value::Object(members) = &mut event {
         members.insert("type".to_string(), json!("REQUEST"));
         members.insert("methodArn".to_string(), json!(route_arn));
-        members.insert("identitySource".to_string(), json!(identity));
+        let token = identity_token(identity);
+        members.insert("identitySource".to_string(), json!(token));
+        // The REST-shaped event states the same token twice: `authorizationToken` is the
+        // member a TOKEN authorizer's event carries it under, and the `1.0` `REQUEST` event
+        // carries it beside `identitySource` so a function written for either reads it.
+        members.insert("authorizationToken".to_string(), json!(token));
         members.remove("isBase64Encoded");
         members.remove("body");
     }
     event
 }
 
+/// How a REST-shaped authorizer event carries several identity-source values as ONE token:
+/// the separator that format's own `identitySource` states them with.
+pub const IDENTITY_SOURCE_SEPARATOR: &str = ",";
+
+/// The one token a `1.0` authorizer event reports the resolved identity sources as: their
+/// values in the order the authorizer declares them, joined by
+/// [`IDENTITY_SOURCE_SEPARATOR`]. One source is that value alone, and an authorizer whose
+/// sources resolved to nothing reports the empty token.
+fn identity_token(identity: &[String]) -> String {
+    identity.join(IDENTITY_SOURCE_SEPARATOR)
+}
+
 /// A single-valued JSON map of `values`, always present (a `1.0` event's `headers`): each
-/// name against its occurrences joined (`super::super::data_plane::joined_fields`).
+/// name against the LAST value the request carried for it
+/// (`super::super::data_plane::last_fields`).
+///
+/// A REST-shaped event reports one of the values that were actually SENT rather than a
+/// synthetic join of them: a handler reading `event.headers["x"]` on a request that carried
+/// `x` twice sees the second value, and both are listed under `multiValueHeaders`
+/// ([`multi_valued`]). The `2.0` format joins them instead, which is that format's own
+/// reading of the same request ([`ProxyRequest::headers_without_cookies`]).
 pub(crate) fn single_valued(values: &FieldValues) -> Value {
-    json!(joined_fields(values))
+    json!(last_fields(values))
 }
 
 /// The multi-valued form of `values`: each name against the list of values the request
@@ -857,9 +890,9 @@ mod tests {
                 json!(["first", "second"]),
             ),
             (
-                "a header sent twice is comma-joined in the single-valued map",
+                "a header sent twice reports the LAST value in the single-valued map",
                 "/headers/x-probe",
-                json!("first,second"),
+                json!("second"),
             ),
             (
                 "the multi-valued query map",
@@ -867,9 +900,9 @@ mod tests {
                 json!(["1", "2"]),
             ),
             (
-                "the single-valued query map comma-joins the occurrences",
+                "the single-valued query map reports the LAST occurrence",
                 "/queryStringParameters/a",
-                json!("1,2"),
+                json!("2"),
             ),
         ];
         for (case, pointer, expected) in cases {
@@ -992,37 +1025,60 @@ mod tests {
     #[test]
     fn an_authorizer_event_carries_the_identity_and_the_route_it_decides_about_and_no_body() {
         let arn = "arn:aws:execute-api:us-east-1:000000000000:abc123/prod/GET/orders/7";
-        for (case, format, type_pointer, arn_pointer) in [
+        // The rows span the two payload formats and how many identity sources resolved: the
+        // `2.0` event carries the LIST, the REST-shaped `1.0` event the one token they join
+        // into.
+        let sources: [(&str, Vec<String>); 3] = [
+            ("no identity source", Vec::new()),
+            ("one identity source", vec!["token-value".to_string()]),
+            (
+                "two identity sources",
+                vec!["user1".to_string(), "123".to_string()],
+            ),
+        ];
+        for (format_case, format, type_pointer, arn_pointer) in [
             ("the 2.0 authorizer event", PAYLOAD_FORMAT_2_0, "/type", "/routeArn"),
             ("the 1.0 authorizer event", PAYLOAD_FORMAT_1_0, "/type", "/methodArn"),
         ] {
-            let event = authorizer_event(
-                &request(),
-                &invocation(),
-                format,
-                &["token-value".to_string()],
-                arn,
-            );
-            assert_eq!(
-                event.pointer(type_pointer),
-                Some(&json!("REQUEST")),
-                "case {case:?}: expected the event to name its type"
-            );
-            assert_eq!(
-                event.pointer(arn_pointer),
-                Some(&json!(arn)),
-                "case {case:?}: expected the event to name the route it decides about"
-            );
-            assert_eq!(
-                event.pointer("/identitySource"),
-                Some(&json!(["token-value"])),
-                "case {case:?}: expected the identity sources the decision is keyed on"
-            );
-            assert_eq!(
-                event.pointer("/body"),
-                None,
-                "case {case:?}: an authorizer event carries no request body"
-            );
+            for (identity_case, identity) in &sources {
+                let case = format!("{format_case}, {identity_case}");
+                let event =
+                    authorizer_event(&request(), &invocation(), format, identity, arn);
+                assert_eq!(
+                    event.pointer(type_pointer),
+                    Some(&json!("REQUEST")),
+                    "case {case:?}: expected the event to name its type"
+                );
+                assert_eq!(
+                    event.pointer(arn_pointer),
+                    Some(&json!(arn)),
+                    "case {case:?}: expected the event to name the route it decides about"
+                );
+                let expected = if format == PAYLOAD_FORMAT_2_0 {
+                    json!(identity)
+                } else {
+                    json!(identity.join(IDENTITY_SOURCE_SEPARATOR))
+                };
+                assert_eq!(
+                    event.pointer("/identitySource"),
+                    Some(&expected),
+                    "case {case:?}: expected the identity sources as {expected}, got {:?}",
+                    event.pointer("/identitySource")
+                );
+                // The REST-shaped event states the same token under the member a TOKEN
+                // authorizer's event carries it in; the `2.0` event carries no such member.
+                let carried = event.pointer("/authorizationToken");
+                let owed = (format == PAYLOAD_FORMAT_1_0).then_some(&expected);
+                assert_eq!(
+                    carried, owed,
+                    "case {case:?}: expected authorizationToken {owed:?}, got {carried:?}"
+                );
+                assert_eq!(
+                    event.pointer("/body"),
+                    None,
+                    "case {case:?}: an authorizer event carries no request body"
+                );
+            }
         }
     }
 

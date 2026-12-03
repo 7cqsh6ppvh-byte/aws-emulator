@@ -1488,7 +1488,9 @@ async fn an_events_multi_valued_maps_report_one_entry_per_occurrence_of_a_field(
         let event: Value = serde_json::from_str(&answer.text).unwrap_or(Value::Null);
         // Each row is one member of the event and the value these occurrences owe it: a
         // field sent once is ONE value whatever its value holds, a field sent twice is two,
-        // and the single-valued maps are those occurrences comma-joined.
+        // and the single-valued maps hold the LAST value sent under `1.0` and the occurrences
+        // comma-joined under `2.0` — each format's own reading
+        // (`payload_1_0_field_and_identity_shapes.rs` owns that rule's whole table).
         let members: Vec<(&str, &str, Value)> = if payload_format == "1.0" {
             vec![
                 (
@@ -1507,9 +1509,9 @@ async fn an_events_multi_valued_maps_report_one_entry_per_occurrence_of_a_field(
                     json!(["first", "second"]),
                 ),
                 (
-                    "that header in the single-valued map",
+                    "that header in the single-valued map, which holds the last value sent",
                     "/headers/x-repeated",
-                    json!("first,second"),
+                    json!("second"),
                 ),
                 (
                     "the one-value header in the single-valued map",
@@ -1532,9 +1534,10 @@ async fn an_events_multi_valued_maps_report_one_entry_per_occurrence_of_a_field(
                     json!(["s"]),
                 ),
                 (
-                    "that repeated parameter in the single-valued map",
+                    "that repeated parameter in the single-valued map, which holds the last \
+                     value sent",
                     "/queryStringParameters/q",
-                    json!("1,2"),
+                    json!("2"),
                 ),
                 (
                     "the one-value parameter in the single-valued map",

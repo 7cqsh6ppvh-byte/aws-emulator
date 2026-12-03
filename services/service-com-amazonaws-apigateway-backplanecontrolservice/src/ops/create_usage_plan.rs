@@ -281,6 +281,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // An entry's `apiId` may name an API of the account's OTHER API surface — an HTTP or
+        // WebSocket API, whose records belong to the v2 service — so the account's v2 APIs
+        // are asked about every entry BEFORE this service's store guard is taken: the hop is
+        // awaited, and the guard covers no await
+        // (`crate::state::api_stage_association`).
+        let elsewhere = crate::state::ApiGatewayV2Stages::resolved(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            requested_stages.iter().map(|stage| {
+                (
+                    stage.api_id.clone().unwrap_or_default(),
+                    stage.stage.clone().unwrap_or_default(),
+                )
+            }),
+        )
+        .await;
+
         let mut store = state.lock();
 
         // Bound the growth a caller drives, at API Gateway's published quota.
@@ -294,18 +311,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Every API stage must name a stored stage of a stored API: the plan's limits
+        // Every API stage must name a stage of an API THIS ACCOUNT HAS: the plan's limits
         // apply to that stage, so an entry naming no stage associates the plan with
         // nothing. The entry names a stage OF an API, so the shared resolution resolves
-        // the API identifier first and states whichever of the two the store could not
-        // reach, as the modelled `NotFoundException`, rather than storing a dangling
+        // the API identifier first — against this service's REST APIs and against the
+        // account's v2 APIs — and states whichever of the two identifiers could not be
+        // reached, as the modelled `NotFoundException`, rather than storing a dangling
         // association no later read could justify.
         for stage in &requested_stages {
             let api_id = stage.api_id.as_deref().unwrap_or_default();
             let stage_name = stage.stage.as_deref().unwrap_or_default();
-            if let Err(message) =
-                crate::state::resolve_api_stage(&store.rest_apis, api_id, stage_name)
-            {
+            if let Err(message) = crate::state::resolve_api_stage(
+                &store.rest_apis,
+                api_id,
+                stage_name,
+                &elsewhere,
+            ) {
                 return Err(CreateUsagePlanErrorModeled::NotFoundException(
                     NotFoundException {
                         message: Some(message),

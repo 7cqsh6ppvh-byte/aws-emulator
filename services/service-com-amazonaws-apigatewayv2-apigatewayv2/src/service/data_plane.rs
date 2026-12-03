@@ -459,6 +459,71 @@ pub fn resolve_stage_variables(
     Some(resolved)
 }
 
+/// The reference form a ROUTE PATH VARIABLE is interpolated into an integration's
+/// configuration under: `{<name>}`, the same spelling the route key declares the variable
+/// with.
+///
+/// An HTTP integration's URI may carry the route's own path variables — a route `GET
+/// /pets/{id}` fronting `http://backend/pets/{id}` reaches `/pets/77` for `GET /pets/77` — so
+/// the backend a request reaches is the one the request's OWN path names rather than a
+/// literal brace path. The reference is resolved per request, against the parameters the
+/// matched route key captured off that request
+/// (`crate::service::invoke::proxy_event::ProxyRequest::path_parameters`).
+pub const PATH_VARIABLE_OPEN: char = '{';
+
+/// `template` with every `{<name>}` reference replaced by the value `path_parameters` holds
+/// for that name, or `None` when the result would not fit the member it is a value of.
+///
+/// A reference naming a parameter the matched route captured none of is left EXACTLY as
+/// written: this reads only the part of the configuration the REQUEST's path decides, so a
+/// brace expression of another kind is carried through for whatever reads it rather than
+/// being resolved, or refused, here. So is a `${…}` reference, which is the stage-variable
+/// spelling ([`resolve_stage_variables`]) and not this one.
+///
+/// BOUNDED the same way stage-variable resolution is: the resolved value is still a value of
+/// the member it came from, so it is held to that member's own documented length
+/// ([`crate::state::INTEGRATION_URI_LEN`]), checked BEFORE each substitution appends — so
+/// neither the number of references nor the length of a path segment the caller sent chooses
+/// how much is built.
+pub fn resolve_path_variables(
+    template: &str,
+    path_parameters: &BTreeMap<String, String>,
+) -> Option<String> {
+    let limit = crate::state::INTEGRATION_URI_LEN.1;
+    let mut resolved = String::with_capacity(template.len().min(limit));
+    let push = |resolved: &mut String, piece: &str| -> Option<()> {
+        (resolved.chars().count() + piece.chars().count() <= limit).then(|| resolved.push_str(piece))
+    };
+    let mut rest = template;
+    while let Some(at) = rest.find(PATH_VARIABLE_OPEN) {
+        // A `{` the stage-variable spelling opened belongs to that reference, so it is text
+        // here: the two forms are resolved by their own readers.
+        let after_dollar = at > 0 && rest[..at].ends_with('$');
+        push(&mut resolved, &rest[..at])?;
+        let after = &rest[at + PATH_VARIABLE_OPEN.len_utf8()..];
+        // An unterminated `{` closes no reference at all, so it is text like any other.
+        let Some((name, tail)) = after.split_once('}') else {
+            push(&mut resolved, "{")?;
+            rest = after;
+            continue;
+        };
+        match path_parameters
+            .get(name)
+            .filter(|_| !after_dollar && !name.is_empty())
+        {
+            Some(value) => push(&mut resolved, value)?,
+            None => {
+                push(&mut resolved, "{")?;
+                push(&mut resolved, name)?;
+                push(&mut resolved, "}")?;
+            }
+        }
+        rest = tail;
+    }
+    push(&mut resolved, rest)?;
+    Some(resolved)
+}
+
 /// The two members a WEBSOCKET api's data plane names a CALL by beside the reason it carries
 /// under [`MESSAGE_MEMBER`]: the connection the call belongs to, and the id of the call
 /// itself. API Gateway's own `execute-api` answers on that plane — the refusal of an opening
@@ -755,11 +820,12 @@ pub const FIELD_LIST_SEPARATOR: &str = ",";
 /// `values` with each name against ONE value: its occurrences joined by
 /// [`FIELD_LIST_SEPARATOR`].
 ///
-/// That is the form the single-valued maps of a proxy event state a field in — a `1.0`
-/// event's `headers` and `queryStringParameters`, and a `2.0` event's, where a header or a
-/// query parameter the request carried more than once is reported as one comma-separated
-/// value. Derived from [`FieldValues`] rather than built beside it, so the single-valued and
-/// the multi-valued rendering of one request cannot disagree.
+/// That is the form a `2.0` proxy event's single-valued maps state a field in, where a header
+/// or a query parameter the request carried more than once is reported as one comma-separated
+/// value. A REST-shaped event — a `1.0` proxy event and a WebSocket api's own — reports the
+/// LAST value sent instead ([`last_fields`]). Derived from [`FieldValues`] rather than built
+/// beside it, so the single-valued and the multi-valued rendering of one request cannot
+/// disagree.
 pub fn joined_fields(values: &FieldValues) -> BTreeMap<String, String> {
     values
         .iter()
@@ -773,6 +839,28 @@ pub fn joined_field(values: &FieldValues, name: &str) -> Option<String> {
     values
         .get(name)
         .map(|held| held.join(FIELD_LIST_SEPARATOR))
+}
+
+/// `values` with each name against the LAST value the request carried for it.
+///
+/// That is the form the single-valued maps of a REST-shaped event state a field in — a `1.0`
+/// proxy event's `headers` and `queryStringParameters`, and the `headers` of a WebSocket
+/// api's own event: a field the request carried more than once is reported as ONE of the
+/// values it was actually sent, the last of them, while every occurrence is listed in the
+/// `multiValue*` map beside it. A `2.0` event reports the same field JOINED instead
+/// ([`joined_fields`]), which is that format's own reading. Derived from [`FieldValues`]
+/// rather than built beside it, so the single-valued and the multi-valued rendering of one
+/// request cannot disagree about what arrived.
+pub fn last_fields(values: &FieldValues) -> BTreeMap<String, String> {
+    values
+        .iter()
+        .map(|(name, held)| {
+            (
+                name.clone(),
+                held.iter().next_back().cloned().unwrap_or_default(),
+            )
+        })
+        .collect()
 }
 
 /// The query parameters of a request URI, with EVERY value a repeated name was given, in
@@ -1369,6 +1457,110 @@ mod tests {
         ];
         for (case, template, resolves) in rows {
             let resolved = resolve_stage_variables(&template, &long);
+            assert_eq!(
+                resolved.is_some(),
+                resolves,
+                "case {case:?}: expected resolves={resolves}, got a result of {:?} characters",
+                resolved.map(|value| value.chars().count())
+            );
+        }
+    }
+
+    /// RULE: a `{<name>}` reference in an integration's URI resolves to the value the
+    /// matched route captured for that path parameter, and anything else in braces is
+    /// carried through as written.
+    #[test]
+    fn a_path_variable_reference_takes_the_requests_own_path_value() {
+        let parameters: BTreeMap<String, String> = [
+            ("id".to_string(), "77".to_string()),
+            ("tenant".to_string(), "acme".to_string()),
+            ("proxy".to_string(), "a/b".to_string()),
+            ("empty".to_string(), String::new()),
+        ]
+        .into_iter()
+        .collect();
+        // The rows span what the rule generalises over: how many references the URI carries,
+        // where they sit, the greedy remainder, a value that is empty, a name the route
+        // captured nothing for, the stage-variable spelling, an unterminated brace and a URI
+        // carrying no reference at all.
+        let cases: [(&str, &str, &str); 11] = [
+            (
+                "one reference at the end of the path",
+                "http://backend/pets/{id}",
+                "http://backend/pets/77",
+            ),
+            (
+                "one reference in the middle of the path",
+                "http://backend/pets/{id}/owner",
+                "http://backend/pets/77/owner",
+            ),
+            (
+                "two references",
+                "http://backend/{tenant}/pets/{id}",
+                "http://backend/acme/pets/77",
+            ),
+            (
+                "the same reference twice",
+                "http://backend/{id}/{id}",
+                "http://backend/77/77",
+            ),
+            (
+                "the greedy remainder, whose value carries a separator",
+                "http://backend/files/{proxy}",
+                "http://backend/files/a/b",
+            ),
+            (
+                "a parameter whose captured value is empty",
+                "http://backend/pets/{empty}",
+                "http://backend/pets/",
+            ),
+            (
+                "a name the route captured nothing for",
+                "http://backend/pets/{unknown}",
+                "http://backend/pets/{unknown}",
+            ),
+            (
+                "the stage-variable spelling, which is not this reference",
+                "http://${stageVariables.host}/pets/{id}",
+                "http://${stageVariables.host}/pets/77",
+            ),
+            (
+                "an unterminated brace",
+                "http://backend/pets/{id",
+                "http://backend/pets/{id",
+            ),
+            (
+                "an empty reference",
+                "http://backend/pets/{}",
+                "http://backend/pets/{}",
+            ),
+            (
+                "a URI carrying no reference at all",
+                "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/f/invocations",
+                "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/f/invocations",
+            ),
+        ];
+        for (case, template, expected) in cases {
+            let resolved = resolve_path_variables(template, &parameters);
+            assert_eq!(
+                resolved.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {resolved:?}"
+            );
+        }
+
+        // BOUNDED: the result is held to the member's own length however long the captured
+        // value is, so a caller's path cannot drive the expansion past it.
+        let limit = crate::state::INTEGRATION_URI_LEN.1;
+        let long: BTreeMap<String, String> = [("big".to_string(), "x".repeat(limit))]
+            .into_iter()
+            .collect();
+        for (case, template, resolves) in [
+            ("one reference whose value fills the bound exactly", "{big}".to_string(), true),
+            ("the same value with one character beside it", "/{big}".to_string(), false),
+            ("two references to a value that fits once", "{big}{big}".to_string(), false),
+        ] {
+            let resolved = resolve_path_variables(&template, &long);
             assert_eq!(
                 resolved.is_some(),
                 resolves,

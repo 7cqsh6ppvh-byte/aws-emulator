@@ -197,8 +197,30 @@ fn require_stage(
     apis: &BTreeMap<String, RestApiEntry>,
     api_id: &str,
     stage: &str,
+    elsewhere: &crate::state::ApiGatewayV2Stages,
 ) -> Result<(), PatchFailure> {
-    crate::state::resolve_api_stage(apis, api_id, stage).map_err(PatchFailure::NotFound)
+    crate::state::resolve_api_stage(apis, api_id, stage, elsewhere)
+        .map_err(PatchFailure::NotFound)
+}
+
+/// Every `(apiId, stage)` pair this patch list could associate the plan with, as the keys a
+/// patch of `apiStages` names one entry by.
+///
+/// Read BEFORE the store guard is taken, so the account's v2 APIs can be asked about them
+/// ([`crate::state::ApiGatewayV2Stages`]) while nothing is held: the application of each
+/// patch below is what REFUSES a key, so a key read here that no op goes on to apply is
+/// simply a question nobody uses the answer to.
+fn associable_api_stages(patches: &[Patch]) -> Vec<(String, String)> {
+    patches
+        .iter()
+        .filter(|patch| patch.member() == "apiStages")
+        .flat_map(|patch| [patch.tokens.get(1).cloned(), patch.value.clone()])
+        .flatten()
+        .filter_map(|key| {
+            key.split_once(':')
+                .map(|(api_id, stage)| (api_id.to_string(), stage.to_string()))
+        })
+        .collect()
 }
 
 /// Apply one patch to a `ThrottleSettings`, whether it is the plan's own or the one an
@@ -396,6 +418,7 @@ fn apply_api_stage_patch(
     entry: &mut UsagePlanEntry,
     patch: &Patch,
     apis: &BTreeMap<String, RestApiEntry>,
+    elsewhere: &crate::state::ApiGatewayV2Stages,
 ) -> Result<(), PatchFailure> {
     // One association is addressed either by the op's own `value` (`op=add,
     // path=/apiStages, value=<apiId>:<stage>`) or by the path
@@ -427,7 +450,7 @@ fn apply_api_stage_patch(
         // `add` associates the plan with that stage; associating it twice is the same as
         // associating it once, so the entry is added only when the list does not hold it.
         PatchOpKind::Add => {
-            require_stage(apis, &api_id, &stage)?;
+            require_stage(apis, &api_id, &stage, elsewhere)?;
             if !entry.api_stages.iter().any(|held| api_stage_key(held) == key) {
                 crate::state::bound_entries(
                     &patch.path,
@@ -465,6 +488,7 @@ fn apply_patch(
     entry: &mut UsagePlanEntry,
     patch: &Patch,
     apis: &BTreeMap<String, RestApiEntry>,
+    elsewhere: &crate::state::ApiGatewayV2Stages,
 ) -> Result<(), PatchFailure> {
     match patch.member() {
         // A plan always reports a name — `CreateUsagePlanRequest$name` is `@required` —
@@ -480,7 +504,7 @@ fn apply_patch(
         "productCode" => patch_optional_string(&mut entry.product_code, patch, MAX_STRING_CHARS),
         "throttle" => apply_throttle_patch(entry, patch),
         "quota" => apply_quota_patch(entry, patch),
-        "apiStages" => apply_api_stage_patch(entry, patch, apis),
+        "apiStages" => apply_api_stage_patch(entry, patch, apis, elsewhere),
         _ => Err(patch.unsupported_path()),
     }
 }
@@ -567,6 +591,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::parse_patches_refused_with(input.patch_operations.as_ref(), INVALID_PATH)
                 .map_err(patch_failure)?;
 
+        // An entry's `apiId` may name an API of the account's OTHER API surface, whose
+        // records belong to the v2 service: those APIs are asked about every pair this list
+        // could associate the plan with BEFORE the store guard is taken, because the hop is
+        // awaited and the guard covers no await.
+        let elsewhere = crate::state::ApiGatewayV2Stages::resolved(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            associable_api_stages(&patches),
+        )
+        .await;
+
         let mut store = state.lock();
         // A usage plan belongs to the account, so the id is resolved against the account's
         // plans; one that names no stored plan is the modelled not-found.
@@ -585,7 +620,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let apis = &store.rest_apis;
             for patch in &patches {
-                apply_patch(&mut updated, patch, apis).map_err(patch_failure)?;
+                apply_patch(&mut updated, patch, apis, &elsewhere).map_err(patch_failure)?;
             }
         }
 

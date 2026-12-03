@@ -2155,8 +2155,9 @@ pub fn validate_authorizer_config(
 /// with, and how the service refuses one that is not — see [`route_authorization`].
 pub use route_authorization::{
     authorizer_type_authorizing, invalid_authorizer_reference_message,
-    jwt_authorization_restriction, validate_route_authorization, CUSTOM_AUTHORIZATION_TYPE,
-    JWT_AUTHORIZATION_TYPE, UNRESOLVED_AUTHORIZER_MESSAGE,
+    jwt_authorization_restriction, validate_route_authorization,
+    validate_websocket_route_authorization, CONNECT_ONLY_AUTHORIZATION_MESSAGE,
+    CUSTOM_AUTHORIZATION_TYPE, JWT_AUTHORIZATION_TYPE, UNRESOLVED_AUTHORIZER_MESSAGE,
 };
 
 /// The one `RouteResponseKey` a route response may carry, and the sentence any other is
@@ -3013,6 +3014,7 @@ fn is_stage_variable_value_character(character: char) -> bool {
 pub mod access_log_settings;
 pub use access_log_settings::*;
 
+
 /// A persisted `Deployment` resource, owned by its parent [`Api`].
 ///
 /// "An immutable representation of an API that can be called by users" (the
@@ -3402,6 +3404,10 @@ pub use model_reference::{model_in_use_message, ModelReference};
 mod portal;
 mod protocol_restriction;
 mod hosted_zone;
+/// How LONG an access log format may be — the one rule of `AccessLogSettings$Format` the
+/// model does not carry; see [`access_log_format`].
+pub mod access_log_format;
+pub use access_log_format::*;
 pub use hosted_zone::*;
 pub use protocol_restriction::*;
 

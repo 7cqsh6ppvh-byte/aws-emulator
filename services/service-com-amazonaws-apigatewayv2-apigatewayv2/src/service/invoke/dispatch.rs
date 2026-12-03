@@ -103,7 +103,9 @@ use aws_smithy_runtime_api::http::Response as RtResponse;
 use serde_json::Value;
 use smithy_server_runtime::OperationContext;
 
-use super::super::data_plane::{json_response, resolve_stage_variables, UNPLACEABLE_STATUS};
+use super::super::data_plane::{
+    json_response, resolve_path_variables, resolve_stage_variables, UNPLACEABLE_STATUS,
+};
 use super::lambda::{self, Unreached};
 use super::proxy_event::{self, Invocation, ProxyRequest};
 use super::proxy_response;
@@ -374,6 +376,17 @@ pub fn unperformable<Eng: Send + Sync + 'static>(engine: &Eng, dispatch: &Dispat
     {
         return Performed::gateway(refusal);
     }
+    if dispatch.authorizer.is_some() {
+        ::tracing::warn!(
+            api_id = %dispatch.request.api_id,
+            stage = %dispatch.request.stage_name,
+            route_key = %dispatch.route_key,
+            "this invoke is being served from a seam that carries no in-process transport, so \
+             the route's authorizer could not decide about it and nothing of the route is \
+             answered"
+        );
+        return Performed::gateway(json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None));
+    }
     if let Some(integration) = dispatch.integration.as_ref() {
         if integration.integration_type == crate::state::HTTP_PROXY_INTEGRATION_TYPE {
             if let Some(upstream) = resolved_uri(dispatch, integration) {
@@ -391,10 +404,17 @@ pub fn unperformable<Eng: Send + Sync + 'static>(engine: &Eng, dispatch: &Dispat
     Performed::gateway(json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None))
 }
 
-/// The integration's `IntegrationUri` with THIS stage's variables interpolated, or `None`
-/// when it names a variable the stage does not carry (or resolves past the length the
-/// member may hold), which names no backend at all. `None` also for an integration carrying
-/// no URI, which likewise names none.
+/// The integration's `IntegrationUri` resolved FOR THIS REQUEST: THIS stage's variables
+/// interpolated and the matched route's path parameters substituted, or `None` when it names
+/// a variable the stage does not carry (or resolves past the length the member may hold),
+/// which names no backend at all. `None` also for an integration carrying no URI, which
+/// likewise names none.
+///
+/// The two references are different languages and are resolved by their own readers: the
+/// stage's variables are `${stageVariables.<name>}` — the api's configuration of which
+/// backend each stage reaches — and the route's path variables are `{<name>}`, so a URI
+/// naming one reaches the backend path the REQUEST's own path names. A URI carrying neither
+/// — a Lambda function's ARN, a plain endpoint — resolves to itself.
 fn resolved_uri(dispatch: &Dispatch, integration: &Integration) -> Option<String> {
     let uri = integration
         .integration_uri
@@ -411,7 +431,18 @@ fn resolved_uri(dispatch: &Dispatch, integration: &Integration) -> Option<String
              or resolves past the length its member may hold, so it resolves to no backend"
         );
     }
-    resolved
+    let addressed =
+        resolve_path_variables(resolved.as_deref()?, &dispatch.request.path_parameters());
+    if addressed.is_none() {
+        ::tracing::warn!(
+            api_id = %dispatch.request.api_id,
+            stage = %dispatch.request.stage_name,
+            route_key = %dispatch.route_key,
+            "this route's integration URI resolves past the length its member may hold once \
+             the request's path parameters are substituted, so it resolves to no backend"
+        );
+    }
+    addressed
 }
 
 /// The deadline the integration gives its backend: its own `TimeoutInMillis`, which the
@@ -782,4 +813,92 @@ fn unanswered(dispatch: &Dispatch, unreached: Unreached) -> RtResponse {
         "refusing an invoke: this route's integration produced no response"
     );
     json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `REQUEST` authorizer in front of a route and the identity-source values its
+    /// decision is about, as a [`Dispatch`] carries them.
+    type Gate = (Authorizer, Vec<String>);
+
+    /// A dispatch of one `HTTP_PROXY` route, fronted by `authorizer` or by nothing.
+    fn dispatch(authorizer: Option<Gate>) -> Dispatch {
+        Dispatch {
+            request: ProxyRequest {
+                method: "GET".to_string(),
+                raw_path: "/orders".to_string(),
+                route_path: "/orders".to_string(),
+                route_segments: vec!["orders".to_string()],
+                raw_query_string: String::new(),
+                headers: crate::service::data_plane::FieldValues::new(),
+                query_parameters: crate::service::data_plane::FieldValues::new(),
+                body: Vec::new(),
+                route_key: "GET /orders".to_string(),
+                api_id: "gated".to_string(),
+                stage_name: "$default".to_string(),
+                stage_variables: ::std::collections::BTreeMap::new(),
+                region: "us-east-1".to_string(),
+                domain_name: "gated.execute-api.us-east-1.amazonaws.com".to_string(),
+            },
+            invocation: Invocation {
+                account_id: "000000000000".to_string(),
+                request_id: "0000000000000001".to_string(),
+                received: ::std::time::SystemTime::UNIX_EPOCH,
+                authorizer_context: None,
+                authorizer_principal: None,
+                admitted_jwt: None,
+            },
+            integration: Some(Integration {
+                integration_type: crate::state::HTTP_PROXY_INTEGRATION_TYPE.to_string(),
+                integration_uri: Some("https://origin.example.test/orders".to_string()),
+                ..Integration::default()
+            }),
+            authorizer,
+            throttle: None,
+            route_key: "GET /orders".to_string(),
+        }
+    }
+
+    /// RULE: a seam that cannot obtain the route's authorizer decision admits nothing — the
+    /// invoke is answered as the integration that produced no response, and the upstream the
+    /// integration names is not disclosed.
+    #[test]
+    fn a_seam_with_no_transport_answers_nothing_of_an_authorizer_gated_route() {
+        let engine = engine::InMemoryEngine::new();
+        // The rows differ along whether a `REQUEST` authorizer fronts the route, which is the
+        // one thing this seam cannot weigh: its decision is itself an invocation.
+        let gate = (
+            Authorizer {
+                authorizer_type: crate::state::AUTHORIZER_TYPE_REQUEST.to_string(),
+                ..Authorizer::default()
+            },
+            vec!["opaque-token".to_string()],
+        );
+        let cases: [(&str, Option<Gate>, u16); 2] = [
+            ("a route a REQUEST authorizer fronts", Some(gate), UNPLACEABLE_STATUS),
+            // The control: an open route is still sent to its upstream from here.
+            ("an open route", None, 307),
+        ];
+        for (case, authorizer, expected) in cases {
+            let performed = unperformable(&engine, &dispatch(authorizer));
+            let status = performed.response.status().as_u16();
+            assert_eq!(
+                status, expected,
+                "case {case:?}: expected {expected}, got {status}"
+            );
+            let location = performed.response.headers().get("location");
+            let disclosed = if expected == UNPLACEABLE_STATUS {
+                None
+            } else {
+                Some("https://origin.example.test/orders")
+            };
+            assert_eq!(
+                location, disclosed,
+                "case {case:?}: expected the upstream {disclosed:?} in Location, got \
+                 {location:?}"
+            );
+        }
+    }
 }

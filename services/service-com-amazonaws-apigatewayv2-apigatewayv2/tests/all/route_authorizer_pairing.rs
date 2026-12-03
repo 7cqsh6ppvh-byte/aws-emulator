@@ -89,9 +89,14 @@ async fn create_authorizer(
 }
 
 /// The route key a row asks for, written in the grammar `protocol_type` routes on.
+///
+/// A WEBSOCKET api's rows all name the route that serves the CONNECTION REQUEST: that api
+/// authorizes the connection, so an authorization type is settable on `$connect` alone
+/// (`websocket_route_authorization_is_connect_only.rs` owns that rule), and each row gets an
+/// api of its own, so the key is free.
 fn route_key(protocol_type: &str, case_index: usize) -> String {
     if protocol_type == "WEBSOCKET" {
-        return format!("action{case_index}");
+        return "$connect".to_string();
     }
     format!("GET /pairing-{case_index}")
 }

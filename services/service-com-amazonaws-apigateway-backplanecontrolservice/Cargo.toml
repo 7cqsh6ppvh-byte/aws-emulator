@@ -128,6 +128,13 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # generated client is needed, as the sibling apigatewayv2 service declares it for the same
 # hop.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# An `apiStages` entry of a usage plan names a stage of an API of the account, and not every
+# API of the account is a REST API: an HTTP or WebSocket API is the v2 service's record, so an
+# entry's `apiId` is resolved against that service over the in-process transport
+# (`state::api_stage_association`) rather than against a second reading of its store kept
+# here. Only the generated client is needed, as the sibling ec2/acm clients above are declared
+# for the same kind of hop.
+aws-sdk-apigatewayv2 = { version = "1", default-features = false }
 # A custom domain name PRESENTS the certificate Certificate Manager holds for its
 # `certificateArn`/`regionalCertificateArn`, and only that service knows whether the
 # certificate has been issued yet: the state of a certificate a create or an update names is

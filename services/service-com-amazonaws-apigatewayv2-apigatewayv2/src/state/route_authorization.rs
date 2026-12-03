@@ -130,14 +130,57 @@ pub fn validate_route_authorization(
     Ok(())
 }
 
+/// How API Gateway words the refusal of authorization set on a WEBSOCKET route other than
+/// the one that serves the connection request.
+///
+/// Fixed text in full: it names the route key authorization may be set on and interpolates
+/// nothing of the request.
+pub const CONNECT_ONLY_AUTHORIZATION_MESSAGE: &str =
+    "Currently, authorization is restricted to the $connect route only";
+
+/// Whether a route of an api of `protocol_type` whose key is `route_key` may carry the
+/// `authorization_type` the request asks for.
+///
+/// A WebSocket api authorizes the CONNECTION: the only call it serves that carries a request
+/// of its own is the opening handshake (`$connect` is the route "API Gateway invokes when a
+/// client connects to your API", [`super::route_request_parameters::CONNECT_ROUTE_KEY`]), and
+/// the frames that follow travel on a connection that was already admitted — so an
+/// authorization decision is settable on that route alone. Every other route of such an api
+/// is open ([`crate::state::DEFAULT_AUTHORIZATION_TYPE`], "NONE for open access"), and one
+/// asking for any other authorization type is refused
+/// [`CONNECT_ONLY_AUTHORIZATION_MESSAGE`].
+///
+/// An api of another protocol authorizes each REQUEST, so this narrowing says nothing about
+/// its routes: every route of an HTTP api carries the authorization it was given.
+///
+/// Shared by every writer of a route, so the create and a later update cannot differ; an
+/// update weighs the MERGED record, since it is the route as it ends up that has to hold
+/// together.
+pub fn validate_websocket_route_authorization(
+    protocol_type: &str,
+    route_key: &str,
+    authorization_type: &str,
+) -> Result<(), &'static str> {
+    if protocol_type != WEBSOCKET_PROTOCOL_TYPE {
+        return Ok(());
+    }
+    if authorization_type == DEFAULT_AUTHORIZATION_TYPE
+        || route_key == super::route_request_parameters::CONNECT_ROUTE_KEY
+    {
+        return Ok(());
+    }
+    Err(CONNECT_ONLY_AUTHORIZATION_MESSAGE)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::{
         authorizer_type_authorizing, invalid_authorizer_reference_message,
-        jwt_authorization_restriction, validate_route_authorization, CUSTOM_AUTHORIZATION_TYPE,
-        JWT_AUTHORIZATION_TYPE, UNRESOLVED_AUTHORIZER_MESSAGE,
+        jwt_authorization_restriction, validate_route_authorization,
+        validate_websocket_route_authorization, CONNECT_ONLY_AUTHORIZATION_MESSAGE,
+        CUSTOM_AUTHORIZATION_TYPE, JWT_AUTHORIZATION_TYPE, UNRESOLVED_AUTHORIZER_MESSAGE,
     };
     use crate::state::{Authorizer, AUTHORIZER_TYPE_JWT, AUTHORIZER_TYPE_REQUEST};
 
@@ -293,6 +336,54 @@ mod tests {
                 "case {authorization_type:?}: expected the association requirement, got \
                  {message:?}"
             );
+        }
+    }
+
+    /// RULE: a WEBSOCKET api authorizes the connection, so an authorization type other than
+    /// the open one is settable on the connection request's route alone; an api of another
+    /// protocol authorizes each request and is narrowed by nothing here.
+    #[test]
+    fn websocket_authorization_is_settable_only_on_the_connection_requests_route() {
+        // The rows span the parent api's protocol, the route key (the connection request's,
+        // each other reserved key, a key of the api's own naming, the empty key) and the
+        // whole modelled `AUTHORIZATION_TYPE_VALUES` catalog.
+        let cases: &[(&str, &str, &str, bool)] = &[
+            ("WEBSOCKET", "$connect", "AWS_IAM", true),
+            ("WEBSOCKET", "$connect", CUSTOM_AUTHORIZATION_TYPE, true),
+            ("WEBSOCKET", "$connect", JWT_AUTHORIZATION_TYPE, true),
+            ("WEBSOCKET", "$connect", "NONE", true),
+            ("WEBSOCKET", "$disconnect", "AWS_IAM", false),
+            ("WEBSOCKET", "$default", "AWS_IAM", false),
+            ("WEBSOCKET", "orders", "AWS_IAM", false),
+            ("WEBSOCKET", "orders", CUSTOM_AUTHORIZATION_TYPE, false),
+            ("WEBSOCKET", "orders", JWT_AUTHORIZATION_TYPE, false),
+            ("WEBSOCKET", "", "AWS_IAM", false),
+            // An open route is open on every key, so it is refused nowhere.
+            ("WEBSOCKET", "orders", "NONE", true),
+            ("WEBSOCKET", "$default", "NONE", true),
+            // Another protocol's routes authorize each request, which this says nothing
+            // about.
+            ("HTTP", "GET /orders", "AWS_IAM", true),
+            ("HTTP", "GET /orders", JWT_AUTHORIZATION_TYPE, true),
+            ("HTTP", "$connect", "AWS_IAM", true),
+        ];
+        for (protocol_type, route_key, authorization_type, expected) in cases {
+            let weighed =
+                validate_websocket_route_authorization(protocol_type, route_key, authorization_type);
+            assert_eq!(
+                weighed.is_ok(),
+                *expected,
+                "case ({protocol_type:?}, {route_key:?}, {authorization_type:?}): expected \
+                 accepted {expected}, got {weighed:?}"
+            );
+            if !*expected {
+                assert_eq!(
+                    weighed,
+                    Err(CONNECT_ONLY_AUTHORIZATION_MESSAGE),
+                    "case ({protocol_type:?}, {route_key:?}, {authorization_type:?}): expected \
+                     the one refusal sentence, got {weighed:?}"
+                );
+            }
         }
     }
 }

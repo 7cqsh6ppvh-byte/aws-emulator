@@ -384,6 +384,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // And the same narrowing of WHERE a WEBSOCKET api's authorization may sit that the
+        // create applies, read off the MERGED route: setting an authorization type on a
+        // route that is not the connection request's, and moving an authorized route onto
+        // another key, are both refused
+        // (`crate::state::validate_websocket_route_authorization`).
+        if let Err(message) = crate::state::validate_websocket_route_authorization(
+            &api.protocol_type,
+            &updated.route_key,
+            &updated.authorization_type,
+        ) {
+            return Err(bad_request(message));
+        }
+
         // And the merged record's target: a patch cannot move a route onto an integration
         // its api does not hold, exactly as the create cannot, nor onto a target that is
         // not a target at all. Checked before anything is written; the route exists here,

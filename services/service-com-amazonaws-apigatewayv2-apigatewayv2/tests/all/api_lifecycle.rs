@@ -918,12 +918,14 @@ fn route_cases(integration_id: &str, authorizer_id: &str) -> Vec<RouteCase> {
         },
         RouteCase {
             label: "path with a single variable",
-            // `CUSTOM` is the authorizer-backed type a WebSocket api's route may carry
-            // ("For WebSocket APIs, valid values are NONE …, AWS_IAM … and CUSTOM"), and
-            // the id names the authorizer this api holds.
+            // A route of a type that decides WITHOUT an authorizer may still reference one
+            // its api holds — the member is not cleared by the type — and the id names the
+            // authorizer this api minted. The authorizer-backed types themselves are
+            // settable only on this api's `$connect` route
+            // (`websocket_route_authorization_is_connect_only.rs`), which the row above
+            // carries.
             request: json!({
                 "routeKey": "DELETE /items/{id}",
-                "authorizationType": "CUSTOM",
                 "authorizerId": authorizer_id
             }),
         },

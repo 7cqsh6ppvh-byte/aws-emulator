@@ -15,7 +15,9 @@
 //!   $context.requestId" (`AccessLogSettings$Format`), and API Gateway accepts EITHER
 //!   identifier of the request in its place — the shared reading of which variables those are
 //!   ([`::service_common::api_gateway_access_logs::identifies_the_request`]), so the REST
-//!   plane of API Gateway and this one cannot require different things of one format;
+//!   plane of API Gateway and this one cannot require different things of one format. It is
+//!   also held to the length the SERVICE stores a format up to, which is the one rule of this
+//!   member the model does not carry and lives in [`super::access_log_format`];
 //! * the `DestinationArn` has to be an ARN: "the ARN of the CloudWatch Logs log group to
 //!   receive access logs" (`AccessLogSettings$DestinationArn`), so a value that is not one —
 //!   a bare log group name, say — names no destination at all.
@@ -54,9 +56,9 @@ fn access_log_format_refused(format: &str) -> String {
 }
 
 /// The clause this service states the errors found in an access log format under, which every
-/// such refusal opens with.
-const ACCESS_LOG_FORMAT_ERRORS_PREFIX: &str = "The following errors are found in Access Log \
-     Format: ";
+/// such refusal opens with — the length refusal in [`super::access_log_format`] included.
+pub(super) const ACCESS_LOG_FORMAT_ERRORS_PREFIX: &str = "The following errors are found in \
+     Access Log Format: ";
 
 /// Refuse `AccessLogSettings` the service would not configure logging from: see the module
 /// docs for the two rules this decides from the request alone.
@@ -68,6 +70,10 @@ const ACCESS_LOG_FORMAT_ERRORS_PREFIX: &str = "The following errors are found in
 /// `Ok(())` or the message for the operation's `BadRequestException`.
 pub fn validate_access_log_settings(settings: &wire::AccessLogSettings) -> Result<(), String> {
     if let Some(format) = settings.format.as_ref() {
+        // The length the service stores a format up to is weighed FIRST: it is a property of
+        // the whole value, so a format past it is refused whatever it says
+        // ([`super::access_log_format`]).
+        super::access_log_format::validate_access_log_format_length(format)?;
         if !::service_common::api_gateway_access_logs::identifies_the_request(format) {
             return Err(access_log_format_refused(format));
         }

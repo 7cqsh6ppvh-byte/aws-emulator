@@ -277,10 +277,16 @@ fn patch_rows() -> Vec<PatchRow> {
         },
         PatchRow {
             case: "the route key moves to a key no other route holds",
-            // A route that moves OFF `$connect` gives up its request parameters in the same
-            // patch: only that route may declare any, so the merged record could not carry
-            // both.
-            patch: json!({ "routeKey": "broadcast", "requestParameters": {} }),
+            // A route that moves OFF `$connect` gives up its request parameters AND its
+            // authorization in the same patch: only that route may declare any of either, so
+            // the merged record could not carry them
+            // (`crate::state::route_request_parameters`,
+            // `websocket_route_authorization_is_connect_only.rs`).
+            patch: json!({
+                "routeKey": "broadcast",
+                "requestParameters": {},
+                "authorizationType": "NONE"
+            }),
         },
         PatchRow {
             case: "the route key is re-sent unchanged",
@@ -305,10 +311,13 @@ fn patch_rows() -> Vec<PatchRow> {
         },
         PatchRow {
             case: "several members of different types at once",
+            // Moving off `$connect` gives up the authorization that route alone may carry,
+            // as the row above does.
             patch: json!({
                 "routeKey": "$disconnect",
                 "apiKeyRequired": false,
                 "operationName": "disconnect",
+                "authorizationType": "NONE",
                 "authorizationScopes": ["scope/three"],
                 "requestModels": { "default": "Other", "extra": "Empty" },
                 "requestParameters": {}

@@ -355,6 +355,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let authorization_type = input
             .authorization_type
             .unwrap_or_else(|| crate::state::DEFAULT_AUTHORIZATION_TYPE.to_string());
+        // And a WEBSOCKET api narrows WHICH of its routes may carry one at all: a WebSocket
+        // api authorizes the CONNECTION, so an authorization decision is settable on the
+        // route that serves the opening handshake alone
+        // (`crate::state::validate_websocket_route_authorization`). Checked BEFORE an id is
+        // minted, so a refused create leaves the api's routes exactly as they were.
+        if let Err(message) = crate::state::validate_websocket_route_authorization(
+            &api.protocol_type,
+            &route_key,
+            &authorization_type,
+        ) {
+            return Err(bad_request(message));
+        }
         // The same requirement every writer of a route enforces: a route whose
         // authorization is decided by an `Authorizer` resource has to be associated with
         // one of its own api that can make that decision — an authorizer the api holds, of
