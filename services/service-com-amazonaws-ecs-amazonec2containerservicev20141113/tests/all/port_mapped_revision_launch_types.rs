@@ -228,7 +228,7 @@ fn rows() -> Vec<Row> {
                 "requiresCompatibilities": ["FARGATE"],
             }),
             requires: &["FARGATE"],
-            expected: &["EC2", "FARGATE"],
+            expected: &["EC2", "FARGATE", "MANAGED_INSTANCES"],
         },
     ]
 }
@@ -324,7 +324,7 @@ async fn the_launch_type_gate_admits_exactly_what_the_revision_reports() {
                 ],
                 "requiresCompatibilities": ["FARGATE"],
             }),
-            &["EC2", "FARGATE"],
+            &["EC2", "FARGATE", "MANAGED_INSTANCES"],
         ),
     ];
 

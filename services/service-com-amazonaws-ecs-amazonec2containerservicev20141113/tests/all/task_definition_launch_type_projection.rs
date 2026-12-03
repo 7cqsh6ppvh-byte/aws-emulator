@@ -10,8 +10,8 @@
 //! `MANAGED_INSTANCES`), reported in the order a recorded ECS projection carries them —
 //! `EXTERNAL`, `EC2`, `FARGATE`, `MANAGED_INSTANCES` — and filtered by the stored revision's
 //! own parameters. The capacity Amazon ECS provisions and operates for a cluster is reported
-//! for an `awsvpc` revision that left its launch types open, since a placement reaches that
-//! capacity only through a capacity provider
+//! for an `awsvpc` revision that asks for no storage only Fargate presents a task with,
+//! whatever the registration pinned
 //! ([`crate::managed_instances_compatibility`] tables that arm).
 //!
 //! The rows span what the rule generalises over: the network mode (each member of
@@ -183,7 +183,7 @@ fn rows() -> Vec<Row> {
                 "memory": TASK_MEMORY,
                 "requiresCompatibilities": ["FARGATE"],
             }),
-            expected: &["EC2", "FARGATE"],
+            expected: &["EC2", "FARGATE", "MANAGED_INSTANCES"],
             requires: &["FARGATE"],
         },
         Row {

@@ -239,9 +239,7 @@ impl TaskDefinitionRecord {
     /// reported separately and unchanged: the derived list neither adds a launch type the
     /// revision's parameters do not support nor withholds one they do, so it is never an
     /// echo of the request — and it does not read which capacity providers the account
-    /// happens to hold either. For the ONE launch type no placement may name outright,
-    /// what the registration pinned is itself a stored parameter of the revision and is
-    /// read as such ([`TaskDefinitionRecord::admits_managed_instances`]).
+    /// happens to hold either.
     pub fn compatibilities(&self) -> Vec<String> {
         let awsvpc = self.runs_awsvpc();
         COMPATIBILITY_ORDER
@@ -293,29 +291,24 @@ impl TaskDefinitionRecord {
     ///   ("If the network mode is `awsvpc`, the task is allocated an elastic network
     ///   interface"), so a revision whose task runs in any other mode — the documented
     ///   default, `bridge`, `host` or `none` — is not validated against it.
-    /// * the registration left the launch types OPEN, or asked for this one by name.
-    ///   `requiresCompatibilities` is "the task launch types the task definition was
-    ///   validated against": the launch types a placement may name OUTRIGHT
-    ///   ([`PLACEMENT_LAUNCH_TYPES`]) are validated for whatever the registration pinned,
-    ///   because any placement can ask for them, while this capacity is reached only
-    ///   through a capacity provider (`RunTask$launchType`: "If you want to use Amazon ECS
-    ///   Managed Instances, you must use the `capacityProviderStrategy` request parameter
-    ///   and omit the `launchType` request parameter"), so a registration that pinned the
-    ///   launch types it must run on without naming this one was validated against those
-    ///   and not against this. RECORDED behaviour: an `awsvpc` revision that pins nothing
-    ///   reports this launch type, and one pinned to Fargate does not.
+    /// * it asks for no storage only Fargate presents a task with. Task-level ephemeral
+    ///   storage "is used to expand the total amount of ephemeral storage available,
+    ///   beyond the default amount, for tasks hosted on Fargate", and its own doc names the
+    ///   Fargate platform versions a task declaring it needs, so a revision that asks for it
+    ///   was validated against that capacity's storage and not against the instances Amazon
+    ///   ECS provisions here. RECORDED behaviour: an `awsvpc` revision that declares none
+    ///   reports this launch type, and one that declares it does not.
     ///
-    /// Nothing here reads the account's own capacity providers: which launch types a
-    /// revision was validated against is a property of the revision
+    /// What the registration PINNED in `requiresCompatibilities` is not read: that member is
+    /// what the registration asked to be VALIDATED against, while this list is what the
+    /// revision's own parameters support — recorded `awsvpc` revisions pinned to Fargate
+    /// alone report this launch type beside it. Nothing here reads the account's own capacity
+    /// providers either: which launch types a revision was validated against is a property of
+    /// the revision
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::holds_managed_instances_capacity`]
     /// is the different question of whether such capacity exists).
     pub fn admits_managed_instances(&self) -> bool {
-        self.runs_awsvpc()
-            && (self.requires_compatibilities.is_empty()
-                || self
-                    .requires_compatibilities
-                    .iter()
-                    .any(|asked| asked == LAUNCH_TYPE_MANAGED_INSTANCES))
+        self.runs_awsvpc() && self.ephemeral_storage.is_none()
     }
 
     /// Whether an image this revision's containers run can be fetched only AS the task

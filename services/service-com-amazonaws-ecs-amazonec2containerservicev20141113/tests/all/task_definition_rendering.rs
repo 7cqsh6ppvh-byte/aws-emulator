@@ -676,7 +676,7 @@ async fn compatibilities_read_back_in_the_launch_type_order_ecs_reports() {
                 "memory": "1024",
                 "requiresCompatibilities": ["FARGATE"],
             }),
-            vec!["EC2", "FARGATE"],
+            vec!["EC2", "FARGATE", "MANAGED_INSTANCES"],
         ),
         // What the registration ASKED to be validated against does not reorder the derived
         // list: a launch type it names is reported in the position the order above gives it,

@@ -8,8 +8,9 @@
 //! capability can serve contributes that capability's attribute, and the list is reported
 //! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need,
 //! container by container and feature by feature, then the ones the revision as a whole
-//! needs — the task role's, the execution role's image pull, and the task-networking pair
-//! last. A capability two features need is reported ONCE, where it was first derived.
+//! needs — the task role's, the execution role's image pull, the task-networking pair and
+//! the Docker remote-API version the startup-ordering feature is served by last. A
+//! capability two features need is reported ONCE, where it was first derived.
 
 use super::*;
 
@@ -34,6 +35,47 @@ pub const ATTRIBUTE_EXECUTION_ROLE_ECR_PULL: &str = "ecs.capability.execution-ro
 /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]).
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_19: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.19";
+
+/// The capability a container instance publishes when its agent PROBES a container's own
+/// health check and reports what it finds, as the agent publishes it
+/// (`ecs.capability.container-health-check`). The `HealthCheck` doc: "The Amazon ECS
+/// container agent only monitors and reports on the health checks specified in the task
+/// definition" and "Container health checks require version `1.17.0` or greater of the
+/// Amazon ECS container agent" — so only an instance whose agent publishes this can run a
+/// container that declares one.
+pub const ATTRIBUTE_CONTAINER_HEALTH_CHECK: &str = "ecs.capability.container-health-check";
+
+/// The capability a container instance publishes when its agent can hold a container's
+/// start or stop back for ANOTHER container of the same task
+/// (`ecs.capability.container-ordering`) — what the startup-ordering members declare
+/// ([`declares_startup_ordering`]). `ContainerDefinition$dependsOn`: "the container
+/// instances require at least version 1.26.0 of the container agent to turn on container
+/// dependencies", the same floor `startTimeout` and `stopTimeout` state, so the three
+/// members need one capability between them.
+pub const ATTRIBUTE_CONTAINER_ORDERING: &str = "ecs.capability.container-ordering";
+
+/// The Docker remote-API version a container instance needs to hold a container's start or
+/// stop back for another, beside [`ATTRIBUTE_CONTAINER_ORDERING`] — the agent version that
+/// feature's own members require is far newer than the one a log configuration needs
+/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]), and this is the API version recorded Amazon ECS
+/// responses pair it with.
+pub const ATTRIBUTE_DOCKER_REMOTE_API_1_29: &str =
+    "com.amazonaws.ecs.capability.docker-remote-api.1.29";
+
+/// Whether `container` declares the ORDER its task's containers start and stop in: a
+/// dependency on another container of the same task (`ContainerDefinition$dependsOn`), or
+/// one of the two waits that dependency is resolved under — `startTimeout` ("Time duration
+/// (in seconds) to wait before giving up on resolving dependencies for a container") and
+/// `stopTimeout`. Each of the three documents the SAME container-agent floor, so one
+/// capability answers for all three ([`ATTRIBUTE_CONTAINER_ORDERING`]).
+pub(super) fn declares_startup_ordering(container: &ContainerDefinition) -> bool {
+    container
+        .depends_on
+        .as_ref()
+        .is_some_and(|dependencies| !dependencies.is_empty())
+        || container.start_timeout.is_some()
+        || container.stop_timeout.is_some()
+}
 
 /// Whether `value_from` names a Secrets Manager secret rather than a Systems Manager
 /// parameter. The `Secret$valueFrom` doc: "the full ARN of the Secrets Manager secret or
@@ -63,6 +105,14 @@ pub(super) fn container_required_attributes(
     has_execution_role: bool,
     out: &mut Vec<String>,
 ) {
+    // A container the agent probes, and one whose start or stop waits on another
+    // container of the task, each need the agent capability that feature is served by.
+    if container.health_check.is_some() {
+        require(out, ATTRIBUTE_CONTAINER_HEALTH_CHECK.to_string());
+    }
+    if declares_startup_ordering(container) {
+        require(out, ATTRIBUTE_CONTAINER_ORDERING.to_string());
+    }
     if let Some(logging) = container.log_configuration.as_ref() {
         // Configuring a log driver at all needs the Docker remote-API version that
         // carries a log configuration, and passing the driver its own `options` the
@@ -145,7 +195,11 @@ impl TaskDefinitionRecord {
     /// [`ATTRIBUTE_ENV_FILES_S3`]; a privileged container needs
     /// [`ATTRIBUTE_PRIVILEGED_CONTAINER`]; a `firelensConfiguration` needs the log-router
     /// capability of the router kind it names ([`ATTRIBUTE_FIRELENS_PREFIX`]); a
-    /// `taskRoleArn` needs [`ATTRIBUTE_TASK_IAM_ROLE`]; such an image TOGETHER with an
+    /// `taskRoleArn` needs [`ATTRIBUTE_TASK_IAM_ROLE`]; a container the agent PROBES
+    /// (`healthCheck`) needs [`ATTRIBUTE_CONTAINER_HEALTH_CHECK`]; one whose start or stop
+    /// waits on another container of the task ([`declares_startup_ordering`]) needs
+    /// [`ATTRIBUTE_CONTAINER_ORDERING`] and the Docker remote-API version that feature is
+    /// served by ([`ATTRIBUTE_DOCKER_REMOTE_API_1_29`]); such an image TOGETHER with an
     /// `executionRoleArn` needs [`ATTRIBUTE_EXECUTION_ROLE_ECR_PULL`], the pull made as
     /// that role; and the `awsvpc` network mode needs [`ATTRIBUTE_TASK_ENI`] with the
     /// Docker remote-API version that carries task networking. Each name is FIXED text
@@ -179,6 +233,15 @@ impl TaskDefinitionRecord {
         if self.network_mode == NETWORK_MODE_AWSVPC {
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_18.to_string());
             require(&mut names, ATTRIBUTE_TASK_ENI.to_string());
+        }
+        // The Docker remote-API version the startup-ordering feature is served by is
+        // derived LAST, after the task-level attributes, as a recorded list carries it.
+        if self
+            .container_definitions
+            .iter()
+            .any(declares_startup_ordering)
+        {
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_29.to_string());
         }
         if names.is_empty() {
             return None;

@@ -15,21 +15,25 @@
 //!   network interface ("If the network mode is `awsvpc`, the task is allocated an elastic
 //!   network interface"), so a revision running in the documented default, `bridge`, `host`
 //!   or `none` reports nothing about it;
-//! * the registration left its launch types OPEN, or named this one in
-//!   `requiresCompatibilities` ("The task launch types the task definition was validated
-//!   against"). The launch types a placement may name OUTRIGHT are validated for whatever
-//!   the registration pinned, because any placement can ask for them; this capacity is
-//!   reached only through a capacity provider (`RunTask$launchType`: "If you want to use
-//!   Amazon ECS Managed Instances, you must use the `capacityProviderStrategy` request
-//!   parameter and omit the `launchType` request parameter"), so a registration pinned to
-//!   other launch types was validated against those and not against this.
+//! * it asks for no storage only Fargate presents a task with. Task-level ephemeral storage
+//!   "is used to expand the total amount of ephemeral storage available, beyond the default
+//!   amount, for tasks hosted on Fargate", so a revision that declares it was validated
+//!   against that capacity's storage rather than against the instances Amazon ECS provisions
+//!   and operates for the cluster.
+//!
+//! What the registration PINNED in `requiresCompatibilities` is NOT read: that member is the
+//! validation the registration asked for, while this list is what the revision's own
+//! parameters support, so an `awsvpc` revision pinned to Fargate alone reports this launch
+//! type beside it.
 //!
 //! The rows span what the rule generalises over:
 //!
 //! * the NETWORK MODE: the documented default, each member of the `NetworkMode` enum, and
 //!   `awsvpc` with and without a task size;
 //! * what the registration PINNED (`requiresCompatibilities`): nothing, another launch type
-//!   alone, managed instances alone, and managed instances beside another launch type;
+//!   alone, managed instances alone, and managed instances beside another launch type — none
+//!   of which moves the answer;
+//! * whether the revision asks for task-level EPHEMERAL STORAGE;
 //! * whether the ACCOUNT holds a managed-instances capacity provider, which the derivation
 //!   does not read: the same rows are registered against an account that created one and
 //!   against one that created none, and both report the same list;
@@ -65,6 +69,10 @@ const TASK_MEMORY: &str = "1024";
 
 /// The launch type this suite is about.
 const MANAGED_INSTANCES: &str = "MANAGED_INSTANCES";
+
+/// The smallest task-level ephemeral storage a registration may ask for, from
+/// `EphemeralStorage$sizeInGiB` ("The minimum supported value is `21` GiB").
+const MIN_EPHEMERAL_STORAGE_GIB: i32 = 21;
 
 /// The `compatibilities` of one projection, in the order it reports them.
 fn compatibilities(definition: &Value, case: &str) -> Vec<String> {
@@ -186,8 +194,8 @@ fn rows() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             json!({"networkMode": "bridge", "requiresCompatibilities": [MANAGED_INSTANCES]}),
             vec!["EXTERNAL", "EC2"],
         ),
-        // A pin that names OTHER launch types is the validation the registration asked for,
-        // and this launch type is not among them.
+        // A pin that names OTHER launch types is the validation the registration asked for;
+        // the derived list is what the revision's parameters support, so it is unmoved.
         (
             "awsvpc pinned to Fargate alone",
             json!({
@@ -196,7 +204,7 @@ fn rows() -> Vec<(&'static str, Value, Vec<&'static str>)> {
                 "memory": TASK_MEMORY,
                 "requiresCompatibilities": ["FARGATE"],
             }),
-            vec!["EC2", "FARGATE"],
+            vec!["EC2", "FARGATE", MANAGED_INSTANCES],
         ),
         (
             "awsvpc pinned to the caller's own capacity alone",
@@ -205,6 +213,28 @@ fn rows() -> Vec<(&'static str, Value, Vec<&'static str>)> {
                 "cpu": TASK_CPU,
                 "memory": TASK_MEMORY,
                 "requiresCompatibilities": ["EC2"],
+            }),
+            vec!["EC2", "FARGATE", MANAGED_INSTANCES],
+        ),
+        // Storage only Fargate presents a task with is what DOES move the answer.
+        (
+            "awsvpc asking for task-level ephemeral storage",
+            json!({
+                "networkMode": "awsvpc",
+                "cpu": TASK_CPU,
+                "memory": TASK_MEMORY,
+                "ephemeralStorage": {"sizeInGiB": MIN_EPHEMERAL_STORAGE_GIB},
+            }),
+            vec!["EC2", "FARGATE"],
+        ),
+        (
+            "awsvpc asking for task-level ephemeral storage, pinned to managed instances",
+            json!({
+                "networkMode": "awsvpc",
+                "cpu": TASK_CPU,
+                "memory": TASK_MEMORY,
+                "ephemeralStorage": {"sizeInGiB": MIN_EPHEMERAL_STORAGE_GIB},
+                "requiresCompatibilities": [MANAGED_INSTANCES],
             }),
             vec!["EC2", "FARGATE"],
         ),
@@ -240,10 +270,10 @@ fn rows() -> Vec<(&'static str, Value, Vec<&'static str>)> {
 }
 
 /// RULE: a revision reports the capacity Amazon ECS operates for a cluster when its task runs
-/// under `awsvpc` networking and the registration did not pin its launch types to others —
+/// under `awsvpc` networking and asks for no storage only Fargate presents a task with —
 /// in an account that created no capacity provider of that class.
 #[tokio::test]
-async fn the_launch_type_follows_the_network_mode_and_what_the_registration_pinned() {
+async fn the_launch_type_follows_the_network_mode_and_the_storage_the_revision_asks_for() {
     let router = service();
 
     for (index, (case, mut request, expected)) in rows().into_iter().enumerate() {
@@ -379,8 +409,8 @@ async fn naming_the_launch_type_in_a_placement_stays_refused() {
     let case = "setup";
     create_managed_instances_capacity(&router, "migatecluster", "migate", case).await;
 
-    // Two revisions of the same `awsvpc` shape that differ only in what they pinned, so one
-    // reports the launch type and the other does not.
+    // Two revisions of the same `awsvpc` shape that differ only in what they pinned, both of
+    // which report the launch type.
     for (family, requires) in [
         ("migateopen", json!([])),
         ("migatepinned", json!(["FARGATE"])),
@@ -399,8 +429,8 @@ async fn naming_the_launch_type_in_a_placement_stays_refused() {
     }
 
     for (case, family) in [
-        ("a revision that reports the launch type", "migateopen"),
-        ("a revision that does not", "migatepinned"),
+        ("a revision registered with its launch types open", "migateopen"),
+        ("a revision pinned to another launch type", "migatepinned"),
     ] {
         let (code, message) = refusal(
             &router,

@@ -12,9 +12,9 @@
 //! definition against"), which is reported separately and unchanged. The launch types the
 //! derived list is drawn from are every member of the `Compatibility` enum, reported in the
 //! order a recorded ECS projection carries them — `EXTERNAL`, `EC2`, `FARGATE`,
-//! `MANAGED_INSTANCES`. The one exception to "whether or not the registration asked" is the
-//! managed-instances capacity no placement may name outright, which a registration that
-//! pinned its launch types without naming it was not validated against
+//! `MANAGED_INSTANCES`. The managed-instances capacity no placement may name outright is
+//! derived from the revision's parameters the same way, so a registration that pinned its
+//! launch types without naming it still reports it
 //! ([`crate::managed_instances_compatibility`] is that half of the rule).
 //!
 //! Which of those launch types a PLACEMENT may name is the narrower question: a
@@ -152,7 +152,7 @@ async fn compatibilities_report_only_the_launch_types_the_revision_supports() {
             network_mode: Some("awsvpc"),
             task_size: true,
             requires: &["FARGATE"],
-            expected: &["EC2", "FARGATE"],
+            expected: &["EC2", "FARGATE", "MANAGED_INSTANCES"],
         },
         Row {
             case: "awsvpc without a task size, asking for managed instances",
@@ -280,7 +280,7 @@ async fn the_derived_list_ignores_the_shape_of_the_container_list() {
 
     // (what the registration asks to be validated against, what the revision must report).
     let asks: [(&[&str], &[&str]); 2] = [
-        (&["FARGATE"], &["EC2", "FARGATE"]),
+        (&["FARGATE"], &["EC2", "FARGATE", "MANAGED_INSTANCES"]),
         (
             &["FARGATE", "MANAGED_INSTANCES"],
             &["EC2", "FARGATE", "MANAGED_INSTANCES"],
