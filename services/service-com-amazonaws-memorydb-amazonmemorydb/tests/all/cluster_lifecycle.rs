@@ -42,6 +42,13 @@ use std::time::Duration;
 #[path = "cluster_lifecycle/snapshots.rs"]
 mod snapshots;
 
+/// What a served cluster's RESP wire SAYS — the identity it announces, the identity it
+/// reports a session as, and how it words an ACL refusal. A child module of this suite for
+/// the same reason [`snapshots`] is: it drives this suite's harness (the router, the served
+/// cluster, the RESP session) rather than standing up a second one.
+#[path = "cluster_lifecycle/resp_engine_identity_and_acl.rs"]
+mod resp_engine_identity_and_acl;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
     ACCESS_CONTROL_PAGE_SIZE_WINDOW, CLUSTER_PAGE_SIZE_WINDOW,
@@ -1854,8 +1861,10 @@ async fn a_published_cluster_endpoint_serves_resp_from_the_clusters_own_keyspace
         };
         assert_eq!(
             field("server").as_ref().map(Resp::text),
-            Some(*want_engine),
-            "case {case:?}: HELLO must name the engine the control plane reports, got {hello:?}"
+            Some("redis"),
+            "case {case:?}: HELLO must name the server MemoryDB serves on every cluster, \
+             whichever engine the control plane reports — the engine FAMILY is announced by \
+             INFO's own family-version line ([`resp_engine_identity_and_acl`]), got {hello:?}"
         );
         assert_eq!(
             field("version").as_ref().map(Resp::text),

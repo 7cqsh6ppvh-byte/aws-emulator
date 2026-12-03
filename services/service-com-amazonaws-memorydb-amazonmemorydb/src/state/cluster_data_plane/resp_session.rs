@@ -53,6 +53,33 @@ const READ_CHUNK: usize = 16 * 1024;
 /// The protocol version this server speaks, which is the one a `HELLO` may ask for.
 const PROTOCOL_VERSION: i64 = 2;
 
+/// What a MemoryDB cluster's engine names ITSELF in the `HELLO` handshake, whichever engine
+/// the control plane reports for the cluster.
+///
+/// MemoryDB serves a Redis-OSS-compatible server on every cluster, so the `server` field of
+/// the handshake carries that one name on a Valkey cluster exactly as on a Redis OSS one — a
+/// client fingerprinting the handshake is told the protocol family it is speaking, and not
+/// which engine line the control plane provisioned. WHICH family that is, a client reads off
+/// `INFO`'s own family-version line ([`Session::info`]).
+const HANDSHAKE_SERVER_NAME: &str = crate::state::ENGINE_REDIS;
+
+/// The commands this plane serves BESIDE the ones the shared catalog carries
+/// ([`commands::CATALOG`]), each with the arity, key list and ACL categories the engine's own
+/// record gives it.
+///
+/// `ACL` is the container command through which a client asks the engine about the access
+/// control it is subject to. A MemoryDB cluster's ACL is the CONTROL plane's (`CreateACL` /
+/// `UpdateACL`), so the subcommands that would edit it are not served; the one that reports
+/// what the SESSION is subject to is, which is what a client confirms its identity with
+/// after an `AUTH`.
+const OWN_COMMANDS: &[commands::CommandSpec] = &[commands::CommandSpec {
+    name: "acl",
+    arity: -2,
+    write: false,
+    keys: None,
+    categories: &["slow"],
+}];
+
 /// What every session on one cluster's socket is served from.
 #[derive(Clone)]
 pub struct ClusterSocket {
@@ -205,7 +232,7 @@ impl Session {
                 true,
             );
         }
-        let Some(spec) = commands::spec(&name) else {
+        let Some(spec) = command_spec(&name) else {
             // Quoted back as the client sent it.
             return (Some(commands::unknown_command(arguments)), false);
         };
@@ -262,18 +289,11 @@ impl Session {
             );
         }
         let keys = commands::command_keys(spec, arguments);
-        if let Some(refused) = keys
+        if keys
             .iter()
-            .find(|key| !identity.rules.allows_key(key, spec.write))
+            .any(|key| !identity.rules.allows_key(key, spec.write))
         {
-            return (
-                Some(Reply::Error(format!(
-                    "NOPERM User {} has no permissions to access one of the keys used as \
-                     arguments: {refused}",
-                    identity.user_name
-                ))),
-                false,
-            );
+            return (Some(Reply::Error(NO_PERMISSION_FOR_A_KEY.to_string())), false);
         }
         let reply = match spec.name {
             "ping" => match arguments.len() {
@@ -291,18 +311,19 @@ impl Session {
                 Ok(_) => Reply::Error("ERR DB index is out of range".to_string()),
                 Err(_) => Reply::Error("ERR value is not an integer or out of range".to_string()),
             },
+            "acl" => self.acl_command(&identity, arguments),
             "client" => self.client_command(arguments),
             "command" => command_command(arguments),
             "info" => Reply::Bulk(self.info(&facts).into_bytes()),
             "config" => self.config_command(&facts, arguments),
             "cluster" => self.cluster_command(arguments),
             // The engine's own slow log is not served: nothing of this cluster records
-            // one, so a client is told the subcommand is not served rather than answered
-            // an empty log it could read as "nothing was slow".
-            "slowlog" => Reply::Error(format!(
-                "ERR unknown command '{}', with args beginning with: ",
-                String::from_utf8_lossy(&arguments[0])
-            )),
+            // one, so a client is told the command is not served rather than answered an
+            // empty log it could read as "nothing was slow". The refusal is the engine's
+            // OWN unknown-command reply, built by the one formatter every other
+            // unserved command is refused with, so it quotes the request the way a
+            // client sent it instead of a second spelling of the same message.
+            "slowlog" => commands::unknown_command(arguments),
             _ => {
                 let now = SystemTime::now();
                 let limits = facts.limits;
@@ -385,7 +406,9 @@ impl Session {
         }
         Reply::Array(vec![
             Reply::text("server"),
-            Reply::text(facts.engine.clone()),
+            // What the engine calls ITSELF, which is the protocol family and not the engine
+            // line the control plane provisioned ([`HANDSHAKE_SERVER_NAME`]).
+            Reply::text(HANDSHAKE_SERVER_NAME),
             Reply::text("version"),
             Reply::text(facts.engine_version.clone()),
             Reply::text("proto"),
@@ -401,6 +424,26 @@ impl Session {
             Reply::text("modules"),
             Reply::Array(Vec::new()),
         ])
+    }
+
+    /// `ACL WHOAMI`: which user the connection is acting as, as the engine reports it.
+    ///
+    /// The name is the SESSION's own identity — the user its last `AUTH` made it, or the
+    /// cluster's default user where it has not authenticated — so a client that re-authed a
+    /// pooled connection is told the identity its next command will really be judged as.
+    ///
+    /// The subcommands that would EDIT the access control are not served: a MemoryDB
+    /// cluster's users and ACLs are the control plane's resources (`CreateUser`,
+    /// `UpdateUser`, `CreateACL`), so one a client asks the engine for is answered the
+    /// container's own unknown-subcommand refusal rather than silently accepted.
+    fn acl_command(&self, identity: &Identity, arguments: &[Vec<u8>]) -> Reply {
+        match String::from_utf8_lossy(&arguments[1])
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "whoami" => Reply::text(identity.user_name.clone()),
+            _unknown => unknown_subcommand(arguments, "ACL"),
+        }
     }
 
     /// `CLIENT ID | SETNAME | GETNAME | SETINFO | INFO`: the connection's own metadata,
@@ -502,7 +545,8 @@ impl Session {
         let keys = keyspace.len(now);
         let used = keyspace.used_bytes();
         format!(
-            "# Server\r\nredis_version:{version}\r\nserver_name:{engine}\r\nredis_mode:cluster\r\n\
+            "# Server\r\nredis_version:{version}\r\nserver_name:{engine}\r\n{family_version}\
+             redis_mode:cluster\r\n\
              \r\n# Clients\r\nconnected_clients:1\r\n\
              \r\n# Memory\r\nused_memory:{used}\r\nmaxmemory:{maxmemory}\r\n\
              \r\n# Stats\r\ntotal_commands_processed:{commands}\r\nkeyspace_hits:{hits}\r\n\
@@ -512,6 +556,7 @@ impl Session {
              \r\n# Keyspace\r\ndb0:keys={keys},expires=0,avg_ttl=0\r\n",
             version = facts.engine_version,
             engine = facts.engine,
+            family_version = family_version_line(facts),
             maxmemory = facts.limits.max_bytes,
             commands = keyspace.commands_processed,
             hits = keyspace.keyspace_hits,
@@ -586,22 +631,49 @@ impl Session {
     }
 }
 
+/// The record of the command `name` as this plane serves it: the shared catalog's
+/// ([`commands::spec`]), and MemoryDB's own entries beside it — so a command this plane
+/// answers is dispatched with an arity, a key list and the ACL categories of its own, rather
+/// than being refused as one the engine does not have.
+fn command_spec(name: &str) -> Option<&'static commands::CommandSpec> {
+    commands::spec(name).or_else(|| OWN_COMMANDS.iter().find(|spec| spec.name == name))
+}
+
+/// The `INFO` line that announces the engine FAMILY the control plane reports for a cluster,
+/// carrying the version it reports with it — and nothing at all for a cluster whose family
+/// the Redis-OSS version line already names.
+///
+/// A MemoryDB cluster's handshake names the Redis-OSS-compatible server it serves
+/// ([`HANDSHAKE_SERVER_NAME`]) whatever engine it runs, so this line is where a client that
+/// asks which family the cluster really runs reads it: a Valkey cluster carries its own
+/// family's version line, and a Redis OSS one carries none.
+fn family_version_line(facts: &ClusterFacts) -> String {
+    match facts.engine == crate::state::ENGINE_VALKEY {
+        true => format!("valkey_version:{}\r\n", facts.engine_version),
+        false => String::new(),
+    }
+}
+
+/// What a session is refused a command with when one of the KEYS it names is outside the key
+/// patterns of the user the session acts as.
+///
+/// Fixed text: it names neither the user nor the key nor the command, which is what keeps a
+/// refusal about the keyspace out of the reply's own words. A refusal about the COMMAND is a
+/// different class and names both the user and the command it ran.
+const NO_PERMISSION_FOR_A_KEY: &str = "NOPERM No permissions to access a key";
+
 /// `COMMAND` / `COMMAND COUNT` / `COMMAND DOCS`: how many commands this server serves,
 /// counted off the catalog itself so what it reports is what it runs.
 fn command_command(arguments: &[Vec<u8>]) -> Reply {
+    let served = || commands::CATALOG.iter().chain(OWN_COMMANDS);
     let subcommand = arguments
         .get(1)
         .map(|argument| String::from_utf8_lossy(argument).to_ascii_lowercase());
     match subcommand.as_deref() {
-        Some("count") => Reply::Integer(i64::try_from(commands::CATALOG.len()).unwrap_or(i64::MAX)),
+        Some("count") => Reply::Integer(i64::try_from(served().count()).unwrap_or(i64::MAX)),
         // The catalog as a list of its names, which is what a client asking for the whole
         // thing can be told about a server that publishes no per-command metadata.
-        None => Reply::Array(
-            commands::CATALOG
-                .iter()
-                .map(|spec| Reply::text(spec.name))
-                .collect(),
-        ),
+        None => Reply::Array(served().map(|spec| Reply::text(spec.name)).collect()),
         Some(_) => Reply::Array(Vec::new()),
     }
 }
