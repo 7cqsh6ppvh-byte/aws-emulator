@@ -160,7 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // What this call takes from `ctx` is the request's tracing header, which
-        // the not-found refusals below close with.
+        // the refusals below close with.
         let trace_root = crate::state::request_trace_root(&ctx.parts().headers);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
@@ -175,38 +175,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::Instant::now();
 
-        // `ResolverQueryLogConfigId` is "the ID of the query logging
-        // configuration that you want to associate a VPC with": the
-        // configuration the association would be made FOR is resolved BEFORE
-        // the VPC it would be made IN, so a request naming neither is refused
-        // for the configuration. A well-formed id this service holds no
-        // configuration under is a resource the caller cannot ADDRESS, not a
-        // member whose value breaks a modelled constraint, so it is reported as
-        // the missing resource every other operation that resolves this id
-        // reports it as (`crate::state::resolver_query_log_config_not_found`).
-        // The lock is released again so the write path below repeats this lookup
-        // under the lock it writes through.
-        {
-            let store = state.lock();
-            if !store
-                .resolver_query_log_configs
-                .contains_key(&input.resolver_query_log_config_id)
-            {
-                return Err(
-                    AssociateResolverQueryLogConfigErrorModeled::ResourceNotFoundException(
-                        crate::state::resolver_query_log_config_not_found(&trace_root),
-                    )
-                    .into(),
-                );
-            }
-        }
-
         // `ResourceId` is "the ID of an Amazon VPC that you want this query
         // logging configuration to log queries for" — a VPC of the caller's own
         // account, so the id is resolved against that account's Amazon EC2
         // inventory, the same resolution the endpoint write path makes for a
-        // `SubnetId`. Resolved with no lock of this service's store held, and
-        // before anything is written.
+        // `SubnetId`. It is resolved FIRST, before the configuration the
+        // association would be made FOR, so a request naming neither resource
+        // is refused for the VPC: the VPC is the member of an associate ANOTHER
+        // service's inventory owns, and what that inventory says about an id it
+        // does not hold is the sentence the caller is given
+        // (`crate::state::vpc_not_found`, the `InvalidParameterException` every
+        // write of this service reports an unresolvable VPC id under, as
+        // `AssociateResolverRule` and `AssociateFirewallRuleGroup` do).
+        // Resolved with no lock of this service's store held, and before
+        // anything is written.
         if let Some(unknown) =
             crate::state::unresolvable_vpc_id(&*self.engine, [input.resource_id.as_str()])
         {
@@ -220,9 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The configuration has to exist for the association to mean anything.
-        // The store was unlocked for the VPC resolution above, so the lookup is
-        // repeated under the lock this call writes through rather than asserted.
+        // `ResolverQueryLogConfigId` is "the ID of the query logging
+        // configuration that you want to associate a VPC with", resolved once
+        // the VPC is: the configuration has to exist for the association to
+        // mean anything. It is one of THIS service's own resources, so an id it
+        // holds no configuration under is the resource the caller cannot
+        // address, reported as the missing resource every other operation that
+        // resolves this id reports it as
+        // (`crate::state::resolver_query_log_config_not_found`).
         let Some(config) = store
             .resolver_query_log_configs
             .get(&input.resolver_query_log_config_id)

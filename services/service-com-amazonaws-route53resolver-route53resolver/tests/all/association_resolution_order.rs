@@ -5,18 +5,21 @@
 //!
 //! Two rules are pinned here.
 //!
-//! 1. A call that ASSOCIATES a Resolver resource with a VPC resolves, FIRST, the
-//!    resource its own recorded refusal names: the rule associate and the DNS
-//!    Firewall associate report the VPC the association would be made IN, so a
-//!    request naming neither is refused for the VPC, while the query-logging
-//!    associate reports the CONFIGURATION it would be made FOR. An id of one of
-//!    THIS service's own resources that the store holds nothing under is a
-//!    resource the caller cannot address, so it is refused as a missing
-//!    resource. The DNS Firewall slice reports a VPC the account holds nothing
-//!    under with the one body it answers for every resource a caller cannot
-//!    address — the coded can't-find sentence naming the id the request sent,
-//!    closed with the trace clause of the request — rather than with a
-//!    parameter-validation sentence of its own.
+//! 1. A call that ASSOCIATES a Resolver resource with a VPC resolves, FIRST,
+//!    the VPC the association would be made IN: that id belongs to the
+//!    account's Amazon EC2 inventory rather than to this service, so a request
+//!    naming neither resource is refused for the VPC by the rule associate, the
+//!    query-logging associate and the DNS Firewall associate alike. Each
+//!    reports it in the words and the class its own model and recorded refusal
+//!    give that fault: the rule and query-logging writes report the sentence
+//!    Amazon EC2 words for an id its inventory does not hold as an invalid
+//!    parameter, while the DNS Firewall slice, which models no
+//!    `InvalidParameterException`, reports the one body it answers for every
+//!    resource a caller cannot address — the coded can't-find sentence naming
+//!    the id the request sent, closed with the trace clause of the request. An
+//!    id of one of THIS service's own resources that the store holds nothing
+//!    under is a resource the caller cannot address, so once the VPC resolves
+//!    it is refused as a missing resource.
 //! 2. A call that addresses an association by the (configuration, VPC) PAIR it
 //!    was made from resolves the ASSOCIATION and nothing else, so every pair the
 //!    service holds no association for — including one whose configuration it
@@ -200,19 +203,17 @@ async fn a_firewall_associate_reports_an_unresolvable_vpc_with_the_coded_sentenc
     );
 }
 
-/// Each associate resolves, FIRST, the resource its own recorded refusal names:
-/// a request naming a VPC the account does not hold AND a resource this service
-/// holds nothing under is refused for the VPC by the rule and DNS Firewall
-/// associates, and for the CONFIGURATION by the query-logging associate.
+/// Each associate resolves, FIRST, the VPC the association would be made IN: a
+/// request naming a VPC the account does not hold AND a resource this service
+/// holds nothing under is refused for the VPC by all three associates.
 ///
 /// The three writes are `AssociateResolverRule`'s `VPCId`,
 /// `AssociateResolverQueryLogConfig`'s `ResourceId` and
-/// `AssociateFirewallRuleGroup`'s `VpcId`. The rule associate reports the VPC as
-/// an invalid parameter, in the sentence Amazon EC2 words for an id its
-/// inventory does not hold; the query-logging associate reports the
-/// configuration it cannot address as a MISSING RESOURCE, in that fault's coded
-/// sentence; the DNS Firewall associate reports the VPC it cannot address as a
-/// missing resource too, in that slice's coded can't-find sentence.
+/// `AssociateFirewallRuleGroup`'s `VpcId`. The rule and query-logging associates
+/// report the VPC as an invalid parameter, in the sentence Amazon EC2 words for
+/// an id its inventory does not hold; the DNS Firewall associate reports the VPC
+/// it cannot address as a missing resource, in that slice's coded can't-find
+/// sentence.
 #[tokio::test]
 async fn each_associate_is_refused_for_the_resource_it_resolves_first() {
     // An id of each kind that this service holds no resource under, in the form
@@ -232,8 +233,8 @@ async fn each_associate_is_refused_for_the_resource_it_resolves_first() {
             "AssociateResolverQueryLogConfig",
             json!({ "ResolverQueryLogConfigId": "rqlc-0000000000000000" }),
             "ResourceId",
-            "ResourceNotFoundException",
-            Subject::QueryLogConfig,
+            "InvalidParameterException",
+            Subject::VpcOfTheInventory,
         ),
         (
             "a DNS Firewall rule group",
@@ -267,7 +268,6 @@ async fn each_associate_is_refused_for_the_resource_it_resolves_first() {
             let expected = match subject {
                 Subject::VpcOfTheInventory => format!("The vpc ID '{unknown}' does not exist"),
                 Subject::VpcThatCantBeFound => cant_find_sentence(&unknown),
-                Subject::QueryLogConfig => CONFIG_GONE_SENTENCE.to_string(),
             };
             let stated =
                 traced_message(&message).map_or(message.clone(), |(stated, _)| stated.to_string());
@@ -288,14 +288,7 @@ enum Subject {
     VpcOfTheInventory,
     /// The VPC, in the DNS Firewall slice's coded can't-find sentence.
     VpcThatCantBeFound,
-    /// The query logging configuration, in its own coded sentence.
-    QueryLogConfig,
 }
-
-/// The sentence a query logging configuration the service holds nothing under is
-/// refused with, whichever class the path that could not resolve it reports.
-const CONFIG_GONE_SENTENCE: &str =
-    "[RSLVR-01601] The specified query logging configuration doesn't exist.";
 
 /// Every pair a disassociate names that the service holds no association for is
 /// refused with the one coded sentence for a missing association — a

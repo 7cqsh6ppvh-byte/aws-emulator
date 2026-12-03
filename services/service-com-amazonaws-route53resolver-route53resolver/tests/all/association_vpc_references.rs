@@ -22,11 +22,10 @@
 //! The matching `Disassociate*` operations also take a VPC id, but there it
 //! SELECTS an association the service already holds rather than creating one, so
 //! it is not part of this rule (`tests/all/resolver_rule_disassociation.rs` owns
-//! that half). Which resource a request naming NEITHER a held VPC nor a stored
-//! owner is refused for is each path's own, as its recorded refusal states it:
-//! the rule and DNS Firewall associates report the VPC, the query-logging
-//! associate the configuration it would be made FOR, as a resource the caller
-//! cannot address.
+//! that half). A request naming NEITHER a held VPC nor a stored owner is refused
+//! for the VPC by all three associates: the VPC is the member another service's
+//! inventory owns, and each associate resolves it before the Resolver resource
+//! the association would be made FOR.
 //!
 //! The rows differ along what the rule generalises over: which operation makes
 //! the association, the form of the id (both of Amazon EC2's published forms and
@@ -129,30 +128,18 @@ impl Association {
     /// The sentence a request naming BOTH an unresolvable VPC and a resource
     /// this service holds nothing under is refused with.
     ///
-    /// Which of the two the refusal is about is each path's own, as its recorded
-    /// refusal states it: the rule associate and the DNS Firewall associate
-    /// report the VPC, so the sentence is [`Self::refusal_message`]'s, while the
-    /// query-logging associate resolves the CONFIGURATION first and reports its
-    /// coded sentence instead.
+    /// Every associate resolves the VPC the association would be made IN before
+    /// the Resolver resource it would be made FOR, so all three report the VPC
+    /// and the sentence is [`Self::refusal_message`]'s.
     fn missing_owner_sentence(self, unknown_vpc: &str) -> String {
-        match self {
-            Self::ResolverRule | Self::FirewallRuleGroup => self.refusal_message(unknown_vpc),
-            Self::QueryLogConfig => {
-                "[RSLVR-01601] The specified query logging configuration doesn't exist.".to_string()
-            }
-        }
+        self.refusal_message(unknown_vpc)
     }
 
-    /// The modelled error such a request is refused with.
-    ///
-    /// The rule associate reports the VPC its own refusal names as an invalid
-    /// parameter; the other two report the resource they resolve first as one
-    /// the caller cannot address, which is a missing resource.
+    /// The modelled error such a request is refused with: the one each path
+    /// refuses an unresolvable VPC with ([`Self::refusal`]), because the VPC is
+    /// what every one of them resolves first.
     fn missing_owner_refusal(self) -> &'static str {
-        match self {
-            Self::ResolverRule => "InvalidParameterException",
-            Self::QueryLogConfig | Self::FirewallRuleGroup => "ResourceNotFoundException",
-        }
+        self.refusal()
     }
 
     /// The response member carrying the association the write mints.
@@ -526,10 +513,8 @@ async fn a_vpc_taken_out_of_the_account_stops_resolving() {
 }
 
 /// Each associate is refused for the resource it resolves FIRST: a request
-/// naming a VPC the account does not hold is answered for THAT by the rule and
-/// DNS Firewall writes, even when the resource it names does not exist either,
-/// while the query-logging write resolves its configuration first and is
-/// answered for that one.
+/// naming a VPC the account does not hold is answered for THAT by all three
+/// writes, even when the Resolver resource it names does not exist either.
 #[tokio::test]
 async fn a_request_naming_neither_resource_is_refused_for_the_one_resolved_first() {
     // The id of each kind that this service holds no resource under, in the form
