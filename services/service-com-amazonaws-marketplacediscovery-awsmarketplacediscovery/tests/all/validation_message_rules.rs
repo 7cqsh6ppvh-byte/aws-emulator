@@ -485,12 +485,14 @@ async fn a_value_past_its_length_bound_names_the_bound_and_the_member() {
     );
 }
 
-/// An enum clause reports the admissible value SET — every value the model declares,
-/// and nothing else. The order inside the brackets is not asserted: a set has no order,
-/// and neither the model nor AWS's documentation fixes one.
+/// An enum clause reports the admissible value SET this service advertises for the member's
+/// enumerated type, which is the enum shape's membership where the service advertises it
+/// whole and a proper subset where it does not. The order inside the brackets is not
+/// asserted here (`tests/all/stated_refusal_wording.rs` owns the order).
 ///
-/// Source: `smithy_query(query="shape", shape="PurchaseOptionFilterType,
-/// SearchFilterType")`.
+/// Sources: `smithy_query(query="shape", shape="PurchaseOptionFilterType,
+/// SearchFilterType")` for the modelled membership, and the service's own stated sets
+/// (`service::validation`) for what a clause advertises.
 const PURCHASE_OPTION_FILTER_TYPES: &[&str] = &[
     "PRODUCT_ID",
     "SELLER_OF_RECORD_PROFILE_ID",
@@ -498,6 +500,9 @@ const PURCHASE_OPTION_FILTER_TYPES: &[&str] = &[
     "VISIBILITY_SCOPE",
     "AVAILABILITY_STATUS",
 ];
+
+/// The filter types a search clause advertises: the nine of the fifteen `SearchFilterType`
+/// values the search surface's refusal names.
 const SEARCH_FILTER_TYPES: &[&str] = &[
     "MIN_AVERAGE_CUSTOMER_RATING",
     "MAX_AVERAGE_CUSTOMER_RATING",
@@ -508,16 +513,10 @@ const SEARCH_FILTER_TYPES: &[&str] = &[
     "PRICING_UNIT",
     "DEPLOYED_ON_AWS",
     "NUMBER_OF_PRODUCTS",
-    "PRODUCT_ID",
-    "SELLER_ENGAGEMENT",
-    "CERTIFICATES",
-    "SPECIALIZATION",
-    "SPECIALIZATION_CATEGORY",
-    "TRUST_CENTER",
 ];
 
 #[tokio::test]
-async fn enum_clause_reports_the_whole_modeled_value_set() {
+async fn enum_clause_reports_the_value_set_the_service_advertises() {
     let router = router();
     let cases: Vec<(&str, &str, Value, &[&str])> = vec![
         (

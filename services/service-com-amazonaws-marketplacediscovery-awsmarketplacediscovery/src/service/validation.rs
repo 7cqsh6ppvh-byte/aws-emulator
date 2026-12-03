@@ -29,9 +29,10 @@
 //!    `@length`) is not nested, and neither is one broken by a member INSIDE a structure
 //!    element, which keeps its own full path;
 //! 6. an enumerated type's value SET is listed as the SERVICE states that enum, which is
-//!    neither the order nor always the membership the model declares
-//!    ([`stated_value_set`]); applied inside [`requirement`], so one enum reads alike
-//!    whether its clause is stated at the enumerated member itself or nested inside one
+//!    neither the order nor always the membership the model declares — the clause advertises
+//!    the values the surface takes, which may be a proper SUBSET of the enum shape's
+//!    membership ([`stated_value_set`]); applied inside [`requirement`], so one enum reads
+//!    alike whether its clause is stated at the enumerated member itself or nested inside one
 //!    about the collection that holds it.
 //!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are what the framework
@@ -243,15 +244,20 @@ struct StatedValueSet {
 /// The `modelled` side is the model-derived constant generated from that enum, so a row
 /// cannot fall behind the model; the `stated` side is fixed text of this service's refusals.
 ///
-/// Where a recorded refusal predates a value the model has since gained, the SET the clause
-/// states is the recorded one: it is fixed text of the refusal — what a caller matching the
-/// message reads — and not a rendering of what the service accepts, so a value the model has
-/// gained is served without being listed here. A set a recorded refusal does list in full
-/// keeps every value it listed, in the order it listed them.
+/// The SET a clause states is the one the SERVICE advertises for that enumerated type, which
+/// is a SUBSET of the enum shape's membership whenever the shape carries values the surface
+/// that enum constrains does not advertise (a shared enum reaching several surfaces, or a
+/// refusal recorded before a value the model has since gained). It is fixed text of the
+/// refusal — what a caller matching the message reads — and not a rendering of what the
+/// service accepts, so a modelled value is served whether or not a row lists it. Every value
+/// a row does list is listed in the order the service lists it.
 const STATED_VALUE_SETS: &[StatedValueSet] = &[
     // `SearchFilterType`: the nine values the recorded refusal listed, in the order it listed
-    // them — the model declares `MIN_AVERAGE_CUSTOMER_RATING` before
-    // `NUMBER_OF_PRODUCTS` — followed by the six the model has gained since.
+    // them — the model declares `MIN_AVERAGE_CUSTOMER_RATING` before `NUMBER_OF_PRODUCTS` —
+    // and none of the six the model also declares (`CERTIFICATES`, `PRODUCT_ID`,
+    // `SELLER_ENGAGEMENT`, `SPECIALIZATION`, `SPECIALIZATION_CATEGORY`, `TRUST_CENTER`),
+    // which the recorded refusal of the search surface does not advertise. Every modelled
+    // filter type is still served; see this module's rule on a stated set being fixed text.
     StatedValueSet {
         modelled: crate::ops::types::SEARCH_FILTER_TYPE_VALUES,
         stated: &[
@@ -264,12 +270,6 @@ const STATED_VALUE_SETS: &[StatedValueSet] = &[
             "PUBLISHER",
             "PRICING_UNIT",
             "CATEGORY",
-            "CERTIFICATES",
-            "PRODUCT_ID",
-            "SELLER_ENGAGEMENT",
-            "SPECIALIZATION",
-            "SPECIALIZATION_CATEGORY",
-            "TRUST_CENTER",
         ],
     },
     // `PurchaseOptionFilterType`: the same five values, in this service's own order.

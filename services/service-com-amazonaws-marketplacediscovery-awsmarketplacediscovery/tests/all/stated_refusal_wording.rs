@@ -17,9 +17,10 @@
 //!    message is the only place the server reports the offending input back.
 //! 3. **An enum clause lists the value set as this SERVICE states it** — fixed text of the
 //!    refusal, carrying nothing of the request, stated the same way at every member that
-//!    enum constrains and on every operation. Where a recorded refusal predates a value the
-//!    model has since gained, the recorded order is kept for the values it covered and the
-//!    rest follow it in the model's own order.
+//!    enum constrains and on every operation. The set the clause advertises may list FEWER
+//!    values than the enum shape declares — an enum shape reaching several surfaces, or a
+//!    refusal recorded before a value the model gained, states only what its surface
+//!    advertises — and a value it omits is still served.
 //!
 //! Every request goes through the `MultiServiceRouter`, so the protocol, the routing table
 //! and the framework's input walk are all exercised end to end.
@@ -42,13 +43,13 @@ const STATED_SEARCH_FACET_TYPES: &str = "FULFILLMENT_OPTION_TYPE, PRICING_MODEL,
 const STATED_PURCHASE_OPTION_FILTER_TYPES: &str = "PURCHASE_OPTION_TYPE, VISIBILITY_SCOPE, \
      PRODUCT_ID, AVAILABILITY_STATUS, SELLER_OF_RECORD_PROFILE_ID";
 
-/// The value set this service STATES for `SearchFilterType`: the nine values the recorded
-/// refusal listed, in its own order, then the six the model has gained since, in the model's
-/// declaration order.
+/// The value set this service STATES for `SearchFilterType`: the nine filter types the
+/// recorded refusal of the search surface advertised, in its own order, and none of the six
+/// further values the model declares — the clause lists what the surface advertises, which
+/// here is a proper subset of the enum shape (every modelled filter type is still served).
 const STATED_SEARCH_FILTER_TYPES: &str = "MAX_AVERAGE_CUSTOMER_RATING, \
      FULFILLMENT_OPTION_TYPE, MIN_AVERAGE_CUSTOMER_RATING, PRICING_MODEL, NUMBER_OF_PRODUCTS, \
-     DEPLOYED_ON_AWS, PUBLISHER, PRICING_UNIT, CATEGORY, CERTIFICATES, PRODUCT_ID, \
-     SELLER_ENGAGEMENT, SPECIALIZATION, SPECIALIZATION_CATEGORY, TRUST_CENTER";
+     DEPLOYED_ON_AWS, PUBLISHER, PRICING_UNIT, CATEGORY";
 
 /// The one-violation envelope AWS reports a single constraint failure in.
 fn one_violation(clause: &str) -> String {

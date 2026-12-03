@@ -161,14 +161,13 @@ async fn the_operations_that_refuse_an_unknown_id_resolve_a_known_one() {
 // ---------------------------------------------------------------------------
 
 /// `SearchFilterType`'s value set as this service lists it in an enum clause — one fixed
-/// order, which is NOT the order the model declares the values in
-/// (`smithy_query(query="shape",shape="SearchFilterType")` declares
-/// `MIN_AVERAGE_CUSTOMER_RATING` before `NUMBER_OF_PRODUCTS`): the nine values the recorded
-/// refusal listed, in its order, then the six the model has gained since, in the model's.
+/// list, which is neither the order nor the whole membership the model declares
+/// (`smithy_query(query="shape",shape="SearchFilterType")` declares fifteen values, among
+/// them `MIN_AVERAGE_CUSTOMER_RATING` before `NUMBER_OF_PRODUCTS`): the nine filter types the
+/// recorded refusal of the search surface advertised, in its order.
 const SEARCH_FILTER_TYPE_SET: &str = "[MAX_AVERAGE_CUSTOMER_RATING, FULFILLMENT_OPTION_TYPE, \
      MIN_AVERAGE_CUSTOMER_RATING, PRICING_MODEL, NUMBER_OF_PRODUCTS, DEPLOYED_ON_AWS, \
-     PUBLISHER, PRICING_UNIT, CATEGORY, CERTIFICATES, PRODUCT_ID, SELLER_ENGAGEMENT, \
-     SPECIALIZATION, SPECIALIZATION_CATEGORY, TRUST_CENTER]";
+     PUBLISHER, PRICING_UNIT, CATEGORY]";
 
 /// A request whose `filterType` falls outside `SearchFilterType`, with the member path the
 /// clause has to name. Rows differ in the operation (both that carry `filters`), in where
