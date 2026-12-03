@@ -43,7 +43,8 @@ const HOST_HEADER: &str = "host";
 /// The label this service's own endpoint begins with
 /// (`smithy_query(query="service_info")`: `awsService.endpointPrefix` =
 /// `s3-control`). The host prefix the account travels in sits immediately ahead
-/// of it, so a label before THIS one is an account whatever it reads as.
+/// of it, so a label before THIS one is an account whatever it reads as, in
+/// whatever letter case the client wrote the host.
 const ENDPOINT_PREFIX: &str = "s3-control";
 
 /// How many digits the account's own host label carries
@@ -80,8 +81,9 @@ fn uri_authority(uri: &str) -> Option<String> {
 ///
 /// Two authorities carry the prefix, because the host is built by prepending
 /// `{AccountId}.` to the endpoint the client resolved: the public endpoint, whose
-/// remainder begins with [`ENDPOINT_PREFIX`], where the label ahead of it is the
-/// account whatever text it carries; and any OTHER authority this service is
+/// remainder begins with [`ENDPOINT_PREFIX`] — compared the way a host is, in any
+/// letter case — where the label ahead of it is the account whatever text it
+/// carries; and any OTHER authority this service is
 /// reached at, where the leading label is the account when it is shaped the way
 /// the account's own host label is ([`ACCOUNT_ID_DIGITS`]) — the only thing that
 /// tells a prefixed account from the first label of the host itself.
@@ -90,7 +92,18 @@ fn host_prefix_account(authority: &str) -> Option<&str> {
     if label.is_empty() {
         return None;
     }
-    if rest.starts_with(ENDPOINT_PREFIX) {
+    // Recognized the way a host is compared rather than byte for byte: the host
+    // subcomponent of a URI is case-insensitive, so a client may state the
+    // endpoint it resolved in any letter case and the label ahead of THIS
+    // service's own endpoint is the account in all of them — the same comparison
+    // the route key this service is claimed by is made with
+    // (`super::EmulatedService::can_handle`). Compared over bytes so a host
+    // carrying a multi-byte character cannot split one.
+    let ahead_of_this_endpoint = rest
+        .as_bytes()
+        .get(..ENDPOINT_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(ENDPOINT_PREFIX.as_bytes()));
+    if ahead_of_this_endpoint {
         return Some(label);
     }
     let account_shaped =
@@ -156,7 +169,7 @@ mod tests {
 
     #[test]
     fn every_account_a_request_names_is_read_from_its_header_and_its_host_prefix() {
-        let cases: [Row; 13] = [
+        let cases: [Row; 15] = [
             (
                 "the header alone",
                 "/v20180820/accesspoint",
@@ -262,6 +275,24 @@ mod tests {
                     (ACCOUNT_ID_HEADER, "777777777777"),
                 ],
                 vec!["777777777777", "777777777777"],
+            ),
+            (
+                // A host is case-insensitive, so the endpoint is recognized in
+                // whatever letter case the client wrote it: the label ahead of
+                // it is the account there too, whatever it reads as.
+                "an UPPER-CASE spelling of this service's endpoint",
+                "/v20180820/accesspoint",
+                vec![
+                    (HOST_HEADER, "notanaccountid.S3-CONTROL.US-WEST-2.AMAZONAWS.COM"),
+                    (ACCOUNT_ID_HEADER, "141414141414"),
+                ],
+                vec!["141414141414", "notanaccountid"],
+            ),
+            (
+                "a mixed-case spelling of this service's endpoint",
+                "https://12345678901.S3-Control.us-west-2.AmazonAWS.com/v20180820/accesspoint",
+                vec![(ACCOUNT_ID_HEADER, "151515151515")],
+                vec!["151515151515", "12345678901"],
             ),
         ];
         for (case, path, headers, expected) in cases {
