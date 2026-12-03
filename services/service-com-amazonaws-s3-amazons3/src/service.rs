@@ -106,6 +106,9 @@ pub mod metadata_tables;
 // What an object WRITE must satisfy about the key it names and the class it asks for, before
 // anything is stored — see `service/object_write.rs`.
 pub mod object_write;
+// The one thing a request's URI PATH must satisfy before it addresses anything: its relative
+// segments may not climb above the root — see `service/path_above_root.rs`.
+pub mod path_above_root;
 // Whether every identity a bucket policy grants to is one this account's IAM can resolve —
 // see `service/policy_principals.rs`.
 pub mod policy_principals;
@@ -127,6 +130,10 @@ pub mod request_metrics;
 // modelled operation is bound to — see `service/select_object_content.rs`.
 pub mod select_object_content;
 pub mod sigv4;
+// What this service checks about a SigV4-SIGNED request beyond comparing its signature — the
+// coverage of its `x-amz-` headers by the signed-header list, the digest its payload declared,
+// and the canonical form of a signed header's value — see `service/sigv4_verification.rs`.
+pub mod sigv4_verification;
 // How a request presenting NO credential — the ANONYMOUS caller, which Amazon S3 serves what a
 // bucket grants to everyone — is ADMITTED and then authorized, rather than refused for a
 // signature it never carried; see `service/unsigned_request.rs`.
@@ -1838,6 +1845,26 @@ fn front_door<Eng: Send + Sync + 'static>(
             Box::new(legacy_query_credential::QueryCredentialDenied::new(refusal)),
         );
     }
+    // And the refusals a SigV4-SIGNED request earns for what this service checks about it
+    // beyond comparing its signature — an `x-amz-` header its signed-header list does not
+    // name, a payload that does not hash to the digest it declared, and a signature taken
+    // over a header value SigV4 states folded ([`sigv4_verification`]). Held here for the
+    // same reason the refusals above are, and under keys of the same kind: each stands in
+    // front of every operation of this service, which no routing key can name.
+    for (key, refusal) in sigv4_verification::SIGV4_VERIFICATION_DENIED_KEYS {
+        table.add_operation(
+            key,
+            Box::new(sigv4_verification::SigV4VerificationDenied::new(refusal)),
+        );
+    }
+    // And the refusal a request earns for an ADDRESS whose relative segments climb above the
+    // root, which names no resource under the root it was sent to ([`path_above_root`]):
+    // held here for the same reason, and refused before anything about a bucket, a key or a
+    // credential is read.
+    table.add_operation(
+        path_above_root::REFUSE_PATH_ABOVE_ROOT,
+        Box::new(path_above_root::RefusePathAboveRoot::new()),
+    );
     // And the refusal a request earns for the CREDENTIAL it presents — a session whose
     // principal no longer exists — held here for the same reason and under a key of the same
     // kind ([`withdrawn_credential`]): it stands in front of every operation of this service,
@@ -2398,6 +2425,50 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             .ok()
     }
 
+    /// Whether the data `req` addresses is encrypted with AWS KMS: the object its address
+    /// names is stored under one of the KMS algorithms, or the request itself asks for one.
+    ///
+    /// Read in the PATH-STYLE form every route of this service is bound in
+    /// ([`Self::path_style_path`]), so the two address forms resolve the same object, and
+    /// through the one reading of an addressed object this service has
+    /// ([`wire::addressed_object`]) — the version the address names included, because one
+    /// version of an object may be KMS-encrypted where another is not.
+    ///
+    /// Read-only: the guard is taken, the object's recorded encryption is read, and nothing
+    /// is written. `false` for an address that names no object and for an object this store
+    /// does not hold, which is a request this rule says nothing about.
+    fn addresses_kms_encrypted_data(&self, req: &RtRequest) -> bool {
+        // What the request itself asks to be stored under, which is the write half of the
+        // same rule: the header `ServerSideEncryption` is bound from on every write
+        // (`smithy_query(query="operation",operation="PutObject")`).
+        let requested = req
+            .headers()
+            .get(crate::state::SERVER_SIDE_ENCRYPTION_HEADER)
+            .is_some_and(|algorithm| {
+                crate::state::KMS_SSE_ALGORITHMS.contains(&algorithm.trim())
+            });
+        if requested {
+            return true;
+        }
+        let path = self.path_style_path(req);
+        let Some(bucket) = first_path_segment(&path) else {
+            return false;
+        };
+        let Some(addressed) = wire::addressed_object(&path, wire::request_query(req.uri())) else {
+            return false;
+        };
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return false;
+        };
+        let store = state.lock();
+        store
+            .bucket(bucket)
+            .and_then(|held| {
+                held.addressed_object(&addressed.key, addressed.version_id.as_deref())
+            })
+            .is_some_and(|object| object.encryption.uses_kms())
+    }
+
     /// The sentence S3 refuses a request carrying NO credential with, for a request whose
     /// address resolves to `bucket` (`None` for one that addresses no bucket).
     ///
@@ -2696,6 +2767,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             }
             None => unsigned_request::Admission::Credentialed,
         });
+        // An ADDRESS whose relative segments climb above the root names no resource under
+        // the root the request was sent to, so it is refused for the address with a bare 400
+        // — before the surface it reached, the operation it names, the bucket it addresses or
+        // the credential it presents is read, which is what a front door that never reaches
+        // the API does. Read in the PATH-STYLE form every route of this service is bound in
+        // ([`Self::path_style_path`]), so the two address forms are judged by the same depth.
+        // See [`path_above_root`].
+        if path_above_root::climbs_above_root(&self.path_style_path(req)) {
+            if let Some(refusal) = self.door.get(path_above_root::REFUSE_PATH_ABOVE_ROOT) {
+                // The refusal is this service's answer to the ADDRESS, so the framework must
+                // not answer the request for its credential instead: the note that says so
+                // is recorded for the operation that is reached, exactly as the refusal of a
+                // query credential records it below.
+                unsigned_request::remember(unsigned_request::Admission::RefusedByThisService);
+                return Some(refusal);
+            }
+        }
         // The WEBSITE ENDPOINT answers the requests addressed to a bucket's website host and
         // the ones addressed to the website path this emulator serves the same surface at on
         // its own endpoint, and the model's routing table can name neither: the endpoint is
@@ -2706,6 +2794,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // never addressed it. See [`website_endpoint`].
         if self.addressed_website(req).is_some() {
             return self.door.get(website_endpoint::WEBSITE_ENDPOINT);
+        }
+        // A request in the SigV2 QUERY presentation may not reach data encrypted with AWS
+        // KMS — the scheme AWS requires for it is SigV4 — so such a request is refused for
+        // the SCHEME it is signed under, whichever operation its address names and before
+        // anything about its signature is judged. See [`legacy_query_credential`] for the
+        // rule and [`Self::addresses_kms_encrypted_data`] for what makes a request one.
+        if legacy_query_credential::presents_a_query_credential(req)
+            && self.addresses_kms_encrypted_data(req)
+        {
+            if let Some(refusal) = self
+                .door
+                .get(legacy_query_credential::REFUSE_SIGV2_FOR_KMS_ENCRYPTED_DATA)
+            {
+                unsigned_request::remember(unsigned_request::Admission::RefusedByThisService);
+                return Some(refusal);
+            }
         }
         // A request presenting its own QUERY CREDENTIAL is authenticated HERE, because no
         // authenticator registered with the framework can read that presentation: the
@@ -2723,6 +2827,31 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             if let Some(refusal) = self.door.get(key) {
                 return Some(refusal);
             }
+        }
+        // And what this service checks about a SigV4-SIGNED request beyond comparing its
+        // signature: the `x-amz-` headers its signed-header list leaves uncovered, the digest
+        // its payload declared, and the canonical form of a signed header's value. Each is a
+        // statement about the SIGNATURE rather than about any resource, so it is answered
+        // here — whichever operation the request addressed, and before anything is stored.
+        // Only a request whose signature this service could RECOMPUTE is judged; everything
+        // else keeps the answer the signature boundary gives it. See [`sigv4_verification`].
+        match sigv4_verification::verdict(req, ::std::time::SystemTime::now()) {
+            sigv4_verification::Verdict::Refused(key) => {
+                if let Some(refusal) = self.door.get(key) {
+                    // As for the query credential above: the refusal is this service's own,
+                    // so the framework must not answer the request for the signature it
+                    // reads differently.
+                    unsigned_request::remember(unsigned_request::Admission::RefusedByThisService);
+                    return Some(refusal);
+                }
+            }
+            // The signature VERIFIES as SigV4 canonicalises this request, and the layer
+            // underneath compares against values no canonicalisation was applied to — so
+            // this service is the one that has authenticated the request, and says so.
+            sigv4_verification::Verdict::VerifiedHere => {
+                unsigned_request::remember(unsigned_request::Admission::VerifiedHeaderCredential);
+            }
+            sigv4_verification::Verdict::NotThisService => {}
         }
         // A write whose body arrived in the `aws-chunked` transfer encoding without saying how
         // long its payload is states the length of the object it carries nowhere, so it is
@@ -3018,7 +3147,13 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for EmulatedService<Eng
     /// * a request on the WEBSITE ENDPOINT gets the EMPTY table, because the model declares no
     ///   operation on that surface at all: the same method and path mean something else there,
     ///   so the endpoint's own operation is what states how the request is authenticated
-    ///   (nobody — a website endpoint reads no credential).
+    ///   (nobody — a website endpoint reads no credential);
+    /// * a request whose SIGNATURE this service verified or refused ITSELF gets the EMPTY
+    ///   table for the same reason the query-credential one does: what states how it is
+    ///   authenticated is the operation this service's routing seam resolved for it — the
+    ///   refusal it earned ([`sigv4_verification`], [`path_above_root`]) or the operation it
+    ///   addressed behind the wrapper that admits the caller whose signature this service
+    ///   recomputed.
     ///
     /// The framework's own fallback LOOKUP through this table is never reached: every request
     /// this service serves is resolved by [`Service::override_operation`], which ends in the
@@ -3028,6 +3163,8 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for EmulatedService<Eng
             unsigned_request::Admission::Credentialed => self.entry.routing_table(),
             unsigned_request::Admission::Anonymous => &self.door,
             unsigned_request::Admission::OwnQueryCredential
+            | unsigned_request::Admission::VerifiedHeaderCredential
+            | unsigned_request::Admission::RefusedByThisService
             | unsigned_request::Admission::WebsiteEndpoint => &self.unmodelled_surface,
         }
     }

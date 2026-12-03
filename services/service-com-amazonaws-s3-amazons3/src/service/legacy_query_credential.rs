@@ -23,6 +23,9 @@
 //!
 //! # What refuses such a request, and how AWS words each
 //!
+//! * the data it addresses is encrypted with AWS KMS, which this presentation may not reach
+//!   at all ([`SIGV2_FOR_KMS_ENCRYPTED_DATA`]) — answered before anything about the
+//!   credential, because it is a statement about the SCHEME the request is signed under;
 //! * the WINDOW it asks for has passed — the signature is intact and the URL is simply no
 //!   longer usable, which S3 states as the expiry it is ([`EXPIRED_WINDOW`]);
 //! * the signature does not verify under the named credential's secret, which is the one
@@ -202,16 +205,37 @@ const SIGNATURE_MISMATCH: QueryCredentialRefusal = QueryCredentialRefusal {
               Check your key and signing method.",
 };
 
+/// The request is in THIS presentation and the data it addresses is encrypted with AWS KMS,
+/// which this presentation may not reach: "requests specifying Server Side Encryption with
+/// Amazon Web Services KMS managed keys require AWS Signature Version 4" (Amazon S3 User
+/// Guide, *Specifying server-side encryption with KMS keys*). The URL is then not an
+/// authorization failure at all but a request S3 cannot carry out as presented, which it
+/// answers with HTTP 400 and the code it publishes for an argument it rejects — decided
+/// BEFORE anything about the signature, so such a URL is refused the same way whether or not
+/// its signature would verify.
+const SIGV2_FOR_KMS_ENCRYPTED_DATA: QueryCredentialRefusal = QueryCredentialRefusal {
+    code: crate::state::INVALID_ARGUMENT_CODE,
+    status: crate::state::INVALID_ARGUMENT_STATUS,
+    message: "Requests specifying Server Side Encryption with AWS KMS managed keys require AWS \
+              Signature Version 4.",
+};
+
 /// The routing key the refusal of a PASSED window is held in this service's own table under.
 pub const REFUSE_EXPIRED_WINDOW: &str = "@refuse-query-credential-expired-window";
 /// The routing key the refusal of a signature that did not verify is held under.
 pub const REFUSE_SIGNATURE_MISMATCH: &str = "@refuse-query-credential-signature-mismatch";
+/// The routing key the refusal of this presentation on KMS-encrypted data is held under.
+pub const REFUSE_SIGV2_FOR_KMS_ENCRYPTED_DATA: &str = "@refuse-query-credential-for-kms-data";
 
 /// The refusals this surface answers, each with the key it is served under: keys the model's
 /// protocol never resolves, so no modelled request reaches one by name.
-pub const QUERY_CREDENTIAL_DENIED_KEYS: [(&str, QueryCredentialRefusal); 2] = [
+pub const QUERY_CREDENTIAL_DENIED_KEYS: [(&str, QueryCredentialRefusal); 3] = [
     (REFUSE_EXPIRED_WINDOW, EXPIRED_WINDOW),
     (REFUSE_SIGNATURE_MISMATCH, SIGNATURE_MISMATCH),
+    (
+        REFUSE_SIGV2_FOR_KMS_ENCRYPTED_DATA,
+        SIGV2_FOR_KMS_ENCRYPTED_DATA,
+    ),
 ];
 
 /// Whether `req` presents its credential among its own query parameters — all three of

@@ -302,7 +302,10 @@ pub(super) struct Presented {
     signed_at: Option<SystemTime>,
     /// What the signature was computed over, when the request carried a SigV4 signature at
     /// all.
-    signing: Option<Signing>,
+    ///
+    /// `pub(super)`: the verification this service performs itself reads the signing inputs
+    /// of one request ONCE, from here ([`super::sigv4_verification`]).
+    pub(super) signing: Option<Signing>,
     /// Whether the request presented a credential AT ALL — in its `Authorization` header or
     /// in the query string of a presigned URL, read by the one reading of that question
     /// ([`crate::state::presents_no_credential`]). `false` is the ANONYMOUS caller, which is
@@ -317,7 +320,12 @@ pub(super) struct Presented {
 impl Presented {
     /// Read `request` for everything a refusal of it may have to state, `addressed_bucket`
     /// naming the bucket its address resolves to.
-    fn of(request: &Request, addressed_bucket: Option<&str>) -> Self {
+    ///
+    /// `pub(super)`: the verification this service performs itself reads one request's
+    /// signing inputs through this same reading ([`super::sigv4_verification`]), so what it
+    /// verifies and what a refusal states cannot drift apart. It addresses no bucket of its
+    /// own — nothing it decides turns on one — so it passes `None`.
+    pub(super) fn of(request: &Request, addressed_bucket: Option<&str>) -> Self {
         let headers = request.headers();
         let query = wire::request_query(request.uri());
         let authorization = headers.get(http::header::AUTHORIZATION.as_str());
@@ -363,6 +371,47 @@ impl Presented {
             }),
             carries_credential,
             addressed_bucket: addressed_bucket.map(bounded),
+        }
+    }
+
+    /// The instant the request says it was signed at, when it names one this calendar can
+    /// read — the instant a signature is derived under, so the verification this service
+    /// performs itself ([`super::sigv4_verification`]) derives its key for the same one.
+    pub(super) fn signed_at(&self) -> Option<SystemTime> {
+        self.signed_at
+    }
+
+    /// Whether the instant this request signed is one it may be served at: the validity
+    /// window a presigned URL asks for is inside the accepted range and still open, and a
+    /// header-signed request's own stamp is inside the window this service accepts around
+    /// its clock. The three conditions [`refusal_for`] answers ahead of any signature, asked
+    /// here by the one verification this service performs itself, so a request it admits is
+    /// one the signature boundary would not have refused for its time.
+    pub(super) fn signed_inside_its_window(&self, now: SystemTime) -> bool {
+        self.stated_expires
+            .as_deref()
+            .and_then(expires_out_of_range)
+            .is_none()
+            && self.window_passed(now).is_none()
+            && self.skew_outside_window(now).is_none()
+    }
+
+    /// How this service words the refusal of a request whose signature was computed over
+    /// something other than the canonical request SigV4 fixes: the code, the status, the
+    /// sentence and the signing diagnostics the signature refusal carries
+    /// ([`refusal_for`]'s last condition), so one condition is answered one way whichever
+    /// boundary found it.
+    pub(super) fn signature_mismatch(&self) -> AuthRefusal {
+        AuthRefusal {
+            code: SIGNATURE_MISMATCH_CODE,
+            status: UNAUTHENTICATED_STATUS,
+            message: SIGNATURE_MISMATCH_MESSAGE,
+            diagnostics: self
+                .signing
+                .as_ref()
+                .map(|signing| Diagnostics::of(self, signing)),
+            skew: None,
+            expiry: None,
         }
     }
 
@@ -484,7 +533,12 @@ fn amz_stamp(instant: SystemTime) -> String {
 /// What the request's signature was computed over: the canonical request's own six lines,
 /// kept as the request carried them so the refusal can state the canonical request S3 built
 /// rather than one rebuilt from a response.
-struct Signing {
+///
+/// `pub(super)`: the verification this service performs over the canonical form of a signed
+/// header's value ([`super::sigv4_verification`]) is taken over the SAME reading of a
+/// request's signing inputs that a refusal of it is stated from, so the two cannot disagree
+/// about what was signed.
+pub(super) struct Signing {
     /// The request method, the canonical request's first line.
     method: String,
     /// The request's URI path, which the canonical URI is encoded from.
@@ -499,11 +553,11 @@ struct Signing {
     /// The payload hash the signature covered, or the marker that stood in for one.
     payload_hash: String,
     /// The credential scope the request named, `<key id>/<date>/<region>/<name>/aws4_request`.
-    scope: String,
+    pub(super) scope: String,
     /// The signing instant the request named.
-    amz_date: String,
+    pub(super) amz_date: String,
     /// The signature the request PRESENTED, unchanged.
-    signature: String,
+    pub(super) signature: String,
 }
 
 impl Signing {
@@ -511,22 +565,58 @@ impl Signing {
     /// canonical query string, the canonical headers, the signed-header list and the payload
     /// hash, one per line — the form the specification fixes (AWS General Reference, *Create
     /// a canonical request*).
-    fn canonical_request(&self) -> String {
+    pub(super) fn canonical_request(&self) -> String {
+        self.canonical_request_over(HeaderValues::Canonical)
+    }
+
+    /// The same six lines with every signed header's value taken AS SENT instead of in its
+    /// canonical form — the string a signer that canonicalises no value computes over, which
+    /// is not the one SigV4 fixes ([`collapsed`] states the rule).
+    pub(super) fn canonical_request_as_sent(&self) -> String {
+        self.canonical_request_over(HeaderValues::AsSent)
+    }
+
+    fn canonical_request_over(&self, values: HeaderValues) -> String {
         format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
             self.method,
             canonical_uri(&self.path),
             canonical_query(&self.query),
-            canonical_headers(&self.headers),
+            canonical_headers(&self.headers, values),
             self.signed_headers,
             self.payload_hash
         )
     }
 
+    /// Whether every value this request SIGNED is already the canonical form of itself, so
+    /// the two readings above are the same string and a signature over either verifies.
+    ///
+    /// `false` is the one class of request whose signature a signer that leaves values as
+    /// sent and one that canonicalises them compute differently — the only requests this
+    /// service verifies itself ([`super::sigv4_verification`]).
+    pub(super) fn values_are_canonical(&self) -> bool {
+        self.headers
+            .iter()
+            .all(|(_, value)| collapsed(value) == *value)
+    }
+
+    /// Whether `name` — a lower-case header name — is one the request's signed-header list
+    /// NAMES, so the signature covers the value the request sent it with.
+    pub(super) fn signs_header(&self, name: &str) -> bool {
+        self.signed_headers
+            .split(';')
+            .any(|signed| signed.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// The payload hash the signature covered, or the marker that stood in for one.
+    pub(super) fn payload_hash(&self) -> &str {
+        &self.payload_hash
+    }
+
     /// The string the signature is taken of: the algorithm, the signing instant, the
     /// credential scope the request named with its key id dropped, and the hash of
     /// `canonical_request` (AWS General Reference, *Create a string to sign*).
-    fn string_to_sign(&self, canonical_request: &str) -> String {
+    pub(super) fn string_to_sign(&self, canonical_request: &str) -> String {
         let scope: Vec<&str> = self.scope.split('/').skip(1).collect();
         format!(
             "{SIGV4_ALGORITHM}\n{}\n{}\n{}",
@@ -636,14 +726,27 @@ fn canonical_query(query: &str) -> String {
         .join("&")
 }
 
+/// Which form a header value is written into the canonical headers block in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderValues {
+    /// The canonical form SigV4 fixes: trimmed, with every inner run of whitespace folded
+    /// into one space ([`collapsed`]).
+    Canonical,
+    /// The value exactly as the request sent it.
+    AsSent,
+}
+
 /// The canonical form of the headers a request signed: `<lowercase name>:<value>` per line,
 /// sorted by name, each value trimmed with its inner runs of whitespace collapsed to one
 /// space. At most [`MAX_SIGNED_HEADERS`] lines, which is what [`signed_header_values`]
 /// bounds the set to.
-fn canonical_headers(headers: &[(String, String)]) -> String {
+fn canonical_headers(headers: &[(String, String)], values: HeaderValues) -> String {
     let mut lines: Vec<String> = headers
         .iter()
-        .map(|(name, value)| format!("{name}:{}\n", collapsed(value)))
+        .map(|(name, value)| match values {
+            HeaderValues::Canonical => format!("{name}:{}\n", collapsed(value)),
+            HeaderValues::AsSent => format!("{name}:{value}\n"),
+        })
         .collect();
     lines.sort();
     lines.concat()
@@ -675,7 +778,11 @@ fn query_encoded(text: &str) -> String {
 }
 
 /// The hex SHA-256 of `bytes`, which is how SigV4 writes every hash it carries.
-fn sha256_hex(bytes: &[u8]) -> String {
+///
+/// `pub(super)`: the verification this service performs over a signed request digests its
+/// payload through this one reading ([`super::sigv4_verification`]), so the digest a refusal
+/// states and the digest a comparison is made against cannot drift apart.
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     use ::sha2::Digest;
     ::hex::encode(::sha2::Sha256::digest(bytes))
 }

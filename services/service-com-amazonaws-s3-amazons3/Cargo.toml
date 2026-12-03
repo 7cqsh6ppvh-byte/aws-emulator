@@ -74,6 +74,10 @@ base64 = "0.22"
 # And verifying the signature of that policy is the SigV4 key derivation, which is a chain
 # of HMAC-SHA256 over the secret of the credential the form named.
 hmac = "0.12"
+# The SigV4 key schedule and signature the verification this service performs itself
+# recomputes a signed request's signature with (`src/service/sigv4_verification.rs`): the SDK
+# signer's own, so what is compared is what a client's signer computed.
+aws-sigv4 = { workspace = true }
 # The hash the OTHER presigned presentation signs with: the query-credential form's signature
 # is "the HMAC-SHA1 of the UTF-8 encoding of the StringToSign, base64-encoded"
 # (`src/service/legacy_query_credential.rs`).
@@ -132,7 +136,8 @@ percent-encoding = "2"
 # The SigV4 key schedule a BROWSER-FORM upload's policy is signed under: the form-upload
 # suite signs its policy with the SDK signer's own derivation rather than carrying a second
 # copy of it.
-aws-sigv4 = { workspace = true }
+# `aws-sigv4` itself is a dependency above (the verification this service performs over a
+# signed request recomputes its signature with the same key schedule).
 # `quick-xml` above is also what the tests read a restXml body with.
 # EventBridge, SQS and Lambda are mounted beside S3 in the event-notification test:
 # without them there is nowhere for an object event to be delivered, and what that suite

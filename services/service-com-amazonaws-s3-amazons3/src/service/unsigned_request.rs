@@ -78,6 +78,17 @@ pub(super) enum Admission {
     /// operation it addressed, and the signature the URL carries is recomputed by the routing
     /// seam before that operation is served.
     OwnQueryCredential,
+    /// The request presents a SigV4 header credential whose signature THIS SERVICE verified
+    /// itself, because the canonical form of a value it signed is not the one the layer
+    /// underneath compares against ([`super::sigv4_verification`]): that layer would refuse a
+    /// correctly signed request, so the framework is told no scheme signs the operation it
+    /// addressed and the signature this service recomputed is what admitted it.
+    VerifiedHeaderCredential,
+    /// THIS SERVICE answers the request itself, before the framework authenticates it: the
+    /// refusal of an address that names no resource ([`super::path_above_root`]) or of a
+    /// signature this service recomputed ([`super::sigv4_verification`]). The operation that
+    /// answers it is a refusal, so nothing is waved through.
+    RefusedByThisService,
 }
 
 thread_local! {
@@ -240,11 +251,15 @@ impl ErasedOperation for ServedUnsigned {
     /// seam resolves it ahead of every entry of the door table.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         match admission() {
-            Admission::OwnQueryCredential => Some(&[]),
+            Admission::OwnQueryCredential | Admission::VerifiedHeaderCredential => Some(&[]),
             Admission::Anonymous if served_to_the_anonymous_caller(self.operation) => Some(&[]),
-            Admission::Credentialed | Admission::Anonymous | Admission::WebsiteEndpoint => {
-                self.served.auth_schemes()
-            }
+            Admission::Credentialed
+            | Admission::Anonymous
+            | Admission::WebsiteEndpoint
+            // A request this service REFUSES itself is answered by that refusal's own
+            // operation, which states its own empty scheme list; this wrapper is not what
+            // serves it, so the note changes nothing about the operation behind it.
+            | Admission::RefusedByThisService => self.served.auth_schemes(),
         }
     }
 }
