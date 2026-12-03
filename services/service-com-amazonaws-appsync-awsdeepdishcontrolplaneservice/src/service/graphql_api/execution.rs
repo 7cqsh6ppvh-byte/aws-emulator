@@ -85,6 +85,10 @@ mod variable_values;
 /// is what propagates the `null` of a failed non-null field to the nearest nullable ancestor.
 mod null_propagation;
 
+/// The form a LEAF field's value is written out in: the scalar the schema declares for the
+/// field says which, whatever form the resolver's definition produced the value in.
+mod leaf_values;
+
 /// The limits the API's own configuration puts on one request: the depth of the document it
 /// executes and the resolvers that document may invoke.
 mod operation_limits;
@@ -1414,7 +1418,7 @@ impl Execution<'_> {
             // A field with no sub-selection resolves to a SCALAR, which the type the schema
             // declares for it says how to write out.
             return match self.field_type(type_name, &field.name) {
-                Some(declared) => json_coerced(&declared, value),
+                Some(declared) => leaf_values::written(&declared, value),
                 None => value,
             };
         }
@@ -4279,37 +4283,6 @@ fn named_type(reference: &crate::state::TypeRef) -> String {
         crate::state::TypeRef::List(inner) | crate::state::TypeRef::NonNull(inner) => {
             named_type(inner)
         }
-    }
-}
-
-/// The scalar AppSync writes a value out as a JSON string: `AWSJSON` is "a JSON string",
-/// where every other scalar is written as the value itself.
-const JSON_SCALAR: &str = "AWSJSON";
-
-/// `value` as the type `reference` declares writes it out.
-///
-/// The one coercion a resolved value needs: a value of the `AWSJSON` scalar is written as the
-/// JSON TEXT of it — "a JSON string. Any valid JSON construct" — so a client reads the value
-/// back by parsing that string, whatever construct the resolver produced. A list of them
-/// coerces element by element, because each element is one such value, and `null` stays
-/// `null`: no value was produced to write out.
-fn json_coerced(reference: &crate::state::TypeRef, value: Json) -> Json {
-    match reference {
-        crate::state::TypeRef::NonNull(inner) => json_coerced(inner, value),
-        crate::state::TypeRef::List(inner) => match value {
-            Json::Array(elements) => Json::Array(
-                elements
-                    .into_iter()
-                    .map(|element| json_coerced(inner, element))
-                    .collect(),
-            ),
-            other => other,
-        },
-        crate::state::TypeRef::Named(name) if name == JSON_SCALAR => match value {
-            Json::Null => Json::Null,
-            other => Json::String(other.to_string()),
-        },
-        crate::state::TypeRef::Named(_) => value,
     }
 }
 

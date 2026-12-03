@@ -99,11 +99,14 @@ fn unknown_protocol_message(protocol: i32) -> String {
 
 /// The sentence EC2 words a rule number outside the range a numbered Traffic Mirror rule set
 /// publishes with — the whole message rather than a fragment of it, because this class names
-/// the member and the range it publishes and echoes nothing of the request. Built from the
-/// crate's own bounds, the same way [`super::wire_accepted_value_refusals`] pins it for both
-/// calls that write a rule number.
-fn rule_number_out_of_range_message() -> String {
-    format!("RuleNumber is outside the allowed range of {MIN_RULE_NUMBER}-{MAX_RULE_NUMBER}")
+/// the member and the range it publishes beside the number the REQUEST sent. Built from the
+/// crate's own bounds and that number, the same way [`super::wire_accepted_value_refusals`]
+/// pins it for both calls that write a rule number (`state::rule_number_out_of_range_message`).
+fn rule_number_out_of_range_message(number: i32) -> String {
+    format!(
+        "Value ({number}) for parameter ruleNumber is invalid. Rulenumber must be in range \
+         {MIN_RULE_NUMBER}..{MAX_RULE_NUMBER}"
+    )
 }
 
 /// One call of `action` signed for the Region above.
@@ -279,7 +282,7 @@ async fn every_published_bound_of_an_assigned_value_is_honoured() {
             assigned: vec![param("RuleNumber", &(MIN_RULE_NUMBER - 1).to_string())],
             outcome: Outcome::Refused(
                 ec2::state::INVALID_PARAMETER_VALUE,
-                vec![rule_number_out_of_range_message()],
+                vec![rule_number_out_of_range_message(MIN_RULE_NUMBER - 1)],
             ),
         },
         BoundCase {
@@ -287,7 +290,7 @@ async fn every_published_bound_of_an_assigned_value_is_honoured() {
             assigned: vec![param("RuleNumber", "-5")],
             outcome: Outcome::Refused(
                 ec2::state::INVALID_PARAMETER_VALUE,
-                vec![rule_number_out_of_range_message()],
+                vec![rule_number_out_of_range_message(-5)],
             ),
         },
         BoundCase {
