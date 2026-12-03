@@ -53,3 +53,11 @@ Test coverage: tests/all/management_account_only_calls.rs:6-12 states the rule i
 3. Call fms ListAdminAccountsForOrganization with {}.
 4. Observed: HTTP 200 with the `AdminAccounts` page listing the organization's administrators.
 5. Expected per the quoted model sentence: HTTP 400 InvalidOperationException naming the caller and the organization's management account — the refusal `management_account_only_refusal` already builds and that GetAdminScope already answers in the identical state.
+
+## Resolution
+
+Rule implemented: an operation whose model documents it as callable only from the organization's management account is refused — with the modelled `InvalidOperationException` (HTTP 400) naming the calling account and the account AWS Organizations records as the organization's management account — for any caller that is not the management account of the organization that caller belongs to, before the call reads or writes the organization's Firewall Manager administration; what that administration currently holds does not admit such a caller, and a caller that belongs to no organization has no other account the call could be reserved to.
+
+`src/state/management_account.rs` now owns that one comparison as `management_account_only_caller_refusal`, and `other_account_scope_refusal` (the `GetAdminScope` read side, which already applied it) is refactored onto it, so the three call sites cannot word or decide the refusal differently. Both operations the model reserves to the management account — `ListAdminAccountsForOrganization` and `PutAdminAccount` — take it with no Firewall Manager store guard held, ahead of the pre-existing "the organization holds no administration" refusal, which is kept.
+
+Pinned by `services/service-com-amazonaws-fms-awsfms-20180101/tests/all/management_account_only_calls.rs` (both operations × four payload forms × two Regions × two rounds × three administration states, plus the management-account control that round-trips the write through `GetAdminScope` and the paged enumeration) and by the cross-service suite `core/router/tests/all/fms_organization_administration_enumeration.rs`, which pins the refusal against the management account `organizations:DescribeOrganization` reports.

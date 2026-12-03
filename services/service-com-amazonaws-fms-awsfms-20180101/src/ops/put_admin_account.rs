@@ -50,13 +50,15 @@
 //! organization's member accounts from then on.
 //!
 //! "Only the organization's management account can create an Firewall Manager
-//! administrator account", and the account must be "a member of the
-//! organization that was onboarded to Firewall Manager by
-//! `AssociateAdminAccount`" — so until the organization is onboarded there is no
-//! Firewall Manager administration for this call to write, and it is refused as
-//! one only the organization's management account can perform: the modelled
-//! `InvalidOperationException` this service words in ONE place
-//! ([`crate::state::management_account_only_refusal`]).
+//! administrator account", so a caller that is not the management account of the
+//! organization it belongs to is refused ahead of the store
+//! ([`crate::state::management_account_only_caller_refusal`]); and the account
+//! must be "a member of the organization that was onboarded to Firewall Manager
+//! by `AssociateAdminAccount`", so until the organization is onboarded there is
+//! no Firewall Manager administration for this call to write and it is refused
+//! then too. Both are refusals of a call only the organization's management
+//! account can perform: the modelled `InvalidOperationException` this service
+//! words in ONE place ([`crate::state::management_account_only_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -253,15 +255,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The gate, BEFORE any member of the payload is examined: the model
-        // documents that "only the organization's management account can create
-        // an Firewall Manager administrator account", and the organization must
-        // have been onboarded to Firewall Manager by `AssociateAdminAccount` for
-        // there to be an organization to onboard an administrator into. The
-        // refusal is built with the store guard released, because it reads the
+
+        // The caller gate, ahead of the store and BEFORE any member of the
+        // payload is examined: the model documents that "only the organization's
+        // management account can create an Firewall Manager administrator
+        // account", so a caller that is not the management account of the
+        // organization it belongs to is refused whatever this store holds. Taken
+        // with NO Firewall Manager store guard held, because it reads the
         // organization's management account from the Organizations service's own
         // store.
+        if let Some(refusal) = crate::state::management_account_only_caller_refusal(&*self.engine)
+        {
+            return Err(PutAdminAccountErrorModeled::InvalidOperationException(refusal).into());
+        }
+
+        let mut store = state.lock();
+        // The second half of the same refusal: the organization must have been
+        // onboarded to Firewall Manager by `AssociateAdminAccount` for there to
+        // be an organization to onboard an administrator into. The refusal is
+        // built with the store guard released, for the cross-service read it
+        // makes.
         let Some(default_admin) = crate::state::management_account_administration_at(&store, now)
         else {
             drop(store);

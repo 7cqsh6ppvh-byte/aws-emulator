@@ -43,7 +43,10 @@ const ORGANIZATIONS_TARGET_PREFIX: &str = "AWSOrganizationsV20161128";
 
 /// The Regions every row is driven in: Firewall Manager's administration is the
 /// organization's, so which Region a request is signed for selects nothing here.
-const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
+///
+/// `pub(crate)` here and below so a sibling suite of this test target drives the same two
+/// control planes through this harness rather than keeping a second copy of it.
+pub(crate) const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
 /// Account ids the scope read is driven for, spanning the forms the model's `AWSAccountId`
 /// admits (`^[0-9]+$`, length 1..1024): a 12-digit id, the shortest well-formed id, and one
@@ -64,6 +67,12 @@ fn authorization(service: &str, region: &str) -> String {
 /// mounts them: the account this emulator presents, with the organization membership a
 /// mount records — one another account manages.
 fn build_router() -> MultiServiceRouter {
+    build_router_with_engine().0
+}
+
+/// [`build_router`], with the shared engine handed back too, for a suite that changes the
+/// organization the caller BELONGS to through the store of the service that owns that fact.
+pub(crate) fn build_router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -71,9 +80,11 @@ fn build_router() -> MultiServiceRouter {
         service_com_amazonaws_fms_awsfms_20180101::EmulatedService::new(Arc::clone(&engine)),
     );
     router.register_service(
-        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(engine),
+        service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
     );
-    router
+    (router, engine)
 }
 
 /// One awsJson1_1 call, returning `(http status, parsed body)`.
@@ -107,7 +118,7 @@ async fn call(
 }
 
 /// One Firewall Manager call.
-async fn fms(
+pub(crate) async fn fms(
     router: &MultiServiceRouter,
     operation: &str,
     region: &str,
@@ -117,7 +128,7 @@ async fn fms(
 }
 
 /// One AWS Organizations call.
-async fn organizations(
+pub(crate) async fn organizations(
     router: &MultiServiceRouter,
     operation: &str,
     body: &Value,
@@ -135,7 +146,7 @@ async fn organizations(
 
 /// The account `organizations:DescribeOrganization` reports as the management account of
 /// the organization the caller belongs to, read over the wire.
-async fn reported_management_account(router: &MultiServiceRouter, case: &str) -> String {
+pub(crate) async fn reported_management_account(router: &MultiServiceRouter, case: &str) -> String {
     let (status, body) = organizations(router, "DescribeOrganization", &json!({})).await;
     assert_eq!(
         status, 200,
@@ -154,7 +165,7 @@ async fn reported_management_account(router: &MultiServiceRouter, case: &str) ->
 }
 
 /// The modelled error code an awsJson1_1 error envelope carries in `__type`.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or("<no __type>")
@@ -165,14 +176,14 @@ fn error_code(body: &Value) -> String {
 }
 
 /// The `Message` an error envelope carries.
-fn error_message(body: &Value) -> String {
+pub(crate) fn error_message(body: &Value) -> String {
     body["Message"].as_str().unwrap_or_default().to_string()
 }
 
 /// The refusal the live service words for a caller performing an action only the
 /// organization's management account can perform: fixed text, with the calling account and
 /// the organization's management account taken from state.
-fn management_account_refusal(caller: &str, management_account: &str) -> String {
+pub(crate) fn management_account_refusal(caller: &str, management_account: &str) -> String {
     format!(
         "{caller} is not the management account of the Organization but is attempting to \
          perform an action that only the Organization management account can perform. The \
@@ -181,7 +192,7 @@ fn management_account_refusal(caller: &str, management_account: &str) -> String 
 }
 
 /// The account the emulator presents as the caller.
-fn caller() -> &'static str {
+pub(crate) fn caller() -> &'static str {
     engine::emulator_account_id()
 }
 

@@ -12,12 +12,22 @@
 //! organization's management account can create an Firewall Manager
 //! administrator account").
 //!
-//! Until an organization is onboarded to Firewall Manager by
+//! So each of them is refused for a caller that is not that account: the account
+//! the request is made by, compared against the management account of the
+//! organization that account belongs to, BEFORE the call reads or writes the
+//! organization's administration
+//! ([`management_account_only_caller_refusal`]). What the organization's
+//! administration currently holds cannot admit a caller the call is reserved away
+//! from, so a member of an organization it does not manage is refused whichever
+//! administrators that organization holds.
+//!
+//! And until an organization is onboarded to Firewall Manager by
 //! `AssociateAdminAccount` there is no such administration to enumerate or
 //! write: the organization has no Firewall Manager administrator, so the call is
-//! not possible for the account making it, and the live service refuses it as
-//! one only the organization's management account can perform. That is the class
-//! of the modelled `InvalidOperationException` ("The operation failed because
+//! not possible for the account making it either, and the live service refuses it
+//! as one only the organization's management account can perform
+//! ([`management_account_administration_at`]). Both refusals are the class of the
+//! modelled `InvalidOperationException` ("The operation failed because
 //! there was nothing to do or the operation wasn't possible"), which both
 //! operations declare; `AccessDeniedException` — the refusal the broader
 //! administrator gate states ([`super::no_administrator_refusal`]) — is in NONE
@@ -134,6 +144,36 @@ pub fn management_account_only_refusal<Eng: Send + Sync + 'static>(
     not_management_account(caller, &management_account)
 }
 
+/// The refusal of a call only the organization's management account can perform,
+/// made by a caller that is NOT that account — or `None` when this caller may
+/// make it.
+///
+/// The ONE comparison behind every such refusal: the account the request is made
+/// by, against the management account of the organization that account belongs to
+/// ([`caller_organization_management_account`]). The caller may make the call
+/// when it IS that management account, and when it belongs to no organization at
+/// all — there is then no other account the call could be reserved to, so nothing
+/// is refused for it and the operation is answered from its own state.
+///
+/// It is a fact about the CALLER's standing, not about what this store holds, so
+/// what the organization's Firewall Manager administration currently is cannot
+/// admit a caller the call is reserved away from: a member of an organization it
+/// does not manage is refused whether that organization holds administrators or
+/// none.
+///
+/// LOCK ORDER: as [`organization_management_account`] — the Organizations store's
+/// lock only, with no Firewall Manager store guard held.
+pub fn management_account_only_caller_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<InvalidOperationException> {
+    let caller = ::engine::emulator_account_id();
+    let management_account = caller_organization_management_account(engine)?;
+    if management_account == caller {
+        return None;
+    }
+    Some(not_management_account(caller, &management_account))
+}
+
 /// The refusal of a read of ANOTHER account's Firewall Manager administrative
 /// scope made by an account that is not its organization's management account,
 /// or `None` when this caller may make this call.
@@ -159,21 +199,22 @@ pub fn management_account_only_refusal<Eng: Send + Sync + 'static>(
 /// An account that belongs to no organization at all has no management account to
 /// be measured against, so nothing is refused for it either.
 ///
+/// The second of those is the only thing this adds to
+/// [`management_account_only_caller_refusal`], which the comparison itself lives
+/// in: a read a caller makes about its OWN account is excused here, and
+/// everything else about a caller's standing is decided there, so this refusal
+/// and the ones the management-account-only operations state cannot drift apart.
+///
 /// LOCK ORDER: as [`organization_management_account`] — the Organizations store's
 /// lock only, with no Firewall Manager store guard held.
 pub fn other_account_scope_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     admin_account: &str,
 ) -> Option<InvalidOperationException> {
-    let caller = ::engine::emulator_account_id();
-    if admin_account == caller {
+    if admin_account == ::engine::emulator_account_id() {
         return None;
     }
-    let management_account = caller_organization_management_account(engine)?;
-    if management_account == caller {
-        return None;
-    }
-    Some(not_management_account(caller, &management_account))
+    management_account_only_caller_refusal(engine)
 }
 
 /// The organization's Firewall Manager administration AS OF `now`: the

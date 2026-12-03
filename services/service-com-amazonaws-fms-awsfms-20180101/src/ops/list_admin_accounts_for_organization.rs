@@ -8,11 +8,14 @@
 //! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::admin_account_summaries`]).
 //!
 //! The model documents the call as the management account's: "This operation can
-//! be called only from the organization's management account." Until the
-//! organization is onboarded to Firewall Manager by `AssociateAdminAccount` it
-//! has no Firewall Manager administration for any account to enumerate, and the
-//! call is refused as one only the organization's management account can perform
-//! — the modelled `InvalidOperationException` this service words in ONE place
+//! be called only from the organization's management account." So a caller that
+//! is not the management account of the organization it belongs to is refused
+//! ahead of the store ([`crate::state::management_account_only_caller_refusal`]),
+//! and until the organization is onboarded to Firewall Manager by
+//! `AssociateAdminAccount` it has no Firewall Manager administration for any
+//! account to enumerate, so the call is refused then too — both as one only the
+//! organization's management account can perform, the modelled
+//! `InvalidOperationException` this service words in ONE place
 //! ([`crate::state::management_account_only_refusal`]).
 //!
 //! ## Shape of an operation
@@ -189,14 +192,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that reading made due, and `SystemTime` is not monotonic, so a second
         // reading could straddle a settle boundary.
         let now = ::std::time::SystemTime::now();
+
+        // The caller gate, ahead of the store: the model documents this
+        // enumeration as callable "only from the organization's management
+        // account", so a caller that is not the management account of the
+        // organization it belongs to is refused whichever administrators that
+        // organization holds. Taken with NO Firewall Manager store guard held,
+        // because it reads the organization's management account from the
+        // Organizations service's own store.
+        if let Some(refusal) =
+            crate::state::management_account_only_caller_refusal(&*self.engine)
+        {
+            return Err(
+                ListAdminAccountsForOrganizationErrorModeled::InvalidOperationException(refusal)
+                    .into(),
+            );
+        }
+
         let mut store = state.lock();
-        // The gate, BEFORE the pagination token is examined: this enumeration is
-        // the organization's Firewall Manager administration, which only the
-        // organization's management account can perform, and the organization
-        // holds none of it until it is onboarded to Firewall Manager. The
-        // refusal is built with the store guard released, because it reads the
-        // organization's management account from the Organizations service's own
-        // store.
+        // The second half of the same refusal, BEFORE the pagination token is
+        // examined: this enumeration is the organization's Firewall Manager
+        // administration, and the organization holds none of it until it is
+        // onboarded to Firewall Manager. The refusal is built with the store
+        // guard released, for the cross-service read it makes.
         if crate::state::management_account_administration_at(&store, now).is_none() {
             drop(store);
             return Err(
