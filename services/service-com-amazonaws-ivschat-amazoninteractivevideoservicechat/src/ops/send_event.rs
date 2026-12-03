@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SendEvent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SendEvent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SendEvent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Sends an event to a room, as the model documents it: the call is answered with the
+//! identifier Amazon IVS Chat generates for it, and refused when the room it addresses is
+//! not one this account holds.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +146,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SendEvent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SendEventErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SendEvent"))
+        let _ = ctx;
+        // Modeled constraints are already refused BEFORE this handler runs, so reaching
+        // here means `roomIdentifier` and `eventName` satisfy their modelled bounds and
+        // patterns.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service. An engine this service cannot read its state
+            // from means the operation cannot be served at all, which is what 501 says.
+            crate::scaffolded::Scaffolded::not_implemented("SendEvent")
+        })?;
+
+        let mut store = state.lock();
+        // An event is sent to ONE room, so the room the identifier names has to be one this
+        // account holds: the modelled refusal otherwise, worded by the one rule every
+        // operation of this service words a missing resource with.
+        if store.room(&input.room_identifier).is_none() {
+            return Err(SendEventErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(&input.room_identifier),
+            )
+            .into());
+        }
+        // The identifier Amazon IVS Chat generates for this call, off the store's own
+        // monotonic mint, so no two calls answer one id.
+        let id = store.mint_operation_id();
+
+        Ok(SendEventOutput { id: Some(id) })
     }
 }

@@ -1533,3 +1533,183 @@ async fn an_issued_chat_token_is_url_safe_and_segmented_whatever_it_carries() {
          {headers:?}"
     );
 }
+
+// ===========================================================================
+// The calls that act on a LIVE room's participants, messages and events:
+// `SendEvent`, `DeleteMessage` and `DisconnectUser`
+// ===========================================================================
+
+/// The length the model constrains the `ID` these calls answer with to (`ID`, len 12..12,
+/// pattern `^[a-zA-Z0-9]+$`), as the service crate states it.
+const OPERATION_ID_LEN: usize =
+    service_com_amazonaws_ivschat_amazoninteractivevideoservicechat::state::OPERATION_ID_LEN;
+
+#[tokio::test]
+async fn a_call_on_a_live_room_answers_a_generated_identifier() {
+    let emulator = Emulator::new();
+    let room = emulator.create_room(&json!({ "name": "moderated" })).await;
+    let arn = str_field(&room, "arn");
+
+    // Rows differ in the operation, in which optional members they carry and in the values
+    // of the ones they do — the name's length, the message id, whether a reason is sent —
+    // because what the rule generalises over is the CALL and not one body. The last column
+    // is whether the operation's output declares the generated identifier at all.
+    let cases: Vec<(&str, &str, Value, bool)> = vec![
+        (
+            "an event with attributes",
+            "SendEvent",
+            json!({ "eventName": "app.moderation", "attributes": { "k": "v" } }),
+            true,
+        ),
+        (
+            "an event whose name is one character",
+            "SendEvent",
+            json!({ "eventName": "a" }),
+            true,
+        ),
+        (
+            "an event whose name is as long as the member admits",
+            "SendEvent",
+            json!({ "eventName": "e".repeat(100) }),
+            true,
+        ),
+        (
+            "an event with many attributes",
+            "SendEvent",
+            json!({
+                "eventName": "app.state",
+                "attributes": { "one": "1", "two": "2", "three": "3" },
+            }),
+            true,
+        ),
+        (
+            "a message deletion with a reason",
+            "DeleteMessage",
+            json!({ "id": "ABCDEFGHIJKL", "reason": "moderated" }),
+            true,
+        ),
+        (
+            "a message deletion with no reason",
+            "DeleteMessage",
+            json!({ "id": "000000000000" }),
+            true,
+        ),
+        (
+            "a disconnect with a reason",
+            "DisconnectUser",
+            json!({ "userId": "audit-member", "reason": "moderated" }),
+            false,
+        ),
+        (
+            "a disconnect of a one-character user id",
+            "DisconnectUser",
+            json!({ "userId": "u" }),
+            false,
+        ),
+    ];
+
+    let mut answered_ids: BTreeSet<String> = BTreeSet::new();
+    for (case, operation, extra, answers_an_id) in cases {
+        let mut request = extra.clone();
+        request["roomIdentifier"] = json!(arn);
+        let (status, body) = emulator.call(operation, &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {operation} against a live room must answer 200, got {status} {body}"
+        );
+        if !answers_an_id {
+            assert_eq!(
+                body.get("id"),
+                None,
+                "case {case:?}: this operation's output declares no member, got {body}"
+            );
+            continue;
+        }
+        let id = str_field(&body, "id");
+        assert_eq!(
+            (id.chars().count(), id.chars().all(char::is_alphanumeric)),
+            (OPERATION_ID_LEN, true),
+            "case {case:?}: expected {OPERATION_ID_LEN} characters of ^[a-zA-Z0-9]+$, got {id:?}"
+        );
+        assert!(
+            answered_ids.insert(id.clone()),
+            "case {case:?}: every call answers an identifier of its own, got the \
+             already-answered {id:?}"
+        );
+    }
+
+    // What these calls do NOT do: they are addressed by the room and leave the account's
+    // record of it exactly as it was, so a read after them answers what the create did.
+    let (status, read_back) = emulator.call("GetRoom", &json!({ "identifier": arn })).await;
+    assert_eq!(
+        status, 200,
+        "case the room after the calls: GetRoom must answer 200, got {status} {read_back}"
+    );
+    assert_eq!(
+        str_field(&read_back, "name"),
+        "moderated",
+        "case the room after the calls: expected the room unchanged, got {read_back}"
+    );
+}
+
+#[tokio::test]
+async fn a_call_on_a_room_the_account_does_not_hold_is_refused_as_not_found() {
+    let emulator = Emulator::new();
+    // A live room exists, so the refusal is about the identifier and not about an empty
+    // store; and one that was created and then deleted, so a room can also STOP being held.
+    emulator.create_room(&json!({ "name": "present" })).await;
+    let deleted = str_field(
+        &emulator.create_room(&json!({ "name": "deleted" })).await,
+        "arn",
+    );
+    let (status, body) = emulator
+        .call("DeleteRoom", &json!({ "identifier": deleted }))
+        .await;
+    assert_eq!(
+        status, 204,
+        "DeleteRoom must answer 204 No Content, got {status} {body}"
+    );
+
+    // Rows differ in the region and the id the ARN names, and in whether the room never
+    // existed or was deleted.
+    let unknown = [
+        absent_room_arn(REGION, "abc123ABC456"),
+        absent_room_arn("eu-west-2", "000000000000"),
+        deleted.clone(),
+    ];
+    // One row per operation, each carrying the members its model requires beside the room.
+    let calls: Vec<(&str, Value)> = vec![
+        ("SendEvent", json!({ "eventName": "app.moderation" })),
+        ("DeleteMessage", json!({ "id": "ABCDEFGHIJKL" })),
+        ("DisconnectUser", json!({ "userId": "audit-member" })),
+    ];
+
+    for identifier in unknown {
+        for (operation, extra) in &calls {
+            let mut request = extra.clone();
+            request["roomIdentifier"] = json!(identifier);
+            let (status, body) = emulator.call(operation, &request).await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {operation} {identifier:?}: expected 404 ResourceNotFoundException, got \
+                 {status} {body}"
+            );
+            assert_eq!(
+                body.get("message").and_then(Value::as_str),
+                Some(format!("Resource: {identifier} not found").as_str()),
+                "case {operation} {identifier:?}: the refusal names the identifier the caller \
+                 sent, got {body}"
+            );
+            assert_eq!(
+                (
+                    body.get("resourceId").and_then(Value::as_str),
+                    body.get("resourceType").and_then(Value::as_str),
+                ),
+                (Some(identifier.as_str()), Some("ROOM")),
+                "case {operation} {identifier:?}: the refusal carries the modelled members, \
+                 got {body}"
+            );
+        }
+    }
+}

@@ -227,9 +227,10 @@ pub fn hold_management_event(call: ServedApiCall) {
 ///
 /// The record carries NO `requestParameters`: those report what a call that was authorized
 /// and DISPATCHED carried, and this one was neither
-/// ([`crate::management_events::recorded_request_parameters`]). `kind` is the OPERATION's own
-/// read/write property and not the outcome's, exactly as a served call's is: a refused read
-/// is recorded as a read.
+/// ([`crate::management_events::recorded_request_parameters`]). A layer that refused a call
+/// it HAD read the request of reports those parameters through [`hold_refused`] instead.
+/// `kind` is the OPERATION's own read/write property and not the outcome's, exactly as a
+/// served call's is: a refused read is recorded as a read.
 ///
 /// Called as the LAST thing before the refusal is answered, with nothing awaited in between,
 /// for the reason `PENDING_RECORD` states.
@@ -241,16 +242,69 @@ pub fn hold_refused_before_dispatch<S: AuditedService + ?Sized>(
     error_code: &str,
     error_message: &str,
 ) {
+    hold_refused(
+        recorder,
+        ctx,
+        RefusedCall {
+            operation,
+            kind,
+            error_code,
+            error_message,
+            // A call stopped at the permission check was never dispatched, so there is
+            // nothing it was dispatched with to record.
+            request_parameters: recorded_request_parameters(serde_json::Value::Null, true),
+            response_elements: None,
+        },
+    );
+}
+
+/// What a service knows about a call it REFUSED before the operation ran, for the layer that
+/// worded that refusal to record ([`hold_refused`]).
+pub struct RefusedCall<'a> {
+    /// The modelled name of the operation the request named.
+    pub operation: &'static str,
+    /// The OPERATION's own read/write property, not the outcome's.
+    pub kind: CallKind,
+    /// The fault shape's name the caller was answered with — the record's `errorCode`.
+    pub error_code: &'a str,
+    /// The text that went with it — the record's `errorMessage`.
+    pub error_message: &'a str,
+    /// The members the refused request carried, as the record's `requestParameters`: JSON
+    /// null for a call that was never dispatched (see
+    /// [`crate::management_events::recorded_request_parameters`]), and the document the
+    /// request held for a refusal decided FROM that request — a member outside a modelled
+    /// constraint is refused from the very request a record then reports.
+    pub request_parameters: serde_json::Value,
+    /// What the refusal ANSWERED, for a service whose records carry the document its clients
+    /// read a failure out of; `None` for the services whose refusals answer no document a
+    /// record reports.
+    pub response_elements: Option<serde_json::Value>,
+}
+
+/// Hold the record of a call `recorder`'s own layer refused before it reached its operation,
+/// until the response that answers it exists.
+///
+/// Everything the SERVICE answers for is read off `recorder` exactly as a served call's is
+/// ([`AuditedService`]), so a refused call and a served one cannot report one caller, one
+/// Region or one account two ways; what the refusing layer contributes is [`RefusedCall`].
+///
+/// Called as the LAST thing before the refusal is answered, with nothing awaited in between,
+/// for the reason `PENDING_RECORD` states.
+pub fn hold_refused<S: AuditedService + ?Sized>(
+    recorder: &S,
+    ctx: &OperationContext<'_>,
+    refused: RefusedCall<'_>,
+) {
     let caller = recorded_caller(ctx.parts());
     let session = caller
         .access_key_id
         .as_deref()
         .and_then(|access_key_id| recorder.recorded_session(access_key_id));
     hold_record(ServedApiCall {
-        event_name: recorder.event_name(operation),
+        event_name: recorder.event_name(refused.operation),
         event_source: recorder.event_source().to_string(),
         aws_region: recorder.region(ctx),
-        read_only: kind.read_only(),
+        read_only: refused.kind.read_only(),
         access_key_id: caller.access_key_id,
         user_name: session
             .as_ref()
@@ -272,14 +326,14 @@ pub fn hold_refused_before_dispatch<S: AuditedService + ?Sized>(
         session,
         account_id: recorder.account_id(),
         user_agent: recorded_user_agent(ctx.parts()),
-        // A request refused before dispatch addressed whatever it addressed and nothing
-        // resolved any of it: the resources an event names are the ones the call acted on.
+        // A refused request addressed whatever it addressed and nothing resolved any of it:
+        // the resources an event names are the ones the call acted on.
         resources: Vec::new(),
-        request_parameters: recorded_request_parameters(serde_json::Value::Null, true),
-        response_elements: None,
+        request_parameters: refused.request_parameters,
+        response_elements: refused.response_elements,
         additional_event_data: None,
-        error_code: Some(error_code.to_string()),
-        error_message: Some(error_message.to_string()),
+        error_code: Some(refused.error_code.to_string()),
+        error_message: Some(refused.error_message.to_string()),
     });
 }
 
@@ -293,6 +347,46 @@ pub const NOT_IMPLEMENTED_SHAPE_NAME: &str = "NotImplemented";
 /// error a service's own model happens to name `NotImplemented` — answered with that
 /// model's own status by a handler that DID serve the call — is still recorded.
 pub const NOT_IMPLEMENTED_STATUS: u16 = 501;
+
+/// The fault shape's OTHER members, as a record reports them: everything a client reads
+/// about a refusal beside its text, which the record carries as its `errorMessage` instead.
+///
+/// Rendered against the shape's own schema and withheld exactly as the parameters are, so a
+/// `@sensitive` member of a fault shape is no more readable in a record than one of a
+/// request. What a service then DOES with it is its own ([`AuditedService::recorded_answer`]):
+/// most carry no document for a refusal at all.
+pub fn recorded_detail<E: OperationError>(
+    error: &E,
+    withheld: WithheldFromRecord<'_>,
+) -> serde_json::Map<String, serde_json::Value> {
+    recorded_detail_of(error.as_serializable(), error.variant_schema(), withheld)
+}
+
+/// [`recorded_detail`] for a refusal held as its SHAPE rather than as an operation's error
+/// channel: what a service's own layer has when it refuses a call before any handler ran
+/// ([`hold_refused`]).
+///
+/// One rendering for both, so a refusal decided ahead of the handler and one decided inside
+/// it cannot drift in how a record reports its detail.
+pub fn recorded_detail_of(
+    refusal: &dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &::aws_smithy_schema::Schema,
+    withheld: WithheldFromRecord<'_>,
+) -> serde_json::Map<String, serde_json::Value> {
+    /// The member of a rendered fault shape that IS its text.
+    const RENDERED_MESSAGE_MEMBER: &str = "message";
+
+    recorded_shape(refusal, schema, withheld)
+        .as_object()
+        .map(|members| {
+            members
+                .iter()
+                .filter(|(name, _)| name.as_str() != RENDERED_MESSAGE_MEMBER)
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// What the serving SERVICE contributes to each record: the facts that are the same for
 /// every call it serves, plus the per-call ones it alone can resolve.
@@ -466,6 +560,54 @@ pub trait AuditedService: Send + Sync + 'static {
         &[]
     }
 
+    /// What a record of a call to `operation` does not carry the values of, as the one walk
+    /// over an input, an output or a failure takes it.
+    ///
+    /// The default is the two sets above, which answer for every operation of the service —
+    /// the right answer wherever a member NAME means the same thing on each of them.
+    ///
+    /// A service overrides it when that is not so: one model marks the same member name
+    /// `@sensitive` on one operation and not on another (a token's own attributes against an
+    /// event's), so a set stated once for the service would either withhold a value the
+    /// serving API records or record one it withholds. It also carries the LITERAL the mask
+    /// is spelled with, for a service whose records write it its own way
+    /// ([`WithheldFromRecord::redacted_as`]).
+    fn withheld_from(&self, operation: &str) -> WithheldFromRecord<'static> {
+        let _ = operation;
+        WithheldFromRecord {
+            redacted: self.sensitive_members(),
+            omitted: self.omitted_members(),
+            redacted_as: None,
+        }
+    }
+
+    /// The document this service's records carry as `requestParameters`, from the members
+    /// the call carried rendered against the input shape.
+    ///
+    /// The default is that document unchanged, which is what a record carries for a call
+    /// whose every member travels as the shape declares it. A service overrides it where its
+    /// own WIRE carries a member differently from the shape: a member the model binds to the
+    /// query string is recorded as that query string carried it, and a query parameter that
+    /// occurred once carried one value rather than a one-element list.
+    fn recorded_parameters(&self, operation: &str, rendered: serde_json::Value) -> serde_json::Value {
+        let _ = operation;
+        rendered
+    }
+
+    /// What this service's records carry as `responseElements`: what the call ANSWERED.
+    ///
+    /// The default is CloudTrail's own rule — the output of a mutating call that succeeded,
+    /// and nothing for a read or for a call that failed ([`RecordedAnswer::answered`] is
+    /// already `None` for those).
+    ///
+    /// A service overrides it for what its own answers are: one whose failure is a DOCUMENT
+    /// its clients read the refusal out of records that document, because it is what the call
+    /// answered; and one whose successful answer declares no member at all answered nothing
+    /// to report, so its record carries no `responseElements` rather than an empty one.
+    fn recorded_answer(&self, answer: RecordedAnswer<'_>) -> Option<serde_json::Value> {
+        answer.answered
+    }
+
     /// The response as it is sent, and the ONE id it names its request by — the record's
     /// `requestID`.
     ///
@@ -477,6 +619,44 @@ pub trait AuditedService: Send + Sync + 'static {
     /// service's spelling would report a record naming a request nobody ever saw.
     fn names_the_request(&self, resp: RtResponse) -> (RtResponse, String) {
         named_request(resp)
+    }
+}
+
+/// What one served call ANSWERED, as the serving service reports it
+/// ([`AuditedService::recorded_answer`]).
+pub struct RecordedAnswer<'a> {
+    /// The modelled name of the operation that served the call.
+    pub operation: &'a str,
+    /// The call's own output rendered against its schema, for a MUTATING call that
+    /// succeeded; `None` for a read (whose answer is the state it reported), for a data
+    /// event, and for a call that failed.
+    pub answered: Option<serde_json::Value>,
+    /// The failure the caller was answered with, for a call that was refused.
+    pub refused_with: Option<RecordedFailure<'a>>,
+}
+
+/// The failure a refused call was answered with, as a record reports it.
+pub struct RecordedFailure<'a> {
+    /// The fault shape's own name — the record's `errorCode`.
+    pub error_code: &'a str,
+    /// The text that went with it — the record's `errorMessage`.
+    pub error_message: &'a str,
+    /// What renders the fault shape's OTHER members, read through [`Self::detail`].
+    detail: &'a (dyn Fn() -> serde_json::Map<String, serde_json::Value> + 'a),
+}
+
+impl RecordedFailure<'_> {
+    /// The fault shape's OTHER members, rendered against its schema and withheld exactly as
+    /// the parameters are: everything a client reads about the refusal beside its text.
+    ///
+    /// Rendered ON DEMAND, so a service whose records carry no document for a refusal — which
+    /// is almost all of them — never renders one. That is not only a saving: a service's own
+    /// error serializer may read a request-scoped note that the RESPONSE is meant to spend
+    /// (the bucket a bucket-scoped S3 document names), and a recorder that rendered every
+    /// failure would spend it first.
+    #[must_use]
+    pub fn detail(&self) -> serde_json::Map<String, serde_json::Value> {
+        (self.detail)()
     }
 }
 
@@ -583,8 +763,13 @@ impl<O: Operation, S: AuditedService> Operation for AuditedOperation<O, S> {
         ctx: &OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The input is rendered BEFORE the handler runs, because the handler consumes it;
-        // the document is what the request carried, which is what a record reports.
-        let request_parameters = recorded_shape(&input, O::INPUT_SCHEMA, self.withheld());
+        // the document is what the request carried, which is what a record reports — in the
+        // form the serving service's own wire carried it
+        // ([`AuditedService::recorded_parameters`]).
+        let request_parameters = self.service.recorded_parameters(
+            O::NAME,
+            recorded_shape(&input, O::INPUT_SCHEMA, self.withheld()),
+        );
         let outcome = self.operation.handle(input, ctx).await;
         // What the handler reported about the call beside its parameters, taken here — in
         // the same breath as the handler's return — so it is written onto the record of the
@@ -611,12 +796,10 @@ impl<O: Operation, S: AuditedService> Operation for AuditedOperation<O, S> {
 
 impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
     /// What this service's records do not carry the values of, as the one walk over an
-    /// input or an output takes it.
+    /// input or an output takes it: the service's own answer for THIS operation
+    /// ([`AuditedService::withheld_from`]).
     fn withheld(&self) -> WithheldFromRecord<'static> {
-        WithheldFromRecord {
-            redacted: self.service.sensitive_members(),
-            omitted: self.service.omitted_members(),
-        }
+        self.service.withheld_from(O::NAME)
     }
 
     /// The record of the call just served, or `None` when it was refused as not
@@ -646,18 +829,40 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             self.service
                 .additional_event_data(O::NAME, request_parameters, &region)
         });
-        // "responseElements" is what the call ANSWERED with, which a reporting call has
-        // nothing of: CloudTrail records a read with a null `responseElements`. Neither does
-        // a DATA event carry one: what such a call answers IS the contents of the resource
-        // it acted on, and CloudTrail logs the call on those contents rather than the data
-        // itself — the same reason the payload a data call carried is withheld.
-        let response_elements = match (self.recorded_as, self.kind, outcome.as_ref().ok()) {
-            (RecordedAs::Management, CallKind::Mutating, Some(output)) => {
-                Some(recorded_shape(output, O::OUTPUT_SCHEMA, self.withheld()))
-            }
-            _ => None,
-        };
         let (error_code, error_message) = recorded_failure(outcome);
+        // What the fault shape carries beside its text, for the services whose records
+        // report it — rendered only if one asks ([`RecordedFailure::detail`]).
+        let withheld = self.withheld();
+        let refused = outcome.as_ref().err();
+        let detail = move || {
+            refused.map_or_else(serde_json::Map::new, |error| {
+                recorded_detail(error, withheld)
+            })
+        };
+        // "responseElements" is what the call ANSWERED with, which the serving service
+        // reports ([`AuditedService::recorded_answer`]): the output of a mutating call by
+        // default, and nothing for a read — CloudTrail records a read with a null
+        // `responseElements`. Neither does a DATA event carry one: what such a call answers
+        // IS the contents of the resource it acted on, and CloudTrail logs the call on those
+        // contents rather than the data itself — the same reason the payload a data call
+        // carried is withheld.
+        let response_elements = match self.recorded_as {
+            RecordedAs::Data => None,
+            RecordedAs::Management => self.service.recorded_answer(RecordedAnswer {
+                operation: O::NAME,
+                answered: match (self.kind, outcome.as_ref().ok()) {
+                    (CallKind::Mutating, Some(output)) => {
+                        Some(recorded_shape(output, O::OUTPUT_SCHEMA, withheld))
+                    }
+                    _ => None,
+                },
+                refused_with: refused.map(|_| RecordedFailure {
+                    error_code: error_code.as_deref().unwrap_or_default(),
+                    error_message: error_message.as_deref().unwrap_or_default(),
+                    detail: &detail,
+                }),
+            }),
+        };
         // WHERE the refusal was decided, which the serving service answers: a call its
         // permission check stopped reached no operation, so there is nothing it was
         // dispatched with to record.

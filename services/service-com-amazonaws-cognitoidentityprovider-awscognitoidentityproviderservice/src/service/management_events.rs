@@ -201,6 +201,8 @@ const SENSITIVE_MEMBERS_BESIDES_THE_USERNAME: &[&str] = &[
 const WITHHELD_FROM_THE_USER_LOOKUP: WithheldFromRecord<'static> = WithheldFromRecord {
     redacted: &[],
     omitted: SENSITIVE_MEMBERS_BESIDES_THE_USERNAME,
+    // The mask CloudTrail itself writes, which is what this service's records carry.
+    redacted_as: None,
 };
 
 /// The member a recorded document names the user pool a call addressed by: the modelled

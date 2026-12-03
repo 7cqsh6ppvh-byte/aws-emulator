@@ -327,6 +327,8 @@ fn withheld() -> WithheldFromRecord<'static> {
     WithheldFromRecord {
         redacted: SENSITIVE_MEMBERS,
         omitted: &[],
+        // The mask CloudTrail itself writes, which is what this service's records carry.
+        redacted_as: None,
     }
 }
 

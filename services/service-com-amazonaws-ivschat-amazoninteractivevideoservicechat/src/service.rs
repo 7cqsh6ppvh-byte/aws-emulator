@@ -96,6 +96,10 @@
 
 mod error_document;
 
+/// This front door's AUDIT leg: every call it serves is recorded in the account's event
+/// history, where CloudTrail's `LookupEvents` reads it.
+pub mod management_events;
+
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
     OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, Violation,
@@ -103,7 +107,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
-use aws_smithy_schema::serde::SerdeError;
+use aws_smithy_schema::serde::{SerdeError, SerializableStruct};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{constraints, ProtocolError, ServerProtocol};
 
@@ -124,30 +128,14 @@ const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The same modelled operations the generated table holds, each wrapped in
-    /// [`StatedEnvelope`] so a constraint refusal is stated the way this service states it
-    /// and every response carries the document and the request id this service answers in.
-    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
-    /// and built from the SAME shared engine, so a wrapped operation reads and writes the
-    /// one store.
+    /// The same modelled operations the generated table holds, each served AUDITED and
+    /// inside [`StatedEnvelope`] so a constraint refusal is stated the way this service
+    /// states it, every response carries the document and the request id this service
+    /// answers in, and every call it serves is recorded in the account's event history
+    /// ([`management_events::audited_table`]). Keyed by the routing key the protocol
+    /// resolves — the key the generated table uses — and built from the SAME shared engine,
+    /// so a wrapped operation reads and writes the one store.
     stated_refusals: OperationRoutingTable,
-}
-
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`StatedEnvelope`] and keyed by the operation's own `Operation::NAME` — the
-/// model-derived routing key `ServerHttpProtocol::routing_key` resolves and the generated
-/// table is keyed by, so no key is spelled by hand here.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                ::std::boxed::Box::new(StatedEnvelope::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -155,37 +143,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        let mut stated_refusals = OperationRoutingTable::new();
-        // EVERY operation the model binds. A declared constraint is a property of the INPUT
-        // SHAPE, not of a handler, and the error document and the request id are properties
-        // of the RESPONSE, so the wrapper goes in front of all of them — implemented or
-        // still scaffolded: a request that violates the model is refused the same way
-        // whoever would have served it, and a 501 names the request it answers like every
-        // other response.
-        wrap_operations!(
-            stated_refusals,
-            engine,
-            create_chat_token::CreateChatToken,
-            create_logging_configuration::CreateLoggingConfiguration,
-            create_room::CreateRoom,
-            delete_logging_configuration::DeleteLoggingConfiguration,
-            delete_message::DeleteMessage,
-            delete_room::DeleteRoom,
-            disconnect_user::DisconnectUser,
-            get_logging_configuration::GetLoggingConfiguration,
-            get_room::GetRoom,
-            list_logging_configurations::ListLoggingConfigurations,
-            list_rooms::ListRooms,
-            list_tags_for_resource::ListTagsForResource,
-            send_event::SendEvent,
-            tag_resource::TagResource,
-            untag_resource::UntagResource,
-            update_logging_configuration::UpdateLoggingConfiguration,
-            update_room::UpdateRoom,
-        );
         Self {
+            // EVERY operation the model binds is in that table, implemented or still
+            // scaffolded: a declared constraint is a property of the INPUT SHAPE and the
+            // error document, the request id and the audit record are properties of SERVING
+            // the call, so the wrappers go in front of all of them.
+            stated_refusals: management_events::audited_table(&engine),
             entry: crate::ServiceDefinition::new(engine),
-            stated_refusals,
         }
     }
 }
@@ -200,20 +164,27 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// the wrapper cannot find a different set of violations from the walk that follows it. What
 /// the wrapper adds is the one thing that walk cannot know: which operation was refused,
 /// which a per-operation wrapper has as `O::NAME`.
-struct StatedEnvelope<O> {
+struct StatedEnvelope<O, Eng> {
     operation: O,
+    /// What records the call this envelope REFUSED, which no typed call ever happened for.
+    recorder: Arc<management_events::IvschatAudit<Eng>>,
 }
 
-impl<O> StatedEnvelope<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+impl<O, Eng> StatedEnvelope<O, Eng> {
+    /// Wrap one operation, already served audited, with the recorder that records a call
+    /// this envelope refuses before that operation runs.
+    fn new(operation: O, recorder: Arc<management_events::IvschatAudit<Eng>>) -> Self {
+        Self {
+            operation,
+            recorder,
+        }
     }
 }
 
-impl<O> ErasedOperation for StatedEnvelope<O>
+impl<O, Eng> ErasedOperation for StatedEnvelope<O, Eng>
 where
     O: Operation + ErasedOperation,
+    Eng: Send + Sync + 'static,
 {
     fn run<'r>(
         &'r self,
@@ -226,11 +197,27 @@ where
             // `Sync`, and this future is. The protocol itself is.
             let refusal = {
                 let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-                let violations = refused_by::<O>(protocol, req);
+                let (carried, violations) = refused_by::<O>(protocol, req);
                 validation_exception(protocol, O::NAME, &violations)
+                    .map(|(response, refused)| (response, refused, carried))
             };
-            if let Some(refusal) = refusal {
-                return with_response_envelope(refusal);
+            if let Some((response, refused, carried)) = refusal {
+                // The call was answered by this service and reached no operation, so the
+                // record of it is held here: the recorder behind this envelope sees only the
+                // typed calls. The parameters are the ones the refused request carried,
+                // which is what the refusal was decided from; a request the codec could not
+                // read at all carried none this service can report.
+                management_events::hold_refused_call(
+                    &self.recorder,
+                    ctx,
+                    O::NAME,
+                    carried
+                        .as_ref()
+                        .map(|input| (input as &dyn SerializableStruct, O::INPUT_SCHEMA)),
+                    VALIDATION_EXCEPTION,
+                    &refused,
+                );
+                return with_response_envelope(response);
             }
             with_response_envelope(self.operation.run(svc, req, ctx).await)
         })
@@ -243,11 +230,16 @@ where
     }
 }
 
-/// Every violation that refuses `req` before `O`'s handler runs: a `@required` member
-/// absent, or a value outside a constraint the model declares (`@length`, `@range`,
-/// `@pattern`, an enum's value set, `@uniqueItems`). Empty when the request satisfies the
-/// model, and empty for a failure that is NOT a refusal — a body the codec cannot read at
-/// all is a serialization failure, which the framework words per protocol.
+/// Every violation that refuses `req` before `O`'s handler runs, and the input the request
+/// carried when the codec could read one: a `@required` member absent, or a value outside a
+/// constraint the model declares (`@length`, `@range`, `@pattern`, an enum's value set,
+/// `@uniqueItems`). Empty when the request satisfies the model, and empty for a failure that
+/// is NOT a refusal — a body the codec cannot read at all is a serialization failure, which
+/// the framework words per protocol.
+///
+/// The input is handed back because the audit record of a refused call reports the parameters
+/// that call carried, and this is the one place they are read: the handler the record would
+/// otherwise be built from never runs.
 ///
 /// Both classes come from the framework's own machinery (the protocol's deserializer and
 /// `constraints::validate` over the built input), which is the same pair the centralized
@@ -255,26 +247,31 @@ where
 fn refused_by<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &WireRequest,
-) -> Vec<Violation> {
+) -> (Option<O::Input>, Vec<Violation>) {
     let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
-        return Vec::new();
+        return (None, Vec::new());
     };
     match <O::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
-        Ok(input) => constraints::validate(&input, O::INPUT_SCHEMA),
+        Ok(input) => {
+            let violations = constraints::validate(&input, O::INPUT_SCHEMA);
+            (Some(input), violations)
+        }
         // Absence is found while READING the request and a bad value while walking what was
         // read; to a caller they are one refusal, so they are one here — exactly as
         // `smithy_server_runtime::refusal_of` classifies them.
-        Err(SerdeError::MissingMember { member_name }) => {
-            vec![crate::state::missing_member_violation(member_name)]
-        }
-        Err(_) => Vec::new(),
+        Err(SerdeError::MissingMember { member_name }) => (
+            None,
+            vec![crate::state::missing_member_violation(member_name)],
+        ),
+        Err(_) => (None, Vec::new()),
     }
 }
 
 /// This service's answer to `violations` for `operation`: the modelled
 /// `ValidationException` at the status its `@httpError` declares, carrying the sentence, the
 /// `reason` and the `fieldList` entry per member
-/// (`crate::state::stated_validation_exception`).
+/// (`crate::state::stated_validation_exception`), together with the refusal itself so the
+/// record of the refused call reports what the caller was answered.
 ///
 /// `None` when there is nothing to refuse — and also when the refusal cannot be serialized,
 /// which leaves the request to the framework's walk rather than answering a 400 with no
@@ -283,7 +280,7 @@ fn validation_exception(
     protocol: &dyn ServerHttpProtocol,
     operation: &str,
     violations: &[Violation],
-) -> Option<WireResponse> {
+) -> Option<(WireResponse, crate::ops::types::ValidationException)> {
     let refused = crate::state::stated_validation_exception(operation, violations)?;
     protocol
         .serialize_error(
@@ -303,6 +300,7 @@ fn validation_exception(
             );
         })
         .ok()
+        .map(|response| (response, refused))
 }
 
 /// Answer a response whose status says it carries no content with no body, and state the

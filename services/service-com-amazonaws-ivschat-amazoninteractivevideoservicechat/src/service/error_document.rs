@@ -108,6 +108,28 @@ fn is_envelope_member(key: &str) -> bool {
     )
 }
 
+/// One refusal as the AUDIT record of the call reports what that call ANSWERED — the same
+/// three members a client reads a failure of this service out of, under the same names.
+///
+/// Here rather than in the recorder because the names are this module's: the document the
+/// caller is answered in and the document event history reports for that answer are one
+/// statement of one refusal, so neither can name a member the other does not. `details` is
+/// the modelled exception's own members as the renderer wrote them, and is left out
+/// altogether when the fault shape carries nothing beyond its text — exactly as the answer
+/// to the caller leaves it out.
+pub(super) fn recorded_refusal(code: &str, message: &str, details: Map<String, Value>) -> Value {
+    let mut document = Map::new();
+    document.insert(DOCUMENT_CODE_KEY.to_string(), Value::String(code.to_string()));
+    document.insert(
+        DOCUMENT_MESSAGE_KEY.to_string(),
+        Value::String(message.to_string()),
+    );
+    if !details.is_empty() {
+        document.insert(DOCUMENT_DETAILS_KEY.to_string(), Value::Object(details));
+    }
+    Value::Object(document)
+}
+
 /// The error document this service answers `resp` with, when `resp` is a failure carrying a
 /// JSON body: the document the renderer already wrote, with the code, the text, the
 /// modelled detail and the request id added under the names a client of this service reads

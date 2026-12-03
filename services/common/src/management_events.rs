@@ -194,7 +194,7 @@ pub const HIDDEN_SENSITIVE_VALUE: &str = "HIDDEN_DUE_TO_SECURITY_REASONS";
 /// of the two withholdings its records use, and the two are observably different to a
 /// client reading event history back:
 ///
-/// * a REDACTED member is present in the document with [`HIDDEN_SENSITIVE_VALUE`] as its
+/// * a REDACTED member is present in the document with the redaction literal as its
 ///   value, so the record still shows that the call carried it;
 /// * an OMITTED member is absent from the document altogether — there is no key for it at
 ///   all, which is how a record of a call whose defining property is that the credential
@@ -203,10 +203,21 @@ pub const HIDDEN_SENSITIVE_VALUE: &str = "HIDDEN_DUE_TO_SECURITY_REASONS";
 /// A member named in neither set is recorded as the call carried it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WithheldFromRecord<'a> {
-    /// Members whose value is replaced by [`HIDDEN_SENSITIVE_VALUE`].
+    /// Members whose value is replaced by the redaction literal.
     pub redacted: &'a [&'a str],
     /// Members the record leaves out entirely, value and key both.
     pub omitted: &'a [&'a str],
+    /// The literal a REDACTED member carries, for a serving API that spells the mask its
+    /// own way (Amazon IVS writes it as three asterisks). `None` is CloudTrail's own
+    /// ([`HIDDEN_SENSITIVE_VALUE`]), which is what almost every service's records carry.
+    pub redacted_as: Option<&'a str>,
+}
+
+impl WithheldFromRecord<'_> {
+    /// The literal this record carries in place of a redacted member's value.
+    fn redaction_literal(&self) -> &str {
+        self.redacted_as.unwrap_or(HIDDEN_SENSITIVE_VALUE)
+    }
 }
 
 /// The member NAME a record spells a modelled member with: the modelled name with a
@@ -272,9 +283,10 @@ pub const WIRE_LIST_ELEMENTS_MEMBER: &str = "items";
 /// keeps an absent member out of the record rather than in it as null.
 ///
 /// `withheld` names the members whose values this record does not carry: a value held at a
-/// REDACTED one — a leaf, or a whole subtree — is replaced by [`HIDDEN_SENSITIVE_VALUE`],
-/// and one held at an OMITTED member is left out of the document entirely. Neither is
-/// read, so the plaintext reaches no record either way (see [`WithheldFromRecord`]).
+/// REDACTED one — a leaf, or a whole subtree — is replaced by the redaction literal
+/// ([`HIDDEN_SENSITIVE_VALUE`], or the one the serving API spells a mask with), and one held
+/// at an OMITTED member is left out of the document entirely. Neither is read, so the
+/// plaintext reaches no record either way (see [`WithheldFromRecord`]).
 #[must_use]
 pub fn recorded_shape(
     value: &dyn ::aws_smithy_schema::serde::SerializableStruct,
@@ -463,7 +475,7 @@ impl RecordedShape<'_> {
         if self.is_sensitive(schema) {
             self.place(
                 schema,
-                serde_json::Value::String(HIDDEN_SENSITIVE_VALUE.to_string()),
+                serde_json::Value::String(self.withheld.redaction_literal().to_string()),
             );
             return Ok(());
         }
@@ -494,7 +506,7 @@ impl RecordedShape<'_> {
         if self.is_sensitive(schema) {
             self.place(
                 schema,
-                serde_json::Value::String(HIDDEN_SENSITIVE_VALUE.to_string()),
+                serde_json::Value::String(self.withheld.redaction_literal().to_string()),
             );
             return;
         }
