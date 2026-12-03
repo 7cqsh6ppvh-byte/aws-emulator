@@ -98,6 +98,23 @@
 //! rather than refused, which the framework's walk cannot do once the model's own bound has
 //! refused it — so the page is read off the request and capped ahead of the walk
 //! ([`page_bounds`]), in the one seam that runs there.
+//!
+//! ## The topic a message request names
+//!
+//! An MQTT topic name is HIERARCHICAL, and the two routes that address a message by its topic
+//! carry that whole name as the last element of their path — so a request names its topic in
+//! everything after the collection segment, however many levels the name has. The model spells
+//! those labels non-greedily, which the framework's matcher reads as exactly one segment, so
+//! the name is collapsed into that one segment ahead of the walk ([`topic_routes`]), in the
+//! same seam, and routing, validation, the authorization decision and the handler all read the
+//! topic the caller named.
+//!
+//! ## A request line this plane routes nowhere
+//!
+//! A method a URI does not bind, and a path no route covers, are a client's mistake about the
+//! API's shape rather than a gap in this emulator: such a request is answered 404 in this
+//! plane's own envelope ([`unrouted_requests`]) at `override_routing_error`, the seam the
+//! framework reaches for a request that named no operation.
 
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
@@ -115,6 +132,14 @@ pub mod input_validation;
 /// The page a listing is asked for, where the largest page the service answers is a ceiling
 /// on the page rather than a bound on the request ([`page_bounds`]).
 pub mod page_bounds;
+
+/// The MQTT topic a request names in its path, which spans the whole remaining path because
+/// a topic name is hierarchical ([`topic_routes`]).
+pub mod topic_routes;
+
+/// What this plane answers a request whose method and URI it binds to no operation
+/// ([`unrouted_requests`]).
+pub mod unrouted_requests;
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 use aws_smithy_schema::{Schema, ShapeType};
@@ -212,11 +237,22 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
             // The operation the request named, read exactly as dispatch reads it: the routing
             // key this service's protocol resolves from the request line. It is the ACTION the
             // IAM decision is about, and the key the modelled operation is wired under.
+            //
+            // Read off the request as the WALK will read it: the hierarchical MQTT topic a
+            // message request names is collapsed into the one path segment the model's own
+            // label stands at first, so this request routes, validates and is authorized as
+            // the topic the caller named ([`topic_routes`]). A request that already routes is
+            // served exactly as it arrived, and so is every request that names no topic.
+            let collapsed = match svc.definition().protocol().routing_key(req) {
+                Ok(_key) => None,
+                Err(_unrouted) => topic_routes::collapsed_topic_label(req),
+            };
+            let req: &WireRequest = collapsed.as_ref().unwrap_or(req);
             let Ok(operation) = svc.definition().protocol().routing_key(req) else {
                 // `override_operation` picks this gate only for a request whose key resolves,
                 // so this is unreachable; answered as the request naming no modelled
                 // operation, which is what it would be.
-                return svc.definition().routing_error_response(req);
+                return unrouted_requests::not_found_response(req);
             };
             // The resource the request ADDRESSES, in the Region it was signed for, which is
             // the Region segment of the ARN a statement about it names. The Region is read the
@@ -406,7 +442,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // of it ([`AuthorizationGate`]). NOT a re-route: the gate serves the very operation
         // the model's own routing key names, so a key the model does not name resolves to
         // `None` here exactly as it does in the generated table.
-        self.entry.protocol().routing_key(req).ok()?;
+        //
+        // The one request the table does not name that is still this service's is one where
+        // the only thing in the way is the HIERARCHY of the MQTT topic it names: that label
+        // spans the rest of the path, which the model's non-greedy spelling does not say
+        // ([`topic_routes`]). It is claimed when the collapsed request line names an
+        // operation, which is the very operation the gate then serves; every other
+        // unroutable request is declined here exactly as the generated table declines it.
+        if self.entry.protocol().routing_key(req).is_err() {
+            let collapsed = topic_routes::collapsed_topic_label(req)?;
+            self.entry.protocol().routing_key(&collapsed).ok()?;
+        }
         Some(&self.gate as &dyn ErasedOperation)
     }
 
@@ -440,12 +486,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. Returning `None` renders the protocol-correct
-        // default for this service's envelope (query -> 400 InvalidAction text/xml,
-        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
-        // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // routing table resolved it. A method a URI does not bind, and a path no route
+        // covers, are a client's mistake about the API's shape rather than a gap in this
+        // emulator, so this plane answers them 404 in its own envelope rather than taking
+        // the framework's REST default of 501 `NotImplemented`
+        // ([`unrouted_requests`]).
+        Some(unrouted_requests::not_found_response(req))
     }
 
     fn override_framework_error(

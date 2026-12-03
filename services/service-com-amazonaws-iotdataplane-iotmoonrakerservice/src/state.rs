@@ -463,6 +463,72 @@ pub fn payload_too_large(max_allowed: usize) -> String {
     format!("payload larger than {max_allowed} bytes")
 }
 
+/// The service's refusal of a Quality of Service level the broker does not deliver at,
+/// naming the LEVEL the request asked for — the one thing the publisher has to change.
+///
+/// The broker delivers at QoS 0 and QoS 1 (`PublishRequest$qos` carries
+/// `range {min: 0, max: 1}`, `smithy_query(query="operation", operation="Publish")`), so a
+/// request asking for any other level asks for a delivery guarantee this service does not
+/// offer rather than writing a malformed number. Fixed text apart from the level: `QoS `
+/// and ` is currently not supported`.
+pub fn unsupported_qos(qos: &str) -> String {
+    format!("QoS {qos} is currently not supported")
+}
+
+/// The service's refusal of a `payloadFormatIndicator` the broker does not recognise.
+///
+/// The member is modelled as an enum of `UNSPECIFIED_BYTES` and `UTF8_DATA`
+/// (`smithy_query(query="operation", operation="Publish")`), and it travels as an HTTP
+/// header, so a client writes the value itself: one the enum does not admit announces a
+/// payload format the broker cannot carry. Entirely fixed text, naming the indicator and not
+/// the value the header carried.
+pub const INVALID_PAYLOAD_FORMAT_INDICATOR: &str = "Invalid Payload Format Indicator";
+
+/// The service's fixed refusal of a header documented to carry BASE64 that does not.
+///
+/// `correlationData` is "The base64-encoded binary data used by the sender of the request
+/// message to identify which request the response message is for when it's received"
+/// (`PublishRequest$correlationData`, `SendDirectMessageRequest$correlationData`), so a
+/// header whose text is no base64 encoding carries no correlation data. Fixed text: neither
+/// the member nor the text the caller sent is reflected back.
+pub const INVALID_BASE64: &str = "Invalid Base64 string";
+
+/// Why this service will not read the correlation data a request carried, or `None` when it
+/// will — including for a request that carries none at all.
+///
+/// The member travels as the binary MQTT 5 Correlation Data property, which the API carries
+/// base64-encoded in a header ([`INVALID_BASE64`]), so text that is no base64 encoding is the
+/// malformed request it is rather than a message delivered with the caller's correlation data
+/// silently replaced by that text. The rule holds wherever a request carries that member, so
+/// both paths that deliver a message weigh it, and it is weighed on the REQUEST, before the
+/// destination the message would be delivered to is resolved.
+pub fn correlation_data_refusal(correlation_data: Option<&str>) -> Option<String> {
+    let header = correlation_data?;
+    ::aws_smithy_types::base64::decode(header)
+        .err()
+        .map(|_unreadable| INVALID_BASE64.to_string())
+}
+
+/// The service's fixed refusal of a `messageExpiry` the MQTT 5 property cannot carry.
+///
+/// "A user-defined integer value that represents the message expiry interval in seconds"
+/// (`PublishRequest$messageExpiry`), which travels to a subscriber as MQTT 5's own Message
+/// Expiry Interval property — a four-byte unsigned integer — so an interval outside what that
+/// property holds is no interval the broker can publish with, rather than one clamped to the
+/// widest it can carry. The member is modelled `long`, so the model itself does not bound it.
+/// Fixed text: the bound is stated as the property's own width and the value is not named
+/// back.
+pub const INVALID_MESSAGE_EXPIRY: &str = "Message expiry interval must be an unsigned 4-byte integer";
+
+/// Why this service will not publish with the message expiry interval a request asked for, or
+/// `None` when it will — including for the modelled default of 0, which is the interval a
+/// request that named none arrives with.
+pub fn message_expiry_refusal(message_expiry: i64) -> Option<String> {
+    u32::try_from(message_expiry)
+        .is_err()
+        .then(|| INVALID_MESSAGE_EXPIRY.to_string())
+}
+
 /// How many topics may hold a retained message at once, re-exported from the BROKER's own
 /// retain store, which is where a retained message lives.
 pub use ::service_common::iot_mqtt_broker::MAX_RETAINED_TOPICS;
@@ -885,6 +951,17 @@ pub fn malformed_thing_name(thing_name: &str) -> String {
 /// document. Fixed text: nothing of the header the caller sent is reflected back.
 pub const INVALID_USER_PROPERTIES: &str = "Invalid JSON string for User Properties";
 
+/// The service's fixed refusal of a user-property ENTRY that carries more than one property.
+///
+/// One entry of the document is one property: "A JSON string that contains an array of JSON
+/// objects. … The following example userProperties parameter is a JSON string which
+/// represents two User Properties: `[{"deviceName": "alpha"}, {"deviceCnt": "45"}]`"
+/// (`PublishRequest$userProperties`) — two properties are two objects, each carrying one
+/// name and value, so an object carrying several names spells no entry the service reads.
+/// Fixed text: neither the entry, nor the names it carried, nor how many there were is
+/// reflected back.
+pub const ONLY_ONE_USER_PROPERTY: &str = "Only one User Property is allowed in single JSONObject";
+
 /// Why this service will not read the user properties a request carried, or `None` when it
 /// will — including for a request that carries none at all.
 ///
@@ -893,21 +970,25 @@ pub const INVALID_USER_PROPERTIES: &str = "Invalid JSON string for User Properti
 /// to base64 format before adding it to the HTTP header" (`PublishRequest$userProperties`,
 /// `SendDirectMessageRequest$userProperties`), so a header value that spells no such array
 /// carries no user property and is the malformed request it is, rather than a message
-/// delivered with the caller's properties silently dropped. The document the message would
-/// carry is read out of the header by the broker's own reader of it
-/// ([`iot_mqtt_broker::wire::protocol::user_properties_of_header`], which is where the two
-/// forms — the document itself and base64 of it — are told apart), and only what that reader
-/// hands back is weighed here. The rule holds wherever a request carries that member, so both
-/// paths that deliver a message weigh it, and it is weighed on the REQUEST, before the
-/// destination the message would be delivered to is resolved.
+/// delivered with the caller's properties silently dropped. ONE ENTRY of that array is ONE
+/// property ([`ONLY_ONE_USER_PROPERTY`]), so an entry carrying several names is refused too:
+/// taking the first, or all of them, would deliver properties the document does not spell.
+/// The document the message would carry is read out of the header by the broker's own reader
+/// of it ([`iot_mqtt_broker::wire::protocol::user_properties_of_header`], which is where the
+/// two forms — the document itself and base64 of it — are told apart), and only what that
+/// reader hands back is weighed here. The rule holds wherever a request carries that member,
+/// so both paths that deliver a message weigh it, and it is weighed on the REQUEST, before
+/// the destination the message would be delivered to is resolved.
 pub fn user_properties_refusal(user_properties: Option<&str>) -> Option<String> {
     let header = user_properties?;
     let document = iot_mqtt_broker::wire::protocol::user_properties_of_header(header);
-    let spells_a_document = matches!(
-        serde_json::from_str::<Value>(&document),
-        Ok(Value::Array(_))
-    );
-    (!spells_a_document).then(|| INVALID_USER_PROPERTIES.to_string())
+    let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(&document) else {
+        return Some(INVALID_USER_PROPERTIES.to_string());
+    };
+    entries
+        .iter()
+        .any(|entry| entry.as_object().is_some_and(|names| names.len() > 1))
+        .then(|| ONLY_ONE_USER_PROPERTY.to_string())
 }
 
 /// The service's answer when a `SendDirectMessage` asked for delivery confirmation and the

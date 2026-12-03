@@ -26,15 +26,19 @@
 //!     itself — so there such a name is the malformed request it is: `InvalidRequestException`
 //!     (HTTP 400) with the fixed text `Invalid ThingName: ` and the name the request carried
 //!     in double quotes, whichever of the name's modelled bounds the value broke.
-//! * Every other front-door refusal — a `shadowName`, a `qos`, an absent member — is this data
+//! * Every other front-door refusal — a `shadowName`, an absent member — is this data
 //!   plane's one terse sentence, the same for every member of every operation. The PAGE a
 //!   listing is asked for is not one of them: a listing weighs the page size it is given
 //!   rather than addressing a resource by it, so each listing states its OWN sentence for it —
 //!   whether the value was read and found outside the modelled range or could not be read as
 //!   an integer at all — as the named-shadow listing does for the page token it is asked to
-//!   continue from. The last section of this file is that table, over every listing this plane
-//!   serves; the `maxResults` rows among the terse ones are there because more than one member
-//!   was at fault at once.
+//!   continue from. Neither are the MQTT5 OPTIONS a publish asks for — the quality of service
+//!   it is to be delivered at, the format it announces its payload in, the user properties it
+//!   carries, the correlation data it carries, the expiry interval it asks for — each of which
+//!   the broker weighs and states in its own sentence; those are the sections before the
+//!   listings' table. The last section is that table, over every listing this plane serves;
+//!   the `maxResults` rows among the terse ones are there because more than one member was at
+//!   fault at once.
 //! * No refusal that states one of this plane's own FIXED sentences carries anything of the
 //!   request: not the member at fault, not the bound it crossed, and not the value the caller
 //!   sent. The one exception is the sentence that names the thing name the listing route
@@ -229,30 +233,6 @@ fn refused_cases() -> Vec<RefusedCase> {
             expected: BAD_REQUEST,
             member: "thingName",
             value: Some("bad!thing".to_string()),
-        },
-        RefusedCase {
-            name: "a qos above its modelled range",
-            method: "POST",
-            uri: "/topics/refusal-topic?qos=2&retain=false".to_string(),
-            body: b"x".to_vec(),
-            status: 400,
-            code: INVALID_REQUEST,
-            expected: BAD_REQUEST,
-            member: "qos",
-            // A one-character value is not distinguishable from ordinary text, so only
-            // the member name is asserted absent for this row.
-            value: None,
-        },
-        RefusedCase {
-            name: "a qos below its modelled range",
-            method: "POST",
-            uri: "/topics/refusal-topic?qos=-1&retain=false".to_string(),
-            body: b"x".to_vec(),
-            status: 400,
-            code: INVALID_REQUEST,
-            expected: BAD_REQUEST,
-            member: "qos",
-            value: None,
         },
         RefusedCase {
             // Two members at fault at once: no ONE name's rules were broken, so the terse
@@ -601,8 +581,433 @@ async fn a_request_at_each_modelled_bound_is_not_refused() {
 }
 
 // =============================================================================
+// The MQTT5 OPTIONS a publish asks for
+// =============================================================================
+
+/// The Quality of Service levels the broker delivers at, as the model's `Qos` states them
+/// (`range {min: 0, max: 1}`,
+/// `smithy_query(query="operation", operation="Publish")`) — each a published bound of that
+/// range.
+const DELIVERED_QOS_LEVELS: [i32; 2] = [0, 1];
+
+/// RULE: a publish asking to be delivered at a Quality of Service the broker does not offer
+/// is refused `InvalidRequestException` (HTTP 400) in the sentence that names the LEVEL it
+/// was asked for — the one thing the publisher has to change — while each level the broker
+/// does deliver at is published. The refused rows span one past each published bound and
+/// values far outside the range; the accepted rows are the bounds themselves.
+#[tokio::test]
+async fn a_quality_of_service_the_broker_does_not_deliver_at_names_the_level_it_was_asked_for() {
+    let harness = Harness::new();
+    let mut trace_ids: Vec<String> = Vec::new();
+    for (case, qos) in [
+        ("one above the highest level delivered", "2"),
+        ("one below the lowest level delivered", "-1"),
+        ("far above the levels delivered", "9"),
+        ("far below the levels delivered", "-100"),
+    ] {
+        // A hierarchical topic, so the level is weighed on the route a real client publishes
+        // to and not only on a single-segment one.
+        let answer = harness
+            .send(
+                "POST",
+                &format!("/topics/fleet/telemetry?qos={qos}&retain=false"),
+                &[],
+                b"x".to_vec(),
+            )
+            .await;
+        let expected = format!("QoS {qos} is currently not supported");
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, INVALID_REQUEST),
+            "case {case:?}: expected the client-input refusal, got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let stated = message(&answer);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected the sentence {expected:?}, got {stated:?}"
+        );
+        // The refusal is about the level alone: it states nothing of the topic the
+        // publication named.
+        assert!(
+            !answer.body_without_trace_id().contains("fleet"),
+            "case {case:?}: the refusal must state nothing of the topic, got {}",
+            answer.body_without_trace_id()
+        );
+        let trace = trace_id(&answer);
+        assert!(
+            is_uuid_shaped(&trace),
+            "case {case:?}: expected a UUID-shaped traceId, got {trace:?}"
+        );
+        assert!(
+            !trace_ids.contains(&trace),
+            "case {case:?}: expected a fresh traceId per request, got {trace:?} again"
+        );
+        trace_ids.push(trace);
+    }
+
+    for qos in DELIVERED_QOS_LEVELS {
+        let answer = harness
+            .send(
+                "POST",
+                &format!("/topics/fleet/telemetry?qos={qos}&retain=false"),
+                &[],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, message(&answer).as_str()),
+            (200, "OK"),
+            "case {qos}: expected a level the broker delivers at to be published, got {} with \
+             body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+    }
+}
+
+/// The header a publish announces its payload's format in, and every value the model admits
+/// for it.
+///
+/// Source: `smithy_query(query="operation", operation="Publish")` — `payloadFormatIndicator`
+/// is bound to `x-amz-mqtt5-payload-format-indicator` and targets the enum
+/// `PayloadFormatIndicator`, whose values are these two.
+const PAYLOAD_FORMAT_INDICATOR_HEADER: &str = "x-amz-mqtt5-payload-format-indicator";
+const PAYLOAD_FORMAT_INDICATORS: [&str; 2] = ["UNSPECIFIED_BYTES", "UTF8_DATA"];
+
+/// RULE: a publish announcing a payload format the model does not admit is refused
+/// `InvalidRequestException` (HTTP 400) in the indicator's own fixed sentence, which carries
+/// nothing of the request, while every value the model does admit is published. The refused
+/// rows span an unknown name, the wrong case of an admitted one, a value of another member's
+/// enum and an empty header; the accepted rows are the model's own values.
+#[tokio::test]
+async fn a_payload_format_the_model_does_not_admit_is_refused_in_the_indicators_sentence() {
+    let harness = Harness::new();
+    const INVALID_PAYLOAD_FORMAT: &str = "Invalid Payload Format Indicator";
+    for (case, announced) in [
+        ("a format name the enum does not carry", "BINARY"),
+        ("an admitted value in the wrong case", "utf8_data"),
+        ("an admitted value with a space in it", "UTF8 DATA"),
+        ("an empty indicator", ""),
+    ] {
+        let answer = harness
+            .send(
+                "POST",
+                "/topics/fleet/telemetry?qos=0&retain=false",
+                &[(PAYLOAD_FORMAT_INDICATOR_HEADER, announced)],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, INVALID_REQUEST),
+            "case {case:?}: expected the client-input refusal, got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let stated = message(&answer);
+        assert_eq!(
+            stated, INVALID_PAYLOAD_FORMAT,
+            "case {case:?}: expected the sentence {INVALID_PAYLOAD_FORMAT:?}, got {stated:?}"
+        );
+        assert!(
+            is_uuid_shaped(&trace_id(&answer)),
+            "case {case:?}: expected a UUID-shaped traceId, got {:?}",
+            trace_id(&answer)
+        );
+    }
+
+    for announced in PAYLOAD_FORMAT_INDICATORS {
+        let answer = harness
+            .send(
+                "POST",
+                "/topics/fleet/telemetry?qos=0&retain=false",
+                &[(PAYLOAD_FORMAT_INDICATOR_HEADER, announced)],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, message(&answer).as_str()),
+            (200, "OK"),
+            "case {announced:?}: expected a format the model admits to be published, got {} \
+             with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+    }
+}
+
+/// The header a request carries its user properties in.
+const USER_PROPERTIES_HEADER: &str = "x-amz-mqtt5-user-properties";
+
+/// RULE: one ENTRY of the user-properties document is ONE property — "A JSON string that
+/// contains an array of JSON objects. … The following example userProperties parameter is a
+/// JSON string which represents two User Properties: `[{"deviceName": "alpha"}, {"deviceCnt":
+/// "45"}]`" (`smithy_query(query="doc", shape="PublishRequest", member="userProperties")`) —
+/// so a request whose document carries an entry naming several properties at once is refused
+/// `InvalidRequestException` (HTTP 400) in that entry's own fixed sentence, and nothing is
+/// published. The refused rows span two and three names in one entry, where in the document
+/// that entry sits, and the document sent as its own text and base64-encoded; the accepted
+/// rows span the documented example, one entry, several entries and the empty document.
+#[tokio::test]
+async fn a_user_property_entry_naming_several_properties_is_refused() {
+    let harness = Harness::new();
+    const ONLY_ONE_USER_PROPERTY: &str = "Only one User Property is allowed in single JSONObject";
+    let two_names = r#"[{"deviceName": "alpha", "deviceCnt": "45"}]"#;
+    for (case, document) in [
+        ("two names in the only entry", two_names.to_string()),
+        (
+            "three names in the only entry",
+            r#"[{"a": "1", "b": "2", "c": "3"}]"#.to_string(),
+        ),
+        (
+            "two names in the first of two entries",
+            r#"[{"a": "1", "b": "2"}, {"c": "3"}]"#.to_string(),
+        ),
+        (
+            "two names in the last of three entries",
+            r#"[{"a": "1"}, {"b": "2"}, {"c": "3", "d": "4"}]"#.to_string(),
+        ),
+        (
+            "two names in the only entry, base64-encoded as an SDK sends it",
+            aws_smithy_types::base64::encode(two_names),
+        ),
+    ] {
+        let answer = harness
+            .send(
+                "POST",
+                "/topics/fleet/telemetry?qos=0&retain=true",
+                &[(USER_PROPERTIES_HEADER, document.as_str())],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, INVALID_REQUEST),
+            "case {case:?}: expected the client-input refusal, got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let stated = message(&answer);
+        assert_eq!(
+            stated, ONLY_ONE_USER_PROPERTY,
+            "case {case:?}: expected the sentence {ONLY_ONE_USER_PROPERTY:?}, got {stated:?}"
+        );
+        // The refusal states nothing of the document: not a name it carried, not how many.
+        assert!(
+            !answer.body_without_trace_id().contains("device"),
+            "case {case:?}: the refusal must state nothing of the document, got {}",
+            answer.body_without_trace_id()
+        );
+    }
+
+    // Nothing of a refused publication was retained, which is what makes the refusal one
+    // taken before the message was taken.
+    let retained = harness.get_retained_message("fleet%2Ftelemetry").await;
+    assert_eq!(
+        retained.status, 404,
+        "expected a refused publication to have retained nothing, got {} with body {}",
+        retained.status,
+        String::from_utf8_lossy(&retained.body)
+    );
+
+    for (case, document) in [
+        (
+            "the documented example, two entries of one name each",
+            r#"[{"deviceName": "alpha"}, {"deviceCnt": "45"}]"#.to_string(),
+        ),
+        ("one entry of one name", r#"[{"deviceName": "alpha"}]"#.to_string()),
+        (
+            "five entries of one name each",
+            r#"[{"a": "1"}, {"b": "2"}, {"c": "3"}, {"d": "4"}, {"e": "5"}]"#.to_string(),
+        ),
+        ("the empty document, which names no property", "[]".to_string()),
+        (
+            "the documented example base64-encoded",
+            aws_smithy_types::base64::encode(r#"[{"deviceName": "alpha"}, {"deviceCnt": "45"}]"#),
+        ),
+    ] {
+        let answer = harness
+            .send(
+                "POST",
+                "/topics/fleet/telemetry?qos=0&retain=false",
+                &[(USER_PROPERTIES_HEADER, document.as_str())],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, message(&answer).as_str()),
+            (200, "OK"),
+            "case {case:?}: expected a document of one-property entries to be published, got \
+             {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+    }
+}
+
+/// The header a request carries its correlation data in.
+const CORRELATION_DATA_HEADER: &str = "x-amz-mqtt5-correlation-data";
+
+/// RULE: the correlation data a request carries is BINARY, carried base64-encoded in its
+/// header — "The base64-encoded binary data used by the sender of the request message to
+/// identify which request the response message is for when it's received"
+/// (`smithy_query(query="doc", shape="PublishRequest", member="correlationData")`) — so a
+/// header whose text is no base64 encoding is refused `InvalidRequestException` (HTTP 400) in
+/// the fixed base64 sentence, and nothing is published. The refused rows span a character
+/// outside the alphabet, a length no encoding has, broken padding and padding in the middle;
+/// the accepted rows span text, binary and empty bytes encoded, and no header at all.
+#[tokio::test]
+async fn correlation_data_that_is_no_base64_encoding_is_refused() {
+    let harness = Harness::new();
+    const INVALID_BASE64: &str = "Invalid Base64 string";
+    for (case, header) in [
+        ("a character outside the base64 alphabet", "corr-7"),
+        ("a space inside the value", "Y29y ci03"),
+        ("one character too many for any encoding", "Y29yci03Y"),
+        ("padding where no padding belongs", "Y29=yci03"),
+        ("padding alone", "="),
+    ] {
+        let answer = harness
+            .send(
+                "POST",
+                "/topics/fleet/telemetry?qos=0&retain=true",
+                &[(CORRELATION_DATA_HEADER, header)],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, INVALID_REQUEST),
+            "case {case:?}: expected the client-input refusal, got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let stated = message(&answer);
+        assert_eq!(
+            stated, INVALID_BASE64,
+            "case {case:?}: expected the sentence {INVALID_BASE64:?}, got {stated:?}"
+        );
+    }
+
+    // Nothing of a refused publication was retained.
+    let retained = harness.get_retained_message("fleet%2Ftelemetry").await;
+    assert_eq!(
+        retained.status, 404,
+        "expected a refused publication to have retained nothing, got {} with body {}",
+        retained.status,
+        String::from_utf8_lossy(&retained.body)
+    );
+
+    let binary = aws_smithy_types::base64::encode([0x00u8, 0xff, 0x10].as_slice());
+    for (case, header) in [
+        ("text encoded", aws_smithy_types::base64::encode("corr-7")),
+        ("binary encoded", binary),
+        ("two bytes encoded, which needs padding", "3q0=".to_string()),
+        ("no bytes at all", String::new()),
+    ] {
+        let answer = harness
+            .send(
+                "POST",
+                "/topics/fleet/telemetry?qos=0&retain=false",
+                &[(CORRELATION_DATA_HEADER, header.as_str())],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, message(&answer).as_str()),
+            (200, "OK"),
+            "case {case:?}: expected base64 correlation data to be published, got {} with \
+             body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+    }
+}
+
+// =============================================================================
 // The named-shadow LISTING route's own refusals: the values it weighs for itself
 // =============================================================================
+
+/// The widest message expiry interval MQTT 5's own property holds: a four-byte unsigned
+/// integer, which is the bound this plane states for `messageExpiry` (modelled `long`, so the
+/// model declares no bound of its own —
+/// `smithy_query(query="operation", operation="Publish")`).
+const MAX_MESSAGE_EXPIRY: i64 = u32::MAX as i64;
+
+/// RULE: the expiry interval a publication asks for travels as MQTT 5's own Message Expiry
+/// Interval, a four-byte unsigned integer, so an interval that property cannot hold is
+/// refused `InvalidRequestException` (HTTP 400) in the fixed sentence that states the
+/// property's width, and nothing is published. The refused rows are one past each end of that
+/// width and values far outside it; the accepted rows are each published bound and the
+/// modelled default.
+#[tokio::test]
+async fn a_message_expiry_interval_the_mqtt_property_cannot_hold_is_refused() {
+    let harness = Harness::new();
+    const INVALID_MESSAGE_EXPIRY: &str =
+        "Message expiry interval must be an unsigned 4-byte integer";
+    for (case, requested) in [
+        ("one past the widest interval", MAX_MESSAGE_EXPIRY + 1),
+        ("one below zero", -1_i64),
+        ("far past the widest interval", MAX_MESSAGE_EXPIRY * 1_000),
+        ("far below zero", -4_000_000_000_i64),
+    ] {
+        let answer = harness
+            .send(
+                "POST",
+                &format!("/topics/fleet/telemetry?qos=0&retain=true&messageExpiry={requested}"),
+                &[],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, INVALID_REQUEST),
+            "case {case:?}: expected the client-input refusal, got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let stated = message(&answer);
+        assert_eq!(
+            stated, INVALID_MESSAGE_EXPIRY,
+            "case {case:?}: expected the sentence {INVALID_MESSAGE_EXPIRY:?}, got {stated:?}"
+        );
+    }
+
+    // Nothing of a refused publication was retained.
+    let retained = harness.get_retained_message("fleet%2Ftelemetry").await;
+    assert_eq!(
+        retained.status, 404,
+        "expected a refused publication to have retained nothing, got {} with body {}",
+        retained.status,
+        String::from_utf8_lossy(&retained.body)
+    );
+
+    for (case, requested) in [
+        ("the widest interval the property holds", MAX_MESSAGE_EXPIRY),
+        ("zero, the modelled default, which is no expiry", 0),
+        ("one second", 1),
+        ("an hour", 3_600),
+    ] {
+        let answer = harness
+            .send(
+                "POST",
+                &format!("/topics/fleet/telemetry?qos=0&retain=false&messageExpiry={requested}"),
+                &[],
+                b"x".to_vec(),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, message(&answer).as_str()),
+            (200, "OK"),
+            "case {case:?}: expected an interval the property holds to be published, got {} \
+             with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+    }
+}
 
 /// The published maximum length of a `thingName`, as the model's `ThingName` states it
 /// (`length {min: 1, max: 128}`, `smithy_query(query="shape", shape="ThingName")`).

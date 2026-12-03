@@ -21,12 +21,14 @@
 //!     one in, so for it such a name stays the front door's bad request;
 //!   - a route that WEIGHS a value for itself rather than addressing a resource by it — the
 //!     named-shadow LISTING route (`/api/things/shadow/…/{thingName}`), the PAGE every
-//!     listing is asked for and the WAIT a direct message asks the service for
+//!     listing is asked for, the WAIT a direct message asks the service for and the QUALITY
+//!     OF SERVICE a publish asks to be delivered at
 //!     ([`STATED_MEMBERS`]) — refuses a value the model does not admit
 //!     as the malformed request it is, `InvalidRequestException` (HTTP 400), in the sentence
 //!     that OPERATION states for that member ([`crate::state::malformed_thing_name`],
 //!     [`crate::state::invalid_page_size`], [`crate::state::invalid_max_results`],
-//!     [`crate::state::INVALID_SUBSCRIPTION_MAX_RESULTS`]), whichever of the member's
+//!     [`crate::state::INVALID_SUBSCRIPTION_MAX_RESULTS`],
+//!     [`crate::state::unsupported_qos`]), whichever of the member's
 //!     modelled bounds the value broke.
 //! * A request whose value this plane could not READ AT ALL — a query parameter whose text is
 //!   no value of the member's modelled type, which fails while the request is being read and
@@ -140,6 +142,18 @@ const DIRECT_MESSAGE: &str = "SendDirectMessage";
 /// `timeout`.
 const TIMEOUT_MEMBER: &str = "timeout";
 
+/// The operation that publishes a message, which weighs the Quality of Service level it is
+/// asked to deliver at.
+const PUBLISH: &str = "Publish";
+
+/// The member the publish binds that level as, as a violation's path spells it: the
+/// lowerCamel of its `@httpQuery` `qos`.
+const QOS_MEMBER: &str = "qos";
+
+/// The member the publish announces its payload's format as, as a violation's path spells
+/// it: the lowerCamel of its `@httpHeader` `x-amz-mqtt5-payload-format-indicator`.
+const PAYLOAD_FORMAT_INDICATOR_MEMBER: &str = "payloadFormatIndicator";
+
 /// The operations whose `thingName` is resolved to a thing and whose model gives them a
 /// not-found error to report one they cannot resolve with.
 ///
@@ -157,14 +171,15 @@ const THING_NOT_FOUND_OPERATIONS: &[&str] = &["DeleteThingShadow", "GetThingShad
 /// None of these routes addresses a resource by the value, so nothing they are given is
 /// reported as an absent one: a value the model does not admit is the malformed request it
 /// is. WHICH sentence is the OPERATION's — AWS words the same paging member differently per
-/// operation — so the table is keyed by operation and member together, and the named-shadow
+/// operation, and the publish states the delivery level it was asked for and cannot give —
+/// so the table is keyed by operation and member together, and the named-shadow
 /// listing's `nextToken`, which carries no bound the model states, is weighed by its handler
 /// instead ([`crate::state::INVALID_NEXT_TOKEN`]).
 ///
 /// Source: `smithy_query(query="operation", operation="ListNamedShadowsForThing,
-/// ListRetainedMessages,ListSubscriptions,SendDirectMessage")` for each member's binding,
-/// target type and declared bounds — every member with an `unreadable` sentence below targets
-/// a modelled `integer`, which is what [`reads_as_a_modelled_integer`] tests.
+/// ListRetainedMessages,ListSubscriptions,SendDirectMessage,Publish")` for each member's
+/// binding, target type and declared bounds — every member with an `unreadable` sentence
+/// below targets a modelled `integer`, which is what [`reads_as_a_modelled_integer`] tests.
 const STATED_MEMBERS: &[StatedMember] = &[
     StatedMember {
         operation: NAMED_SHADOW_LISTING,
@@ -196,7 +211,30 @@ const STATED_MEMBERS: &[StatedMember] = &[
         out_of_bounds: invalid_timeout,
         unreadable: Some(invalid_timeout),
     },
+    StatedMember {
+        operation: PUBLISH,
+        member: QOS_MEMBER,
+        out_of_bounds: crate::state::unsupported_qos,
+        // A `qos` whose text is no integer at all names no level the broker could be asked
+        // for, so it stays the front door's terse sentence: the level it states is one it
+        // READ.
+        unreadable: None,
+    },
+    StatedMember {
+        operation: PUBLISH,
+        member: PAYLOAD_FORMAT_INDICATOR_MEMBER,
+        out_of_bounds: invalid_payload_format_indicator,
+        // The member's modelled type is a string, which reads every text: a value the enum
+        // does not admit is found by the constraint walk, never by the reader.
+        unreadable: None,
+    },
 ];
+
+/// The publish's sentence for a `payloadFormatIndicator` the enum does not admit, which has
+/// no variable part at all ([`crate::state::INVALID_PAYLOAD_FORMAT_INDICATOR`]).
+fn invalid_payload_format_indicator(_value: &str) -> String {
+    crate::state::INVALID_PAYLOAD_FORMAT_INDICATOR.to_string()
+}
 
 /// One member one operation states a refusal of for itself.
 struct StatedMember {
@@ -692,14 +730,15 @@ mod tests {
                 states_the_value: false,
             },
             StatedCase {
-                // A paging member on an operation that states none of its own keeps the terse
-                // sentence.
+                // The level a publish asks to be delivered at, which that operation states
+                // for itself: the broker delivers at two of them and names the one it was
+                // asked for and cannot give.
                 name: "a qos outside its range on a publish",
-                violations: vec![violation("qos", ViolationKind::MaxValue("1".to_string()))],
-                operation: Some("Publish"),
+                violations: vec![violation(QOS_MEMBER, ViolationKind::MaxValue("1".to_string()))],
+                operation: Some(PUBLISH),
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::BAD_REQUEST.to_string(),
-                states_the_value: false,
+                message: crate::state::unsupported_qos(SENT_VALUE),
+                states_the_value: true,
             },
             StatedCase {
                 name: "a required member that was absent",

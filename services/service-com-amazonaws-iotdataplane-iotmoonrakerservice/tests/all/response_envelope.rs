@@ -27,10 +27,16 @@
 //!   across the whole body: the id is minted per call out of 32 hexadecimal
 //!   characters, and every decimal digit is one, so a number looked for in the whole
 //!   body is also being looked for in an id that is different on every call.
+//! * The ROUTE a request line names decides which of those envelopes it gets: an MQTT topic
+//!   name is hierarchical and spans the whole path after its collection segment, so a
+//!   publication to a multi-level topic is acknowledged by the publish route and read back
+//!   by the retained-message route; and a request whose method and URI this plane binds to no
+//!   operation is answered 404 in the same envelope, under the shape the model binds to that
+//!   status.
 //!
 //! Each table row varies what the rule generalises over — operation, status, condition,
-//! shadow naming, topic form, payload form, document size, whitespace — and no row is
-//! privileged: the recorded case that filed the issue is one row among them.
+//! shadow naming, topic form, topic depth, payload form, document size, whitespace, method —
+//! and no row is privileged: the recorded case that filed the issue is one row among them.
 
 use serde_json::{json, Map, Value};
 use crate::shadow_and_retained_message::{Answer, Harness};
@@ -972,3 +978,316 @@ async fn the_over_size_envelope_varies_only_in_the_id_the_call_mints() {
         String::from_utf8_lossy(&read.body)
     );
 }
+
+// =============================================================================
+// The ROUTE a request line names, and the envelope each answer carries
+// =============================================================================
+
+/// One publication to a hierarchical topic, written into the path the way every client that
+/// does not escape a level separator writes it.
+struct HierarchicalTopic {
+    name: &'static str,
+    /// The topic name, with its levels separated by `/`.
+    topic: &'static str,
+    payload: Vec<u8>,
+}
+
+/// RULE: an MQTT topic name is hierarchical and spans the whole path after the collection
+/// segment, so a publication to a multi-level topic is acknowledged by the publish route and
+/// the message it retained is answered by the retained-message route for the same name. The
+/// rows differ in the number of levels, the characters a level carries and the payload; the
+/// eight-level row is the published part bound, and the publish of a name past it is refused
+/// by the broker's own rule rather than by the route.
+#[tokio::test]
+async fn a_hierarchical_topic_is_served_by_the_route_whose_label_it_ends() {
+    let harness = Harness::new();
+    let cases = vec![
+        HierarchicalTopic {
+            name: "two levels",
+            topic: "fleet/telemetry",
+            payload: b"two".to_vec(),
+        },
+        HierarchicalTopic {
+            name: "three levels, one carrying a dash and a digit",
+            topic: "sim2real/telemetry/device-1",
+            payload: b"three".to_vec(),
+        },
+        HierarchicalTopic {
+            name: "four levels of a building hierarchy",
+            topic: "zone-1/building-7/floor-3/sensor_aggregate",
+            payload: vec![0x00, 0xff, 0x41],
+        },
+        HierarchicalTopic {
+            name: "a level that is only digits",
+            topic: "fleet/2/temp",
+            payload: b"digits".to_vec(),
+        },
+        HierarchicalTopic {
+            name: "eight levels, the published part bound",
+            topic: "a/b/c/d/e/f/g/h",
+            payload: vec![b'z'; 512],
+        },
+        HierarchicalTopic {
+            name: "one level, which the route served before",
+            topic: "telemetry",
+            payload: b"one".to_vec(),
+        },
+    ];
+
+    let mut trace_ids: Vec<String> = Vec::new();
+    for case in &cases {
+        let published = harness
+            .publish(case.topic, 1, true, None, case.payload.clone())
+            .await;
+        assert_eq!(
+            published.status, 200,
+            "case {:?}: expected the publish to be acknowledged, got {} with body {}",
+            case.name,
+            published.status,
+            String::from_utf8_lossy(&published.body)
+        );
+        let body = members(case.name, &published);
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some("OK"),
+            "case {:?}: expected the acknowledgement message, got {body:?}",
+            case.name
+        );
+        let trace_id = body
+            .get("traceId")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {:?}: no traceId in {body:?}", case.name))
+            .to_string();
+        assert!(
+            is_uuid_shaped(&trace_id),
+            "case {:?}: expected a UUID-shaped traceId, got {trace_id:?}",
+            case.name
+        );
+        trace_ids.push(trace_id);
+
+        // The topic the handler acted on is the whole hierarchical name: the retained
+        // message is readable back under it, byte for byte, which no answer composed from
+        // the request alone could show.
+        let read = harness.get_retained_message(case.topic).await;
+        assert_eq!(
+            read.status, 200,
+            "case {:?}: expected the retained message back, got {} with body {}",
+            case.name,
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+        let stored = read.json();
+        assert_eq!(
+            stored.get("topic").and_then(Value::as_str),
+            Some(case.topic),
+            "case {:?}: expected the topic stored under its own name, got {stored}",
+            case.name
+        );
+        let payload = stored
+            .get("payload")
+            .and_then(Value::as_str)
+            .map(|encoded| {
+                aws_smithy_types::base64::decode(encoded)
+                    .unwrap_or_else(|error| panic!("case {:?}: not base64: {error}", case.name))
+            })
+            .unwrap_or_else(|| panic!("case {:?}: no payload in {stored}", case.name));
+        assert_eq!(
+            payload, case.payload,
+            "case {:?}: expected the published bytes back, got {} bytes",
+            case.name,
+            payload.len()
+        );
+    }
+
+    let mut distinct = trace_ids.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        trace_ids.len(),
+        "expected one distinct traceId per publish, got {distinct:?}"
+    );
+
+    // Past the broker's own bound on how many levels a topic name carries, the publish is
+    // refused by that rule — in the service's sentence for it, not as a route that does not
+    // exist.
+    let refused = harness
+        .publish("a/b/c/d/e/f/g/h/i", 0, false, None, b"nine".to_vec())
+        .await;
+    assert_failure_envelope(
+        "a hierarchical topic of nine levels",
+        &refused,
+        400,
+        "InvalidRequestException",
+        "Topic can't contain more than 8 parts",
+    );
+}
+
+/// One request line this plane binds to no operation, and the sentence it is answered with.
+struct UnroutedRequest {
+    name: &'static str,
+    method: &'static str,
+    uri: String,
+    /// The whole sentence the body carries.
+    message: String,
+}
+
+/// RULE: a request whose method and URI this plane binds to no operation is answered HTTP
+/// 404 — the combination does not exist — in this plane's `{message, traceId}` envelope,
+/// reporting the shape the model binds to that status in the header a restJson1 client
+/// resolves one from. The shadow REST surface states the URI and the method it
+/// found nothing for; every other route states the fixed sentence. The rows span every URI
+/// of this plane that binds a method at all, the methods those URIs do not bind, and a path
+/// no route covers.
+fn unrouted_requests() -> Vec<UnroutedRequest> {
+    let not_found = |name: &'static str, method: &'static str, uri: &str| UnroutedRequest {
+        name,
+        method,
+        uri: uri.to_string(),
+        message: "Not Found".to_string(),
+    };
+    let rest_api = |name: &'static str, method: &'static str, uri: &str| UnroutedRequest {
+        name,
+        method,
+        uri: uri.to_string(),
+        message: format!("URI: {uri} by HTTP method: {method} is not found"),
+    };
+    vec![
+        not_found("a put to the publish URI", "PUT", "/topics/verb-topic"),
+        not_found("a get of the publish URI", "GET", "/topics/verb-topic"),
+        not_found(
+            "a put to the publish URI of a hierarchical topic",
+            "PUT",
+            "/topics/fleet/telemetry",
+        ),
+        not_found(
+            "a delete of the retained-message URI",
+            "DELETE",
+            "/retainedMessage/verb-topic",
+        ),
+        not_found(
+            "a post to the retained-message URI",
+            "POST",
+            "/retainedMessage/verb-topic",
+        ),
+        not_found("a put to the shadow document URI", "PUT", "/things/verbThing/shadow"),
+        not_found(
+            "a put to a named shadow document URI",
+            "PUT",
+            "/things/verbThing/shadow?name=settings",
+        ),
+        not_found("a post to the connection URI", "POST", "/connections/verb-client"),
+        not_found(
+            "a put to the subscription listing URI",
+            "PUT",
+            "/connections/verb-client/subscriptions",
+        ),
+        not_found("a path no route of this plane covers", "GET", "/nothing/here"),
+        rest_api(
+            "a post to the named-shadow listing URI",
+            "POST",
+            "/api/things/shadow/ListNamedShadowsForThing/verbThing",
+        ),
+        rest_api(
+            "a delete of the named-shadow listing URI",
+            "DELETE",
+            "/api/things/shadow/ListNamedShadowsForThing/verbThing",
+        ),
+        rest_api(
+            "a put to the named-shadow listing URI",
+            "PUT",
+            "/api/things/shadow/ListNamedShadowsForThing/other-thing",
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_request_line_bound_to_no_operation_is_answered_not_found() {
+    let harness = Harness::new();
+    // A thing with a shadow and a topic holding a retained message, so the assertions
+    // below that nothing moved are about state that exists to move.
+    harness
+        .update("verbThing", None, reported(json!({"a": 1})))
+        .await;
+    let retained = harness
+        .publish("verb-topic", 1, true, None, b"retained".to_vec())
+        .await;
+    assert_eq!(retained.status, 200, "the setup publish must be accepted");
+
+    let mut trace_ids: Vec<String> = Vec::new();
+    for case in unrouted_requests() {
+        let answer = harness
+            .send(case.method, &case.uri, &[], Vec::new())
+            .await;
+        assert_eq!(
+            answer.status, 404,
+            "case {:?}: expected HTTP 404, got {} with body {}",
+            case.name,
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let body = members(case.name, &answer);
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some(case.message.as_str()),
+            "case {:?}: expected the sentence {:?}, got {body:?}",
+            case.name,
+            case.message
+        );
+        // A routing answer names no modelled operation, so the SHAPE it is reported under is
+        // the one the model binds to this status, in the header a restJson1 client resolves
+        // one from — and the body names none at all, which is the envelope this plane's
+        // front door writes.
+        let mut keys: Vec<&str> = body.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["message", "traceId"],
+            "case {:?}: expected the envelope's two members, got {keys:?}",
+            case.name
+        );
+        assert_eq!(
+            answer.error_type.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {:?}: expected the shape the model binds to 404, got {:?}",
+            case.name,
+            answer.error_type
+        );
+        let trace_id = body
+            .get("traceId")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {:?}: no traceId in {body:?}", case.name))
+            .to_string();
+        assert!(
+            is_uuid_shaped(&trace_id),
+            "case {:?}: expected a UUID-shaped traceId, got {trace_id:?}",
+            case.name
+        );
+        assert!(
+            !trace_ids.contains(&trace_id),
+            "case {:?}: expected a fresh traceId per request, got {trace_id:?} again",
+            case.name
+        );
+        trace_ids.push(trace_id);
+    }
+
+    // None of those requests reached an operation, so none of them moved anything: the
+    // shadow is at the version its one update left it, and the retained message is still
+    // the one that was published.
+    let read = harness.get_shadow("verbThing", None).await;
+    assert_eq!(
+        (read.status, read.json().get("version").and_then(Value::as_i64)),
+        (200, Some(1)),
+        "expected the shadow untouched at version 1, got {} with body {}",
+        read.status,
+        String::from_utf8_lossy(&read.body)
+    );
+    let stored = harness.get_retained_message("verb-topic").await;
+    assert_eq!(
+        stored.status, 200,
+        "expected the retained message untouched, got {} with body {}",
+        stored.status,
+        String::from_utf8_lossy(&stored.body)
+    );
+}
+

@@ -285,6 +285,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The correlation data is binary, carried base64-encoded in its header, so a header
+        // whose text is no base64 encoding carries none and the request is refused here too —
+        // rather than delivered with that text standing in for the caller's bytes. See
+        // `crate::state::correlation_data_refusal`.
+        if let Some(refusal) =
+            crate::state::correlation_data_refusal(input.correlation_data.as_deref())
+        {
+            return Err(SendDirectMessageErrorModeled::InvalidRequestException(
+                InvalidRequestException::new(refusal),
+            )
+            .into());
+        }
+
         // The wait the caller asked for is weighed against the range the member DOCUMENTS,
         // which the model declares no `@range` for — so this operation weighs it, on the
         // text the request bound rather than on the deserialized value, since the member's

@@ -34,6 +34,15 @@
 //! refusal comes before the retained-message write, so a refused publish retains
 //! nothing.
 //!
+//! The MQTT5 OPTIONS the request sets are weighed the same way, each in its own sentence:
+//! the user properties are a document of one-property entries
+//! (`crate::state::user_properties_refusal`), the correlation data is base64-encoded binary
+//! (`crate::state::correlation_data_refusal`), the message expiry interval is MQTT 5's own
+//! four-byte unsigned interval (`crate::state::message_expiry_refusal`), and the quality of
+//! service and the payload format indicator are values the model bounds, refused at the front
+//! door (`crate::service::input_validation`). A publication carrying an option this broker
+//! cannot deliver is refused rather than delivered with that option dropped.
+//!
 //! An accepted publish answers in the data plane's `{message, traceId}` envelope — the
 //! acknowledgement that tells a caller the broker took the message — and so does every
 //! rejection of a topic the broker will not publish to.
@@ -340,6 +349,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) =
             crate::state::user_properties_refusal(input.user_properties.as_deref())
         {
+            return Err(PublishErrorModeled::InvalidRequestException(
+                InvalidRequestException::new(refusal),
+            )
+            .into());
+        }
+
+        // The correlation data is binary, carried base64-encoded in its header, so a header
+        // whose text is no base64 encoding carries none and the publish is refused here too —
+        // rather than delivered with that text standing in for the caller's bytes. See
+        // `crate::state::correlation_data_refusal`.
+        if let Some(refusal) =
+            crate::state::correlation_data_refusal(input.correlation_data.as_deref())
+        {
+            return Err(PublishErrorModeled::InvalidRequestException(
+                InvalidRequestException::new(refusal),
+            )
+            .into());
+        }
+
+        // The expiry interval travels to a subscriber as MQTT 5's own Message Expiry
+        // Interval, a four-byte unsigned integer, so an interval that property cannot hold is
+        // refused rather than published clamped to the widest it can carry. See
+        // `crate::state::message_expiry_refusal`.
+        if let Some(refusal) = crate::state::message_expiry_refusal(input.message_expiry) {
             return Err(PublishErrorModeled::InvalidRequestException(
                 InvalidRequestException::new(refusal),
             )
