@@ -1682,11 +1682,6 @@ struct StreamWrite {
 async fn a_configuration_write_remints_the_stream_record_s_version() {
     let router = harness();
 
-    /// What this service says when a stream mutation's `CurrentVersion` is not the
-    /// stored one, from [`kvs::state::STREAM_VERSION_MISMATCH_MESSAGE`].
-    const STREAM_MISMATCH: &str =
-        "The provided stream version does not match the existing stream version.";
-
     // Every value satisfies the modeled constraint of its member, so the boundary
     // validator passes each request through to the rule under test.
     let notification = serde_json::json!({
@@ -1826,7 +1821,7 @@ async fn a_configuration_write_remints_the_stream_record_s_version() {
             }),
         )
         .await;
-        assert_stale_version_refused(&answer, row.case, STREAM_MISMATCH);
+        assert_stale_version_refused(&answer, row.case, STREAM_VERSION_MISMATCH);
 
         let answer = call(
             &router,
@@ -3112,4 +3107,387 @@ fn assert_refused_as_in_use(answer: &Answer, case: &str, status_when_written: &s
          got {:?}",
         answer.body
     );
+}
+
+/// The `DefaultStorageTier` a stream reports while neither its create nor any update
+/// named one, from [`kvs::state::DEFAULT_STORAGE_TIER`].
+const DEFAULT_TIER: &str = "HOT";
+
+/// The non-terminal `Status` an asynchronous update of a stream's stored configuration
+/// leaves the record in, from [`kvs::state::STATUS_UPDATING`] via
+/// `smithy_query(query="shape", shape="Status")`.
+const UPDATING: &str = "UPDATING";
+
+/// What this service says when a stream mutation's `CurrentVersion` is not the stored
+/// one, from [`kvs::state::STREAM_VERSION_MISMATCH_MESSAGE`].
+const STREAM_VERSION_MISMATCH: &str =
+    "The provided stream version does not match the existing stream version.";
+
+/// One row of the storage-tier table below: a stream created carrying the tier
+/// `created` (or no storage configuration at all), then moved through `tiers` in order
+/// by one `UpdateStreamStorageConfiguration` each.
+struct TierWrite {
+    case: &'static str,
+    /// The `DefaultStorageTier` the create call names, or `None` for a create that
+    /// carries no `StreamStorageConfiguration` at all.
+    created: Option<&'static str>,
+    /// Whether the updates address the stream by `StreamARN` rather than by
+    /// `StreamName`, so the rule is exercised over both halves of the identifier pair
+    /// this write accepts.
+    by_arn: bool,
+    /// The tiers written, in order.
+    tiers: &'static [&'static str],
+}
+
+/// The update request one row sends: the identifier the row addresses the stream by, the
+/// `CurrentVersion` it quotes, and the tier it writes.
+fn tier_write_request(
+    row: &TierWrite,
+    name: &str,
+    arn: &str,
+    version: &str,
+    tier: &str,
+) -> serde_json::Value {
+    let mut request = serde_json::json!({
+        "CurrentVersion": version,
+        "StreamStorageConfiguration": { "DefaultStorageTier": tier }
+    });
+    if let Some(target) = request.as_object_mut() {
+        let (member, value) = if row.by_arn {
+            ("StreamARN", arn)
+        } else {
+            ("StreamName", name)
+        };
+        target.insert(
+            member.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+    }
+    request
+}
+
+/// Assert `DescribeStreamStorageConfiguration` reports `expected` as the stored tier of
+/// the stream `name`, together with the identifier pair of the record it read.
+async fn assert_reported_tier(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    expected: &str,
+) {
+    let answer = call(
+        router,
+        "/describeStreamStorageConfiguration",
+        serde_json::json!({ "StreamName": name }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: the storage-configuration read of {name:?}: got {} {:?}",
+        answer.status, answer.body
+    );
+    let reported = answer
+        .body
+        .get("StreamStorageConfiguration")
+        .and_then(|configuration| configuration.get("DefaultStorageTier"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        reported, expected,
+        "case {case:?}: expected DefaultStorageTier {expected:?}, got {reported:?} in {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.body.get("StreamName").and_then(serde_json::Value::as_str),
+        Some(name),
+        "case {case:?}: expected the read to name the stream it reported, got {:?}",
+        answer.body
+    );
+}
+
+/// RULE: `UpdateStreamStorageConfiguration` REPLACES the addressed stream's stored
+/// storage configuration with the one the request carries — `DefaultStorageTier` is that
+/// structure's one `@required` member — once the `CurrentVersion` it quotes is the
+/// record's own, and that configuration is what `DescribeStreamStorageConfiguration`
+/// reports from then on; the write re-mints the record's `Version`, so the token the call
+/// quoted no longer satisfies the guard.
+///
+/// The rows differ along the tier written (every value of the modeled enum), the tier the
+/// stream carried before the write (one its create named, the default of a create that
+/// named none, and one an earlier update wrote), whether the request addresses the stream
+/// by `StreamName` or by `StreamARN`, and how many updates one stream takes.
+#[tokio::test]
+async fn a_storage_tier_write_reads_back_and_is_guarded_by_the_stored_version() {
+    let router = harness();
+
+    let rows: &[TierWrite] = &[
+        TierWrite {
+            case: "a stream created with no storage configuration, moved to WARM and back",
+            created: None,
+            by_arn: false,
+            tiers: &["WARM", "HOT"],
+        },
+        TierWrite {
+            case: "a stream created HOT, moved to WARM by StreamARN",
+            created: Some("HOT"),
+            by_arn: true,
+            tiers: &["WARM"],
+        },
+        TierWrite {
+            case: "a stream created WARM, rewritten WARM and then moved to HOT",
+            created: Some("WARM"),
+            by_arn: false,
+            tiers: &["WARM", "HOT"],
+        },
+        TierWrite {
+            case: "a stream created WARM, moved to HOT by StreamARN",
+            created: Some("WARM"),
+            by_arn: true,
+            tiers: &["HOT"],
+        },
+    ];
+
+    // The catalog the rows span is `DefaultStorageTier`'s whole modeled value set
+    // (`kvs::ops::types::DEFAULT_STORAGE_TIER_VALUES`, from
+    // `smithy_query(query="shape", shape="DefaultStorageTier")`), so a value the model
+    // gains cannot leave this table covering a subset of it.
+    for tier in kvs::ops::types::DEFAULT_STORAGE_TIER_VALUES {
+        assert!(
+            rows.iter().any(|row| row.tiers.contains(tier)),
+            "case \"the modeled tier catalog\": no row writes {tier:?}, of {:?}",
+            kvs::ops::types::DEFAULT_STORAGE_TIER_VALUES
+        );
+    }
+
+    for (index, row) in rows.iter().enumerate() {
+        let name = format!("storage-tier-{index}");
+        let created = match row.created {
+            Some(tier) => {
+                serde_json::json!({ "StreamStorageConfiguration": { "DefaultStorageTier": tier } })
+            }
+            None => serde_json::json!({}),
+        };
+        let arn = create_stream(&router, &name, created).await;
+        poll_until_active(&router, &name).await;
+
+        // The tier the stream starts from: the one its create named, or the default a
+        // stream created without a storage configuration reports.
+        assert_reported_tier(
+            &router,
+            row.case,
+            &name,
+            row.created.unwrap_or(DEFAULT_TIER),
+        )
+        .await;
+
+        for tier in row.tiers {
+            let version = stream_version(&router, &name).await;
+            let answer = call(
+                &router,
+                "/updateStreamStorageConfiguration",
+                tier_write_request(row, &name, &arn, &version, tier),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {:?} writing {tier:?}: expected HTTP 200, got {} {:?}",
+                row.case, answer.status, answer.body
+            );
+
+            // The write is in the store, read back through the operation that reports it.
+            assert_reported_tier(&router, row.case, &name, tier).await;
+
+            // "UpdateStreamStorageConfiguration is an asynchronous operation", so the
+            // record is left in the non-terminal `UPDATING` status whose move back to
+            // `ACTIVE` the clock owes — read here inside that window, which
+            // [`kvs::state::STREAM_STORAGE_UPDATE_SPAN`] opens, and never a status a
+            // create or a delete owns.
+            let status = call(
+                &router,
+                "/describeStream",
+                serde_json::json!({ "StreamName": &name }),
+            )
+            .await
+            .body
+            .get("StreamInfo")
+            .and_then(|info| info.get("Status"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+            assert_eq!(
+                status, UPDATING,
+                "case {:?} writing {tier:?}: expected the record in {UPDATING}, got {status:?}",
+                row.case
+            );
+            poll_until_active(&router, &name).await;
+
+            // The record changed, so its optimistic-concurrency token is re-minted: the
+            // version this write quoted is a stale read from here on, and the refused
+            // retry writes nothing.
+            let reminted = stream_version(&router, &name).await;
+            assert_ne!(
+                reminted, version,
+                "case {:?} writing {tier:?}: expected a re-minted Version",
+                row.case
+            );
+            assert_modeled_version(row.case, &reminted);
+            let stale = call(
+                &router,
+                "/updateStreamStorageConfiguration",
+                tier_write_request(row, &name, &arn, &version, DEFAULT_TIER),
+            )
+            .await;
+            assert_stale_version_refused(&stale, row.case, STREAM_VERSION_MISMATCH);
+            assert_reported_tier(&router, row.case, &name, tier).await;
+        }
+
+        // The last write is what the stream carries at the end of the row.
+        let last = row
+            .tiers
+            .last()
+            .copied()
+            .unwrap_or(DEFAULT_TIER);
+        assert_reported_tier(&router, row.case, &name, last).await;
+    }
+}
+
+/// RULE: a storage-configuration write is served only for the ONE stream the request
+/// identifies and only while that record is `ACTIVE` — a `StreamName`/`StreamARN` pair
+/// naming neither or both is the modeled `InvalidArgumentException` (400), a well-formed
+/// identifier for no stored stream `ResourceNotFoundException` (404), and a stream in a
+/// non-terminal status `ResourceInUseException` (400) — and no refusal writes.
+///
+/// The rows differ along which half of the identifier pair is wrong (absent, duplicated,
+/// unknown by name, unknown by ARN) and, for the status gate, along which non-terminal
+/// status the addressed record is in.
+#[tokio::test]
+async fn a_storage_tier_write_is_refused_for_an_unresolvable_or_non_active_stream() {
+    /// What this service says when a request did not name exactly one identifier of the
+    /// stream it addresses, from [`kvs::state::STREAM_IDENTIFIER_MESSAGE`].
+    const IDENTIFIER: &str = "One of StreamName or StreamARN must be provided, but not both.";
+    /// What this service says when the stream an operation names is not in the store,
+    /// from [`kvs::state::STREAM_NOT_FOUND_MESSAGE`].
+    const NOT_FOUND: &str = "The requested stream is not found or not active.";
+
+    let router = harness();
+    let name = "storage-tier-refusals";
+    let arn = create_stream(
+        &router,
+        name,
+        serde_json::json!({ "StreamStorageConfiguration": { "DefaultStorageTier": "WARM" } }),
+    )
+    .await;
+    poll_until_active(&router, name).await;
+    let version = stream_version(&router, name).await;
+    let absent = absent_stream_arn(&arn);
+
+    // (case, the identifier members the request carries, expected status, code, message)
+    let rows: Vec<(&str, serde_json::Value, u16, &str, &str)> = vec![
+        (
+            "a request naming neither identifier",
+            serde_json::json!({}),
+            400,
+            "InvalidArgumentException",
+            IDENTIFIER,
+        ),
+        (
+            "a request naming both identifiers",
+            serde_json::json!({ "StreamName": name, "StreamARN": &arn }),
+            400,
+            "InvalidArgumentException",
+            IDENTIFIER,
+        ),
+        (
+            "a StreamName nothing created",
+            serde_json::json!({ "StreamName": "storage-tier-absent" }),
+            404,
+            "ResourceNotFoundException",
+            NOT_FOUND,
+        ),
+        (
+            "a StreamARN nothing created",
+            serde_json::json!({ "StreamARN": &absent }),
+            404,
+            "ResourceNotFoundException",
+            NOT_FOUND,
+        ),
+    ];
+
+    for (case, identifier, status, code, message) in rows {
+        let mut request = serde_json::json!({
+            "CurrentVersion": &version,
+            "StreamStorageConfiguration": { "DefaultStorageTier": "HOT" }
+        });
+        if let (Some(target), Some(source)) = (request.as_object_mut(), identifier.as_object()) {
+            for (member, value) in source {
+                target.insert(member.clone(), value.clone());
+            }
+        }
+        let answer = call(&router, "/updateStreamStorageConfiguration", request).await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (status, code),
+            "case {case:?}: expected HTTP {status} {code}, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            message,
+            "case {case:?}: expected Message {message:?}, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            (answer.content_type.as_str(), answer.error_type.as_str()),
+            (JSON_CONTENT_TYPE, code),
+            "case {case:?}: the restJson1 error envelope, got {:?}",
+            answer.body
+        );
+    }
+
+    // No refusal wrote: the stream still carries the tier its create named.
+    assert_reported_tier(&router, "the refused writes", name, "WARM").await;
+
+    // The status gate, on each non-terminal status a stream record carries: the one a
+    // create leaves it in, and the one a delete leaves it in while its removal is owed.
+    let creating = "storage-tier-creating";
+    let creating_arn = create_stream(&router, creating, serde_json::json!({})).await;
+    let answer = call(
+        &router,
+        "/updateStreamStorageConfiguration",
+        serde_json::json!({
+            "StreamARN": &creating_arn,
+            "CurrentVersion": stream_version(&router, creating).await,
+            "StreamStorageConfiguration": { "DefaultStorageTier": "WARM" }
+        }),
+    )
+    .await;
+    assert_refused_as_in_use(&answer, "a storage-tier write", "CREATING");
+    poll_until_active(&router, creating).await;
+    assert_reported_tier(&router, "a refused write on a CREATING stream", creating, DEFAULT_TIER)
+        .await;
+
+    let deleting_version = stream_version(&router, name).await;
+    let answer = call(
+        &router,
+        "/deleteStream",
+        serde_json::json!({ "StreamARN": &arn, "CurrentVersion": &deleting_version }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"the delete that marks the stream for deletion\": got {} {:?}",
+        answer.status, answer.body
+    );
+    let answer = call(
+        &router,
+        "/updateStreamStorageConfiguration",
+        serde_json::json!({
+            "StreamName": name,
+            "CurrentVersion": &deleting_version,
+            "StreamStorageConfiguration": { "DefaultStorageTier": "HOT" }
+        }),
+    )
+    .await;
+    assert_refused_as_in_use(&answer, "a storage-tier write", "DELETING");
+    assert_reported_tier(&router, "a refused write on a DELETING stream", name, "WARM").await;
 }

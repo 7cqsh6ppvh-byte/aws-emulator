@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateStreamStorageConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateStreamStorageConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateStreamStorageConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes the storage configuration of the stored stream a `StreamName`/`StreamARN` pair
+//! names, guarded by the record's `Version`, and is what
+//! [`crate::ops::describe_stream_storage_configuration`] then reports.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +161,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateStreamStorageConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateStreamStorageConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateStreamStorageConfiguration"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateStreamStorageConfigurationErrorModeled::ClientLimitExceededException(
+                    ClientLimitExceededException {
+                        message: Some(
+                            "The stream store is unavailable. Try again later.".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let mut store = state.lock();
+        store.settle_clock();
+
+        let stream = store
+            .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
+            .map_err(lookup_error)?;
+
+        // The state gate, ahead of the write, as on every other write of a stream's
+        // stored configuration: a stream this service holds in a TRANSIENT status is
+        // either on its way to `ACTIVE` or on its way out of the store with the record,
+        // so a configuration accepted here would be reported stored and then lost. That
+        // is the condition `ResourceInUseException` is modeled for ("if the provided
+        // input StreamARN or ChannelARN is not in Active status … The DescribeStream …
+        // API to determine the status of the resource"), carrying that class's one fixed
+        // sentence, which names no request value.
+        if !stream.is_active() {
+            return Err(
+                UpdateStreamStorageConfigurationErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::STREAM_NOT_ACTIVE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The optimistic-concurrency check: `CurrentVersion` is REQUIRED here ("The
+        // version of the stream whose storage configuration you want to change. To get
+        // the version, call either the DescribeStream or the ListStreams API"), so a
+        // version that is not the stored one means the caller is acting on a stale read
+        // and the record is left exactly as it was.
+        if input.current_version != stream.version {
+            return Err(
+                UpdateStreamStorageConfigurationErrorModeled::VersionMismatchException(
+                    VersionMismatchException {
+                        message: Some(crate::state::STREAM_VERSION_MISMATCH_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The write: the request carries the WHOLE new configuration, and
+        // `DefaultStorageTier` is its one `@required` member, so the tier the request
+        // names replaces whatever tier the stream carried — including the default a
+        // stream created without a configuration reports.
+        let stream_name = stream.stream_name.clone();
+        stream.default_storage_tier =
+            Some(input.stream_storage_configuration.default_storage_tier);
+
+        // "UpdateStreamStorageConfiguration is an asynchronous operation", so the record
+        // leaves this call in the non-terminal `UPDATING` status and the move back to
+        // `ACTIVE` is owed by the clock rather than performed by whoever reads it next —
+        // the same way an asynchronous update of a signaling channel leaves that record.
+        stream.status = crate::state::STATUS_UPDATING.to_string();
+        stream.activates_at =
+            Some(::std::time::Instant::now() + crate::state::STREAM_STORAGE_UPDATE_SPAN);
+
+        // The record changed, so its optimistic-concurrency token is re-minted: the
+        // `CurrentVersion` this call quoted is a stale read from here on.
+        store.remint_stream_version(&stream_name);
+
+        Ok(UpdateStreamStorageConfigurationOutput {})
     }
+}
+
+/// State the failure to resolve a `StreamName`/`StreamARN` pair as this operation's own
+/// modeled error: a pair that does not name exactly one identifier is a bad argument
+/// (400), a well-formed identifier for no stored stream is a missing resource (404).
+fn lookup_error(error: crate::state::LookupError) -> UpdateStreamStorageConfigurationError {
+    match error {
+        crate::state::LookupError::NotExactlyOneIdentifier => {
+            UpdateStreamStorageConfigurationErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(crate::state::STREAM_IDENTIFIER_MESSAGE.to_string()),
+                },
+            )
+        }
+        crate::state::LookupError::NotFound => {
+            UpdateStreamStorageConfigurationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::STREAM_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+        }
+    }
+    .into()
 }

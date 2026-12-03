@@ -167,6 +167,17 @@ pub const DEFAULT_MESSAGE_TTL_SECONDS: i32 = 60;
 /// that describes the stream immediately still observes `CREATING`.
 pub const STREAM_ACTIVATION_SPAN: Duration = Duration::from_millis(500);
 
+/// How long a stream whose storage configuration was just rewritten reports `UPDATING`
+/// before the clock owes it `ACTIVE`.
+///
+/// "UpdateStreamStorageConfiguration is an asynchronous operation", so the record is left
+/// in a non-terminal status and the move back to `ACTIVE` is owed by the clock rather
+/// than performed by whoever reads it next. AWS publishes no duration for the move
+/// between storage tiers, so this span is CHOSEN — deliberately non-zero, so a caller
+/// that reads the stream straight after the update still observes `UPDATING` and the
+/// refusals that status carries.
+pub const STREAM_STORAGE_UPDATE_SPAN: Duration = Duration::from_secs(3);
+
 /// How long a stream marked for deletion stays readable, reporting `DELETING`, before
 /// the clock owes its removal from the store.
 ///
@@ -370,9 +381,9 @@ pub struct Stream {
     pub creation_time_millis: i64,
     pub data_retention_in_hours: i32,
     pub tags: BTreeMap<String, String>,
-    /// The `DefaultStorageTier` the create call asked for, kept so the
-    /// storage-configuration operations (their own gap issues) read the value the
-    /// client sent rather than a fresh default.
+    /// The `DefaultStorageTier` the stream carries: the one the create call asked for
+    /// until an `UpdateStreamStorageConfiguration` rewrites it, and `None` while neither
+    /// named one — in which case the read reports [`DEFAULT_STORAGE_TIER`].
     pub default_storage_tier: Option<String>,
     /// When the clock owes this stream the move out of `CREATING`; `None` once
     /// the status is terminal.
