@@ -182,7 +182,13 @@ impl Answered {
     /// out of [`QUERY_ERROR_HEADER`]'s `<code>;<fault>`; `None` for an answer that
     /// carried none, which is every answer of a service that is not query-compatible
     /// and every class such a service's model states no legacy code for.
-    pub(super) fn query_error_code(&self) -> Option<String> {
+    ///
+    /// Public for the same reason [`call_answered`] is: a caller that reports what a call
+    /// came to in its own vocabulary names the refusal's class the way the invoked
+    /// service's OWN client names it, which for a query-compatible service is this code
+    /// rather than the shape.
+    #[must_use]
+    pub fn query_error_code(&self) -> Option<String> {
         let carried = self.header(QUERY_ERROR_HEADER)?;
         let code = carried.split(';').next().unwrap_or_default().trim();
         (!code.is_empty()).then(|| code.to_string())

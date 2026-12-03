@@ -945,7 +945,6 @@ async fn attempt(
     let exhausted = RetryBounds::of(pending.target.retry_policy.as_ref()).ended(
         retries_made,
         next.duration_since(pending.began).unwrap_or_default(),
-        failure.retryable,
     );
     if failure.retryable && exhausted.is_none() {
         let mut held = pending.clone();

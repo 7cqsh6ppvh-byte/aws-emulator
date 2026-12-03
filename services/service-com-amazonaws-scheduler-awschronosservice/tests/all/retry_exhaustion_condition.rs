@@ -12,13 +12,12 @@
 //! make retry attempts", retries continuing "until either the maximum number of attempts
 //! is made or until the duration of the `MaximumEventAgeInSeconds` is reached" — and a
 //! dead-letter message names the bound that ENDED the attempts, under the member name the
-//! policy states it by. The two bounds are spent differently: the attempt ALLOWANCE is
-//! spent only by attempts actually made, so an invocation whose failure was one no further
-//! attempt could have come to anything else spends none of it and ends on no attempt bound
-//! — while the invocation's AGE is the clock's and runs whatever the target answered, so
-//! such an invocation whose next attempt would fall outside its age window ran out of TIME,
-//! which is what ended it, and one still inside that window ends on no bound and its report
-//! names no condition at all.
+//! policy states it by. Which bound that is, is the attempts' and the clock's alone,
+//! whatever the target answered: the attempt allowance is spent by the attempts actually
+//! MADE, so an invocation whose attempts have reached the cap ran out of ATTEMPTS — which a
+//! policy admitting no retry at all does on its very first attempt, before any of its
+//! window has passed — while one whose next attempt would fall outside its age window ran
+//! out of TIME, and one that reached neither bound names no condition at all.
 //!
 //! The rows span the class rather than one recorded case: every row's invocation fails
 //! the same way (a target call its execution role withholds, which is never repeated), and
@@ -50,6 +49,9 @@ const EXHAUSTED_RETRY_CONDITION: &str = "EXHAUSTED_RETRY_CONDITION";
 /// The two member names a condition is reported under, as `RetryPolicy` spells them
 /// (`smithy_query(query="shape", shape="RetryPolicy")`).
 const MAXIMUM_EVENT_AGE_IN_SECONDS: &str = "MaximumEventAgeInSeconds";
+
+/// See [`MAXIMUM_EVENT_AGE_IN_SECONDS`]: the other bound a series of attempts ends on.
+const MAXIMUM_RETRY_ATTEMPTS: &str = "MaximumRetryAttempts";
 
 /// The shortest `MaximumEventAgeInSeconds` the member admits (`range 60..86400`).
 const SHORTEST_EVENT_AGE: u64 = 60;
@@ -121,10 +123,20 @@ const ROWS: &[Row] = &[
         condition: Some(MAXIMUM_EVENT_AGE_IN_SECONDS),
     },
     Row {
+        // Both bounds are spent: the attempt allowance was spent at the attempt itself,
+        // which is before the window closed.
         case: "the shortest event age, with no retry admitted",
         age: EventAge::Shortest,
         cap: Some(0),
-        condition: Some(MAXIMUM_EVENT_AGE_IN_SECONDS),
+        condition: Some(MAXIMUM_RETRY_ATTEMPTS),
+    },
+    Row {
+        // The allowance a policy admitting no retry states is spent by the first attempt,
+        // however much of its window is still ahead.
+        case: "the longest event age, with no retry admitted",
+        age: EventAge::Longest,
+        cap: Some(0),
+        condition: Some(MAXIMUM_RETRY_ATTEMPTS),
     },
 ];
 

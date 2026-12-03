@@ -4783,6 +4783,10 @@ pub use apis::*;
 /// alone.
 mod cloudfront;
 
+/// Amazon CloudWatch's own wire facts, reached through the AWS SDK integration family
+/// alone.
+mod cloudwatch;
+
 /// AWS Account Management's own wire facts, reached through the AWS SDK integration
 /// family alone.
 mod account;

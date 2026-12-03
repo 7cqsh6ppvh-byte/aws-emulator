@@ -89,6 +89,10 @@ const SHORTEST_EVENT_AGE: i64 = 60;
 /// `RetryPolicy` spells it.
 const MAXIMUM_EVENT_AGE_IN_SECONDS: &str = "MaximumEventAgeInSeconds";
 
+/// The member an invocation that ran out of ATTEMPTS names instead, as `RetryPolicy`
+/// spells it.
+const MAXIMUM_RETRY_ATTEMPTS: &str = "MaximumRetryAttempts";
+
 /// One row: the retry policy the schedule states, over the published range of both of
 /// `RetryPolicy`'s members.
 struct Row {
@@ -99,7 +103,8 @@ struct Row {
     /// `Target.RetryPolicy.MaximumEventAgeInSeconds`, stated beside the cap.
     event_age: Option<i64>,
     /// The bound the report names as having ended the attempts: none for a row whose
-    /// age window would still have admitted the next attempt.
+    /// allowance was not spent and whose age window would still have admitted the next
+    /// attempt.
     condition: Option<&'static str>,
 }
 
@@ -114,7 +119,9 @@ const ROWS: &[Row] = &[
         case: "a policy admitting no retry",
         cap: Some(0),
         event_age: Some(LONGEST_EVENT_AGE),
-        condition: None,
+        // An allowance of no retry is spent by the first attempt, however much of the
+        // window is still ahead of it.
+        condition: Some(MAXIMUM_RETRY_ATTEMPTS),
     },
     Row {
         case: "a cap between the bounds, at the shortest event age",
@@ -210,8 +217,9 @@ async fn a_withheld_invocation_reports_the_attempts_it_made_whatever_the_cap_adm
             Some("Number"),
             "case {case:?}: expected the attempt count reported as a figure, got {report}"
         );
-        // The attempt allowance was not spent, so what the report names — if anything —
-        // is the age window having closed before a further attempt could be made.
+        // What the report names is the bound that was spent: the allowance where the
+        // attempts made have reached the cap, and the age window where it closed before a
+        // further attempt could be made.
         assert_eq!(
             attribute("EXHAUSTED_RETRY_CONDITION").as_deref(),
             row.condition,

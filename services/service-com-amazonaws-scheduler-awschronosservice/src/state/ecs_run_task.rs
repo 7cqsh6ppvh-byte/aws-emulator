@@ -322,11 +322,7 @@ pub(crate) async fn run_task(
         );
     }
     if answered.status() >= FIRST_ERROR_STATUS {
-        return Attempt::Failed(failure_of_answer(
-            answered.status(),
-            answered.error_type(),
-            answered.payload(),
-        ));
+        return Attempt::Failed(failure_of_answer(&answered));
     }
     placed(answered.payload())
 }

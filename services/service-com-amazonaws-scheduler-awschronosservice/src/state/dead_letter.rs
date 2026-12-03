@@ -31,13 +31,13 @@
 //! request itself — the permissions the invocation is made under withhold the call,
 //! the target does not exist, the request is not one the target accepts — fails the
 //! same way however often it is repeated, so such an attempt is the invocation's
-//! last whatever the retry policy admits ([`failure_of`]). The invocation's own AGE
-//! is not spent that way: the attempt ALLOWANCE is spent only by attempts actually made,
-//! so a failure never worth repeating spends none of it and that bound ends nothing,
-//! while the clock runs whatever the failure was — so an invocation whose next attempt
-//! would fall outside its `MaximumEventAgeInSeconds` window ran out of time, which is the
-//! bound its report names ([`RetryBounds::ended`]), and one inside that window whose
-//! failure was never repeated ends on no bound at all and names none.
+//! last whatever the retry policy admits ([`failure_of`]). WHICH BOUND a report names is
+//! a separate question, and is the attempts' and the clock's alone: the attempt allowance
+//! is spent by the attempts actually MADE, so an invocation whose attempts have reached
+//! `MaximumRetryAttempts` — which a policy admitting no retry at all reaches on its first
+//! attempt — ran out of attempts, while one whose next attempt would fall outside its
+//! `MaximumEventAgeInSeconds` window ran out of time ([`RetryBounds::ended`]), and one that
+//! reached neither names no condition.
 
 use std::time::Duration;
 
@@ -231,19 +231,18 @@ impl RetryBounds {
     /// until the duration of the `MaximumEventAgeInSeconds` is reached", so whichever of
     /// the two the invocation reaches first is the one that ended them.
     ///
-    /// The two bounds are spent differently by a failure that is not worth repeating
-    /// (`retryable`): no attempt of it is made again, so it spends none of the attempt
-    /// ALLOWANCE and that bound ends nothing however much of the allowance the attempts
-    /// made had already used — while the invocation's own age is the clock's and runs
-    /// whatever the failure was, so an invocation whose next attempt would fall outside
-    /// the age window is one that ran out of time, which ends it either way.
-    pub(crate) fn ended(
-        &self,
-        retries_made: u32,
-        age_at_next: Duration,
-        retryable: bool,
-    ) -> Option<Exhaustion> {
-        if retryable && retries_made >= self.retries {
+    /// Which bound is SPENT is a fact of the attempts and the clock alone, not of what
+    /// the target answered: the attempt allowance is spent by the attempts actually made,
+    /// so it is spent once those have reached the cap — a policy admitting NO retry is
+    /// therefore spent by the very first attempt, before any time has passed — while the
+    /// invocation's own age is the clock's and runs whatever the failure was, so an
+    /// invocation whose next attempt would fall outside the age window is one that ran out
+    /// of time. WHETHER a further attempt is made is the failure's own question
+    /// ([`Failure::retryable`]) and is asked beside this, which is why an invocation that
+    /// ends on neither bound — its allowance not yet spent and its window still ahead of
+    /// it — reports no condition at all.
+    pub(crate) fn ended(&self, retries_made: u32, age_at_next: Duration) -> Option<Exhaustion> {
+        if retries_made >= self.retries {
             return Some(Exhaustion::MaximumRetryAttempts);
         }
         (age_at_next >= self.age).then_some(Exhaustion::MaximumEventAge)
@@ -388,10 +387,13 @@ pub(crate) fn failure_of_entry(code: &str, message: &str, retryable: bool) -> Fa
 /// A universal target's invocation is the invoked operation's own call
 /// ([`super::universal_target`]), made over the in-process transport rather than
 /// through one service's generated client, so what the answer reports is read off the
-/// answer, in the place the protocol that answer came in names its class: an AWS JSON
-/// refusal names its error shape in the `x-amzn-errortype` header and in the body's
-/// `__type` discriminator — read through the one reading of those two places this tree
-/// has ([`::service_common::error_type_locator`]) — while a refusal carried as an XML
+/// answer, in the place the protocol that answer came in names its class: a service whose
+/// model is QUERY-COMPATIBLE names it by the legacy query code in the `x-amzn-query-error`
+/// header, which is the code its own clients report and the one such a service's exceptions
+/// carry; an AWS JSON refusal that names no such code names its error shape in the
+/// `x-amzn-errortype` header and in the body's `__type` discriminator — read through the
+/// one reading of those two places this tree has
+/// ([`::service_common::error_type_locator`]) — while a refusal carried as an XML
 /// document names it in a `Code` element, which is the code a service whose protocol
 /// answers XML (a FORM service among them) reports the class by. Either carries its
 /// message under either spelling the protocol allows. An answer naming no class at all
@@ -400,8 +402,19 @@ pub(crate) fn failure_of_entry(code: &str, message: &str, retryable: bool) -> Fa
 ///
 /// Whether another attempt is worth making is the STATUS's, exactly as it is for a
 /// typed client's failure ([`failure_of`]).
-pub(crate) fn failure_of_answer(status: u16, error_type: Option<&str>, payload: &[u8]) -> Failure {
+pub(crate) fn failure_of_answer(
+    answered: &::service_com_amazonaws_sfn_awsstepfunctions::state::integration::Answered,
+) -> Failure {
     use ::service_common::error_type_locator::{shape_named, SHAPE_DISCRIMINATOR};
+
+    let status = answered.status();
+    let payload = answered.payload();
+    // The class as the INVOKED service's own client would name it: the legacy query code
+    // where that service answers one, and the error shape it named otherwise.
+    let error_type = answered
+        .query_error_code()
+        .or_else(|| answered.error_type().map(ToString::to_string));
+    let error_type = error_type.as_deref();
 
     // The body as the document it carries, whichever of the two forms a refusal of one
     // of this emulator's services comes in: the JSON document itself, or the flat object
@@ -527,8 +540,6 @@ mod tests {
         retries_made: u32,
         /// How old the invocation would be when a further attempt was made, in seconds.
         age_at_next: u64,
-        /// Whether another attempt of the failure could come to anything else.
-        retryable: bool,
         /// The bound that ended the attempts, or `None` for an invocation neither
         /// bound ended.
         ended: Option<Exhaustion>,
@@ -537,9 +548,10 @@ mod tests {
     /// Either bound ends the attempts, and the one that ends them is the one the
     /// report names: the rows differ along which bound the invocation meets first,
     /// including the row where neither is met yet, along the allowance the policy
-    /// states (from no retry at all to several), and along whether the failure was one
-    /// another attempt could have come to anything else — which is what decides whether
-    /// the attempt ALLOWANCE was spent at all.
+    /// states — over both published bounds of `MaximumRetryAttempts`
+    /// (`smithy_query(query="shape", shape="RetryPolicy")`: `range 0..185`) — and along
+    /// the window stated beside it, over both published bounds of
+    /// `MaximumEventAgeInSeconds` (`range 60..86400`).
     #[test]
     fn either_bound_ends_the_attempts() {
         let rows: [Ending; 11] = [
@@ -549,7 +561,6 @@ mod tests {
                 age: 60,
                 retries_made: 0,
                 age_at_next: 1,
-                retryable: true,
                 ended: None,
             },
             Ending {
@@ -558,7 +569,14 @@ mod tests {
                 age: 60,
                 retries_made: 2,
                 age_at_next: 30,
-                retryable: true,
+                ended: None,
+            },
+            Ending {
+                case: "an invocation inside both bounds at their widest",
+                retries: 185,
+                age: 86_400,
+                retries_made: 1,
+                age_at_next: 60,
                 ended: None,
             },
             Ending {
@@ -567,7 +585,6 @@ mod tests {
                 age: 60,
                 retries_made: 3,
                 age_at_next: 30,
-                retryable: true,
                 ended: Some(Exhaustion::MaximumRetryAttempts),
             },
             Ending {
@@ -576,16 +593,42 @@ mod tests {
                 age: 60,
                 retries_made: 9,
                 age_at_next: 30,
-                retryable: true,
                 ended: Some(Exhaustion::MaximumRetryAttempts),
             },
             Ending {
-                case: "a policy admitting no retry at all",
+                case: "the most retries the member admits, reached",
+                retries: 185,
+                age: 86_400,
+                retries_made: 185,
+                age_at_next: 600,
+                ended: Some(Exhaustion::MaximumRetryAttempts),
+            },
+            Ending {
+                // The allowance a policy admitting no retry states is spent by the first
+                // attempt, before any of the window has passed.
+                case: "a policy admitting no retry at all, inside its window",
                 retries: 0,
                 age: 60,
                 retries_made: 0,
                 age_at_next: 1,
-                retryable: true,
+                ended: Some(Exhaustion::MaximumRetryAttempts),
+            },
+            Ending {
+                // Both bounds are spent; the attempt one was spent first, at the attempt
+                // itself.
+                case: "a policy admitting no retry at all, at the end of its window",
+                retries: 0,
+                age: 60,
+                retries_made: 0,
+                age_at_next: 60,
+                ended: Some(Exhaustion::MaximumRetryAttempts),
+            },
+            Ending {
+                case: "a policy admitting no retry at all, at the widest window",
+                retries: 0,
+                age: 86_400,
+                retries_made: 0,
+                age_at_next: 60,
                 ended: Some(Exhaustion::MaximumRetryAttempts),
             },
             Ending {
@@ -594,7 +637,6 @@ mod tests {
                 age: 60,
                 retries_made: 1,
                 age_at_next: 60,
-                retryable: true,
                 ended: Some(Exhaustion::MaximumEventAge),
             },
             Ending {
@@ -603,45 +645,6 @@ mod tests {
                 age: 60,
                 retries_made: 1,
                 age_at_next: 3_600,
-                retryable: true,
-                ended: Some(Exhaustion::MaximumEventAge),
-            },
-            Ending {
-                case: "a failure never worth repeating, inside the age window",
-                retries: 3,
-                age: 60,
-                retries_made: 0,
-                age_at_next: 1,
-                retryable: false,
-                ended: None,
-            },
-            Ending {
-                case: "a failure never worth repeating, past the attempt count",
-                retries: 3,
-                age: 60,
-                retries_made: 9,
-                age_at_next: 30,
-                retryable: false,
-                ended: None,
-            },
-            Ending {
-                // The allowance is spent and the window is closed: a failure no further
-                // attempt could change spends no allowance, so what ended it is the time.
-                case: "a failure never worth repeating under a policy admitting no retry",
-                retries: 0,
-                age: 60,
-                retries_made: 0,
-                age_at_next: 60,
-                retryable: false,
-                ended: Some(Exhaustion::MaximumEventAge),
-            },
-            Ending {
-                case: "a failure never worth repeating, out of time",
-                retries: 3,
-                age: 60,
-                retries_made: 0,
-                age_at_next: 60,
-                retryable: false,
                 ended: Some(Exhaustion::MaximumEventAge),
             },
         ];
@@ -651,11 +654,7 @@ mod tests {
                 retries: row.retries,
                 age: Duration::from_secs(row.age),
             };
-            let ended = bounds.ended(
-                row.retries_made,
-                Duration::from_secs(row.age_at_next),
-                row.retryable,
-            );
+            let ended = bounds.ended(row.retries_made, Duration::from_secs(row.age_at_next));
             assert_eq!(
                 ended, row.ended,
                 "case {case:?}: expected {:?}, got {ended:?}",

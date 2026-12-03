@@ -15,10 +15,11 @@
 //! (`QueueUrl`) and the undelivered payload it stated (`MessageBody`).
 //!
 //! RULE: a report names the retry bound that ENDED the attempts under the member name
-//! `RetryPolicy` states it by, and names none where neither bound was reached — the
-//! attempt allowance being spent only by attempts actually made, so a refusal no
-//! further attempt could have come to anything else spends none of it while the
-//! invocation's age runs on regardless.
+//! `RetryPolicy` states it by, and names none where neither bound was reached — which
+//! bound that is being the attempts' and the clock's alone, whatever the target answered:
+//! the allowance is spent by the attempts actually MADE, so a policy admitting no retry is
+//! spent by the first attempt, while an invocation whose next attempt would fall outside
+//! its age window ran out of time instead.
 //!
 //! RULE: what the service publishes about the same occurrence follows the attempts
 //! ACTUALLY MADE rather than the policy's cap: one observation per attempt made, one
@@ -70,6 +71,10 @@ const RETRY_ATTEMPTS: &str = "RETRY_ATTEMPTS";
 /// (`smithy_query(query="shape", shape="RetryPolicy")`) — which is how a report that
 /// ended on that bound names it.
 const MAXIMUM_EVENT_AGE_IN_SECONDS: &str = "MaximumEventAgeInSeconds";
+
+/// `MaximumRetryAttempts`, the other member of that shape — how a report that ended on
+/// the attempt allowance names it.
+const MAXIMUM_RETRY_ATTEMPTS: &str = "MaximumRetryAttempts";
 
 /// The shortest `MaximumEventAgeInSeconds` the member admits (`range 60..86400`).
 const SHORTEST_EVENT_AGE: u64 = 60;
@@ -174,7 +179,9 @@ const ROWS: &[Row] = &[
         retry_cap: 0,
         outcome: Outcome::Reported {
             code: None,
-            condition: Some(MAXIMUM_EVENT_AGE_IN_SECONDS),
+            // The allowance this cap states is spent by the first attempt, which is
+            // before the shortest window the member admits closes.
+            condition: Some(MAXIMUM_RETRY_ATTEMPTS),
         },
         counts: &[
             (INVOCATION_ATTEMPT_COUNT, 1.0),
@@ -192,6 +199,27 @@ const ROWS: &[Row] = &[
         retry_cap: 2,
         outcome: Outcome::Delivered,
         counts: &[(INVOCATION_ATTEMPT_COUNT, 1.0)],
+    },
+    Row {
+        case: "a target queue the execution role may not write to, in the shortest age window",
+        group: "withheld-call-out-of-time",
+        target: TargetQueue::Present,
+        may_invoke: false,
+        // The shortest window the member admits is no longer than the span this service
+        // leaves between two attempts, so this invocation was out of time before the retry
+        // its cap still admitted could have been made.
+        event_age: SHORTEST_EVENT_AGE,
+        retry_cap: 2,
+        outcome: Outcome::Reported {
+            code: Some(QUEUE_ACCESS_DENIED),
+            condition: Some(MAXIMUM_EVENT_AGE_IN_SECONDS),
+        },
+        counts: &[
+            (INVOCATION_ATTEMPT_COUNT, 1.0),
+            (TARGET_ERROR_COUNT, 1.0),
+            (INVOCATION_DROPPED_COUNT, 1.0),
+            (INVOCATIONS_SENT_TO_DEAD_LETTER_COUNT, 1.0),
+        ],
     },
 ];
 

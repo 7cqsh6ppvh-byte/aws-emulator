@@ -452,6 +452,7 @@ pub const APIS: &[Api] = &[
 /// invoked model's, which this crate cannot read.
 pub(super) static AWS_SDK_APIS: &[&Api] = &[
     &cloudfront::CLOUDFRONT_API,
+    &cloudwatch::CLOUDWATCH_API,
     &account::ACCOUNT_API,
     &apigatewayv2::APIGATEWAYV2_API,
     &rds::RDS_API,
