@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetRevenueAttributionAllocationsTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetRevenueAttributionAllocationsTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetRevenueAttributionAllocationsTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the allocations task most recently submitted against a revenue
+//! attribution, read out of [`crate::state`]. `Status` is computed from the
+//! stored start instant, so this read never writes: the transition the clock
+//! owes is derived, not applied.
 //!
 //! ## Shape of an operation
 //!
@@ -94,6 +90,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::{allocations_tasks, attributions};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -166,18 +164,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetRevenueAttributionAllocationsTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetRevenueAttributionAllocationsTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetRevenueAttributionAllocationsTask"))
+        // A reporting operation: it reads the store and writes nothing. The
+        // IN_PROGRESS -> COMPLETE transition the clock owes is DERIVED from the
+        // task's stored start instant, so no caller's read moves it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                GetRevenueAttributionAllocationsTaskErrorModeled::InternalServerException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+
+        let catalog = crate::state::parse_catalog(&input.catalog).map_err(validation)?;
+        let identifier = input.revenue_attribution_identifier.as_str();
+        let now = ::std::time::SystemTime::now();
+        let state = state.lock();
+        // A value neither form of the identifier fits names no attribution
+        // either, so it earns the same 404 rather than a second kind of refusal.
+        let attribution = attributions::parse_attribution_identifier(identifier)
+            .and_then(|id| state.attribution(catalog, &id))
+            .ok_or_else(|| not_found(attributions::referenced_attribution_not_found(identifier)))?;
+        // The attribution exists but no batch has ever run against it: every
+        // output member of this operation describes a task, so there is nothing
+        // to report.
+        let task = state
+            .latest_allocations_task(catalog, &attribution.attribution_id)
+            .ok_or_else(|| not_found(allocations_tasks::task_not_found(identifier)))?;
+
+        let complete = task.status_at(now) == allocations_tasks::TASK_COMPLETE;
+        Ok(GetRevenueAttributionAllocationsTaskOutput {
+            task_id: task.task_id.clone(),
+            status: task.status_at(now).to_string(),
+            catalog: task.catalog.as_wire().to_string(),
+            revenue_attribution_arn: task.attribution_arn.clone(),
+            started_at: crate::state::wire_timestamp(task.started_at),
+            ended_at: task.ended_at(now).map(crate::state::wire_timestamp),
+            total_revenue_attribution_allocation_records: task.record_count,
+            description: task.description.clone(),
+            // "The revision number assigned to this batch. Only present when
+            // COMPLETE" — the revision the batch WROTE, and absent while it is
+            // still in progress.
+            revenue_attribution_latest_revision: complete
+                .then(|| crate::state::revision_token(task.revision)),
+            // Every change was validated before the batch was applied, so no
+            // record of it failed and there is no per-record error to report.
+            // "Only present when FAILED", which no task this emulator writes
+            // reaches.
+            error_detail_list: None,
+        })
     }
+}
+
+/// Lift a modelled `ValidationException` into this operation's error channel.
+fn validation(error: ValidationException) -> GetRevenueAttributionAllocationsTaskError {
+    GetRevenueAttributionAllocationsTaskErrorModeled::ValidationException(error).into()
+}
+
+/// Lift a modelled `ResourceNotFoundException` into this operation's error
+/// channel.
+fn not_found(error: ResourceNotFoundException) -> GetRevenueAttributionAllocationsTaskError {
+    GetRevenueAttributionAllocationsTaskErrorModeled::ResourceNotFoundException(error).into()
 }

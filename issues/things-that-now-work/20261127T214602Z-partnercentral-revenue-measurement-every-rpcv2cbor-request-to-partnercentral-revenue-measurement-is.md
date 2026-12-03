@@ -44,6 +44,64 @@ Issue-Commit: 6562e94ecc647d05dc33ee3ab0dc03fac5644997
 
 > _Note: this issue was identified against the code base at commit `6562e94ecc647d05dc33ee3ab0dc03fac5644997`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+All ten per-operation causes are IMPLEMENTED, and the shared fault is fixed except for one
+vendor-level residue that keeps the wire corpus from reaching any of them.
+
+The shared fault's two halves:
+
+* Selection (a) was already fixed before this change: `src/service.rs`'s `can_handle` claims an
+  otherwise unattributed `rpcv2Cbor` request whose URI names this service's own shape, through
+  `service_common::rpc_v2_cbor_claim`.
+* Envelope (b) is fixed: a claimed request is answered by THIS service's definition, so every
+  response — success or refusal — is `application/cbor` with `smithy-protocol: rpc-v2-cbor`. The
+  `$headers.content-type` key no longer diverges.
+
+Implemented here:
+
+* `CreateRevenueAttribution`, `UpdateRevenueAttribution` and
+  `StartRevenueAttributionAllocationsTask` require the `ClientToken` the service requires on a
+  write and refuse one that omits it with the modelled `ValidationException` (`Reason` =
+  `REQUEST_VALIDATION_FAILED`, one `FieldList` entry naming the member) —
+  `src/state/mutating_requests.rs` (causes 1 and 8).
+* `src/service.rs`'s `override_refusal` states a constraint refusal as AWS states it, through
+  `service_common::validation_message::aws_validation_refusal`: the `@pattern` requirement is
+  quoted without the model's whole-value anchors, and `TenancyModel`'s value set is listed in the
+  order the service publishes it (causes 2, 5 and 9).
+* `ListTagsForResource`, `TagResource` and `UntagResource` are implemented over the tag set each
+  resource holds (`src/state/tags.rs`): an existing untagged resource answers `200` with `tags`
+  present and empty, `UntagResource` answers an empty map and is idempotent, and an ARN naming no
+  resource is the modelled `404` (causes 6 and 7).
+* `StartRevenueAttributionAllocationsTask` and `GetRevenueAttributionAllocationsTask` are
+  implemented over a batch record (`src/state/allocations_tasks.rs`): a submission applies every
+  change to the attribution's own allocations as one revision and records the task, which the clock
+  carries from `IN_PROGRESS` to `COMPLETE` (cause 10 and the rest of cause 8/9's operation).
+* `ListRevenueAttributions` and `ListMarketplaceRevenueShares` already served a present, empty page
+  (causes 3 and 4); `tests/all/empty_pages.rs` pins it over both catalogs and both lists.
+
+Declined (vendor-level): this model lists `aws.auth#sigv4a` FIRST, so a client built from it signs
+`Authorization: AWS4-ECDSA-P256-SHA256`. The emulator's only authenticator is `SigV4Authenticator`
+in `vendor/server/src/request_authentication.rs`, whose `recognizes` reads `AWS4-HMAC-SHA256` only,
+and it is the only one `MultiServiceRouter::new` registers; the `Service` trait has no
+authentication seam, so no service crate can add another, and `vendor/` is read-only here. Every
+step of the three fixtures is therefore still refused `403` before dispatch and the replay cannot
+observe any of the ten behaviours. Closing it needs a SigV4A authenticator in the core library
+(`AWS4-ECDSA-P256-SHA256`, the region-less credential scope, `X-Amz-Region-Set`) registered beside
+the SigV4 one, which would serve every `aws.auth#sigv4a` service rather than this one — the same
+residue as the resolved `20261022T232611Z-sustainability-all-4-operations-refused-403-accessdenied-sign`
+and `20261022T004906Z-partnercentral-channel-listchannelhandshakes-returns-404-and-awsjson1-1`.
+With authentication off, every one of the ten behaviours is served as recorded; the crate's suites
+drive them that way (`tests/all/input_refusals.rs`, `tests/all/tag_plane.rs`,
+`tests/all/allocations_task_plane.rs`, `tests/all/empty_pages.rs`).
+
+A second vendor-level residue affects the three constraint causes only: a refusal the framework's
+boundary validator raises is rendered as the two-member synthetic envelope
+`{"__type", "message"}` (`vendor/smithy-schema-server/src/rpc.rs`), and the service's reword seam
+carries a code and a message and nothing else (`smithy_server_runtime::Refused`), so the modelled
+`Reason` member and the capitalised `Message` key cannot be carried on that path. The status, the
+error code and the message text are AWS's.
+
 ## Operation
 CreateRevenueAttribution
 

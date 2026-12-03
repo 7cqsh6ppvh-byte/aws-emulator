@@ -174,6 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog = crate::state::parse_catalog(&input.catalog).map_err(validation)?;
+        // This service requires the idempotency token on a write, though the
+        // model leaves it optional; this operation words the summary the way its
+        // sibling create does.
+        if let Some(refusal) = crate::state::mutating_requests::client_token_required(
+            crate::state::mutating_requests::FieldErrors::Bare,
+            input.client_token.as_deref(),
+        ) {
+            return Err(validation(refusal));
+        }
         if input.revision.is_empty() {
             return Err(validation(crate::state::required_member("Revision")));
         }

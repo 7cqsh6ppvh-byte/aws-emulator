@@ -184,6 +184,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materializes an absent member as the empty string, so both cases are
         // the handler's to refuse.
         let catalog = crate::state::parse_catalog(&input.catalog).map_err(validation)?;
+        // This service requires the idempotency token on a write, though the
+        // model leaves it optional; this operation words the summary without a
+        // count, and the `FieldList` carries the diagnosis.
+        if let Some(refusal) = crate::state::mutating_requests::client_token_required(
+            crate::state::mutating_requests::FieldErrors::Bare,
+            input.client_token.as_deref(),
+        ) {
+            return Err(validation(refusal));
+        }
         let tenancy_model =
             attributions::parse_tenancy_model(&input.tenancy_model).map_err(validation)?;
         if input.name.is_empty() {

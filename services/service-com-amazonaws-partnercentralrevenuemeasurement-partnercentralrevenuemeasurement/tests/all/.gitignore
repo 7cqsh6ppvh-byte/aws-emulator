@@ -1,0 +1,5 @@
+# `tests/all/main.rs` is `automod::dir!("tests/all")`, so EVERY `.rs` file in
+# this directory becomes a compiled suite of the crate's one test target. A
+# throwaway file left here while probing the wire by hand would therefore become
+# an unreviewed test target, so the scratch name below is kept out of the tree.
+zz_scratch.rs

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartRevenueAttributionAllocationsTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartRevenueAttributionAllocationsTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartRevenueAttributionAllocationsTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Validates a batch of allocation changes, applies it to the revenue
+//! attribution's own allocations as ONE new revision, and records the task that
+//! did it in [`crate::state`] — so the allocation reads report the allocations
+//! this batch wrote, and `GetRevenueAttributionAllocationsTask` reports the
+//! batch.
+//!
+//! Every change is validated BEFORE any of them is applied, so a refused batch
+//! leaves the attribution exactly as it was and a submitted one has nothing left
+//! to fail.
 //!
 //! ## Shape of an operation
 //!
@@ -98,6 +99,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::{allocations_tasks, attributions};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -171,18 +174,427 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartRevenueAttributionAllocationsTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartRevenueAttributionAllocationsTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartRevenueAttributionAllocationsTask"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                StartRevenueAttributionAllocationsTaskErrorModeled::InternalServerException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+
+        let catalog = crate::state::parse_catalog(&input.catalog).map_err(validation)?;
+        // This service requires the idempotency token on a write, though the
+        // model leaves it optional; this operation words the summary with the
+        // number of field errors.
+        if let Some(refusal) = crate::state::mutating_requests::client_token_required(
+            crate::state::mutating_requests::FieldErrors::Counted,
+            input.client_token.as_deref(),
+        ) {
+            return Err(validation(refusal));
+        }
+        let identifier = input.revenue_attribution_identifier.as_str();
+        let Some(supplied_revision) =
+            crate::state::parse_revision_token(&input.revenue_attribution_revision)
+        else {
+            return Err(validation(crate::state::invalid_value(
+                "RevenueAttributionRevision",
+                format!(
+                    "{:?} is not a revision this service could have issued",
+                    input.revenue_attribution_revision
+                ),
+            )));
+        };
+        // Every change is checked before the batch touches the store, so a
+        // refusal leaves nothing half-applied.
+        let changes = validated_changes(&input.revenue_share_allocations)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+
+        // The `@idempotent` replay: the same `ClientToken` answers with the task
+        // it already submitted rather than applying the batch a second time.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some((minted_catalog, minted_attribution, minted_task)) =
+                state.allocations_task_idempotency.get(token).cloned()
+            {
+                if let Some(task) =
+                    state.allocations_task(minted_catalog, &minted_attribution, &minted_task)
+                {
+                    // The same request, member for member: the same catalog and
+                    // attribution, the same revision (the task holds the one it
+                    // WROTE, which is the next after the one the request names),
+                    // the same batch and the same description. Anything else is
+                    // a token reused for a different request.
+                    let same = minted_catalog == catalog
+                        && attributions::parse_attribution_identifier(identifier).as_deref()
+                            == Some(minted_attribution.as_str())
+                        && task.revision == supplied_revision.saturating_add(1)
+                        && task.batch == batch_fingerprint(&changes)
+                        && task.description.as_ref() == input.description.as_ref();
+                    if same {
+                        // A replay answers what the first attempt answered,
+                        // which is the submitted status.
+                        let answer = output(task, allocations_tasks::TASK_IN_PROGRESS);
+                        crate::state::audit(
+                            ctx.parts(),
+                            Self::NAME,
+                            &answer.revenue_attribution_arn,
+                            "replayed: no change",
+                        );
+                        return Ok(answer);
+                    }
+                    return Err(
+                        StartRevenueAttributionAllocationsTaskErrorModeled::ConflictException(
+                            crate::state::client_token_conflict(),
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+
+        // A batch only exists under a revenue attribution, so an unknown one is
+        // the modelled 404 — worded as the allocations-task operations word a
+        // miss of the attribution they REFERENCE.
+        let Some(attribution) = attributions::parse_attribution_identifier(identifier)
+            .and_then(|id| state.attribution(catalog, &id))
+        else {
+            return Err(
+                StartRevenueAttributionAllocationsTaskErrorModeled::ResourceNotFoundException(
+                    attributions::referenced_attribution_not_found(identifier),
+                )
+                .into(),
+            );
+        };
+        let attribution_id = attribution.attribution_id.clone();
+        let attribution_arn = attribution.arn.clone();
+        let revision = attribution.revision();
+        // `RevenueAttributionRevision` is the optimistic concurrency check: it
+        // must name the attribution's CURRENT revision, or it moved under the
+        // caller.
+        if supplied_revision != revision {
+            return Err(
+                StartRevenueAttributionAllocationsTaskErrorModeled::ConflictException(
+                    attributions::attribution_revision_mismatch(
+                        identifier,
+                        &input.revenue_attribution_revision,
+                        revision,
+                    ),
+                )
+                .into(),
+            );
+        }
+        if revision >= attributions::MAX_ATTRIBUTION_REVISION {
+            return Err(validation(attributions::attribution_revision_ceiling(
+                identifier,
+            )));
+        }
+        // An `UPDATE` names an allocation the attribution must already hold, and
+        // a `CREATE` adds one — both are checked against the stored record
+        // before anything is written.
+        let held = attribution.allocations.len();
+        let creates = changes
+            .iter()
+            .filter(|change| change.action == allocations_tasks::AllocationAction::Create)
+            .count();
+        if held + creates > allocations_tasks::MAX_ALLOCATIONS_PER_ATTRIBUTION {
+            return Err(validation(crate::state::request_validation(format!(
+                "a revenue attribution holds at most {} allocations",
+                allocations_tasks::MAX_ALLOCATIONS_PER_ATTRIBUTION
+            ))));
+        }
+        for change in &changes {
+            if change.action != allocations_tasks::AllocationAction::Update {
+                continue;
+            }
+            let Some(allocation_id) = change.allocation_id.as_deref() else {
+                return Err(validation(crate::state::field_validation(
+                    "REQUEST_VALIDATION_FAILED",
+                    "REQUIRED_FIELD_MISSING",
+                    ALLOCATION_ID_MEMBER,
+                    "must be present when Action is UPDATE",
+                )));
+            };
+            if !attribution.allocations.contains_key(allocation_id) {
+                return Err(
+                    StartRevenueAttributionAllocationsTaskErrorModeled::ResourceNotFoundException(
+                        attributions::attribution_allocation_not_found(allocation_id),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // Writing the batch is what moves the attribution to a new revision, and
+        // that revision is the one every version this batch writes carries. The
+        // description and context of the previous revision carry over: this call
+        // names neither.
+        let task_id = allocations_tasks::task_id(state.next_sequence());
+        // One allocation id per change, resolved BEFORE the attribution is
+        // touched: a `CREATE`'s is minted here and an `UPDATE`'s is the one the
+        // change named and the checks above resolved. So the write below has an
+        // id for every change and cannot run short of one half-way through a
+        // batch, which is the only way it could overwrite an allocation it was
+        // not asked to touch.
+        let mut planned: Vec<String> = Vec::with_capacity(changes.len());
+        for change in &changes {
+            let allocation_id = match change.action {
+                allocations_tasks::AllocationAction::Create => {
+                    allocations_tasks::allocation_id(state.next_sequence())
+                }
+                allocations_tasks::AllocationAction::Update => {
+                    match change.allocation_id.clone() {
+                        Some(allocation_id) => allocation_id,
+                        // Refused above with the field-level 400, so reaching
+                        // here is a fault of this handler and not a bad
+                        // request — and nothing has been written yet.
+                        None => {
+                            return Err(
+                                StartRevenueAttributionAllocationsTaskErrorModeled::InternalServerException(
+                                    crate::state::state_unavailable(),
+                                )
+                                .into(),
+                            )
+                        }
+                    }
+                }
+            };
+            planned.push(allocation_id);
+        }
+        let Some(attribution) = state.attribution_mut(catalog, &attribution_id) else {
+            return Err(
+                StartRevenueAttributionAllocationsTaskErrorModeled::InternalServerException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let carried = attribution
+            .revisions
+            .last()
+            .map(|held| (held.description.clone(), held.context.clone()))
+            .unwrap_or_default();
+        let new_revision = attribution.push_revision(now, carried.0, carried.1);
+        for (change, allocation_id) in changes.iter().zip(planned) {
+            let version = attributions::AttributionAllocationVersion {
+                revision: new_revision,
+                revenue_share_percent: change.revenue_share_percent.clone(),
+                effective_from: change.effective_from.clone(),
+                effective_until: change.effective_until.clone(),
+                status: change.status,
+                modified_date: now,
+            };
+            match change.action {
+                allocations_tasks::AllocationAction::Create => {
+                    attribution.allocations.insert(
+                        allocation_id.clone(),
+                        attributions::AttributionAllocation {
+                            allocation_id,
+                            entity_type: change.entity_type,
+                            entity_identifier: change.entity_identifier.clone(),
+                            // The model holds no display name for an entity this
+                            // service does not own, so none is reported.
+                            entity_name: None,
+                            customer_aws_account_id: change.customer_aws_account_id.clone(),
+                            created_date: now,
+                            created_version: version,
+                            later_versions: Vec::new(),
+                        },
+                    );
+                }
+                allocations_tasks::AllocationAction::Update => {
+                    if let Some(allocation) = attribution.allocations.get_mut(&allocation_id) {
+                        allocation.later_versions.push(version);
+                    }
+                }
+            }
+        }
+
+        let task = allocations_tasks::AllocationsTask {
+            task_id: task_id.clone(),
+            catalog,
+            attribution_id: attribution_id.clone(),
+            attribution_arn,
+            started_at: now,
+            record_count: record_count(&changes),
+            description: input.description.clone(),
+            revision: new_revision,
+            batch: batch_fingerprint(&changes),
+        };
+        state
+            .attribution_allocations_tasks
+            .entry((catalog, attribution_id.clone()))
+            .or_default()
+            .push(task);
+        // Only a token the CALLER sent is recorded: an absent `@idempotencyToken`
+        // member would leave nothing a later request could replay — and this
+        // operation refuses such a request above.
+        if let Some(token) = input.client_token.clone() {
+            state.allocations_task_idempotency.insert(
+                token,
+                (catalog, attribution_id.clone(), task_id.clone()),
+            );
+        }
+
+        // Read the stored record back, so the response is the state rather than
+        // the values that went into it.
+        let stored = state
+            .allocations_task(catalog, &attribution_id, &task_id)
+            .ok_or_else(|| {
+                StartRevenueAttributionAllocationsTaskError::from(
+                    StartRevenueAttributionAllocationsTaskErrorModeled::InternalServerException(
+                        crate::state::state_unavailable(),
+                    ),
+                )
+            })?;
+        // Answered IN_PROGRESS, which is what the model says a successful
+        // submission always answers.
+        let answer = output(stored, allocations_tasks::TASK_IN_PROGRESS);
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &answer.revenue_attribution_arn,
+            "allocations task submitted",
+        );
+        Ok(answer)
+    }
+}
+
+/// The input member an `UPDATE` change names its allocation in, as the wire
+/// spells it.
+const ALLOCATION_ID_MEMBER: &str = "RevenueAttributionAllocationId";
+
+/// One change of the batch, with every value this service enforces already
+/// checked.
+struct Change {
+    action: allocations_tasks::AllocationAction,
+    allocation_id: Option<String>,
+    entity_type: attributions::EntityType,
+    entity_identifier: String,
+    customer_aws_account_id: String,
+    revenue_share_percent: String,
+    effective_from: String,
+    effective_until: String,
+    status: crate::state::AllocationStatus,
+}
+
+/// `TotalRevenueAttributionAllocationRecords` for a batch: how many changes it
+/// carried.
+fn record_count(changes: &[Change]) -> i32 {
+    i32::try_from(changes.len()).unwrap_or(i32::MAX)
+}
+
+/// The batch as one comparable value: every member of every change, in the
+/// order the request sent them.
+///
+/// What an `@idempotent` replay compares, so a `ClientToken` reused for a
+/// DIFFERENT batch — one with the same number of changes included — conflicts
+/// instead of quietly answering with the first batch's task. Each member is
+/// written with its own LENGTH, so no value a caller chose can carry a
+/// separator that makes two different batches read alike. It is state the task
+/// holds and nothing serializes into a response.
+fn batch_fingerprint(changes: &[Change]) -> String {
+    let mut fingerprint = String::new();
+    for change in changes {
+        let status = change.status.as_wire();
+        let members: [&str; 8] = [
+            change.allocation_id.as_deref().unwrap_or_default(),
+            change.entity_type.as_wire(),
+            &change.entity_identifier,
+            &change.customer_aws_account_id,
+            &change.revenue_share_percent,
+            &change.effective_from,
+            &change.effective_until,
+            status,
+        ];
+        fingerprint.push_str(match change.action {
+            allocations_tasks::AllocationAction::Create => "CREATE",
+            allocations_tasks::AllocationAction::Update => "UPDATE",
+        });
+        for member in members {
+            fingerprint.push(' ');
+            fingerprint.push_str(&member.len().to_string());
+            fingerprint.push(':');
+            fingerprint.push_str(member);
+        }
+        fingerprint.push('\n');
+    }
+    fingerprint
+}
+
+/// Every change of the batch, checked against the rules this service enforces
+/// beyond the modelled constraints the boundary already applied: the three enum
+/// members' value sets, the calendar rules on the effective window, and the
+/// percentage ceiling.
+fn validated_changes(
+    allocations: &[RevenueShareAllocation],
+) -> Result<Vec<Change>, StartRevenueAttributionAllocationsTaskError> {
+    let mut changes: Vec<Change> = Vec::with_capacity(allocations.len());
+    for allocation in allocations {
+        let action = allocations_tasks::AllocationAction::from_wire(&allocation.action)
+            .ok_or_else(|| {
+                validation(crate::state::invalid_enum(
+                    "Action",
+                    REVENUE_ATTRIBUTION_ALLOCATION_ACTION_VALUES,
+                ))
+            })?;
+        let entity_type = attributions::EntityType::from_wire(&allocation.entity_type)
+            .ok_or_else(|| {
+                validation(crate::state::invalid_enum("EntityType", ENTITY_TYPE_VALUES))
+            })?;
+        // `Status` is optional and the model documents its default: "Allocation
+        // status. Defaults to ACTIVE on CREATE."
+        let status = match allocation.status.as_deref() {
+            None | Some("") => crate::state::AllocationStatus::Active,
+            Some(value) => crate::state::AllocationStatus::from_wire(value).ok_or_else(|| {
+                validation(crate::state::invalid_enum("Status", ALLOCATION_STATUS_VALUES))
+            })?,
+        };
+        crate::state::validate_effective_from("EffectiveFrom", &allocation.effective_from)
+            .map_err(validation)?;
+        crate::state::validate_effective_until("EffectiveUntil", &allocation.effective_until)
+            .map_err(validation)?;
+        crate::state::validate_interval(&allocation.effective_from, &allocation.effective_until)
+            .map_err(validation)?;
+        crate::state::validate_percent(
+            "RevenueSharePercent",
+            &allocation.revenue_share_percent,
+        )
+        .map_err(validation)?;
+        changes.push(Change {
+            action,
+            allocation_id: allocation.revenue_attribution_allocation_id.clone(),
+            entity_type,
+            entity_identifier: allocation.entity_identifier.clone(),
+            customer_aws_account_id: allocation.customer_aws_account_id.clone(),
+            revenue_share_percent: allocation.revenue_share_percent.clone(),
+            effective_from: allocation.effective_from.clone(),
+            effective_until: allocation.effective_until.clone(),
+            status,
+        });
+    }
+    Ok(changes)
+}
+
+/// Lift a modelled `ValidationException` into this operation's error channel.
+fn validation(error: ValidationException) -> StartRevenueAttributionAllocationsTaskError {
+    StartRevenueAttributionAllocationsTaskErrorModeled::ValidationException(error).into()
+}
+
+/// This operation's output for a stored task — every member read off the record,
+/// so a submission answers exactly what the following get answers, with the
+/// `Status` a successful submission always carries.
+fn output(
+    task: &allocations_tasks::AllocationsTask,
+    status: &str,
+) -> StartRevenueAttributionAllocationsTaskOutput {
+    StartRevenueAttributionAllocationsTaskOutput {
+        task_id: task.task_id.clone(),
+        status: status.to_string(),
+        catalog: task.catalog.as_wire().to_string(),
+        revenue_attribution_arn: task.attribution_arn.clone(),
+        started_at: crate::state::wire_timestamp(task.started_at),
+        total_revenue_attribution_allocation_records: task.record_count,
     }
 }

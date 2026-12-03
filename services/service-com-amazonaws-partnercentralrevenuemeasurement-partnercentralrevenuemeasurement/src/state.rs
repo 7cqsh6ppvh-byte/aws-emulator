@@ -38,6 +38,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// two planes share this module's catalogs, ARNs, paging and refusal builders.
 pub mod attributions;
 
+/// The allocations-TASK half of the revenue-attribution plane: the batch record
+/// `StartRevenueAttributionAllocationsTask` writes and
+/// `GetRevenueAttributionAllocationsTask` reports.
+pub mod allocations_tasks;
+
+/// The members this service requires on a mutating request though the model
+/// leaves them optional, and how it refuses a request that omits one.
+pub mod mutating_requests;
+
+/// The tag plane: which resource a `ResourceARN` names, and the set algebra the
+/// three tag operations share.
+pub mod tags;
+
 use crate::ops::types::{
     ConflictException, InternalServerException, MarketplaceRevenueShareProductDetail,
     MarketplaceRevenueShareProductEntry, MarketplaceRevenueShareProductSummary,
@@ -558,6 +571,18 @@ pub struct ComAmazonawsPartnercentralrevenuemeasurementPartnercentralrevenuemeas
     /// optimistic concurrency check against a revision it has itself already
     /// moved.
     pub attribution_update_idempotency: HashMap<String, (CatalogName, String, i32)>,
+    /// Every allocations task ever submitted, keyed by the attribution it ran
+    /// against, oldest first. `GetRevenueAttributionAllocationsTask` names only
+    /// an attribution, so it reports the LAST entry — the batch most recently
+    /// submitted for it — while the earlier ones stay as the record of what was
+    /// applied.
+    pub attribution_allocations_tasks:
+        BTreeMap<(CatalogName, String), Vec<allocations_tasks::AllocationsTask>>,
+    /// `ClientToken` -> `(Catalog, attribution id, task id)`, so an
+    /// `@idempotent` `StartRevenueAttributionAllocationsTask` replayed with the
+    /// same token answers with the task it already submitted instead of applying
+    /// the batch twice.
+    pub allocations_task_idempotency: HashMap<String, (CatalogName, String, String)>,
     /// Source of the sequence number behind every minted share and allocation
     /// id. Monotonic, so no two resources in one store ever share an id.
     pub next_sequence: u64,
@@ -606,6 +631,73 @@ impl ComAmazonawsPartnercentralrevenuemeasurementPartnercentralrevenuemeasuremen
     ) -> Option<&mut attributions::RevenueAttribution> {
         self.revenue_attributions
             .get_mut(&(catalog, attribution_id.to_string()))
+    }
+
+    /// Every allocations task submitted against `(catalog, attribution_id)`,
+    /// oldest first; empty for an attribution no batch ever ran against.
+    pub fn allocations_tasks(
+        &self,
+        catalog: CatalogName,
+        attribution_id: &str,
+    ) -> &[allocations_tasks::AllocationsTask] {
+        self.attribution_allocations_tasks
+            .get(&(catalog, attribution_id.to_string()))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// The batch most recently submitted against that attribution, which is the
+    /// one `GetRevenueAttributionAllocationsTask` reports.
+    pub fn latest_allocations_task(
+        &self,
+        catalog: CatalogName,
+        attribution_id: &str,
+    ) -> Option<&allocations_tasks::AllocationsTask> {
+        self.allocations_tasks(catalog, attribution_id).last()
+    }
+
+    /// The task `task_id` names under that attribution, if it holds one.
+    pub fn allocations_task(
+        &self,
+        catalog: CatalogName,
+        attribution_id: &str,
+        task_id: &str,
+    ) -> Option<&allocations_tasks::AllocationsTask> {
+        self.allocations_tasks(catalog, attribution_id)
+            .iter()
+            .find(|task| task.task_id == task_id)
+    }
+
+    /// The tag list of the resource a `ResourceARN` named, or `None` when this
+    /// store holds no such resource.
+    pub fn resource_tags(&self, resource: &tags::TaggedResource) -> Option<&Vec<Tag>> {
+        match resource {
+            tags::TaggedResource::Attribution {
+                catalog,
+                attribution_id,
+            } => self
+                .attribution(*catalog, attribution_id)
+                .map(|attribution| &attribution.tags),
+            tags::TaggedResource::Share { catalog, share_id } => {
+                self.share(*catalog, share_id).map(|share| &share.tags)
+            }
+        }
+    }
+
+    /// The same tag list, for mutation — the one place a tag write reaches, so
+    /// the two resources' tags are read and written through one pair.
+    pub fn resource_tags_mut(&mut self, resource: &tags::TaggedResource) -> Option<&mut Vec<Tag>> {
+        match resource {
+            tags::TaggedResource::Attribution {
+                catalog,
+                attribution_id,
+            } => self
+                .attribution_mut(*catalog, attribution_id)
+                .map(|attribution| &mut attribution.tags),
+            tags::TaggedResource::Share { catalog, share_id } => {
+                self.share_mut(*catalog, share_id).map(|share| &mut share.tags)
+            }
+        }
     }
 }
 

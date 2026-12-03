@@ -9,14 +9,10 @@
 
 use std::sync::Arc;
 
-use aws_smithy_schema::codec::{Codec, FinishSerializer};
-use aws_smithy_schema::serde::{SerializableStruct, ShapeSerializer};
-use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::{CborCodec, DeserializableStruct};
 use service_com_amazonaws_partnercentralrevenuemeasurement_partnercentralrevenuemeasurement as prm;
-use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cbor_request::{request_body, texts, Cbor};
+use crate::prm_calls::{Answer, Emulator, ACCOUNT_ID, REGION, SIGNING_NAME};
 use prm::ops::types::{
     CreateMarketplaceRevenueShareAllocationInput, CreateMarketplaceRevenueShareAllocationOutput,
     CreateMarketplaceRevenueShareInput, CreateMarketplaceRevenueShareOutput,
@@ -36,22 +32,9 @@ use prm::ops::types::{
     UPDATE_MARKETPLACE_REVENUE_SHARE_INPUT_SCHEMA,
 };
 
-/// The Region the request's SigV4 credential scope names.
-const REGION: &str = "us-east-1";
-
 /// The Region the audit suite signs for, so the records it asserts on are
 /// distinguishable from every other suite's in this test binary.
 const AUDIT_REGION: &str = "us-west-2";
-
-/// This service's SigV4 signing name, which is also the router's route key.
-const SIGNING_NAME: &str = "partnercentral";
-
-/// The canonical emulator account id every ARN carries.
-const ACCOUNT_ID: &str = "000000000000";
-
-/// The Smithy service shape name, which is the `rpcv2Cbor` URI's service
-/// segment.
-const SERVICE_SHAPE: &str = "PartnerCentralRevenueMeasurement";
 
 /// A first-of-month date comfortably in the future, so an allocation created
 /// with it is "future-dated" for as long as this emulator exists and the
@@ -68,121 +51,9 @@ const PAST_FROM: &str = "2020-01-01";
 /// A last-of-month date after [`PAST_FROM`].
 const PAST_UNTIL: &str = "2021-12-31";
 
-/// One emulator holding exactly this service, dispatched over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
-    /// The Region this emulator's requests are signed for, which is the Region
-    /// segment of every ARN it mints. A suite that needs its own ARN namespace
-    /// — the audit suite, which reads records emitted by every suite in this
-    /// test binary — gets one of its own.
-    region: String,
-}
-
-/// A dispatched response: the HTTP status and the raw CBOR body.
-struct Answer {
-    status: u16,
-    body: Vec<u8>,
-}
-
-impl Answer {
-    /// The decoded output of a call that must have succeeded.
-    fn ok<T: DeserializableStruct>(&self, case: &str) -> T {
-        assert_eq!(
-            self.status, 200,
-            "case {case:?}: expected HTTP 200, got {} with body {}",
-            self.status,
-            self.render()
-        );
-        let codec = CborCodec::default();
-        let mut deserializer = codec.create_deserializer(&self.body);
-        T::deserialize(&mut deserializer)
-            .unwrap_or_else(|error| panic!("case {case:?}: undecodable response body: {error}"))
-    }
-
-    /// Assert a modelled failure: the status the model gives the error, and the
-    /// error code the `rpcv2Cbor` envelope carries in `__type`.
-    fn is_error(&self, case: &str, status: u16, code: &str) {
-        assert_eq!(
-            self.status,
-            status,
-            "case {case:?}: expected HTTP {status} {code}, got {} with body {}",
-            self.status,
-            self.render()
-        );
-        assert!(
-            self.mentions(code),
-            "case {case:?}: expected the error code {code:?} in the body, got {}",
-            self.render()
-        );
-    }
-
-    /// Whether the CBOR body carries `needle` as a text string. CBOR writes a
-    /// definite-length text string as its UTF-8 bytes after a header byte, so a
-    /// byte-window search finds any string member's value.
-    fn mentions(&self, needle: &str) -> bool {
-        self.body
-            .windows(needle.len())
-            .any(|window| window == needle.as_bytes())
-    }
-
-    /// The body as lossy text, for an assertion message.
-    fn render(&self) -> String {
-        String::from_utf8_lossy(&self.body).escape_debug().to_string()
-    }
-}
-
+/// The domain calls this suite makes, on the crate's one `rpcv2Cbor` client
+/// (`crate::prm_calls`).
 impl Emulator {
-    fn new() -> Self {
-        Self::in_region(REGION)
-    }
-
-    fn in_region(region: &str) -> Self {
-        // The SINGLE shared engine, exactly as `router/src/lib.rs` builds it.
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        router.set_request_authentication(false);
-        router.register_service(prm::EmulatedService::new(engine));
-        Self {
-            router,
-            region: region.to_string(),
-        }
-    }
-
-    async fn call<I: SerializableStruct>(
-        &self,
-        operation: &str,
-        schema: &Schema,
-        input: &I,
-    ) -> Answer {
-        let codec = CborCodec::default();
-        let mut serializer = codec.create_serializer();
-        serializer
-            .write_struct(schema, input)
-            .expect("a serializable request body");
-        self.call_raw(operation, serializer.finish()).await
-    }
-
-    async fn call_raw(&self, operation: &str, payload: Vec<u8>) -> Answer {
-        let region = self.region.as_str();
-        let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/{region}/{SIGNING_NAME}/aws4_request, \
-             SignedHeaders=host;x-amz-date, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-        );
-        let request = http::Request::builder()
-            .method("POST")
-            .uri(format!("/service/{SERVICE_SHAPE}/operation/{operation}"))
-            .header("authorization", authorization)
-            .header("content-type", "application/cbor")
-            .header("smithy-protocol", "rpc-v2-cbor")
-            .body(bytes::Bytes::from(payload))
-            .expect("a well-formed request");
-        let response = self.router.dispatch(request).await;
-        Answer {
-            status: response.status().as_u16(),
-            body: response.body().to_vec(),
-        }
-    }
-
     async fn create_share(&self, input: &CreateMarketplaceRevenueShareInput) -> Answer {
         self.call(
             "CreateMarketplaceRevenueShare",

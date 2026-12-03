@@ -23,16 +23,10 @@
 //!    identifier the catalog does not hold is refused `404`
 //!    `ResourceNotFoundException`.
 
-use std::sync::Arc;
-
-use aws_smithy_schema::codec::{Codec, FinishSerializer};
-use aws_smithy_schema::serde::{SerializableStruct, ShapeSerializer};
-use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::{CborCodec, DeserializableStruct};
 use service_com_amazonaws_partnercentralrevenuemeasurement_partnercentralrevenuemeasurement as prm;
-use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cbor_request::{request_body, texts, Cbor};
+use crate::prm_calls::{attribution_arn, Answer, Emulator, Routing, SERVICE_SHAPE};
 use prm::ops::types::{
     CreateRevenueAttributionInput, CreateRevenueAttributionOutput,
     GetRevenueAttributionAllocationInput, GetRevenueAttributionInput, GetRevenueAttributionOutput,
@@ -44,19 +38,6 @@ use prm::ops::types::{
     LIST_REVENUE_ATTRIBUTION_ALLOCATIONS_INPUT_SCHEMA, UPDATE_REVENUE_ATTRIBUTION_INPUT_SCHEMA,
 };
 
-/// The Region the request's SigV4 credential scope names.
-const REGION: &str = "us-east-1";
-
-/// This service's SigV4 signing name, which is one of the router's route keys.
-const SIGNING_NAME: &str = "partnercentral";
-
-/// The Smithy service shape name, which is the `rpcv2Cbor` URI's service
-/// segment.
-const SERVICE_SHAPE: &str = "PartnerCentralRevenueMeasurement";
-
-/// The canonical emulator account id every ARN carries.
-const ACCOUNT_ID: &str = "000000000000";
-
 /// The catalog the suite works in.
 const CATALOG: &str = "Sandbox";
 
@@ -66,229 +47,13 @@ const CATALOG: &str = "Sandbox";
 fn missing_identifiers() -> Vec<String> {
     vec![
         "ra-0f3ab9c7d5e21".to_string(),
-        format!(
-            "arn:aws:partnercentral:{REGION}:{ACCOUNT_ID}:catalog/{CATALOG}/revenue-attribution/\
-             ra-7c1d4e9b2a60f"
-        ),
+        attribution_arn(CATALOG, "ra-7c1d4e9b2a60f"),
     ]
 }
 
-/// How a request names — or fails to name — a target service in the headers the
-/// framework's routing-key resolver reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Routing {
-    /// An `AWS4-HMAC-SHA256` credential scope naming this service's signing
-    /// name: the signal the resolver reads first.
-    SignedScope,
-    /// A SigV4A `AWS4-ECDSA-P256-SHA256` header, whose credential scope carries
-    /// no Region field, so the resolver reads no service out of it. This
-    /// service's model lists `aws.auth#sigv4a` FIRST.
-    SigV4a,
-    /// A presigned URL carrying its SigV4A scope in `X-Amz-Credential`, which
-    /// the resolver reads no service out of for the same reason.
-    PresignedSigV4a,
-    /// No credential at all, and a loopback host: nothing names a service and
-    /// the caller presented nothing, so this service claims nothing either.
-    Unattributed,
-}
-
-/// One emulator holding exactly this service, dispatched over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
-}
-/// A dispatched response: the HTTP status, the envelope headers and the raw body.
-struct Answer {
-    status: u16,
-    content_type: String,
-    smithy_protocol: String,
-    body: Vec<u8>,
-}
-
-impl Answer {
-    /// The decoded output of a call that must have succeeded.
-    fn ok<T: DeserializableStruct>(&self, case: &str) -> T {
-        assert_eq!(
-            self.status, 200,
-            "case {case:?}: expected HTTP 200, got {} with body {}",
-            self.status,
-            self.render()
-        );
-        self.decodable_cbor(case);
-        let codec = CborCodec::default();
-        let mut deserializer = codec.create_deserializer(&self.body);
-        T::deserialize(&mut deserializer)
-            .unwrap_or_else(|error| panic!("case {case:?}: undecodable response body: {error}"))
-    }
-
-    /// Assert a modelled failure: the status the model gives the error, the error
-    /// code the `rpcv2Cbor` envelope carries in `__type`, and the message.
-    fn is_error(&self, case: &str, status: u16, code: &str, message: &str) {
-        assert_eq!(
-            self.status, status,
-            "case {case:?}: expected HTTP {status} {code}, got {} with body {}",
-            self.status,
-            self.render()
-        );
-        assert!(
-            self.mentions(code),
-            "case {case:?}: expected the error code {code:?} in the body, got {}",
-            self.render()
-        );
-        assert!(
-            self.mentions(message),
-            "case {case:?}: expected the message {message:?} in the body, got {}",
-            self.render()
-        );
-        self.decodable_cbor(case);
-    }
-
-    /// Assert the `rpcv2Cbor` envelope: the two response headers the protocol
-    /// requires, and a body that is a CBOR map rather than another encoding.
-    ///
-    /// The first byte of a CBOR map is major type 5 — `0xa0..=0xbb` for a
-    /// definite length, `0xbf` for an indefinite one (RFC 8949 section 3). A
-    /// JSON body starts `{` (`0x7b`), which a CBOR reader takes for a text
-    /// string whose 8-byte length follows, and an XML body starts `<` (`0x3c`).
-    fn decodable_cbor(&self, case: &str) {
-        assert_eq!(
-            (self.content_type.as_str(), self.smithy_protocol.as_str()),
-            ("application/cbor", "rpc-v2-cbor"),
-            "case {case:?}: expected the rpcv2Cbor envelope headers, got {:?} and {:?} with body {}",
-            self.content_type,
-            self.smithy_protocol,
-            self.render()
-        );
-        let first = self.body.first().copied();
-        assert!(
-            first.is_some_and(|byte| (0xa0..=0xbb).contains(&byte) || byte == 0xbf),
-            "case {case:?}: expected a CBOR map body, got first byte {first:?} and body {}",
-            self.render()
-        );
-    }
-
-    /// Whether the body carries `needle` as a text string. CBOR writes a
-    /// definite-length text string as its UTF-8 bytes after a header byte, so a
-    /// byte-window search finds any string member's value.
-    fn mentions(&self, needle: &str) -> bool {
-        self.body
-            .windows(needle.len())
-            .any(|window| window == needle.as_bytes())
-    }
-
-    /// The body as lossy text, for an assertion message.
-    fn render(&self) -> String {
-        String::from_utf8_lossy(&self.body).escape_debug().to_string()
-    }
-}
-
+/// The domain calls this suite makes, on the crate's one `rpcv2Cbor` client
+/// (`crate::prm_calls`).
 impl Emulator {
-    fn new() -> Self {
-        Self::with_authentication(false)
-    }
-
-    /// One emulator with request authentication on or off. The SINGLE shared
-    /// engine, exactly as `router/src/lib.rs` builds it.
-    fn with_authentication(enabled: bool) -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        router.set_request_authentication(enabled);
-        router.register_service(prm::EmulatedService::new(engine));
-        Self { router }
-    }
-
-    async fn call<I: SerializableStruct>(
-        &self,
-        operation: &str,
-        schema: &Schema,
-        input: &I,
-    ) -> Answer {
-        let codec = CborCodec::default();
-        let mut serializer = codec.create_serializer();
-        serializer
-            .write_struct(schema, input)
-            .expect("a serializable request body");
-        self.dispatch(SERVICE_SHAPE, operation, serializer.finish(), Routing::SignedScope)
-            .await
-    }
-
-    async fn call_raw(&self, operation: &str, entries: Vec<(&str, Cbor)>) -> Answer {
-        self.dispatch(
-            SERVICE_SHAPE,
-            operation,
-            request_body(entries),
-            Routing::SignedScope,
-        )
-        .await
-    }
-
-    /// One request, addressed to `service`'s `rpcv2Cbor` URI and naming its
-    /// target service the way `routing` says.
-    async fn dispatch(
-        &self,
-        service: &str,
-        operation: &str,
-        payload: Vec<u8>,
-        routing: Routing,
-    ) -> Answer {
-        let mut request = http::Request::builder()
-            .method("POST")
-            .uri(match routing {
-                // A presigned request names its scope in the query string, which
-                // is where the framework reads a presigned key from.
-                Routing::PresignedSigV4a => format!(
-                    "/service/{service}/operation/{operation}\
-                     ?X-Amz-Algorithm=AWS4-ECDSA-P256-SHA256\
-                     &X-Amz-Credential=AKIDEMULATOR%2F20260101%2F{SIGNING_NAME}%2Faws4_request"
-                ),
-                _ => format!("/service/{service}/operation/{operation}"),
-            })
-            .header("content-type", "application/cbor")
-            .header("smithy-protocol", "rpc-v2-cbor");
-        request = match routing {
-            Routing::SignedScope => request.header(
-                "authorization",
-                format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/{REGION}/{SIGNING_NAME}/\
-                     aws4_request, SignedHeaders=host;x-amz-date, Signature=00000000"
-                ),
-            ),
-            // A SigV4A credential scope is `<akid>/<date>/<service>/aws4_request`
-            // — no Region field — under an algorithm the resolver does not read.
-            Routing::SigV4a => request
-                .header("host", "127.0.0.1:9297")
-                .header(
-                    "authorization",
-                    format!(
-                        "AWS4-ECDSA-P256-SHA256 Credential=AKIDEMULATOR/20260101/{SIGNING_NAME}/\
-                         aws4_request, SignedHeaders=host;x-amz-date, Signature=00000000"
-                    ),
-                ),
-            // A presigned request carries that same scope in the query string.
-            Routing::PresignedSigV4a => request.header("host", "127.0.0.1:9297"),
-            // A loopback host names no service, which is where a client pointed
-            // at this emulator reaches it, and nothing else names one either.
-            Routing::Unattributed => request.header("host", "127.0.0.1:9297"),
-        };
-        let request = request
-            .body(bytes::Bytes::from(payload))
-            .expect("a well-formed request");
-        let response = self.router.dispatch(request).await;
-        let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-                .to_string()
-        };
-        Answer {
-            status: response.status().as_u16(),
-            content_type: header("content-type"),
-            smithy_protocol: header("smithy-protocol"),
-            body: response.body().to_vec(),
-        }
-    }
-
     async fn create(&self, input: &CreateRevenueAttributionInput) -> Answer {
         self.call(
             "CreateRevenueAttribution",
@@ -297,7 +62,6 @@ impl Emulator {
         )
         .await
     }
-
     async fn get(&self, input: &GetRevenueAttributionInput) -> Answer {
         self.call(
             "GetRevenueAttribution",
@@ -319,7 +83,7 @@ impl Emulator {
     /// `ListRevenueAttributions`, whose `Identifiers` filter is a list of
     /// SCALARS and so is built directly — see `crate::cbor_request`.
     async fn list(&self, entries: Vec<(&str, Cbor)>) -> Answer {
-        self.call_raw("ListRevenueAttributions", entries).await
+        self.call_entries("ListRevenueAttributions", entries).await
     }
 
     /// `ListRevenueAttributions` through the generated serializer, for a request
@@ -334,7 +98,7 @@ impl Emulator {
         .await
     }
 
-    async fn list_allocations(&self, input: &ListRevenueAttributionAllocationsInput) -> Answer {
+    async fn list_attribution_allocations(&self, input: &ListRevenueAttributionAllocationsInput) -> Answer {
         self.call(
             "ListRevenueAttributionAllocations",
             LIST_REVENUE_ATTRIBUTION_ALLOCATIONS_INPUT_SCHEMA,
@@ -343,7 +107,7 @@ impl Emulator {
         .await
     }
 
-    async fn get_allocation(&self, input: &GetRevenueAttributionAllocationInput) -> Answer {
+    async fn get_attribution_allocation(&self, input: &GetRevenueAttributionAllocationInput) -> Answer {
         self.call(
             "GetRevenueAttributionAllocation",
             GET_REVENUE_ATTRIBUTION_ALLOCATION_INPUT_SCHEMA,
@@ -353,10 +117,15 @@ impl Emulator {
     }
 
     /// One stored attribution named `name`, and the create's own answer.
+    ///
+    /// Every write carries a `ClientToken`, which this service requires on a
+    /// mutating request (see `tests/all/input_refusals.rs`), and each one is
+    /// distinct so no create replays another's.
     async fn stored(&self, name: &str) -> CreateRevenueAttributionOutput {
         let answer = self
             .create(&CreateRevenueAttributionInput {
                 catalog: CATALOG.to_string(),
+                client_token: Some(format!("token-{}", name.replace(' ', "-"))),
                 name: name.to_string(),
                 tenancy_model: "SINGLE_TENANT".to_string(),
                 ..Default::default()
@@ -415,19 +184,21 @@ async fn every_rpcv2_cbor_request_naming_this_service_is_served_in_its_own_envel
                 "UpdateRevenueAttribution" => {
                     let mut entries = get_body(identifier);
                     entries.push(("Revision", Cbor::text("1")));
+                    // A write of this service carries an idempotency token.
+                    entries.push(("ClientToken", Cbor::text("token-routing")));
                     entries
                 }
                 _ => get_body(identifier),
             };
             let answer = emulator
-                .dispatch(SERVICE_SHAPE, operation, request_body(entries), routing)
+                .dispatch_as(SERVICE_SHAPE, operation, request_body(entries), routing)
                 .await;
             let message = if operation == "ListRevenueAttributions" {
                 missing_message(identifier)
             } else {
                 not_found_message(identifier)
             };
-            answer.is_error(&case, 404, "ResourceNotFoundException", &message);
+            answer.is_error_saying(&case, 404, "ResourceNotFoundException", &message);
         }
     }
 }
@@ -450,7 +221,7 @@ async fn a_uri_naming_another_service_or_a_request_with_no_credential_is_not_cla
     for (service, routing) in rows {
         let case = format!("{service}/{routing:?}");
         let answer = emulator
-            .dispatch(
+            .dispatch_as(
                 service,
                 "GetRevenueAttribution",
                 request_body(vec![
@@ -486,7 +257,7 @@ async fn a_claimed_request_is_still_authenticated_when_authentication_is_on() {
     for routing in [Routing::SignedScope, Routing::SigV4a] {
         let case = format!("{routing:?} under authentication");
         let answer = emulator
-            .dispatch(
+            .dispatch_as(
                 SERVICE_SHAPE,
                 "GetRevenueAttribution",
                 request_body(vec![
@@ -521,6 +292,7 @@ async fn a_created_attribution_reads_back_through_get() {
     let created: CreateRevenueAttributionOutput = emulator
         .create(&CreateRevenueAttributionInput {
             catalog: CATALOG.to_string(),
+            client_token: Some("token-read-back".to_string()),
             name: "measured revenue".to_string(),
             description: Some("the first revision".to_string()),
             tenancy_model: "MULTI_TENANT".to_string(),
@@ -634,40 +406,43 @@ async fn an_identifier_the_catalog_does_not_hold_is_refused_not_found() {
                 ..Default::default()
             })
             .await
-            .is_error(&case, 404, "ResourceNotFoundException", &message);
+            .is_error_saying(&case, 404, "ResourceNotFoundException", &message);
 
         let case = format!("UpdateRevenueAttribution/{identifier}");
         emulator
             .update(&UpdateRevenueAttributionInput {
                 catalog: catalog.to_string(),
+                // A write of this service carries an idempotency token; this one
+                // is never recorded, because every call below is refused.
+                client_token: Some("token-missing".to_string()),
                 identifier: identifier.clone(),
                 revision: "1".to_string(),
                 description: Some("never written".to_string()),
                 ..Default::default()
             })
             .await
-            .is_error(&case, 404, "ResourceNotFoundException", &message);
+            .is_error_saying(&case, 404, "ResourceNotFoundException", &message);
 
         let case = format!("ListRevenueAttributionAllocations/{identifier}");
         emulator
-            .list_allocations(&ListRevenueAttributionAllocationsInput {
+            .list_attribution_allocations(&ListRevenueAttributionAllocationsInput {
                 catalog: catalog.to_string(),
                 revenue_attribution_identifier: identifier.clone(),
                 ..Default::default()
             })
             .await
-            .is_error(&case, 404, "ResourceNotFoundException", &message);
+            .is_error_saying(&case, 404, "ResourceNotFoundException", &message);
 
         let case = format!("GetRevenueAttributionAllocation/{identifier}");
         emulator
-            .get_allocation(&GetRevenueAttributionAllocationInput {
+            .get_attribution_allocation(&GetRevenueAttributionAllocationInput {
                 catalog: catalog.to_string(),
                 revenue_attribution_identifier: identifier.clone(),
                 revenue_attribution_allocation_id: "alloc-0a1b2c3d4e5f6".to_string(),
                 ..Default::default()
             })
             .await
-            .is_error(&case, 404, "ResourceNotFoundException", &message);
+            .is_error_saying(&case, 404, "ResourceNotFoundException", &message);
 
         let case = format!("ListRevenueAttributions/{identifier}");
         emulator
@@ -676,7 +451,7 @@ async fn an_identifier_the_catalog_does_not_hold_is_refused_not_found() {
                 ("Identifiers", texts(&[identifier.as_str()])),
             ])
             .await
-            .is_error(
+            .is_error_saying(
                 &case,
                 404,
                 "ResourceNotFoundException",
@@ -699,13 +474,14 @@ async fn an_update_appends_a_revision_the_next_read_reports() {
         let answer = emulator
             .update(&UpdateRevenueAttributionInput {
                 catalog: CATALOG.to_string(),
+                client_token: Some(format!("token-stale-{stale}")),
                 identifier: created.id.clone(),
                 revision: stale.to_string(),
                 description: Some("not written".to_string()),
                 ..Default::default()
             })
             .await;
-        answer.is_error(
+        answer.is_error_saying(
             &format!("stale revision {stale}"),
             409,
             "ConflictException",
@@ -716,6 +492,7 @@ async fn an_update_appends_a_revision_the_next_read_reports() {
     let updated: UpdateRevenueAttributionOutput = emulator
         .update(&UpdateRevenueAttributionInput {
             catalog: CATALOG.to_string(),
+            client_token: Some("token-second-revision".to_string()),
             identifier: created.id.clone(),
             revision: "1".to_string(),
             description: Some("the second revision".to_string()),
@@ -774,7 +551,7 @@ async fn an_update_appends_a_revision_the_next_read_reports() {
             revision: Some("3".to_string()),
         })
         .await
-        .is_error(
+        .is_error_saying(
             "get at an unreached revision",
             404,
             "ResourceNotFoundException",
@@ -885,7 +662,7 @@ async fn the_allocation_reads_report_the_attribution_s_own_allocations() {
     let created = emulator.stored("no allocations yet").await;
 
     let page: ListRevenueAttributionAllocationsOutput = emulator
-        .list_allocations(&ListRevenueAttributionAllocationsInput {
+        .list_attribution_allocations(&ListRevenueAttributionAllocationsInput {
             catalog: CATALOG.to_string(),
             revenue_attribution_identifier: created.id.clone(),
             ..Default::default()
@@ -901,14 +678,14 @@ async fn the_allocation_reads_report_the_attribution_s_own_allocations() {
 
     for allocation_id in ["alloc-0a1b2c3d4e5f6", "alloc-ffffffffffff0"] {
         emulator
-            .get_allocation(&GetRevenueAttributionAllocationInput {
+            .get_attribution_allocation(&GetRevenueAttributionAllocationInput {
                 catalog: CATALOG.to_string(),
                 revenue_attribution_identifier: created.id.clone(),
                 revenue_attribution_allocation_id: allocation_id.to_string(),
                 ..Default::default()
             })
             .await
-            .is_error(
+            .is_error_saying(
                 allocation_id,
                 404,
                 "ResourceNotFoundException",
@@ -945,25 +722,25 @@ async fn a_replayed_client_token_answers_with_the_attribution_it_minted() {
         name: "something else".to_string(),
         ..request.clone()
     };
-    emulator.create(&changed).await.is_error(
+    emulator.create(&changed).await.is_error_saying(
         "token reused with different parameters",
         409,
         "ConflictException",
         "CONFLICT_CLIENT_TOKEN",
     );
 
-    // A second create with no token at all is a second attribution, not a
+    // A second create with a DIFFERENT token is a second attribution, not a
     // conflict: the identifier is minted by the service.
     let second: CreateRevenueAttributionOutput = emulator
         .create(&CreateRevenueAttributionInput {
-            client_token: None,
+            client_token: Some("token-0002".to_string()),
             ..request
         })
         .await
-        .ok("no token");
+        .ok("another token");
     assert_ne!(
         second.id, first.id,
-        "case \"no token\": expected a second attribution, got the first one's id {:?}",
+        "case \"another token\": expected a second attribution, got the first one's id {:?}",
         second.id
     );
 }

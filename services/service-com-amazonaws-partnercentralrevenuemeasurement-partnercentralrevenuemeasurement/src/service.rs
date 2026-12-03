@@ -45,6 +45,21 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The enumerated types this service lists in an order of its own, as
+/// `(the values the model declares, the values this service states)`.
+///
+/// A constraint refusal reports the set a member admits, and the order it is
+/// listed in is the SERVICE's: `TenancyModel`'s refusal lists `SINGLE_TENANT`
+/// first where the schema presents `MULTI_TENANT` first. Only the ORDER is
+/// stated here — which values a member admits is the enum the member targets,
+/// and the clause around the set stays the framework's.
+const STATED_ENUM_VALUE_SETS: &::service_common::validation_message::StatedEnumValueSets<
+    'static,
+> = &[(
+    &["MULTI_TENANT", "SINGLE_TENANT"],
+    &["SINGLE_TENANT", "MULTI_TENANT"],
+)];
+
 /// The `com-amazonaws-partnercentralrevenuemeasurement-partnercentralrevenuemeasurement` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -127,17 +142,43 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // The centralized walk calls this on a framework-level refusal (an
+        // absent required member, or a value outside a declared bound) to let
+        // this service reword it. AWS answers such a request `400
+        // ValidationException` with the envelope `N validation error(s)
+        // detected: Value '<value>' at '<member path>' failed to satisfy
+        // constraint: <requirement>` — which is the envelope the framework
+        // already renders, except for two renderings this service's own
+        // refusals show:
+        //
+        // * AWS quotes a `@pattern` requirement WITHOUT the anchors the model
+        //   wraps a whole-value match in, which `service-common`'s single
+        //   statement of the AWS envelope restates;
+        // * it lists an enumerated type's value set in the order the SERVICE
+        //   publishes it, which is not always the order the schema presents
+        //   ([`STATED_ENUM_VALUE_SETS`]).
+        //
+        // Everything else — the member paths, the count prefix, every other
+        // requirement and the error code — stays the framework's, so the two
+        // cannot drift.
+        //
+        // `None` for anything that is not a constraint refusal, so an
+        // unauthenticated caller keeps the framework's own 403.
+        let stated = match refusal {
+            Refusal::Invalid(violations) => Refusal::Invalid(
+                violations
+                    .iter()
+                    .map(|violation| {
+                        ::service_common::validation_message::in_stated_enum_order(
+                            violation,
+                            STATED_ENUM_VALUE_SETS,
+                        )
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        };
+        ::service_common::validation_message::aws_validation_refusal(&stated)
     }
 
     fn override_routing_error(
