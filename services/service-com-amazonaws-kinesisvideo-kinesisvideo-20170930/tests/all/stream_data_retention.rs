@@ -10,7 +10,9 @@
 //! The rule under test: the operation "Increases or decreases the stream's data
 //! retention period by the value that you specify", so the stored retention is
 //! its current value moved by that delta, bounded by the published 0..87600
-//! hours, and only for a caller quoting the stream's current version.
+//! hours, and only for a caller quoting the stream's current version — and only
+//! while the record is `ACTIVE`, the one status a write of a stored stream is
+//! served in.
 //!
 //! The harness below, and the helpers around it, are this crate's ONE copy for
 //! the retention rule: the sibling `stream_data_retention_projection` suite —
@@ -77,7 +79,15 @@ pub(crate) fn error_code(body: &serde_json::Value) -> String {
         .to_string()
 }
 
-/// Create `name` with `retention` hours of data retention.
+/// Create `name` with `retention` hours of data retention, and wait until the record
+/// reports `ACTIVE`.
+///
+/// `CreateStream` is "an asynchronous operation", so the record it acknowledges reports
+/// the non-terminal `CREATING` until the clock owes it `ACTIVE`, and a WRITE of the
+/// stored stream — the retention among them — is served in `ACTIVE` only. Every caller
+/// of this helper updates the stream it created, so the wait belongs here: the CONDITION
+/// is polled for ([`crate::stream_configuration::poll_until_active`]), never a stretch
+/// of the clock.
 pub(crate) async fn create_stream(router: &MultiServiceRouter, name: &str, retention: i32) {
     let (status, body) = call(
         router,
@@ -89,6 +99,7 @@ pub(crate) async fn create_stream(router: &MultiServiceRouter, name: &str, reten
         status, 200,
         "case create {name:?}: expected HTTP 200, got {status} with {body:?}"
     );
+    crate::stream_configuration::poll_until_active(router, name).await;
 }
 
 /// The stream's `StreamInfo`.
@@ -320,4 +331,284 @@ async fn the_identifier_and_version_guards_leave_the_record_untouched() {
             "case {case}: a refused update must leave the retention at 10, got {stored}"
         );
     }
+}
+
+/// What this service answers when a write addresses a stream the store holds in a
+/// status other than `ACTIVE`, from [`kvs::state::STREAM_NOT_ACTIVE_MESSAGE`]. Spelled
+/// out so the assertion is on the bytes a client reads.
+const NOT_ACTIVE_MESSAGE: &str = "The requested stream is not active.";
+
+/// The `Message` member of a refusal body.
+fn error_message(body: &serde_json::Value) -> String {
+    body.get("Message")
+        .or_else(|| body.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Create `name` with `retention` hours and answer its `StreamARN` WITHOUT waiting for
+/// the record to settle: the answer comes back inside the creation window, which is one
+/// of the two statuses a write of the stored stream is refused in.
+async fn create_unsettled_stream(
+    router: &MultiServiceRouter,
+    name: &str,
+    retention: i32,
+) -> String {
+    let (status, body) = call(
+        router,
+        "/createStream",
+        serde_json::json!({ "StreamName": name, "DataRetentionInHours": retention }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case create {name:?}: expected HTTP 200, got {status} with {body:?}"
+    );
+    body.get("StreamARN")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("case create {name:?}: no StreamARN in {body:?}"))
+        .to_string()
+}
+
+/// Which non-terminal status a row drives the stream into before it moves the retention.
+#[derive(Debug, Clone, Copy)]
+enum NotActive {
+    /// Inside the creation window: `CreateStream` is "an asynchronous operation", so the
+    /// record reports `CREATING` until the clock owes it `ACTIVE`.
+    Creating,
+    /// After `DeleteStream`, which "marks the stream for deletion": the record reports
+    /// `DELETING` while the clock owes its removal from the store.
+    Deleting,
+}
+
+/// RULE: moving a stream's retention is a WRITE of the stored stream, so it is served
+/// only while the record is `ACTIVE`; a stream the store holds in any other status is
+/// the modeled `ResourceInUseException` (HTTP 400) carrying this service's non-active
+/// sentence, and nothing of the record moves — neither the retention nor the `Version` a
+/// caller has to quote. That status is the condition the model documents the error for
+/// ("if the provided input StreamARN or ChannelARN is not in Active status … The
+/// DescribeStream … API to determine the status of the resource").
+///
+/// The rows differ along which non-terminal status the stream is in, the direction and
+/// magnitude of the change (including one whose result would also fall outside the
+/// published 0..87600 hours, and one at each published bound), how the stream is
+/// addressed (`StreamName`, `StreamARN`), and whether the version quoted is the live one
+/// or one the stream never carried — the state gate is read BEFORE the version guard and
+/// before the bounds, as `DeleteStream`'s is.
+#[tokio::test]
+async fn a_retention_update_to_a_stream_that_is_not_active_is_refused_as_in_use() {
+    let router = harness();
+
+    // (case, the status driven into, the created retention, the operation, the change,
+    //  addressed by ARN, a stale `CurrentVersion`)
+    let rows: Vec<(&str, NotActive, i32, &str, i32, bool, bool)> = vec![
+        (
+            "a creation the clock has not settled, increased by name",
+            NotActive::Creating,
+            10,
+            "INCREASE_DATA_RETENTION",
+            1,
+            false,
+            false,
+        ),
+        (
+            "a creation the clock has not settled, decreased by ARN",
+            NotActive::Creating,
+            48,
+            "DECREASE_DATA_RETENTION",
+            24,
+            true,
+            false,
+        ),
+        (
+            "a creation the clock has not settled, a result below the published floor",
+            NotActive::Creating,
+            0,
+            "DECREASE_DATA_RETENTION",
+            1,
+            false,
+            false,
+        ),
+        (
+            "a creation the clock has not settled, with a version it never carried",
+            NotActive::Creating,
+            24,
+            "INCREASE_DATA_RETENTION",
+            1,
+            true,
+            true,
+        ),
+        (
+            "a removal already under way, increased by ARN",
+            NotActive::Deleting,
+            0,
+            "INCREASE_DATA_RETENTION",
+            87_600,
+            true,
+            false,
+        ),
+        (
+            "a removal already under way, decreased to the published floor by name",
+            NotActive::Deleting,
+            24,
+            "DECREASE_DATA_RETENTION",
+            24,
+            false,
+            false,
+        ),
+        (
+            "a removal already under way, at the published ceiling",
+            NotActive::Deleting,
+            87_600,
+            "INCREASE_DATA_RETENTION",
+            1,
+            false,
+            false,
+        ),
+    ];
+
+    for (index, (case, not_active, initial, operation, change, by_arn, stale)) in
+        rows.into_iter().enumerate()
+    {
+        // `StreamName`'s modeled pattern is ^[a-zA-Z0-9_.-]+$, so the row index names
+        // the stream rather than the prose label.
+        let name = format!("not-active-{index}");
+        let arn = create_unsettled_stream(&router, &name, initial).await;
+        if matches!(not_active, NotActive::Deleting) {
+            // The delete that marks the record is served on the ACTIVE stream, so the
+            // row waits for the CONDITION first and then marks it.
+            crate::stream_configuration::poll_until_active(&router, &name).await;
+            let (status, body) = call(
+                &router,
+                "/deleteStream",
+                serde_json::json!({ "StreamARN": &arn }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: DeleteStream of the ACTIVE stream: expected HTTP 200, got \
+                 {status} with {body:?}"
+            );
+        }
+
+        let before = stream_info(&router, &name).await;
+        let expected_status = match not_active {
+            NotActive::Creating => "CREATING",
+            NotActive::Deleting => "DELETING",
+        };
+        assert_eq!(
+            before.get("Status").and_then(serde_json::Value::as_str),
+            Some(expected_status),
+            "case {case}: the row must drive the stream into {expected_status}, got \
+             {before:?}"
+        );
+        let live = before
+            .get("Version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: no Version in {before:?}"))
+            .to_string();
+
+        let mut members = serde_json::Map::new();
+        if by_arn {
+            members.insert("StreamARN".to_string(), serde_json::json!(&arn));
+        } else {
+            members.insert("StreamName".to_string(), serde_json::json!(&name));
+        }
+        members.insert(
+            "CurrentVersion".to_string(),
+            serde_json::json!(if stale { "notthisversion1" } else { live.as_str() }),
+        );
+        members.insert("Operation".to_string(), serde_json::json!(operation));
+        members.insert(
+            "DataRetentionChangeInHours".to_string(),
+            serde_json::json!(change),
+        );
+        let (status, answered) = call(
+            &router,
+            "/updateDataRetention",
+            serde_json::Value::Object(members),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} with {answered:?}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ResourceInUseException",
+            "case {case}: expected ResourceInUseException, got {answered:?}"
+        );
+        let actual = error_message(&answered);
+        assert_eq!(
+            actual, NOT_ACTIVE_MESSAGE,
+            "case {case}: expected Message {NOT_ACTIVE_MESSAGE:?}, got {actual:?}"
+        );
+
+        // The refusal wrote nothing: the retention the record carries, and the version a
+        // caller has to quote, are the ones it had before the call.
+        let after = stream_info(&router, &name).await;
+        assert_eq!(
+            (
+                after.get("DataRetentionInHours").cloned(),
+                after.get("Version").cloned()
+            ),
+            (
+                before.get("DataRetentionInHours").cloned(),
+                Some(serde_json::json!(live))
+            ),
+            "case {case}: a refused update must leave the record as it was, expected \
+             {before:?}, got {after:?}"
+        );
+    }
+}
+
+/// RULE: the gate is on the stream's STATUS alone — the very request a stream refuses
+/// inside its creation window is served, byte for byte, once the clock has settled the
+/// record into `ACTIVE`, and the refusal minted no version in between.
+#[tokio::test]
+async fn the_update_a_creating_stream_refuses_is_served_once_the_record_settles() {
+    let router = harness();
+    let name = "settles-then-serves";
+    create_unsettled_stream(&router, name, 10).await;
+    let quoted = version(&router, name).await;
+    let request = serde_json::json!({
+        "StreamName": name,
+        "CurrentVersion": &quoted,
+        "Operation": "INCREASE_DATA_RETENTION",
+        "DataRetentionChangeInHours": 24,
+    });
+
+    let (status, answered) = call(&router, "/updateDataRetention", request.clone()).await;
+    assert_eq!(
+        (status, error_code(&answered).as_str()),
+        (400, "ResourceInUseException"),
+        "case inside the creation window: expected HTTP 400 ResourceInUseException, got \
+         {status} with {answered:?}"
+    );
+    let stored = retention(&router, name).await;
+    assert_eq!(
+        stored, 10,
+        "case inside the creation window: a refused update must leave the retention at \
+         10, got {stored}"
+    );
+
+    crate::stream_configuration::poll_until_active(&router, name).await;
+    let settled = version(&router, name).await;
+    assert_eq!(
+        settled, quoted,
+        "case once settled: a refused update must mint no version, expected \
+         {quoted:?}, got {settled:?}"
+    );
+
+    let (status, answered) = call(&router, "/updateDataRetention", request).await;
+    assert_eq!(
+        status, 200,
+        "case once settled: the same request must be served, got {status} with {answered:?}"
+    );
+    let stored = retention(&router, name).await;
+    assert_eq!(
+        stored, 34,
+        "case once settled: expected DataRetentionInHours 34, got {stored}"
+    );
 }

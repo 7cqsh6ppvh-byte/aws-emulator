@@ -9,6 +9,9 @@
 //! * The request names exactly one stream, by `StreamName` or `StreamARN`, and
 //!   must carry the stream's current `Version`: a stale one is
 //!   `VersionMismatchException` (400) and the record is left untouched.
+//! * The write is served only while the stream is `ACTIVE`: a record the store holds
+//!   in any other status is `ResourceInUseException` (400) and nothing is written,
+//!   the same gate every other write of a stored stream record applies.
 //! * "The value you specify is added to or subtracted from the current value,
 //!   depending on the operation" — `INCREASE_DATA_RETENTION` adds it,
 //!   `DECREASE_DATA_RETENTION` subtracts it, and a result outside the published
@@ -204,6 +207,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let stream_name = stream.stream_name.clone();
         let stored_version = stream.version.clone();
         let current = i64::from(stream.data_retention_in_hours);
+
+        // The state gate, before the version guard, as the sibling writes of a stored
+        // stream record read it: the retention is a value the record carries, so moving
+        // it is served only while the record is in the one status a mutation is served
+        // in ([`crate::state::Stream::is_active`]), and any other status is the
+        // condition `ResourceInUseException` is modeled for ("if the provided input
+        // StreamARN or ChannelARN is not in Active status … The DescribeStream … API to
+        // determine the status of the resource"). A creation the clock has not settled
+        // yet has no retention to move, and a stream whose removal is under way would
+        // lose the write with the record, so neither is accepted with a 200 and a fresh
+        // version token.
+        if !stream.is_active() {
+            return Err(UpdateDataRetentionErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::STREAM_NOT_ACTIVE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         // The optimistic-concurrency check: "To make sure that you have the latest
         // version of the stream before updating it" the caller passes the version it

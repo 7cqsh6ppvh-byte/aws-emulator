@@ -252,6 +252,25 @@ async fn wait_until_active(router: &MultiServiceRouter, name: &str) -> String {
     panic!("case {name:?}: the channel must reach ACTIVE within {ACTIVE_POLL_ATTEMPTS} looks");
 }
 
+/// Poll `DescribeStream` until `name` reports `ACTIVE`, the status a write of a stored
+/// STREAM is served in; the companion of [`wait_until_active`] for the other resource
+/// kind this file's later suites address, over this module's own `call`.
+async fn wait_until_stream_active(router: &MultiServiceRouter, name: &str) {
+    for _ in 0..ACTIVE_POLL_ATTEMPTS {
+        let answer = call(
+            router,
+            "/describeStream",
+            serde_json::json!({ "StreamName": name }),
+        )
+        .await;
+        if answer.body["StreamInfo"]["Status"] == "ACTIVE" {
+            return;
+        }
+        tokio::time::sleep(ACTIVE_POLL_INTERVAL).await;
+    }
+    panic!("case {name:?}: the stream must reach ACTIVE within {ACTIVE_POLL_ATTEMPTS} looks");
+}
+
 /// RULE: a created signaling channel is persisted, and every reader reports the record
 /// that was stored — the whole client script of the issue over one store: create, read
 /// back, list, resolve endpoints, read the media-storage configuration and the tags,
@@ -1713,6 +1732,172 @@ async fn an_update_honours_the_version_guard_and_stores_the_new_configuration() 
     );
 }
 
+/// What this service answers when a write addresses a channel the store holds in a
+/// status other than `ACTIVE`, from [`kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE`]. Spelled
+/// out so the assertion is on the bytes a client reads.
+const CHANNEL_NOT_ACTIVE: &str = "The requested channel is not active.";
+
+/// How a row drives the channel out of `ACTIVE` before it updates it: the two
+/// non-terminal statuses a channel record carries.
+#[derive(Debug, Clone, Copy)]
+enum ChannelNotActive {
+    /// Inside the creation window — `CreateSignalingChannel` "is an asynchronous
+    /// operation", so the record reports `CREATING` until the clock owes it `ACTIVE`.
+    Creating,
+    /// Inside the window its own accepted update leaves it in, which is `UPDATING`.
+    Updating,
+}
+
+/// RULE: a WRITE of a stored signaling channel is served only while the record is
+/// `ACTIVE`; a channel the store holds in any other status is the modeled
+/// `ResourceInUseException` (HTTP 400) carrying this surface's non-active sentence, and
+/// nothing of the record moves — neither its configuration nor its `Version`. That
+/// status is exactly the condition the model documents the error for ("if the provided
+/// input StreamARN or ChannelARN is not in Active status … The DescribeSignalingChannel
+/// API to determine the status of the resource").
+///
+/// The rows differ along which non-terminal status the channel is in, the FORM of the
+/// write (a `SingleMasterConfiguration` naming each published `MessageTtlSeconds` bound,
+/// and a request naming no configuration at all), and whether the version quoted is the
+/// live one or one the channel never carried — the state gate is read BEFORE the version
+/// guard, as the delete's is.
+#[tokio::test]
+async fn an_update_of_a_channel_that_is_not_active_is_refused_as_in_use() {
+    let router = harness();
+
+    // (case, the status driven into, the configuration the update carries, a live or a
+    // stale `CurrentVersion`)
+    let rows: Vec<(&str, ChannelNotActive, Option<i64>, bool)> = vec![
+        (
+            "a creation the clock has not settled, the published minimum TTL",
+            ChannelNotActive::Creating,
+            Some(5),
+            false,
+        ),
+        (
+            "a creation the clock has not settled, no configuration at all",
+            ChannelNotActive::Creating,
+            None,
+            false,
+        ),
+        (
+            "a creation the clock has not settled, with a version it never carried",
+            ChannelNotActive::Creating,
+            Some(73),
+            true,
+        ),
+        (
+            "an update already under way, the published maximum TTL",
+            ChannelNotActive::Updating,
+            Some(120),
+            false,
+        ),
+        (
+            "an update already under way, with a version it never carried",
+            ChannelNotActive::Updating,
+            Some(30),
+            true,
+        ),
+    ];
+
+    for (index, (case, not_active, ttl, stale)) in rows.into_iter().enumerate() {
+        let name = format!("channel-state-gate-{index}");
+        let arn = create_channel(&router, &name).await;
+        if matches!(not_active, ChannelNotActive::Updating) {
+            // An accepted update is what leaves the channel in `UPDATING`, so the row
+            // starts from `ACTIVE` and then spends one update of its own.
+            let live = wait_until_active(&router, &name).await;
+            let answer = call(
+                &router,
+                "/updateSignalingChannel",
+                serde_json::json!({
+                    "ChannelARN": arn.clone(),
+                    "CurrentVersion": live,
+                    "SingleMasterConfiguration": { "MessageTtlSeconds": 60 }
+                }),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: the update that drives UPDATING: got {} {:?}",
+                answer.status, answer.body
+            );
+        }
+
+        let before = describe_channel(&router, &name).await;
+        let expected_status = match not_active {
+            ChannelNotActive::Creating => "CREATING",
+            ChannelNotActive::Updating => "UPDATING",
+        };
+        assert_eq!(
+            before["ChannelStatus"], expected_status,
+            "case {case:?}: the row must drive the channel into {expected_status}, got \
+             {before:?}"
+        );
+        let live = before["Version"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: ChannelInfo carries a Version"))
+            .to_string();
+
+        let mut request = serde_json::json!({
+            "ChannelARN": arn.clone(),
+            "CurrentVersion": if stale { "notthisversion1".to_string() } else { live.clone() },
+        });
+        if let Some(ttl) = ttl {
+            request["SingleMasterConfiguration"] =
+                serde_json::json!({ "MessageTtlSeconds": ttl });
+        }
+        let answer = call(&router, "/updateSignalingChannel", request).await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?}: expected HTTP 400 ResourceInUseException, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        let actual = answer.message();
+        assert_eq!(
+            actual, CHANNEL_NOT_ACTIVE,
+            "case {case:?}: expected Message {CHANNEL_NOT_ACTIVE:?}, got {actual:?}"
+        );
+
+        // The refusal wrote nothing: the configuration the channel carries and the
+        // version a caller has to quote are the ones it had before the call.
+        let after = describe_channel(&router, &name).await;
+        assert_eq!(
+            (
+                after["SingleMasterConfiguration"]["MessageTtlSeconds"].clone(),
+                after["Version"].clone()
+            ),
+            (
+                before["SingleMasterConfiguration"]["MessageTtlSeconds"].clone(),
+                serde_json::json!(live.clone())
+            ),
+            "case {case:?}: a refused update must change nothing, expected {before:?}, got \
+             {after:?}"
+        );
+
+        // And the gate is on the STATUS alone: once the clock has settled the record,
+        // the same write with the live version is served.
+        let settled = wait_until_active(&router, &name).await;
+        let answer = call(
+            &router,
+            "/updateSignalingChannel",
+            serde_json::json!({
+                "ChannelARN": arn,
+                "CurrentVersion": settled,
+                "SingleMasterConfiguration": { "MessageTtlSeconds": ttl.unwrap_or(45) }
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: the settled channel must serve the same write: got {} {:?}",
+            answer.status, answer.body
+        );
+    }
+}
+
 /// RULE: a delete guarded by `CurrentVersion` removes the channel only when the version
 /// it names is the stored one; a stale version leaves the record intact, and an absent
 /// one deletes the most recent version.
@@ -1929,6 +2114,9 @@ async fn a_guarded_channel_mutation_refuses_a_stale_version_with_the_channel_sen
     for (index, (case, stale)) in rows.into_iter().enumerate() {
         let name = format!("channel-version-guard-{index}");
         let arn = create_channel(&router, &name).await;
+        // `CreateSignalingChannel` is asynchronous and a write of the stored channel is
+        // served in `ACTIVE` only, so the version guard is reached from that status.
+        wait_until_active(&router, &name).await;
         let stored = describe_channel(&router, &name).await["Version"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: ChannelInfo carries a Version"))
@@ -2000,6 +2188,9 @@ async fn a_guarded_channel_mutation_refuses_a_stale_version_with_the_channel_sen
     // The stream surface words the same failure for ITS resource, so the two sentences
     // differ only in the resource whose versions were compared.
     create_stream(&router, "version-sentence-stream", 24).await;
+    // The stream's own writes carry the same state gate, so the version guard is reached
+    // from `ACTIVE` here too.
+    wait_until_stream_active(&router, "version-sentence-stream").await;
     let answer = call(
         &router,
         "/updateDataRetention",

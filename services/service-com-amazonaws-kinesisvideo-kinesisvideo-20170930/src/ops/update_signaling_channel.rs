@@ -7,7 +7,9 @@
 //! successful update re-mints the channel's `Version` and leaves it in the non-terminal
 //! `UPDATING` status — the model calls this "an asynchronous operation [that] takes time
 //! to complete" — with the clock owing it `ACTIVE` after
-//! [`crate::state::CHANNEL_ACTIVATION_SPAN`].
+//! [`crate::state::CHANNEL_ACTIVATION_SPAN`]. The write is served only while the channel
+//! is `ACTIVE`: a record the store holds in any other status is the modeled
+//! `ResourceInUseException` (400) and nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -190,6 +192,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )
             })?;
+
+        // The state gate, before the version guard, as every other write of a stored
+        // channel record reads it ([`crate::state::SignalingChannel::is_active`]): a
+        // channel in any other status is already carrying an asynchronous change of its
+        // own, which is the condition `ResourceInUseException` is modeled for ("if the
+        // provided input StreamARN or ChannelARN is not in Active status … The
+        // DescribeSignalingChannel API to determine the status of the resource").
+        if !channel.is_active() {
+            return Err(
+                UpdateSignalingChannelErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::CHANNEL_NOT_ACTIVE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
 
         // The optimistic-concurrency check: `CurrentVersion` is REQUIRED here, and one
         // that is not the stored version means the caller is acting on a stale read, so
