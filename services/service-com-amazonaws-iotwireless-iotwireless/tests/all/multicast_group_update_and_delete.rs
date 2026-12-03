@@ -549,8 +549,10 @@ async fn deleting_a_group_is_observable_by_the_next_read() {
     );
 }
 
-/// An `Id` the store does not hold — whatever it looks like — is refused by the patch
-/// and the delete exactly as the read refuses it, and the refusal creates nothing.
+/// An `Id` in the minted form that the store does not hold is refused by the patch and
+/// the delete exactly as the read refuses it, and the refusal creates nothing. (An id that
+/// is not in that form at all is a different class — the malformed-input refusal the
+/// `multicast_group_id_form` suite covers.)
 #[tokio::test]
 async fn an_unknown_id_is_refused_by_the_read_the_patch_and_the_delete() {
     let router = router();
@@ -559,10 +561,8 @@ async fn an_unknown_id_is_refused_by_the_read_the_patch_and_the_delete() {
 
     for id in [
         "00000000-0000-4000-8000-000000000000".to_string(),
-        "not-a-uuid".to_string(),
-        "A".to_string(),
+        "ffffffff-eeee-4ddd-8ccc-bbbbaaaa9999".to_string(),
         present.to_uppercase(),
-        format!("{present}x"),
     ] {
         for (operation, method, body) in [
             ("GetMulticastGroup", Method::GET, None),

@@ -139,6 +139,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The FORM of the addressed `Id` is settled before anything resolves it: an id that
+        // is not one this service mints names no group at all, so it is bad input rather
+        // than an absent resource. Ordered ahead of the store, like every other operation
+        // that addresses a group by this label.
+        if let Some(refusal) = crate::state::malformed_multicast_group_id(&input.id) {
+            return Err(
+                GetMulticastGroupSessionErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetMulticastGroupSessionError::from(
                 GetMulticastGroupSessionErrorModeled::InternalServerException(
@@ -161,16 +171,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The session the group holds, which the accepted `StartMulticastGroupSession`
-        // wrote. The block is reported for every group this account holds — the reader
-        // answers about the group's session slot — and carries the scheduled session's
-        // members where one is scheduled and none of them where none is.
-        //
-        // RECORDED: a session read taken on a group that holds NO session answers a body
-        // carrying this member, which a recorded client reads out of the response without
-        // guarding for its absence; so the member is reported either way, and what a group
-        // with no session reports is a block with no member in it rather than values no
-        // start ever asked for.
+        // The session slot the group holds. The channel (`DlDr`/`DlFreq`) is the group's
+        // own downlink channel, which every group has, so it is reported whether or not a
+        // session is scheduled and is the same channel the group's reader reports as its
+        // `DefaultSessionParameters`; the schedule's own members are reported only while a
+        // session stands.
         Ok(GetMulticastGroupSessionOutput {
             lo_ra_wan: Some(group.reported_session()),
         })

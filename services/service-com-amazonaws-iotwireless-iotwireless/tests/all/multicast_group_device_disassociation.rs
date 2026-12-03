@@ -499,8 +499,11 @@ async fn an_absent_group_or_device_is_not_found_on_removal() {
             "not-a-device".to_string(),
         ),
         (
+            // The group end is in the minted form, so the call is resolved rather than
+            // refused on the id's form (the `multicast_group_id_form` suite covers that
+            // class); neither end is held.
             "neither end exists",
-            "mc-nope".to_string(),
+            "99999999-9999-4999-8999-999999999999".to_string(),
             "wd-nope".to_string(),
         ),
     ];

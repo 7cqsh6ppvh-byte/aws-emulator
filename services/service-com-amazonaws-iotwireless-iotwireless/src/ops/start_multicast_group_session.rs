@@ -132,6 +132,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The FORM of the addressed `Id` is settled before anything resolves it, and before
+        // the plan in the body is read: an id that is not one this service mints names no
+        // group at all, so it is bad input rather than an absent resource, and a malformed
+        // id reaches no record and schedules nothing.
+        if let Some(refusal) = crate::state::malformed_multicast_group_id(&input.id) {
+            return Err(
+                StartMulticastGroupSessionErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartMulticastGroupSessionError::from(
                 StartMulticastGroupSessionErrorModeled::InternalServerException(

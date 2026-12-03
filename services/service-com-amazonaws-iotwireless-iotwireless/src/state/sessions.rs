@@ -87,28 +87,34 @@ impl MulticastGroup {
         }
     }
 
-    /// The whole multicast session scheduled on this group, as its session reader reports
-    /// it.
+    /// The whole multicast session slot of this group, as its session reader reports it.
     ///
-    /// The block itself is always reported — the reader answers about the group's session
-    /// slot, which every group has — and its MEMBERS are the scheduled session's, so a group
-    /// holding no session reports a block carrying none of them rather than invented values.
-    /// Every member is the one the accepted `StartMulticastGroupSession` carried, so the read
-    /// answers from the schedule rather than restating a request: the instant the session
-    /// opens goes back out in the `@timestampFormat("date-time")` form its member declares,
-    /// and `PingSlotPeriod` is reported only where the session carries one, because only a
-    /// class-B session does.
+    /// Two different things live in this one block, and they are reported on different
+    /// terms. The CHANNEL (`DlDr`/`DlFreq`) is the group's downlink channel, which a group
+    /// always has, so it is reported whether or not a session is scheduled and is the very
+    /// channel the group's own reader reports as its `DefaultSessionParameters` —
+    /// [`Self::reported_session_parameters`], so the two reads of one group cannot
+    /// disagree: the scheduled session's channel while one stands, and the group's own
+    /// stored plan when none does. The SCHEDULE (`SessionStartTime`, `SessionTimeout` and
+    /// the class-B `PingSlotPeriod`) exists only while a session is scheduled, so a group
+    /// holding none reports none of those rather than an instant no start ever asked for.
+    ///
+    /// Every scheduled member is the one the accepted `StartMulticastGroupSession` carried,
+    /// so the read answers from the schedule rather than restating a request: the instant
+    /// the session opens goes back out in the `@timestampFormat("date-time")` form its
+    /// member declares, and `PingSlotPeriod` is reported only where the session carries one,
+    /// because only a class-B session does.
     #[must_use]
     pub fn reported_session(&self) -> LoRaWANMulticastSession {
-        match self.session.as_ref() {
-            Some(session) => LoRaWANMulticastSession {
-                dl_dr: Some(session.dl_dr),
-                dl_freq: Some(session.dl_freq),
-                session_start_time: Some(::aws_smithy_types::DateTime::from(session.start_time)),
-                session_timeout: Some(session.session_timeout),
-                ping_slot_period: session.ping_slot_period,
-            },
-            None => LoRaWANMulticastSession::default(),
+        let channel = self.reported_session_parameters().unwrap_or_default();
+        let session = self.session.as_ref();
+        LoRaWANMulticastSession {
+            dl_dr: channel.dl_dr,
+            dl_freq: channel.dl_freq,
+            session_start_time: session
+                .map(|session| ::aws_smithy_types::DateTime::from(session.start_time)),
+            session_timeout: session.map(|session| session.session_timeout),
+            ping_slot_period: session.and_then(|session| session.ping_slot_period),
         }
     }
 }

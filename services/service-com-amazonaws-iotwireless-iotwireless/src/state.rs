@@ -32,6 +32,11 @@ mod sessions;
 mod firmware_image;
 /// The instants this service stamps a resource with, and the form it renders one in.
 mod instants;
+/// The form an identifier this service mints has, and the refusal of a request that
+/// addresses a resource by one that is not in it. One concern, so the form gate every
+/// id-addressed operation orders ahead of its own lookup is written once.
+mod identifiers;
+pub use identifiers::*;
 pub use firmware_image::*;
 /// The downlink queue a wireless device holds: the message a send appends, the order the
 /// queue keeps, and the two ways a message leaves it. One concern, so the records below

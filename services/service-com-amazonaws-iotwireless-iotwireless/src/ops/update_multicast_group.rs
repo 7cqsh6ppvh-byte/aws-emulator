@@ -144,6 +144,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The FORM of the addressed `Id` is settled before anything resolves it: an id that
+        // is not one this service mints names no group at all, so it is bad input rather
+        // than an absent resource. Ordered ahead of the store, so a malformed id reaches no
+        // record and patches nothing.
+        if let Some(refusal) = crate::state::malformed_multicast_group_id(&input.id) {
+            return Err(UpdateMulticastGroupErrorModeled::ValidationException(refusal).into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateMulticastGroupError::from(
                 UpdateMulticastGroupErrorModeled::InternalServerException(

@@ -503,7 +503,13 @@ async fn a_downlink_to_a_group_the_account_does_not_hold_is_not_found() {
 
     let cases = vec![
         ("a uuid-shaped id nothing minted", "00000000-0000-4000-8000-0000000000bb".to_string()),
-        ("an id in no shape this service mints", "not-a-group".to_string()),
+        // An id in the minted form but with its hexadecimal digits upper-cased: a form the
+        // store resolves against, so it is a miss rather than the malformed-id refusal the
+        // `multicast_group_id_form` suite covers.
+        (
+            "a minted-form id in the wrong case",
+            "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE".to_string(),
+        ),
         ("a group that has been deleted", deleted),
     ];
 

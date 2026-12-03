@@ -573,8 +573,9 @@ async fn replaying_a_client_request_token_is_idempotent() {
     }
 }
 
-/// `GetMulticastGroup` answers 404 for an `Id` the store does not hold — whatever the
-/// id looks like — while the stored group keeps resolving.
+/// `GetMulticastGroup` answers 404 for an `Id` in the minted form that the store does not
+/// hold, while the stored group keeps resolving. (An id that is not in that form at all is
+/// the malformed-input class the `multicast_group_id_form` suite covers.)
 #[tokio::test]
 async fn an_unknown_multicast_group_id_is_not_found() {
     let router = router();
@@ -583,8 +584,7 @@ async fn an_unknown_multicast_group_id_is_not_found() {
 
     for id in [
         "00000000-0000-4000-8000-000000000000",
-        "not-a-uuid",
-        "A",
+        "12345678-90ab-4cde-8f01-234567890abc",
         &present.to_uppercase(),
     ] {
         let (status, body) = get_group(&router, id).await;
@@ -1331,7 +1331,9 @@ async fn a_session_start_time_outside_the_schedule_window_is_refused() {
 
 /// Starting or cancelling a session on a group the store does not hold is the modelled
 /// 404, carrying the resource kind and the id the request addressed — for an id that was
-/// never minted, one whose group was deleted, and one that is not a group id at all.
+/// never minted and for one whose group was deleted. (An id that is not in the minted form
+/// at all is refused before the lookup instead; the `multicast_group_id_form` suite covers
+/// that class.)
 #[tokio::test]
 async fn a_session_call_on_a_group_the_store_does_not_hold_is_a_404() {
     let router = router();
@@ -1357,7 +1359,10 @@ async fn a_session_call_on_a_group_the_store_does_not_hold_is_a_404() {
             "d84bf2fb-23ff-4ab2-b695-107000e318dd".to_string(),
         ),
         ("the id of a deleted group", deleted),
-        ("an id that is not a group id", "not-a-group".to_string()),
+        (
+            "an id in the minted form with its digits upper-cased",
+            "D84BF2FB-23FF-4AB2-B695-107000E318DE".to_string(),
+        ),
     ];
 
     for (case, id) in cases {
@@ -1480,8 +1485,8 @@ async fn a_cancelled_session_hands_the_group_back_its_own_plan() {
 // * the reader reports the session the accepted start wrote — every member of the plan,
 //   with the start instant in the RFC-3339 form `SessionStartTime`'s
 //   `@timestampFormat("date-time")` declares, never an epoch number;
-// * a group holding no session reports the block with none of those members in it, before
-//   a start and after a cancel;
+// * a group holding no session reports its own downlink channel and none of the
+//   schedule's members, before a start and after a cancel;
 // * a group the store does not hold is a 404 carrying the resource kind and the id.
 // ---------------------------------------------------------------------------------------
 
@@ -1560,7 +1565,8 @@ async fn the_session_reader_reports_the_session_the_group_holds() {
     for (case, start_time, plan) in cases {
         let id = seed_group(&router, 9, 925_100_000).await;
 
-        // Before a start there is no session, so the block carries none of its members.
+        // Before a start there is no schedule, so the block carries the group's own
+        // downlink channel and none of the schedule's members.
         let (status, body) = get_session(&router, &id).await;
         assert_eq!(
             status,
@@ -1570,9 +1576,9 @@ async fn the_session_reader_reports_the_session_the_group_holds() {
         );
         assert_eq!(
             body["LoRaWAN"],
-            json!({}),
-            "case {case:?}: a group holding no session must report none of the session's \
-             members, got {body}"
+            json!({ "DlDr": 9, "DlFreq": 925_100_000_i64 }),
+            "case {case:?}: a group holding no session must report its own downlink \
+             channel and none of the schedule's members, got {body}"
         );
 
         let mut lorawan = plan.clone();
@@ -1617,7 +1623,8 @@ async fn the_session_reader_reports_the_session_the_group_holds() {
              {requested_start:?}, got {reported_start:?}"
         );
 
-        // A cancelled session is no longer the group's, so the reader has none to report.
+        // A cancelled session is no longer the group's, so the reader has no schedule to
+        // report and the channel it reports is the group's own again.
         let (status, body) = cancel_session(&router, &id).await;
         assert_eq!(
             status,
@@ -1632,15 +1639,15 @@ async fn the_session_reader_reports_the_session_the_group_holds() {
         );
         assert_eq!(
             body["LoRaWAN"],
-            json!({}),
-            "case {case:?}: a cancelled session must leave none of its members to report, \
-             got {body}"
+            json!({ "DlDr": 9, "DlFreq": 925_100_000_i64 }),
+            "case {case:?}: a cancelled session must leave the group's own channel to \
+             report and none of the schedule's members, got {body}"
         );
     }
 }
 
-/// Reading the session of a group the store does not hold is the modelled 404, whatever
-/// class of id the request addresses.
+/// Reading the session of a group the store does not hold is the modelled 404, for every
+/// minted-form id the store cannot resolve.
 #[tokio::test]
 async fn reading_the_session_of_an_unheld_group_is_not_found() {
     let router = router();
@@ -1667,7 +1674,10 @@ async fn reading_the_session_of_an_unheld_group_is_not_found() {
             "6f6f2e28-7b0f-4c2b-9d3a-1f0a5c7b6f10".to_string(),
         ),
         ("the id of a deleted group", deleted),
-        ("an id that is not a group id", "not-a-group".to_string()),
+        (
+            "an id in the minted form with its digits upper-cased",
+            "6F6F2E28-7B0F-4C2B-9D3A-1F0A5C7B6F11".to_string(),
+        ),
     ];
 
     for (case, id) in cases {
