@@ -1,29 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Both forwarding flags of a field-level encryption configuration ROUND TRIP as the rules
-//! decide: the value every reader reports is the value the request submitted, except for the
-//! one member the service decides, and flipping a flag the request owns is a change the store
-//! keeps. End to end over HTTP, so each case exercises routing, restXml (de)serialization,
+//! Both forwarding flags of a field-level encryption configuration ROUND TRIP: the value every
+//! reader reports is the value the request submitted, and flipping either flag is a change the
+//! store keeps. End to end over HTTP, so each case exercises routing, restXml (de)serialization,
 //! the handler, the persisted state and serialization — the same path a client takes.
 //!
 //! RULE: `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` ("what to do when an
-//! unknown content type is provided for the profile") is a REQUIRED member of the section that
-//! carries it which the service decides nothing about, so a request that states that section
-//! states its flag and the stored configuration carries exactly what was submitted, whatever
-//! the mapping beside the flag maps. `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown`
-//! ("Flag to set if you want a request to be forwarded to the origin even if the profile
-//! specified by the field-level encryption query argument, fle-profile, is unknown")
-//! (`smithy_query(query="shape",shape="QueryArgProfileConfig,ContentTypeProfileConfig")`) is the
-//! one the service DOES decide: a section whose mapping maps at least one query argument is
-//! stored forwarding what it cannot resolve whichever way the request set it, and only a
-//! section that maps nothing round trips the submitted setting. The service supplies a whole
-//! section only where the request states none at all (`server_supplied_config_members.rs`
-//! states that rule).
+//! unknown content type is provided for the profile") and
+//! `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` ("Flag to set if you want a
+//! request to be forwarded to the origin even if the profile specified by the field-level
+//! encryption query argument, fle-profile, is unknown")
+//! (`smithy_query(query="shape",shape="QueryArgProfileConfig,ContentTypeProfileConfig")`) are
+//! REQUIRED members of the section that carries them which the service decides nothing about,
+//! so a request that states a section states its flag and the stored configuration carries
+//! exactly what was submitted, whatever the mapping beside the flag maps. The service supplies
+//! a whole section only where the request states none at all
+//! (`server_supplied_config_members.rs` states that rule).
 //!
 //! The rows are PAIRS that differ in nothing but the flags: the same mapping is submitted
 //! twice, once under each setting, and the two stored configurations must report different
-//! content type flags — and different query argument flags wherever that mapping maps nothing.
-//! A service that derived the content type flag from its own mapping — or from anything else in
+//! flags. A service that derived either flag from its own mapping — or from anything else in
 //! the configuration — would report one value for both rows of a pair and fail here, however
 //! the single-row suites happened to be written.
 //!
@@ -85,14 +81,6 @@ const CASES: &[Mappings] = &[
 
 /// Both settings of a required boolean, which every pair below is asserted over.
 const SETTINGS: [bool; 2] = [true, false];
-
-/// What `ForwardWhenQueryArgProfileIsUnknown` reads back as for `mappings` submitted under
-/// `flag`: the submitted setting for a mapping that maps NOTHING, and forwarding for one that
-/// maps at least one query argument — the member the service decides. Spelled out here rather
-/// than taken from the crate, so a changed rule fails this suite.
-fn stored_query_arg_flag(mappings: &Mappings, flag: bool) -> bool {
-    flag || !mappings.query_args.is_empty()
-}
 
 /// The configuration one row submits: `mappings`, with the two flags set to `query_arg_flag`
 /// and `content_type_flag`.
@@ -207,8 +195,8 @@ async fn created(router: &MultiServiceRouter, config: &Config) -> (String, Strin
     (id, answer.header("etag").to_string(), answer)
 }
 
-/// Every reader reports the flags the rules decide, under either setting of each and whatever
-/// the mapping beside it maps.
+/// Every reader reports the flags the request submitted, under either setting of each and
+/// whatever the mapping beside it maps.
 #[tokio::test]
 async fn every_reader_reports_the_submitted_forwarding_flags() {
     let router = emulator();
@@ -217,10 +205,10 @@ async fn every_reader_reports_the_submitted_forwarding_flags() {
     for (index, mappings) in CASES.iter().enumerate() {
         for query_arg_flag in SETTINGS {
             for content_type_flag in SETTINGS {
-                let submitted = (
-                    stored_query_arg_flag(mappings, query_arg_flag),
-                    content_type_flag,
-                );
+                // Both flags are the request's own, whatever the mappings beside them map:
+                // spelled out here rather than taken from the crate, so a changed rule fails
+                // this suite.
+                let submitted = (query_arg_flag, content_type_flag);
                 let row = config(
                     mappings,
                     query_arg_flag,
@@ -269,8 +257,8 @@ async fn every_reader_reports_the_submitted_forwarding_flags() {
 }
 
 /// The two rows of a pair differ: an update that submits the OTHER setting of each flag,
-/// leaving the mapping exactly as it was, stores that other setting wherever the request owns
-/// the flag — so a flag the service does not decide follows the request and not the mapping.
+/// leaving the mapping exactly as it was, stores that other setting — so each flag follows the
+/// request and not the mapping.
 #[tokio::test]
 async fn flipping_a_flag_over_the_same_mapping_changes_what_is_stored() {
     let router = emulator();
@@ -304,10 +292,7 @@ async fn flipping_a_flag_over_the_same_mapping_changes_what_is_stored() {
                 "case {case:?}: expected HTTP 200 from the update, got {} with {}",
                 updated.status, updated.raw
             );
-            let expected = (
-                stored_query_arg_flag(mappings, !submitted),
-                !submitted,
-            );
+            let expected = (!submitted, !submitted);
             assert_flags(&updated, &case, "the update's answer", expected);
 
             let read = get_config(&router, &id).await;

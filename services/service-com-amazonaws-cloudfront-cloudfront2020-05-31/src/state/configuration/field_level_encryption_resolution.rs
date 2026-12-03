@@ -2,7 +2,7 @@
 
 //! Resolving a SUBMITTED field-level encryption configuration — and the profile configuration
 //! beside it — into the record this service stores: every member CloudFront materialises for a
-//! request that leaves it out, and the one flag it stores set whatever the request asked for.
+//! request that leaves it out, and nothing else.
 //!
 //! The same rule [`resolve_distribution_config`] states, over the field-level encryption
 //! resources: the resolution happens ONCE, where the configuration is stored, so the create,
@@ -29,9 +29,9 @@ use super::*;
 ///   counts, carried by every mapping this service stores — empty where the wrapper maps
 ///   nothing ([`resolve_query_arg_profiles`]), so a read reports the empty list beside the
 ///   quantity rather than leaving the member out;
-///   `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is the flag a section that
-///   maps nothing keeps as submitted and a section that maps something is stored set
-///   ([`resolve_query_arg_profile_config`]);
+///   `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` member of
+///   the section the request states, so a stated section is stored carrying the boolean it
+///   submitted and nothing is supplied for it ([`resolve_query_arg_profile_config`]);
 /// * `ContentTypeProfileConfig` is the content type-profile mapping every stored
 ///   configuration carries, so a configuration created without one carries the mapping
 ///   CloudFront supplies for it ([`default_content_type_profile_config`]).
@@ -91,35 +91,22 @@ pub const URL_ENCODED_FORMAT: &str = "URLEncoded";
 /// CloudFront supplies covers.
 pub const FORM_URLENCODED_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
-/// Resolve the members of a submitted `QueryArgProfileConfig` the SERVICE supplies: the
-/// `Items` list of the wrapper the section states ([`resolve_query_arg_profiles`]), and the
-/// forwarding flag of a section that MAPS something ([`forwards_what_it_cannot_resolve`]).
+/// Resolve the one member of a submitted `QueryArgProfileConfig` the SERVICE supplies: the
+/// `Items` list of the wrapper the section states ([`resolve_query_arg_profiles`]).
 ///
-/// A mapping that maps at least one query argument is stored forwarding what it cannot
-/// resolve, whichever way the request set the flag: recorded behaviour, which is where this
-/// comes from — the model states no such rule, and the member it leaves to the request is the
-/// one of a mapping that maps NOTHING, which keeps the submitted setting. Applied wherever a
-/// submitted configuration is resolved, so the stored record is what every read serves and a
-/// read-modify-write round trip of it stores the same thing again.
+/// `ForwardWhenQueryArgProfileIsUnknown` is NOT among them. It is a `@required` boolean the
+/// model gives no `@default` and the service no value of its own — "Flag to set if you want a
+/// request to be forwarded to the origin even if the profile specified by the field-level
+/// encryption query argument, fle-profile, is unknown" — so the section a request states is
+/// stored carrying the boolean that request submitted, whatever its mapping maps, and every
+/// reader of the stored record answers that boolean. Applied wherever a submitted
+/// configuration is resolved, so a read-modify-write round trip of the stored record stores
+/// the same thing again.
 pub(super) fn resolve_query_arg_profile_config(
     mut config: QueryArgProfileConfig,
 ) -> QueryArgProfileConfig {
     config.query_arg_profiles = config.query_arg_profiles.map(resolve_query_arg_profiles);
-    if forwards_what_it_cannot_resolve(&config) {
-        config.forward_when_query_arg_profile_is_unknown = true;
-    }
     config
-}
-
-/// Whether the stored form of the query argument-profile mapping `config` forwards a request
-/// whose `fle-profile` argument it cannot resolve whatever the request asked for: the mapping
-/// maps at least one query argument ([`resolve_query_arg_profile_config`] states the rule).
-pub(super) fn forwards_what_it_cannot_resolve(config: &QueryArgProfileConfig) -> bool {
-    config
-        .query_arg_profiles
-        .as_ref()
-        .and_then(|profiles| profiles.items.as_deref())
-        .is_some_and(|items| !items.is_empty())
 }
 
 /// Resolve the `Items` list of a `QueryArgProfiles` wrapper a request states: the mapping
@@ -173,7 +160,7 @@ pub(super) fn empty_query_arg_profiles() -> QueryArgProfiles {
 /// out either ([`QUERY_ARG_PROFILE_CONFIG_REQUIRED_MESSAGE`]), so every reader reports this
 /// mapping and a read-modify-write round trip of the configuration stores it again
 /// unchanged. A section the request DID state keeps the flag it submitted, whichever way it
-/// is set ([`resolve_query_arg_profile_config`]).
+/// is set and whatever its mapping maps ([`resolve_query_arg_profile_config`]).
 pub fn default_query_arg_profile_config() -> QueryArgProfileConfig {
     QueryArgProfileConfig {
         forward_when_query_arg_profile_is_unknown: true,

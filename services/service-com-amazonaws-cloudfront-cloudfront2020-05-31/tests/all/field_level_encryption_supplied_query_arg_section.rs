@@ -19,12 +19,11 @@
 //! `ForwardWhenContentTypeIsUnknown` stays unset, and the two supplied flags differ for that
 //! reason.
 //!
-//! A section the request DOES state is persisted and answered as the service stores it: under
-//! either setting of its flag where its mapping maps NOTHING, and forwarding what it cannot
-//! resolve where its mapping maps something. The supplied value is what fills an ABSENT
-//! section, never an answer computed over a stated one — which is why a section stated with an
-//! empty mapping and the flag off reads back off, over a configuration the supplied section had
-//! set it on for.
+//! A section the request DOES state is persisted and answered as the request stated it, under
+//! either setting of its flag and whatever its mapping maps. The supplied value is what fills
+//! an ABSENT section, never an answer computed over a stated one — which is why a section
+//! stated with the flag off reads back off, over a configuration the supplied section had set
+//! it on for.
 //!
 //! The rows differ along what the rule generalises over: the comment carried (absent, empty,
 //! text), how many content types the section beside it maps (one, two), whether each of those
@@ -35,8 +34,7 @@
 //! `GetFieldLevelEncryptionConfig` and the `FieldLevelEncryptionSummary` a listing carries.
 //!
 //! The second test closes it as an invariant: an update that STATES the section over a
-//! configuration created without one moves the stored flag — to the submitted setting where
-//! the stated mapping maps nothing, and to forwarding where it maps a query argument — so the
+//! configuration created without one moves the stored flag to the setting it submitted, so the
 //! value every reader answers is stored rather than fixed by the service.
 //!
 //! The harness (the router, the request helpers, the configuration writer and the profile
@@ -82,15 +80,12 @@ struct Row {
 }
 
 impl Row {
-    /// What `ForwardWhenQueryArgProfileIsUnknown` has to read back as: for a row that states
-    /// the section — which maps [`STATED_MAPPINGS`] query argument below — the forwarding the
-    /// service stores for a mapping that maps something, whichever way the row set the flag;
-    /// and the supplied section's own flag for a row that states no section at all.
+    /// What `ForwardWhenQueryArgProfileIsUnknown` has to read back as: the flag the row
+    /// submitted for a row that states the section — which maps [`STATED_MAPPINGS`] query
+    /// argument below — and the supplied section's own flag for a row that states no section
+    /// at all.
     fn expected(&self) -> bool {
-        match self.submitted {
-            Some(flag) => flag || STATED_MAPPINGS > 0,
-            None => SUPPLIED_FORWARDING,
-        }
+        self.submitted.unwrap_or(SUPPLIED_FORWARDING)
     }
 
     /// This row as the `FieldLevelEncryptionConfig` a client submits, with every mapping that
@@ -336,9 +331,8 @@ async fn every_reader_reports_the_supplied_query_argument_section() {
 }
 
 /// RULE (the invariant): the flag is STORED, not fixed by the service — an update that states
-/// the section over a configuration created without one moves the stored flag, to the submitted
-/// setting where the stated mapping maps nothing and to forwarding where it maps a query
-/// argument, and every reader follows.
+/// the section over a configuration created without one moves the stored flag to the setting it
+/// submitted, and every reader follows.
 #[tokio::test]
 async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
     let router = emulator();
@@ -377,8 +371,8 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
         );
 
         // The same configuration, now STATING the section — one mapping, the flag this row
-        // submits — which the service stores forwarding what it cannot resolve, and the
-        // mapping it reports is the one the request stated.
+        // submits — which the service stores as submitted, and the mapping it reports is the
+        // one the request stated.
         let stated = Config::new(
             case,
             &base.caller_reference,
@@ -395,7 +389,7 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
             "case {case:?}: expected HTTP 200 from the update, got {} with {}",
             updated.status, updated.raw
         );
-        let mapping_forwarding = submitted || STATED_MAPPINGS > 0;
+        let mapping_forwarding = submitted;
         assert_query_arg_section(
             configuration(&updated, case, "the update's answer"),
             mapping_forwarding,
@@ -425,9 +419,9 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
             &document.raw,
         );
 
-        // And the section stated with an EMPTY mapping keeps the flag the request submitted —
-        // which is what shows the stored flag is the request's wherever the service does not
-        // decide it: the supplied section had it set, and this update moves it to `submitted`.
+        // And the section stated with an EMPTY mapping keeps that same flag — the stored flag
+        // is the request's whatever the mapping beside it maps: the supplied section had it
+        // set, and this update leaves it at `submitted`.
         let empty = Config::new(
             case,
             &base.caller_reference,

@@ -10,11 +10,11 @@
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is "Flag to set if you
 //! want a request to be forwarded to the origin even if the profile specified by the
 //! field-level encryption query argument, fle-profile, is unknown"
-//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), and it is the one member of a
-//! stated section the SERVICE decides: a section whose `QueryArgProfiles` map at least one
-//! query argument is stored forwarding what it cannot resolve whichever way the request set the
-//! flag, and only a section that maps NOTHING reads back with the setting it submitted — so a
-//! request submitting the off position over an empty mapping reads back off.
+//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` member of a
+//! stated section with no `@default` and no server-side override, so a stated section reads
+//! back with the setting it submitted whatever its `QueryArgProfiles` map — a request
+//! submitting the off position reads back off over an empty mapping and over a mapping that
+//! maps several query arguments alike.
 //! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is the other section's own
 //! member, a REQUIRED boolean with no default and no override, so it is stored exactly as
 //! submitted, and a configuration that states no content type section at all carries the
@@ -48,9 +48,8 @@ use crate::field_level_encryption_profile_lifecycle::store_profile;
 struct Row {
     config: Config,
     /// What `ForwardWhenQueryArgProfileIsUnknown` must read back as — the flag the request
-    /// submitted for a mapping that maps nothing, the forwarding setting for one that maps at
-    /// least one query argument, or the supplied mapping's flag for a request that states no
-    /// section.
+    /// submitted for a section it stated, or the supplied mapping's flag for a request that
+    /// states no section.
     forwards: bool,
 }
 
@@ -80,7 +79,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 Some(Section::new(false, Some(vec![mapped("fle-profile")]))),
                 None,
             ),
-            forwards: true,
+            forwards: false,
         },
         Row {
             config: Config::new(
@@ -97,7 +96,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 )),
                 None,
             ),
-            forwards: true,
+            forwards: false,
         },
         Row {
             config: Config::new(
@@ -108,7 +107,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 Some(Section::new(false, Some(vec![mapped("fle-profile")]))),
                 Some(Section::new(false, Some(Vec::new()))),
             ),
-            forwards: true,
+            forwards: false,
         },
         Row {
             config: Config::new(
@@ -230,8 +229,8 @@ async fn created(router: &MultiServiceRouter, row: &Row) -> (String, String, Ans
     (id, etag, answer)
 }
 
-/// A configuration is stored with the forwarding flag the rule decides for its request, and
-/// every reader of the stored configuration reports that value.
+/// A configuration is stored with the forwarding flag its request submitted, and every reader
+/// of the stored configuration reports that value.
 #[tokio::test]
 async fn a_configuration_is_stored_with_the_forwarding_flag_its_request_submitted() {
     let router = emulator();

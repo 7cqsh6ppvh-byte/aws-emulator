@@ -7,16 +7,15 @@
 //! (de)serialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 //!
-//! RULE: a configuration member the request STATES is persisted and projected verbatim, except
-//! the one member the service decides for it; only a member the request leaves out carries a
-//! value the service supplies. `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is a
+//! RULE: a configuration member the request STATES is persisted and projected verbatim; only a
+//! member the request leaves out carries a value the service supplies.
+//! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is a
 //! REQUIRED boolean the model gives no default and no server-side override
 //! (`smithy_query(query="shape",shape="FieldLevelEncryptionConfig,QueryArgProfileConfig,ContentTypeProfileConfig")`),
 //! so it is created, stored and read back exactly as submitted. Its sibling
-//! `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is the member the service
-//! decides: a section whose mapping maps at least one query argument is stored forwarding what
-//! it cannot resolve whichever way the request set it, and only a section that maps NOTHING
-//! keeps the setting it submitted — and a later update is stored under the same rule.
+//! `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is the same kind of member and
+//! follows the same rule: a stated section keeps the boolean it submitted whatever its mapping
+//! maps — and a later update is stored under the same rule.
 //!
 //! The rows differ along what the rule generalises over: the setting each required flag is
 //! submitted with (both), how many query arguments the stated section maps (none, one, two,
@@ -139,8 +138,8 @@ fn flag_of(config: &Node, section: &str, member: &str) -> Option<String> {
     config.text_at(&format!("{section}/{member}")).map(str::to_string)
 }
 
-/// Assert that the configuration document inside `answer` reports the required flags at the
-/// settings the rule decides for `row`, and that the stated query argument mappings come back
+/// Assert that the configuration document inside `answer` reports the required flags the
+/// request submitted for `row`, and that the stated query argument mappings come back
 /// as they were submitted.
 fn assert_submitted_flags(answer: &Answer, row: &Config, expected_query_arg: bool, context: &str) {
     let case = row.case.as_str();
@@ -335,8 +334,7 @@ async fn a_create_echoes_the_submitted_forwarding_flags_and_both_reads_agree() {
 }
 
 /// The flag TRACKS the request under the same rule: an update that submits the other setting of
-/// the same section stores what that section is stored with — the submitted setting for a
-/// mapping that maps nothing, forwarding for one that maps something — and the reads report it.
+/// the same section stores that other setting, and the reads report it.
 #[tokio::test]
 async fn an_update_that_submits_the_other_setting_stores_that_setting() {
     let router = emulator();
@@ -440,7 +438,7 @@ async fn a_mapping_naming_no_stored_profile_is_refused_and_stores_nothing() {
         None,
     );
     let (_id, _etag, create) = created(&router, &allowed).await;
-    // The mapping maps one query argument, so the stored flag forwards what it cannot resolve
-    // whichever way the create set it.
-    assert_submitted_flags(&create, &allowed, true, "CreateFieldLevelEncryptionConfig");
+    // The section states its flag off, and that is what the stored configuration carries,
+    // whatever its mapping maps.
+    assert_submitted_flags(&create, &allowed, false, "CreateFieldLevelEncryptionConfig");
 }

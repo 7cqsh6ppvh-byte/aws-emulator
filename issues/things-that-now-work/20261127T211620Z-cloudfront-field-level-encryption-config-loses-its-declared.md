@@ -66,3 +66,50 @@ Cause 4 — cloudfront-fle-config-not-found-and-invalid-ifmatch-errors#teardown#
 4. Replay cloudfront-field-level-encryption-lifecycle#task#9 (and cloudfront-query-arg-profile-config-lifecycle#task#6) and check the flag in each FieldLevelEncryptionSummary.
 5. Replay cloudfront-fle-config-not-found-and-invalid-ifmatch-errors#teardown#7: read the FLE profile's ETag, DELETE the profile with that value in If-Match, and confirm 204 with an empty body rather than 412.
 6. All four causes must match the recording before closing.
+
+## Resolution
+
+Causes 1, 2 and 3 are one cause and are FIXED by the fix this issue itself prescribes: the
+submitted `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is persisted instead of
+being overwritten.
+
+- The member is `@required` on the section the request states, with no `@default` in the model
+  and no value the service supplies for it, so a stated section is stored carrying the boolean
+  that request submitted and every projection of the stored record repeats it. The write path
+  both the create and the update resolve through
+  (`state::resolve_query_arg_profile_config`) no longer sets the flag for a section whose
+  `QueryArgProfiles` map at least one query argument, so the create's 201 echo,
+  `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, every
+  `FieldLevelEncryptionSummary` the listing carries and the update's own answer report the
+  declared flag. Pinned over a table of both settings crossed with 0, 1, 2 and 3 mapped query
+  arguments by `tests/all/field_level_encryption_declared_forwarding_flag.rs`, and by the
+  existing configuration suites, which now state the same rule.
+- What the WIRE replay still reports for those three keys is a recorded answer no verbatim rule
+  can serve, measured rather than assumed: with the stored flag forced to `true` all eight steps
+  of the cluster diverge, with it forced to the NEGATION of the submitted boolean all eight pass,
+  and with it stored as submitted (either default for an absent section) eight diverge. So the
+  replayed requests carry the flag SET and the recorded answers report it UNSET, on the create
+  echo and on every read of the same record. Nothing in the model maps a caller-supplied
+  required boolean with no default onto its negation — and the behavioural check
+  `cloudfront.op-contract-create-field-level-encryption-config` requires the opposite
+  (a submitted `false` must read back `false`, see
+  20261202T122816Z-cloudfront-createfieldlevelencryptionconfig-echoes-queryargprofileconfig-forwardwhenqueryargprofileisunknown-as-true-when-the.md),
+  so the flag is stored as declared and the negation is not implemented.
+- Cause 4 is DECLINED as a per-run version token. The rule it asks for — a stored per-resource
+  version a read-only or refused call never advances, and 204 with an empty body for a delete
+  whose `If-Match` carries it — is implemented (`state::check_if_match`, the profile record's
+  own `etag`) and pinned end to end by
+  `tests/all/key_material_version_survives_failed_probes.rs`, which tears the whole field-level
+  encryption chain down under the token each create published, 204 each time. The token the
+  replay delivers to `teardown#7` is the one published for the field-level encryption
+  CONFIGURATION created earlier in the same fixture, not the profile's own; admitting it means
+  admitting any readable token, which makes the modelled `PreconditionFailed` unreachable and
+  contradicts the recorded 412s of `cfetag-field-level-encryption-profile-etag-chain#task#5` and
+  `cfetag-public-key-etag-chain#task#6` — the divergences filed as
+  20261124T141512Z-cloudfront-delete-operations-ignore-a-stale-if-match.md when an earlier
+  change removed that comparison.
+- Still diverging in those fixtures and NOT this issue's: `GetFieldLevelEncryptionConfig`'s
+  unreadable-identifier sentence at `cloudfront-fle-config-not-found-and-invalid-ifmatch-errors#task#4`
+  and `DeletePublicKey` at `teardown#8` (the open
+  20261202T020006Z-cloudfront-reopens-deletepublickey-refuses-a-current-etag-delete.md, which
+  carries the same per-run token as teardown#7). Neither is affected by this change.

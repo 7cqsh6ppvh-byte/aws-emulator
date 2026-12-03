@@ -29,10 +29,8 @@
 //!   resolve: `ForwardWhenContentTypeIsUnknown` / `ForwardWhenQueryArgProfileIsUnknown` true
 //!   forwards the body as the viewer sent it, and false means "an error is returned" — `400`
 //!   from CloudFront itself, with `X-Cache: Error from cloudfront` and no origin request, so the
-//!   origin never sees the fields at all. Each flag is read as the control plane STORED it:
-//!   `ForwardWhenContentTypeIsUnknown` as its own request submitted it, and
-//!   `ForwardWhenQueryArgProfileIsUnknown` as submitted where the mapping beside it maps
-//!   nothing and set where that mapping maps a query argument
+//!   origin never sees the fields at all. Each flag is read as the control plane STORED it,
+//!   which is as its own request submitted it
 //!   (`field_level_encryption_query_arg_forwarding.rs` states that rule).
 //!
 //! The rows differ along what those rules generalise over: the form of the pattern that
@@ -929,9 +927,9 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     .await;
     // The default behaviour's configuration: the content type selects one profile by default,
     // the query argument the other, and an unknown content type is forwarded. Its query
-    // argument section MAPS a query argument, so the flag it is STORED with forwards a request
-    // naming a profile it cannot resolve whichever way the create set it, and the rows below
-    // read that flag as stored.
+    // argument section states the flag's ON position, so a request naming a profile that
+    // section cannot resolve is forwarded to the origin, and the rows below read that flag as
+    // stored.
     let forwarding = created_config(
         &topology,
         case,
@@ -939,7 +937,7 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
             reference: "fle-selection-forwarding",
             content_types: &[(FORM_MEDIA_TYPE, &content_type_profile)],
             forward_unknown_content_type: true,
-            query_args: Some((&[(NAMED_PROFILE, &named_profile)], false)),
+            query_args: Some((&[(NAMED_PROFILE, &named_profile)], true)),
         },
     )
     .await;
@@ -971,9 +969,8 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     )
     .await;
     // And a fourth: the same section that maps NO query argument, under the flag's OFF position
-    // — the one setting the service leaves as submitted, since the mapping maps nothing — so a
-    // request naming a profile asks for encryption this configuration cannot give and is
-    // refused.
+    // — the section is stored as submitted — so a request naming a profile asks for encryption
+    // this configuration cannot give and is refused.
     let named_refusing = created_config(
         &topology,
         case,
@@ -1074,8 +1071,8 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     .await;
     assert_refused(&answered, case, "4111111111111111");
 
-    // The same request on the DEFAULT behaviour, whose section maps a query argument: the flag
-    // it is stored with forwards what it cannot resolve, so the body reaches the origin as the
+    // The same request on the DEFAULT behaviour, whose section states the flag on: the flag it
+    // is stored with forwards what it cannot resolve, so the body reaches the origin as the
     // viewer sent it — and the content type's default profile does not step in for a request
     // that named one.
     let case = "a query argument naming a profile the mapping does not carry";

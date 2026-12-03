@@ -8,9 +8,8 @@
 //! field-level encryption query argument, fle-profile, is unknown"
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` boolean read off
 //! the section the request states: the submitted boolean is persisted and answered verbatim by
-//! every call that reports the configuration where that section's mapping maps NOTHING, and a
-//! section whose mapping maps at least one query argument is stored forwarding what it cannot
-//! resolve whichever way the request set it. A configuration that states no section at all
+//! every call that reports the configuration, whatever that section's mapping maps. A
+//! configuration that states no section at all
 //! carries the mapping the service supplies, which maps nothing and so forwards every request
 //! whose named profile it cannot resolve — the sibling mapping the service supplies is not
 //! empty (it covers the one content type field-level encryption reads fields out of), so
@@ -23,7 +22,7 @@
 //! the flag, and once with no section at all. A deserializer that loses a section for one of
 //! those spellings answers the supplied mapping instead of the submitted one, which is exactly
 //! what this suite catches: the mapping it reports is asserted beside the flag, so a lost
-//! section cannot hide behind a flag the service would have set anyway.
+//! section shows up in both.
 //!
 //! Every assertion goes through the router, so each case exercises routing, restXml
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -91,7 +90,9 @@ struct Row {
     case: &'static str,
     spelling: Spelling,
     submitted: Option<bool>,
-    /// The flag every call that reports the configuration has to answer.
+    /// The flag every call that reports the configuration has to answer: the submitted one,
+    /// or the supplied section's for a document that states no section. Spelled out row by row
+    /// rather than derived from `submitted`, so a changed rule fails this suite.
     expected: bool,
 }
 
@@ -100,7 +101,7 @@ const ROWS: &[Row] = &[
         case: "the namespaced payload element, the flag OFF, the wrapper stated",
         spelling: PLAIN,
         submitted: Some(false),
-        expected: true,
+        expected: false,
     },
     Row {
         case: "the same document under an XML prolog, the flag OFF",
@@ -109,7 +110,7 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: true,
+        expected: false,
     },
     Row {
         case: "an XML prolog and a comment, the flag ON",
@@ -129,7 +130,7 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: true,
+        expected: false,
     },
     Row {
         case: "the section stating its wrapper BEFORE its flag, the flag OFF",
@@ -138,7 +139,7 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: true,
+        expected: false,
     },
     Row {
         case: "the whole document written with newlines and indentation, the flag OFF",
@@ -149,7 +150,7 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: true,
+        expected: false,
     },
     Row {
         case: "indented, with the wrapper before the flag, the flag ON",
@@ -291,9 +292,8 @@ fn reported(answer: &Answer, under: &str) -> Option<String> {
 /// without its wrapper or states no section at all.
 ///
 /// Asserted beside the flag, because the flag alone does not separate a section this service
-/// read from one it LOST: a lost section is supplied as a mapping that maps nothing and
-/// forwards what it cannot resolve, which is the same flag a section carrying a mapping is
-/// stored with.
+/// read from one it LOST: a lost section is supplied as a mapping that maps nothing, whose own
+/// flag forwards what it cannot resolve.
 fn mapped_query_args(row: &Row) -> usize {
     usize::from(row.submitted.is_some() && row.spelling.wrapper)
 }
@@ -306,8 +306,8 @@ fn reported_mappings(node: &Node) -> usize {
 }
 
 /// RULE: the flag the create answers, and the flag the configuration reader answers, are the
-/// one the rule decides for the request — whatever spelling the request used — beside the
-/// mapping that request submitted.
+/// one the request submitted — whatever spelling the request used — beside the mapping that
+/// request submitted.
 #[tokio::test]
 async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
     let router: MultiServiceRouter = emulator();
