@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::ops::types::{
-    Endpoint, Namespace, PerformanceTarget, Snapshot, Tag, UsageLimit, VpcEndpoint, Workgroup,
+    Endpoint, Namespace, PerformanceTarget, ResourceNotFoundException, Snapshot, Tag, UsageLimit,
+    VpcEndpoint, Workgroup,
 };
 
 /// The managed VPC endpoint a workgroup is reached through, which lives in the service that
@@ -354,6 +355,32 @@ pub fn namespace_not_found(name: &str) -> String {
 /// name refuses a miss this way, so the sentence lives here once.
 pub fn workgroup_not_found(name: &str) -> String {
     format!("Serverless workgroup {name} not found.")
+}
+
+/// The modelled `ResourceNotFoundException` this service answers for a NAMESPACE name it
+/// holds nothing under: the sentence [`namespace_not_found`] words, and the name the
+/// request asked for under the shape's own `resourceName`.
+///
+/// The ONE spelling of that body, so every layer that answers the miss answers the same
+/// one: the handler of each call addressed by a namespace name, and the wrapper that
+/// answers a name outside the form the model publishes for that member before the
+/// constraint walk refuses it ([`crate::service::name_addressed_lookup`]). The status is
+/// restated through [`crate::scaffolded::Scaffolded::restated`] at
+/// [`RESOURCE_NAME_REFUSAL_STATUS`].
+pub fn namespace_not_found_error(namespace_name: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: namespace_not_found(namespace_name),
+        resource_name: Some(namespace_name.to_string()),
+    }
+}
+
+/// The same body for a WORKGROUP name this service holds nothing under, worded by
+/// [`workgroup_not_found`]. See [`namespace_not_found_error`].
+pub fn workgroup_not_found_error(workgroup_name: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: workgroup_not_found(workgroup_name),
+        resource_name: Some(workgroup_name.to_string()),
+    }
 }
 
 /// How this service states that a namespace name is already taken: HTTP **400** carrying

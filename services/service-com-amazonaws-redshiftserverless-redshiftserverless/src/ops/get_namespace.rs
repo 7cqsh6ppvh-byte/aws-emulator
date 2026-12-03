@@ -156,10 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // with. See [`crate::state::namespace_not_found`].
             return Err(crate::scaffolded::Scaffolded::restated(
                 crate::state::RESOURCE_NAME_REFUSAL_STATUS,
-                GetNamespaceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::namespace_not_found(&input.namespace_name),
-                    resource_name: Some(input.namespace_name.clone()),
-                }),
+                GetNamespaceErrorModeled::ResourceNotFoundException(
+                    crate::state::namespace_not_found_error(&input.namespace_name),
+                ),
             ));
         };
 

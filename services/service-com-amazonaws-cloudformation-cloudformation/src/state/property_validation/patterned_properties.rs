@@ -229,6 +229,48 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
     // value outside its pattern names the property it judged — so a credential outside its own
     // form is left to the service that owns the resource, which refuses it without this stage
     // having to carry it.
+    //
+    // The Amazon Redshift Serverless types, each property held to the form that service
+    // publishes for the member the declaration is carried onto
+    // (`smithy_query(query="operation", operation="CreateNamespace,CreateWorkgroup")` of the
+    // `com-amazonaws-redshiftserverless-redshiftserverless` model), which each type's schema
+    // states verbatim, anchors and all.
+    //
+    // `AWS::RedshiftServerless::Namespace`'s `NamespaceName` is `CreateNamespace$namespaceName`,
+    // "the name of the namespace", over the alphabet that member publishes
+    // (`@pattern("^[a-z0-9-]+$")`): lower-case letters, digits and the hyphen, so an upper-case
+    // name is one no namespace could be created under.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_NAMESPACE,
+        property: &["NamespaceName"],
+        pattern: r"^[a-z0-9-]+$",
+    },
+    // `AWS::RedshiftServerless::Workgroup`'s `WorkgroupName` is
+    // `CreateWorkgroup$workgroupName`, "the name of the created workgroup", and its
+    // `NamespaceName` that call's `namespaceName`, "the name of the namespace to associate with
+    // the workgroup" — both over that same alphabet, which is the one every name of this
+    // service's two named resources is over.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_WORKGROUP,
+        property: &["WorkgroupName"],
+        pattern: r"^[a-z0-9-]+$",
+    },
+    PatternedProperty {
+        resource_type: crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_WORKGROUP,
+        property: &["NamespaceName"],
+        pattern: r"^[a-z0-9-]+$",
+    },
+    // ...and its `TrackName` is that call's `trackName`, "an optional parameter for the name of
+    // the track for the workgroup", over the alphabet that member publishes
+    // (`@pattern("^[a-zA-Z0-9_]+$")`): letters, digits and the underscore.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_WORKGROUP,
+        property: &["TrackName"],
+        pattern: r"^[a-zA-Z0-9_]+$",
+    },
+    // `AWS::RedshiftServerless::Snapshot` has no row: `CreateSnapshot` publishes no pattern for
+    // either of the names it takes (`namespaceName`, `snapshotName` are plain strings in that
+    // model), so there is no published form a declaration of that type could be held to here.
 ];
 
 /// `Some(failure)` for a resource carrying a property value outside the pattern its type's

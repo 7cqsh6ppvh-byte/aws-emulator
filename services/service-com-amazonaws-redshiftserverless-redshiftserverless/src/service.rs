@@ -55,6 +55,11 @@ use std::sync::Arc;
 /// the list lives in this crate's own source.
 pub mod date_time_members;
 
+/// Where this service applies the published FORM of a resource NAME — to the calls that
+/// create a resource under one, and not to the calls that look one up — and the seam that
+/// is the only place that distinction can be made.
+pub mod name_addressed_lookup;
+
 /// A modelled `@pattern` as this service states it inside a validation message: without
 /// the anchors.
 ///
@@ -139,6 +144,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeAwsJson,
+    /// The calls that LOOK a resource UP by its name, the same modelled operations the
+    /// generated table holds, each wrapped so a name outside the form the model publishes
+    /// for that member is answered by the lookup rather than by the constraint walk
+    /// ([`name_addressed_lookup`]). Keyed by the routing key the protocol resolves — the
+    /// key the generated table uses — and built from the SAME shared engine, so a wrapped
+    /// operation reads and writes the one store.
+    name_addressed_lookups: smithy_server_runtime::OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -146,11 +158,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let name_addressed_lookups = name_addressed_lookup::name_addressed_lookups(&engine);
         Self {
             entry: crate::ServiceDefinition::new(engine),
             protocol: ::service_common::date_time_json::DateTimeAwsJson::aws_json_1_1_for_members(
                 date_time_members::DATE_TIME_MEMBERS,
             ),
+            name_addressed_lookups,
         }
     }
 }
@@ -177,12 +191,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves,
+        // and the operation it names is the one served — wrapped, for the calls that LOOK a
+        // resource UP by its name, so a name outside the form the model publishes for that
+        // member is answered by the lookup's own miss rather than by the constraint walk,
+        // which is where this service's recorded traffic puts it
+        // ([`name_addressed_lookup`]). Every other operation, and every key the model does
+        // not name, resolves to `None` here exactly as it does in the generated table, so
+        // the router's own routing stays unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.name_addressed_lookups.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

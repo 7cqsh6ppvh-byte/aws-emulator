@@ -380,9 +380,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn workgroup_name_not_found(workgroup_name: &str) -> UpdateWorkgroupError {
     crate::scaffolded::Scaffolded::restated(
         crate::state::RESOURCE_NAME_REFUSAL_STATUS,
-        UpdateWorkgroupErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-            message: crate::state::workgroup_not_found(workgroup_name),
-            resource_name: Some(workgroup_name.to_string()),
-        }),
+        UpdateWorkgroupErrorModeled::ResourceNotFoundException(
+            crate::state::workgroup_not_found_error(workgroup_name),
+        ),
     )
 }

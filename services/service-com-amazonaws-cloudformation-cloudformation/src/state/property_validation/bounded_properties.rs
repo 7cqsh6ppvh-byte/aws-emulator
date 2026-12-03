@@ -124,6 +124,37 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         min_length: Some(0),
         max_length: Some(2000),
     },
+    // Amazon Redshift Serverless publishes the length bounds of the names its two named
+    // resources are created under on the members they are passed to — `CreateNamespace`'s
+    // `namespaceName` and `CreateWorkgroup`'s `workgroupName` and `namespaceName`, each
+    // `@length 3..64`, and that call's `trackName`, `@length 1..256`
+    // (`smithy_query(query="operation", operation="CreateNamespace,CreateWorkgroup")` of the
+    // `com-amazonaws-redshiftserverless-redshiftserverless` model) — which each type's schema
+    // states as those properties' `minLength`/`maxLength`.
+    BoundedProperty {
+        resource_type: crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_NAMESPACE,
+        property: &["NamespaceName"],
+        min_length: Some(3),
+        max_length: Some(64),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_WORKGROUP,
+        property: &["WorkgroupName"],
+        min_length: Some(3),
+        max_length: Some(64),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_WORKGROUP,
+        property: &["NamespaceName"],
+        min_length: Some(3),
+        max_length: Some(64),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_WORKGROUP,
+        property: &["TrackName"],
+        min_length: Some(1),
+        max_length: Some(256),
+    },
 ];
 
 /// `Some(failure)` for a resource carrying a property value outside the length bounds its type's

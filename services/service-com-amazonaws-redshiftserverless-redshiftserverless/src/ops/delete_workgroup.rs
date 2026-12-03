@@ -160,10 +160,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // See [`crate::state::workgroup_not_found`].
             return Err(crate::scaffolded::Scaffolded::restated(
                 crate::state::RESOURCE_NAME_REFUSAL_STATUS,
-                DeleteWorkgroupErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::workgroup_not_found(&input.workgroup_name),
-                    resource_name: Some(input.workgroup_name.clone()),
-                }),
+                DeleteWorkgroupErrorModeled::ResourceNotFoundException(
+                    crate::state::workgroup_not_found_error(&input.workgroup_name),
+                ),
             ));
         };
 
