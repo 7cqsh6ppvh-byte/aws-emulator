@@ -20,7 +20,9 @@
 //! of the request is answered before the request is resolved against anything this service
 //! holds, so `CreateSchedule` and `UpdateSchedule` are driven the same way.
 
-use crate::wire_harness::{call, error_code, error_message, scheduler_router};
+use crate::wire_harness::{
+    call, clause, envelope, error_code, error_message, pattern_requirement, scheduler_router,
+};
 
 /// The event bus a templated EventBridge target names, and the role it is invoked with.
 const BUS: &str = "arn:aws:events:eu-west-2:000000000000:event-bus/orders";
@@ -41,25 +43,10 @@ const V2_SOURCE_PATH: &str = "target.eventBridgePutEventsV2Parameters.source";
 const PUBLISHED_SOURCE_PATTERN: &str =
     r"(?=[/\.\-_A-Za-z0-9]+)((?!aws\.).*)|(\$(\.[\w_-]+(\[(\d+|\*)\])*)*)";
 
-/// The requirement sentence a `@pattern` violation states, over the expression as published.
-fn pattern_requirement(published: &str) -> String {
-    format!("Member must satisfy regular expression pattern: {published}")
-}
-
-/// The clause a constraint broken by the value `value` of the member `path` states.
-fn clause(value: &str, path: &str, requirement: &str) -> String {
-    format!("Value '{value}' at '{path}' failed to satisfy constraint: {requirement}")
-}
-
-/// The envelope AWS states `clauses` in: the count, then the clauses joined with `; `.
-fn envelope(clauses: &[String]) -> String {
-    let count = clauses.len();
-    let errors = if count == 1 { "error" } else { "errors" };
-    format!(
-        "{count} validation {errors} detected: {}",
-        clauses.join("; ")
-    )
-}
+// The clause a constraint broken by the value `value` of the member `path` states, the
+// envelope AWS states several of them in, and the requirement sentence a `@pattern` states,
+// are the harness's (`crate::wire_harness`): one wording, shared by every suite that
+// compares a `ValidationException` message.
 
 /// A write body naming a templated EventBridge target, with `parameters` as the member
 /// carrying the source and `source` as the value of that member.

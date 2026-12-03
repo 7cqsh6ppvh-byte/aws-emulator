@@ -112,6 +112,32 @@ pub fn error_message(body: &serde_json::Value) -> String {
         .to_string()
 }
 
+/// The clause a broken constraint states: the value as submitted, the dotted member path and
+/// the requirement that value failed.
+///
+/// The ONE place this sentence is written for this crate's refusal suites, so no two of them
+/// can compare against different wording of the same clause.
+pub fn clause(value: &str, path: &str, requirement: &str) -> String {
+    format!("Value '{value}' at '{path}' failed to satisfy constraint: {requirement}")
+}
+
+/// The requirement sentence a `@pattern` violation states, over the expression as this
+/// service publishes it (the modelled expression without its whole-value anchors).
+pub fn pattern_requirement(published: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {published}")
+}
+
+/// The envelope AWS states `clauses` in: the count, the noun it agrees with, then the clauses
+/// joined with `; `.
+pub fn envelope(clauses: &[String]) -> String {
+    let count = clauses.len();
+    let errors = if count == 1 { "error" } else { "errors" };
+    format!(
+        "{count} validation {errors} detected: {}",
+        clauses.join("; ")
+    )
+}
+
 /// Percent-encode one URI path segment or query value, the way an SDK does: an
 /// ARN carries `:` and `/`, and `/tags/{ResourceArn}` is a single (non-greedy)
 /// label, so everything but the unreserved characters has to be encoded for the

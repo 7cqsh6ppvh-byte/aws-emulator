@@ -27,7 +27,9 @@
 //! bounds and value sets each row names come from
 //! `smithy_query(query="shape", shape="com.amazonaws.scheduler#<Shape>")`.
 
-use crate::wire_harness::{call, error_code, error_message, scheduler_router};
+use crate::wire_harness::{
+    call, clause, envelope, error_code, error_message, pattern_requirement, scheduler_router,
+};
 
 /// The cluster an ECS target names, and the task definition its parameters run.
 const CLUSTER: &str = "arn:aws:ecs:eu-west-2:000000000000:cluster/nightly";
@@ -74,14 +76,10 @@ async fn refusal_message(case: &str, uri: &str, body: serde_json::Value) -> Stri
     error_message(&answer)
 }
 
-/// The envelope AWS states one broken constraint in, over `clause`.
+/// The envelope AWS states one broken constraint in, over `clause`: the shared envelope
+/// ([`crate::wire_harness::envelope`]) over the single clause this suite's rows state.
 fn one_error(clause: &str) -> String {
-    format!("1 validation error detected: {clause}")
-}
-
-/// The clause a constraint broken by the value `value` of the member `path` states.
-fn clause(value: &str, path: &str, requirement: &str) -> String {
-    format!("Value '{value}' at '{path}' failed to satisfy constraint: {requirement}")
+    envelope(&[clause.to_string()])
 }
 
 #[tokio::test]
@@ -449,8 +447,9 @@ async fn an_enum_refusal_lists_the_value_set_in_the_order_the_service_lists_it()
 
 #[tokio::test]
 async fn a_member_breaking_a_pattern_and_a_bound_states_both_clauses_bound_first() {
-    /// `ClientToken`: @length 1..64, @pattern `^[a-zA-Z0-9-_]+$`.
-    const TOKEN_PATTERN: &str = "Member must satisfy regular expression pattern: [a-zA-Z0-9-_]+";
+    /// The expression `ClientToken` declares (@length 1..64, @pattern `^[a-zA-Z0-9-_]+$`),
+    /// as this service publishes it.
+    const TOKEN_PATTERN: &str = "[a-zA-Z0-9-_]+";
 
     // (case, the token submitted, the other requirement it broke).
     let over_long = "!".repeat(65);
@@ -479,11 +478,10 @@ async fn a_member_breaking_a_pattern_and_a_bound_states_both_clauses_bound_first
             }),
         )
         .await;
-        let expected = format!(
-            "2 validation errors detected: {}; {}",
+        let expected = envelope(&[
             clause(token, "clientToken", bound),
-            clause(token, "clientToken", TOKEN_PATTERN)
-        );
+            clause(token, "clientToken", &pattern_requirement(TOKEN_PATTERN)),
+        ]);
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
