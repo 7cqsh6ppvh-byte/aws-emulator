@@ -26,16 +26,29 @@
 //! each takes `arn` -> `AmazonResourceName`, `@length 59..150`, `@pattern
 //! ^arn:aws[a-z-]*:interconnect:[^:]+:[0-9]{12}:connection/(mcc|lmcc)-[a-z0-9]{8}$`,
 //! whose Region segment is `[^:]+`).
+//!
+//! The suite's last two cases are the MINTING side of that same segment, which is the
+//! service's own to write rather than the caller's: a server-owned identifier is derived
+//! from a Region LABEL — non-empty, at most `service_common::arn::MAX_REGION_LENGTH`
+//! characters, `[a-z0-9-]` only — so the `arn` a create hands back always satisfies
+//! `AmazonResourceName`'s own `@length`/`@pattern` and is addressable by every operation
+//! above, whatever text the request's SigV4 credential scope carried in its region
+//! field. Those rows differ along the only part of a minted ARN a request can influence:
+//! that region text — its length (at the published bound and one past it), its charset
+//! (a colon the ARN's own Region field cannot hold, an underscore, a dot) and its case.
 
 use std::collections::BTreeMap;
 
-use serde_json::json;
+use serde_json::{json, Map, Value};
 
-use service_com_amazonaws_interconnect_interconnect::state::parse_connection_arn;
+use service_com_amazonaws_interconnect_interconnect::state::{
+    connection_arn as mint_connection_arn, parse_connection_arn, DEFAULT_REGION,
+};
 
 use crate::arn_scope_refusals::{arn_operations, assert_answers_fault, Fault, TAG_READER};
 use crate::emulator::{
-    create_with_tags_in, message, placements_in, tags_of, text, Emulator, DEFAULT_SIGNING_REGION,
+    attach_point_of, create_with_tags_in, identifiers, message, of_type, placements_in,
+    remote_account_for, tags_of, text, Emulator, ATTACH_POINT_TYPE_ARN, DEFAULT_SIGNING_REGION,
     SIGNING_NAME,
 };
 
@@ -407,6 +420,323 @@ async fn a_settled_delete_takes_no_write_whatever_region_its_arn_spells() {
                 reported, RESOURCE_ABSENT_MESSAGE,
                 "case {case:?} on {operation}: expected the fixed not-found sentence, got {reported:?}"
             );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The MINTING side: the Region segment the service writes itself
+// ---------------------------------------------------------------------------
+
+/// The longest a Region LABEL is, taken from the workspace's one statement of that
+/// grammar (`service_common::arn::MAX_REGION_LENGTH`: every AWS model's `*Arn` pattern
+/// bounds the field at `[a-z0-9-]{1,20}`), so the rows below can sit on the published
+/// bound and one character past it without restating the figure.
+const MAX_REGION_LABEL: usize = service_common::arn::MAX_REGION_LENGTH;
+
+/// `EnvironmentId` is modelled `@length(min: 1, max: 64)`
+/// (`smithy_query(query="shape",shape="EnvironmentId")`): the second identifier this
+/// service derives from the Region a request is served in.
+const ENVIRONMENT_ID_LENGTH: (usize, usize) = (1, 64);
+
+/// The two prefixes `ConnectionId`'s `^(mcc|lmcc)-[a-z0-9]{8}$` pattern allows
+/// (`smithy_query(query="shape",shape="ConnectionId")`), and the width of what follows
+/// one — what the resource segment of a minted ARN is checked against.
+const CONNECTION_ID_PREFIXES: [&str; 2] = ["mcc", "lmcc"];
+const CONNECTION_ID_SUFFIX_WIDTH: usize = 8;
+
+/// A Region label of exactly `length` characters, inside the `[a-z0-9-]` charset.
+fn label_of_length(length: usize) -> String {
+    let mut label = String::from("us-");
+    while label.chars().count() < length {
+        label.push('a');
+    }
+    label.truncate(length);
+    label
+}
+
+/// One row: the case, the text the request's SigV4 credential scope carries in its
+/// region field, and the Region the service must then serve that request in.
+type SigningRegion = (&'static str, String, String);
+
+/// The rows: what a request can be signed for, and the Region it is served in.
+///
+/// A credential scope's region field is the text between the date and the signing name,
+/// which the framework bounds by nothing but "non-empty and carrying no `/`" — so these
+/// are the forms it can take. Text inside the label grammar IS the Region the request
+/// addresses; anything else names no Region an endpoint has, so the service's own
+/// [`DEFAULT_REGION`] serves the request instead.
+fn signing_regions() -> Vec<SigningRegion> {
+    let default = DEFAULT_REGION.to_string();
+    vec![
+        (
+            "a deployed Region label",
+            "ap-southeast-2".to_string(),
+            "ap-southeast-2".to_string(),
+        ),
+        (
+            "a Region label this service's facility table does not name",
+            "eu-north-2".to_string(),
+            "eu-north-2".to_string(),
+        ),
+        ("a one-character label", "r".to_string(), "r".to_string()),
+        (
+            "a label at the published bound",
+            label_of_length(MAX_REGION_LABEL),
+            label_of_length(MAX_REGION_LABEL),
+        ),
+        (
+            "one character past the published bound",
+            label_of_length(MAX_REGION_LABEL + 1),
+            default.clone(),
+        ),
+        (
+            "a region field carrying a colon, which an ARN's Region field cannot hold",
+            "us:east".to_string(),
+            default.clone(),
+        ),
+        (
+            "a region field long enough to push a minted ARN past its modelled length",
+            "a".repeat(120),
+            default.clone(),
+        ),
+        (
+            "an upper-case region field",
+            "US-EAST-1".to_string(),
+            default.clone(),
+        ),
+        (
+            "a region field carrying an underscore",
+            "us_east_1".to_string(),
+            default.clone(),
+        ),
+        (
+            "a region field carrying a host label",
+            "us-east-1.example.test".to_string(),
+            default,
+        ),
+    ]
+}
+
+/// Assert `arn` is a value `AmazonResourceName` itself admits, carrying `region` in its
+/// Region field: the fields the member's pattern spells out, a resource segment that is
+/// a `ConnectionId`, and a length inside the modelled [`ARN_LENGTH`]. Checked
+/// structurally, so the suite needs no regex engine, and through the crate's own parse,
+/// which is what every ARN-addressed operation resolves the value with.
+fn assert_minted_arn(case: &str, arn: &str, region: &str) {
+    let prefix = format!("arn:{PARTITION}:{SIGNING_NAME}:{region}:{ACCOUNT_ID}:connection/");
+    let Some(id) = arn.strip_prefix(prefix.as_str()) else {
+        panic!("case {case:?}: expected a minted ARN starting {prefix:?}, got {arn:?}");
+    };
+    let (id_prefix, suffix) = id.split_once('-').unwrap_or((id, ""));
+    assert!(
+        CONNECTION_ID_PREFIXES.contains(&id_prefix)
+            && suffix.chars().count() == CONNECTION_ID_SUFFIX_WIDTH
+            && suffix
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+        "case {case:?}: expected a ConnectionId resource segment, got {id:?} in {arn:?}"
+    );
+    let length = arn.chars().count();
+    assert!(
+        (ARN_LENGTH.0..=ARN_LENGTH.1).contains(&length),
+        "case {case:?}: AmazonResourceName is @length{ARN_LENGTH:?}, got {length} characters in {arn:?}"
+    );
+    let parsed = parse_connection_arn(arn).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the crate's own ARN parse to resolve {arn:?}")
+    });
+    assert_eq!(
+        parsed.region, region,
+        "case {case:?}: expected the Region field {region:?} in {arn:?}, got {:?}",
+        parsed.region
+    );
+}
+
+/// RULE: the Region segment of a MINTED `arn` is the Region the request is served in —
+/// its credential scope's region field when that text is a Region label, the service's
+/// own Region otherwise — so what a create hands back is always inside
+/// `AmazonResourceName`'s own `@length`/`@pattern`, and every ARN-addressed operation
+/// resolves it. The `environmentId` the same Region yields is checked beside it, because
+/// it is the other identifier derived from that text and the model bounds it too.
+#[tokio::test]
+async fn a_minted_arn_is_inside_its_member_and_addressable_whatever_was_signed_for() {
+    let emulator = Emulator::new();
+    let initial: BTreeMap<String, String> = [("env".to_string(), "test".to_string())]
+        .into_iter()
+        .collect();
+    let mut minted: Vec<String> = Vec::new();
+
+    for (seed, (case, signed, served)) in signing_regions().into_iter().enumerate() {
+        // The catalog the endpoint publishes is the SERVED Region's own, and its
+        // `environmentId` is inside the length the model gives `EnvironmentId`.
+        let places = placements_in(&emulator, &signed).await;
+        let served_places = placements_in(&emulator, &served).await;
+        assert_eq!(
+            places, served_places,
+            "case {case:?}: expected the catalog of {served:?}, got {places:?}"
+        );
+        for (environment_id, _) in &places {
+            let length = environment_id.chars().count();
+            assert!(
+                (ENVIRONMENT_ID_LENGTH.0..=ENVIRONMENT_ID_LENGTH.1).contains(&length),
+                "case {case:?}: EnvironmentId is @length{ENVIRONMENT_ID_LENGTH:?}, got {length} characters in {environment_id:?}"
+            );
+        }
+
+        // One connection per row, on a placement of the catalog that endpoint publishes,
+        // so the rows differ in the environment and the bandwidth too.
+        let placement = &places[seed % places.len()];
+        let created =
+            create_with_tags_in(&emulator, &signed, placement, 4_000 + seed, &initial).await;
+        let id = text(&created, "id");
+        let arn = text(&created, "arn");
+        assert_minted_arn(case, &arn, &served);
+        minted.push(arn.clone());
+
+        // The resource that ARN names is addressable by every operation whose input
+        // member carries the same constraints: the reader reports this connection's own
+        // tags, and both writes land on it.
+        for (operation, body) in arn_operations() {
+            let (status, answer) = emulator.ic_in(&signed, operation, body(&arn)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} on {operation}: expected the minted ARN to address its own connection, got {status} with {answer:?}"
+            );
+            if operation == TAG_READER {
+                assert_eq!(
+                    tags_of(&answer),
+                    initial,
+                    "case {case:?} on {operation}: expected the connection's own tags {initial:?}, got {:?}",
+                    answer["tags"]
+                );
+            }
+        }
+
+        // The writes above tag `env` and then remove it, so the identifier-addressed
+        // reader shows the empty set they left — a round trip through the minted ARN.
+        let fetched = emulator
+            .ic_ok_in(&signed, "GetConnection", json!({ "identifier": id }))
+            .await;
+        assert_eq!(
+            tags_of(&fetched["connection"]),
+            BTreeMap::new(),
+            "case {case:?}: expected the writes through the minted ARN to have landed, got {:?}",
+            fetched["connection"]["tags"]
+        );
+        assert_eq!(
+            text(&fetched["connection"], "arn"),
+            arn,
+            "case {case:?}: expected the stored record to carry the minted ARN {arn:?}"
+        );
+    }
+
+    let mut distinct = minted.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        minted.len(),
+        "each create must mint its own ARN, got {minted:?}"
+    );
+}
+
+/// RULE: what the attach-point listing publishes is exactly what a create may send back,
+/// so the `identifier` of an ARN attach point — a minted `Connection$arn` — is accepted
+/// as `attachPoint.arn` on a later create through the same endpoint, whatever region text
+/// the requests were signed for.
+#[tokio::test]
+async fn a_minted_arn_is_offered_back_as_an_attach_point_whatever_was_signed_for() {
+    let emulator = Emulator::new();
+    let untagged: BTreeMap<String, String> = BTreeMap::new();
+
+    for (seed, (case, signed, served)) in signing_regions().into_iter().enumerate() {
+        let places = placements_in(&emulator, &signed).await;
+        let placement = &places[seed % places.len()];
+        let created =
+            create_with_tags_in(&emulator, &signed, placement, 4_500 + seed, &untagged).await;
+        let id = text(&created, "id");
+        let arn = text(&created, "arn");
+        assert_minted_arn(case, &arn, &served);
+
+        // The connectivity behind the handle has to BE there before the connection is an
+        // attach point, so the state is POLLED rather than slept for.
+        let provisioned = emulator.provisioned_connection(&signed, &id).await;
+        assert_eq!(
+            text(&provisioned, "arn"),
+            arn,
+            "case {case:?}: expected the provisioned record to carry the minted ARN {arn:?}"
+        );
+
+        let listed = emulator.attach_points_in(&signed, &placement.0).await;
+        let offered = of_type(&listed, ATTACH_POINT_TYPE_ARN);
+        let descriptor = offered
+            .iter()
+            .find(|descriptor| text(descriptor, "identifier") == arn)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the listing to offer {arn:?} as an attach point, got {:?}",
+                    identifiers(&offered)
+                )
+            });
+
+        // The identifier the listing published, sent straight back to a create.
+        let mut request = Map::new();
+        request.insert("environmentId".to_string(), json!(placement.0));
+        request.insert("bandwidth".to_string(), json!(placement.1));
+        request.insert("attachPoint".to_string(), attach_point_of(descriptor));
+        request.insert(
+            "description".to_string(),
+            json!(format!("attach point case {seed}")),
+        );
+        if let Some(remote_account) =
+            remote_account_for(&emulator.environment_in(&signed, &placement.0).await)
+        {
+            request.insert("remoteAccount".to_string(), remote_account);
+        }
+        let attached = emulator
+            .ic_ok_in(&signed, "CreateConnection", Value::Object(request))
+            .await;
+        let connection = attached["connection"].clone();
+        assert_eq!(
+            connection["attachPoint"],
+            json!({ "arn": arn }),
+            "case {case:?}: expected the create to attach to the listed identifier, got {:?}",
+            connection["attachPoint"]
+        );
+        assert_minted_arn(case, &text(&connection, "arn"), &served);
+    }
+}
+
+/// RULE at the MINT itself: the ARN this service builds carries a Region LABEL whatever
+/// text it is handed, so no request can take a minted ARN outside the member it travels
+/// on. Swept over every region length a credential scope could carry — the one dimension
+/// that decides whether the value still fits — and over both id prefixes, so the longest
+/// resource segment is covered as well as the shortest.
+#[test]
+fn the_mint_bounds_the_region_segment_for_every_region_text() {
+    for id in ["mcc-1a2b3c4d", "lmcc-0z9y8x7w"] {
+        for length in 1..=200 {
+            let candidate = label_of_length(length);
+            let case = format!("a region field of {length} characters / {id}");
+            let served = if length <= MAX_REGION_LABEL {
+                candidate.as_str()
+            } else {
+                DEFAULT_REGION
+            };
+            assert_minted_arn(&case, &mint_connection_arn(&candidate, id), served);
+        }
+        // The same bound holds for text the charset rejects at any length.
+        for candidate in [
+            "us:east",
+            "US-EAST-1",
+            "us_east_1",
+            "us-east-1.example.test",
+            "us east 1",
+            "us-east-1/",
+            "",
+        ] {
+            let case = format!("the region field {candidate:?} / {id}");
+            assert_minted_arn(&case, &mint_connection_arn(candidate, id), DEFAULT_REGION);
         }
     }
 }

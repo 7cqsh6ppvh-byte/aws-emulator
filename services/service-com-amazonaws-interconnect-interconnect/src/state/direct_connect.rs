@@ -50,14 +50,18 @@ const MAX_GATEWAY_PAGES: usize = 64;
 /// The Direct Connect client this service resolves the account's gateways through.
 ///
 /// `region` is the request's own signing region, so the hop stays in the Region the
-/// caller addressed. The client is given the callback's own HTTP client, so the endpoint
-/// URL below is only the address that transport routes on IN PROCESS: no socket is
-/// opened, no name is resolved and nothing leaves this process. The credentials are the
-/// callback's, which sign this in-process hop and never appear in a response.
+/// caller addressed, and it is read as a Region LABEL ([`crate::state::arn_region`])
+/// before it reaches the endpoint URL's authority below — the one grammar this workspace
+/// states for that field, so no request can name an address of its own there. The client
+/// is given the callback's own HTTP client, so the endpoint URL below is only the address
+/// that transport routes on IN PROCESS: no socket is opened, no name is resolved and
+/// nothing leaves this process. The credentials are the callback's, which sign this
+/// in-process hop and never appear in a response.
 fn direct_connect(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_directconnect::Client {
+    let region = crate::state::arn_region(region);
     let config = ::aws_sdk_directconnect::Config::builder()
         .behavior_version(::aws_sdk_directconnect::config::BehaviorVersion::latest())
         .http_client(ctx.callback().http_client())

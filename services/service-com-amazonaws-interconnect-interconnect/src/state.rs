@@ -607,11 +607,43 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsInterconnectInterconnectState>)
 }
 
-/// The region this request was signed for, which is the region every ARN the
-/// request mints carries. Falls back to [`DEFAULT_REGION`] for an unsigned request.
+/// The Region this request is served in, which is the Region every identifier the
+/// request mints is derived from: the region of its SigV4 credential scope when that
+/// text is a well-formed Region LABEL, and [`DEFAULT_REGION`] otherwise — for an
+/// unsigned request, and for a scope naming no Region an endpoint has.
+///
+/// Everything this service derives from a request's Region comes off this ONE reading:
+/// the Region a connection belongs to, the `environmentId` of the catalog its endpoint
+/// publishes ([`environment_catalog`]), the Region segment of the ARN a create mints
+/// ([`connection_arn`]), and the Region the Direct Connect hop is addressed in
+/// ([`direct_connect`]). Those values travel in members the model CONSTRAINS —
+/// `Connection$arn` targets `AmazonResourceName`, `@length(min: 59, max: 150)` with a
+/// Region field its pattern writes `[^:]+`, and `EnvironmentId` is
+/// `@length(min: 1, max: 64)` — while a credential scope is request text the framework
+/// bounds by nothing but "non-empty, carrying no `/`". A server-owned identifier is
+/// therefore DERIVED from a Region label instead of being assembled out of that text:
+/// what the service hands out always satisfies the member it travels on, so the
+/// resource it names stays addressable by the operations whose input members carry the
+/// same constraints.
+///
+/// The grammar itself is not restated here: it is
+/// [`::service_common::arn::region_label`], the one place this workspace states what a
+/// well-formed Region label is — non-empty, at most twenty characters, composed only of
+/// `[a-z0-9-]`, the form every model's `*Arn` pattern states for the field.
 pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
     ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
+        .filter(|scope| ::service_common::arn::region_label(&scope.region).is_some())
         .map_or_else(|| DEFAULT_REGION.to_string(), |scope| scope.region)
+}
+
+/// The Region segment an ARN this service MINTS carries: `candidate` when it is a
+/// well-formed Region label, else [`DEFAULT_REGION`].
+///
+/// [`request_region`] already reads a request's Region as a label, so this is what keeps
+/// the MINT itself inside the member's bounds whatever text reaches it — the one rule
+/// in one place, applied where the value is built rather than trusted to its caller.
+pub fn arn_region(candidate: &str) -> &str {
+    ::service_common::arn::region_label(candidate).unwrap_or(DEFAULT_REGION)
 }
 
 /// The key a `clientToken` is held under in [`ComAmazonawsInterconnectInterconnectState::idempotency_tokens`]:
@@ -1361,6 +1393,29 @@ pub struct ConnectionArn<'a> {
     pub account: &'a str,
     /// The `ConnectionId` the resource field names.
     pub id: &'a str,
+}
+
+/// The `AmazonResourceName` of the connection `id` names, minted for the Region
+/// `region` — the ONE place a connection ARN is built.
+///
+/// Built through `emulator_server::emulator_arn`, so the partition is
+/// [`ARN_PARTITION`] and the account segment the one canonical emulator account id. The
+/// two segments that could otherwise take the value outside the member's own
+/// `@length(min: 59, max: 150)` and
+/// `^arn:aws[a-z-]*:interconnect:[^:]+:[0-9]{12}:connection/(mcc|lmcc)-[a-z0-9]{8}$` are
+/// both bounded HERE: `id` is server-owned ([`new_connection_id`], which spells a
+/// `ConnectionId`), and `region` is reduced to a Region label by [`arn_region`]. The
+/// fixed part of the ARN is 46 characters, an id at most 13, and a label at most twenty,
+/// so the minted value is between 59 and 79 characters and carries a Region field with
+/// no colon in it — inside the member's bounds for every Region any request can be
+/// served in, which is what makes a minted ARN resolvable by [`parse_connection_arn`]
+/// and so addressable by every ARN-addressed operation of this service.
+pub fn connection_arn(region: &str, id: &str) -> String {
+    ::emulator_server::emulator_arn(
+        ARN_NAMESPACE,
+        arn_region(region),
+        &format!("{ARN_RESOURCE_TYPE}/{id}"),
+    )
 }
 
 /// The fields of an `AmazonResourceName`, for the operations that identify a
@@ -2439,8 +2494,10 @@ fn region_facility_code(region: &str) -> &str {
 /// The facility — and so the Region — is part of the identifier because an Environment
 /// belongs to one: the same partner offering reached through two regional endpoints is
 /// two Environments, each producing connections that land in its own Region, so no
-/// single id can name both. Well inside the `@length(min: 1, max: 64)` the model gives
-/// `EnvironmentId` for every Region id AWS publishes.
+/// single id can name both. `region` is a Region LABEL — the only Region a request is
+/// served in ([`request_region`]) — so the id is `mce-aws-` plus the partner token plus
+/// a hyphen and at most twenty characters, well inside the `@length(min: 1, max: 64)`
+/// the model gives `EnvironmentId`.
 fn environment_id_in(partner: &str, region: &str) -> String {
     format!("mce-aws-{partner}-{}", region_facility_code(region))
 }

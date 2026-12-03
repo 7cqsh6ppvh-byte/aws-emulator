@@ -416,7 +416,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the request itself carries is judged BEFORE anything it names is
         // resolved, so no verdict about a resource can mask a fault in the input.
         judge_request(&input)?;
-        // Every ARN this call mints carries the region the request was signed for.
+        // The Region this request is served in: the Region of its credential scope read
+        // as a Region LABEL (`crate::state::request_region`), which is the Region the
+        // record belongs to, the catalog it is placed from, and the segment the ARN it
+        // mints carries.
         let region = crate::state::request_region(ctx);
 
         // Everything this service's OWN store answers is judged first, under one
@@ -509,11 +512,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let connection = Connection {
             id: id.clone(),
-            arn: ::emulator_server::emulator_arn(
-                crate::state::ARN_NAMESPACE,
-                &region,
-                &format!("connection/{id}"),
-            ),
+            arn: crate::state::connection_arn(&region, &id),
             // `Connection$description` is required while the input's is optional, so
             // the server supplies one when the caller does not: the connection's own
             // id, which satisfies the member's `^[-a-zA-Z0-9_ ]+$` pattern.
