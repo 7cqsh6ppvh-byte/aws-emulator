@@ -17,10 +17,26 @@
 //! which is in scope here because a `macro_rules!` declaration reaches the modules declared
 //! after it; declaring it a second time in this file would leave the name ambiguous
 //! (`E0659`).
+//!
+//! The one shape whose published value set is not the one the service admits — the input's
+//! `InvocationType`, whose `ResponseStreamingInvocationType` the snapshot declares with two
+//! types where the service admits a third — is declared from the small overlay model
+//! `smithy-model/local-additions.json` instead of from the snapshot (see
+//! `smithy-model/LOCAL-ADDITIONS.md`). The overlay restates this operation's input against
+//! the snapshot's own target shapes, so every other part of it — the member names, the HTTP
+//! bindings, the bounds and patterns, the payload's sensitivity — is captured exactly as the
+//! snapshot spells it, and only the invocation-type set is the service's. The route the
+//! overlay's own operation declaration states is what the input's `@httpLabel` is bound
+//! from, so the overlay restates that declaration too.
 #![allow(unused_imports)]
 
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lambda#InvokeWithResponseStreamRequest")]
+/// The operation's input, declared from the overlay model — the shape whose invocation-type
+/// member targets the enum the snapshot declares short (see the module docs).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lambda#InvokeWithResponseStreamRequest",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct InvokeWithResponseStreamInput {
     pub function_name: String,
@@ -66,3 +82,14 @@ pub struct InvokeWithResponseStreamCompleteEvent {
     pub error_details: Option<String>,
     pub log_result: Option<String>,
 }
+
+/// The values the overlay's `ResponseStreamingInvocationType` enum declares, in the form
+/// every generated enum value list takes — the invocation types a request to this route is
+/// admitted with.
+///
+/// Written out here because the shape is declared in the overlay rather than in the
+/// snapshot, whose own catalogue is short of the type the service admits beyond it;
+/// `tests/all/response_stream_invocation_types.rs` checks this list against the overlay file
+/// itself.
+pub const ADMITTED_RESPONSE_STREAMING_INVOCATION_TYPES: &[&str] =
+    &["DryRun", "Event", "RequestResponse"];

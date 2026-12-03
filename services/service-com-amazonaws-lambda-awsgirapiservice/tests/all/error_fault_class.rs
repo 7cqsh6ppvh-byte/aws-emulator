@@ -19,14 +19,12 @@
 //! binds a `@streaming` union.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
 use service_com_amazonaws_lambda_awsgirapiservice::service::fault_class::{
     SERVICE_FAULT, USER_FAULT,
 };
-use service_com_amazonaws_lambda_awsgirapiservice::state::ACTIVATION_DELAY;
 use service_com_amazonaws_lambda_awsgirapiservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -271,10 +269,6 @@ async fn every_refusal_names_the_class_of_its_fault() {
 /// before it, and the class the status puts on it.
 #[tokio::test]
 async fn the_response_streaming_entry_names_the_class_of_its_fault() {
-    /// How long past a due instant this test calls. The transition is owed by the CLOCK, so
-    /// nothing here sleeps on the emulator's behalf.
-    const SLACK: Duration = Duration::from_millis(100);
-
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "fault-class-stream";
@@ -301,7 +295,15 @@ async fn the_response_streaming_entry_names_the_class_of_its_fault() {
          got {}",
         pending.1
     );
-    tokio::time::sleep(ACTIVATION_DELAY + SLACK).await;
+    // The move to `Active` is owed by the CLOCK, so its due instant is brought forward and
+    // the function is POLLED until it reports the state: nothing here waits a fixed time.
+    crate::function_lifecycle::make_activation_due(&engine);
+    crate::event_source_mappings::await_function_active(
+        &router,
+        "the function under test",
+        function,
+    )
+    .await;
 
     let rows = vec![
         StreamCase {
@@ -322,22 +324,32 @@ async fn the_response_streaming_entry_names_the_class_of_its_fault() {
         },
         StreamCase {
             // Refused by the boundary walk the entry drives against the model, before the
-            // handler reads anything: `ResponseStreamingInvocationType` is
-            // `RequestResponse | DryRun`.
-            name: "an invocation type outside the modelled enum",
+            // handler reads anything: the value is outside the set this route admits
+            // (`crate::response_stream_invocation_types`).
+            name: "an invocation type outside the admitted set",
             reference: function.to_string(),
             payload: b"{}",
-            invocation_type: Some("Event"),
+            invocation_type: Some("Streaming"),
             status: 400,
             class: USER_FAULT,
         },
         StreamCase {
             // The run itself: this suite's deployment package is not a readable archive,
-            // which is a failure inside the service and names the other class.
+            // which is a failure inside the service and names the other class. Every
+            // invocation type this route admits runs the package, so the asynchronous one
+            // reaches the same failure.
             name: "the run of a deployment package that cannot be read",
             reference: function.to_string(),
             payload: b"{}",
             invocation_type: Some("RequestResponse"),
+            status: 502,
+            class: SERVICE_FAULT,
+        },
+        StreamCase {
+            name: "the same run, named by the asynchronous invocation type",
+            reference: function.to_string(),
+            payload: b"{}",
+            invocation_type: Some("Event"),
             status: 502,
             class: SERVICE_FAULT,
         },
@@ -378,23 +390,11 @@ async fn the_response_streaming_entry_names_the_class_of_its_fault() {
         );
     }
 
-    // And a success of the same entry names no class at all: a dry run reports no failure.
-    let (dry_run, body) = dispatch(
-        &router,
-        "POST",
-        &invocations(function),
-        b"{}",
-        &[("x-amz-invocation-type", "DryRun")],
-    )
-    .await;
-    assert_eq!(
-        dry_run, 204,
-        "case a dry run: expected the documented dry-run status, got {dry_run} with {body}"
-    );
-    assert!(
-        body.is_null(),
-        "case a dry run: nothing ran, so the answer carries no body at all, got {body}"
-    );
+    // And one refusal of the same entry is recorded with its message ALONE: the invocation
+    // of a tenant-isolated function that names no tenant, whose body carries no class at all
+    // (`crate::response_stream_invocation_types`). The success of this entry carries no JSON
+    // body for a class to be named on either: it is an event stream
+    // (`crate::response_stream_trailer`).
 }
 
 /// A success is not a failure: nothing adds a fault class to a body this service answered

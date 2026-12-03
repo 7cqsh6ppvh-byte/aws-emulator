@@ -275,6 +275,112 @@
           "code": 204
         }
       }
+    },
+    "com.amazonaws.lambda#ResponseStreamingInvocationType": {
+      "type": "enum",
+      "members": {
+        "RequestResponse": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RequestResponse" }
+        },
+        "DryRun": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DryRun" }
+        },
+        "Event": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Event" }
+        }
+      }
+    },
+    "com.amazonaws.lambda#InvokeWithResponseStreamRequest": {
+      "type": "structure",
+      "members": {
+        "FunctionName": {
+          "target": "com.amazonaws.lambda#NamespacedFunctionName",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "InvocationType": {
+          "target": "com.amazonaws.lambda#ResponseStreamingInvocationType",
+          "traits": { "smithy.api#httpHeader": "X-Amz-Invocation-Type" }
+        },
+        "LogType": {
+          "target": "com.amazonaws.lambda#LogType",
+          "traits": { "smithy.api#httpHeader": "X-Amz-Log-Type" }
+        },
+        "ClientContext": {
+          "target": "com.amazonaws.lambda#String",
+          "traits": { "smithy.api#httpHeader": "X-Amz-Client-Context" }
+        },
+        "Qualifier": {
+          "target": "com.amazonaws.lambda#NumericLatestPublishedOrAliasQualifier",
+          "traits": { "smithy.api#httpQuery": "Qualifier" }
+        },
+        "Payload": {
+          "target": "com.amazonaws.lambda#Blob",
+          "traits": { "smithy.api#httpPayload": {} }
+        },
+        "TenantId": {
+          "target": "com.amazonaws.lambda#TenantId",
+          "traits": { "smithy.api#httpHeader": "X-Amz-Tenant-Id" }
+        }
+      },
+      "traits": {
+        "smithy.api#input": {}
+      }
+    },
+    "com.amazonaws.lambda#InvokeWithResponseStream": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.lambda#InvokeWithResponseStreamRequest" },
+      "output": { "target": "com.amazonaws.lambda#InvokeWithResponseStreamResponse" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/2021-11-15/functions/{FunctionName}/response-streaming-invocations",
+          "code": 200
+        }
+      }
+    },
+    "com.amazonaws.lambda#LogType": {
+      "type": "enum",
+      "members": {
+        "None": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "None" }
+        },
+        "Tail": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Tail" }
+        }
+      }
+    },
+    "com.amazonaws.lambda#NamespacedFunctionName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^(arn:(aws[a-zA-Z-]*)?:lambda:)?((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?(\\d{12}:)?(function:)?([a-zA-Z0-9-_\\.]+)(:(\\$LATEST(\\.PUBLISHED)?|[a-zA-Z0-9-_]+))?$"
+      }
+    },
+    "com.amazonaws.lambda#NumericLatestPublishedOrAliasQualifier": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^\\$(LATEST(\\.PUBLISHED)?)|[a-zA-Z0-9-_$]+$"
+      }
+    },
+    "com.amazonaws.lambda#TenantId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^[a-zA-Z0-9\\._:\\/=+\\-@ ]+$"
+      }
+    },
+    "com.amazonaws.lambda#Blob": {
+      "type": "blob",
+      "traits": { "smithy.api#sensitive": {} }
     }
   }
 }

@@ -9,11 +9,11 @@
 //! `FunctionName`/`Qualifier` pair is resolved the way every other operation on this
 //! service resolves one, a pair naming no function or no such version is the modelled
 //! `ResourceNotFoundException` (404), a function still being provisioned is the modelled
-//! `ResourceConflictException` (409), and `InvocationType=DryRun` ("Validate parameter
-//! values and verify that the user or role has permission to invoke the function") answers
-//! the status the model's own `StatusCode` documentation states for it, carrying the version
-//! the invocation resolved to. Running the deployment package is the one path this emulator
-//! cannot serve, and it says so rather than inventing a chunk sequence.
+//! `ResourceConflictException` (409), and a package this emulator cannot READ is the
+//! modelled failure for it rather than a chunk sequence the function did not produce.
+//!
+//! What each ADMITTED invocation type is answered with — one event stream, whichever of them
+//! named it — is `tests/all/response_stream_invocation_types.rs`.
 //!
 //! Every row drives real HTTP requests through the router. The rows differ along what the
 //! rule generalises over: the documented `FunctionName` form the request addresses the
@@ -23,13 +23,14 @@
 //! version, an alias), and whether the pair resolves at all.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use service_com_amazonaws_lambda_awsgirapiservice::state::ACTIVATION_DELAY;
 use service_com_amazonaws_lambda_awsgirapiservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::event_source_mappings::await_function_active;
+use crate::function_lifecycle::make_activation_due;
 
 /// Where `CreateFunction` is bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
@@ -51,10 +52,6 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
 
 /// The label the unpublished version is stored under.
 const LATEST: &str = "$LATEST";
-
-/// How long past a due instant this suite waits before calling. The transition is owed by
-/// the CLOCK, so nothing here sleeps on the emulator's behalf.
-const SLACK: Duration = Duration::from_millis(100);
 
 /// What a dispatched request answered.
 struct Answer {
@@ -168,12 +165,35 @@ async fn invoke_with_response_stream(
     call(router, "POST", &uri, payload, &headers).await
 }
 
-/// Create a function with one published version and one alias, so every qualifier form is
-/// reachable, and wait out the provisioning window the create documents.
-async fn create_active_function(router: &MultiServiceRouter, name: &str) {
-    let package: Vec<u8> = (0..64u16)
+/// Bytes that are no .zip archive at all, for a function nothing has to RUN: the rows that
+/// never reach the run, and the rows that assert what reaching it with such a package is
+/// answered with.
+fn unreadable_package() -> Vec<u8> {
+    (0..64u16)
         .map(|byte| u8::try_from(byte % 251).unwrap_or(0))
-        .collect();
+        .collect()
+}
+
+/// A handler that answers a marker and the event it was given, so an invocation that RAN is
+/// told apart from one that did not by what the function itself returned.
+const SOURCE: &str = "def lambda_handler(event, context):\n    \
+                          return {'ran': True, 'echo': event}\n";
+
+/// The handler of the package [`SOURCE`] is uploaded as.
+const HANDLER: &str = "lambda_function.lambda_handler";
+
+/// Create a function holding `package`, with one published version and one alias, so every
+/// qualifier form is reachable, and bring it to `Active`.
+///
+/// The move to `Active` is owed by the CLOCK ("During this time, you can't invoke or modify
+/// the function"), so its due instant is brought forward and the function is then POLLED
+/// until it reports the state: nothing here waits a fixed time.
+async fn create_active_function(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    package: &[u8],
+) {
     let created = call(
         router,
         "POST",
@@ -182,9 +202,11 @@ async fn create_active_function(router: &MultiServiceRouter, name: &str) {
             "FunctionName": name,
             "Role": ROLE,
             "Runtime": "python3.12",
-            "Handler": "index.handler",
+            "Handler": HANDLER,
+            "Timeout": 30,
+            "MemorySize": 512,
             "Publish": true,
-            "Code": { "ZipFile": base64::engine::general_purpose::STANDARD.encode(&package) },
+            "Code": { "ZipFile": base64::engine::general_purpose::STANDARD.encode(package) },
         }))
         .expect("the create body serializes"),
         &[],
@@ -214,13 +236,14 @@ async fn create_active_function(router: &MultiServiceRouter, name: &str) {
         alias.text()
     );
     // "During this time, you can't invoke or modify the function": the move to `Active` is
-    // owed by the clock, and this waits past the instant the create made it due.
-    tokio::time::sleep(ACTIVATION_DELAY + SLACK).await;
+    // owed by the clock, so the due instant is brought forward and the state is polled for.
+    make_activation_due(engine);
+    await_function_active(router, name, name).await;
 }
 
-/// One dry-run row: how the request addresses the function and the version it must report
+/// One resolution row: how the request addresses the function and the version it must report
 /// as the one it resolved.
-struct DryRunCase {
+struct ResolutionCase {
     name: &'static str,
     /// How the request addresses the function, built from the function name.
     reference: fn(&str) -> String,
@@ -228,50 +251,50 @@ struct DryRunCase {
     qualifier: Option<&'static str>,
     /// The `X-Amz-Executed-Version` the answer must carry.
     executed_version: &'static str,
-    /// The request body, which a dry run validates without running anything.
+    /// The request body the invocation carries.
     payload: &'static str,
 }
 
 /// The rows: every documented `FunctionName` form, each qualifier kind, and the two places
 /// a qualifier can be named.
-fn dry_run_cases() -> Vec<DryRunCase> {
+fn resolution_cases() -> Vec<ResolutionCase> {
     vec![
-        DryRunCase {
+        ResolutionCase {
             name: "the unpublished version, addressed by the bare name",
             reference: |name| name.to_string(),
             qualifier: None,
             executed_version: LATEST,
             payload: "{}",
         },
-        DryRunCase {
+        ResolutionCase {
             name: "the unpublished version, addressed by the full function arn",
             reference: |name| format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}"),
             qualifier: None,
             executed_version: LATEST,
             payload: "",
         },
-        DryRunCase {
+        ResolutionCase {
             name: "the unpublished version, addressed by the partial arn",
             reference: |name| format!("{ACCOUNT}:function:{name}"),
             qualifier: None,
             executed_version: LATEST,
             payload: r#"{"order":{"id":7,"items":["a","b"]}}"#,
         },
-        DryRunCase {
+        ResolutionCase {
             name: "a published version, named in the Qualifier parameter",
             reference: |name| name.to_string(),
             qualifier: Some("1"),
             executed_version: "1",
             payload: "{}",
         },
-        DryRunCase {
+        ResolutionCase {
             name: "a published version, named in the function name",
             reference: |name| format!("{name}:1"),
             qualifier: None,
             executed_version: "1",
             payload: "[1,2,3]",
         },
-        DryRunCase {
+        ResolutionCase {
             name: "an alias, addressed by the function: prefix form",
             reference: |name| format!("function:{name}:live"),
             qualifier: None,
@@ -281,7 +304,7 @@ fn dry_run_cases() -> Vec<DryRunCase> {
             executed_version: "1",
             payload: r#""a json string is a json document too""#,
         },
-        DryRunCase {
+        ResolutionCase {
             name: "an alias, named in the Qualifier parameter",
             reference: |name| name.to_string(),
             qualifier: Some("live"),
@@ -292,14 +315,20 @@ fn dry_run_cases() -> Vec<DryRunCase> {
 }
 
 #[tokio::test]
-async fn a_dry_run_is_served_from_the_store_for_every_documented_name_form() {
+async fn every_documented_name_form_is_served_from_the_store() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_active_function(&router, "stream-dry-run").await;
+    create_active_function(
+        &router,
+        &engine,
+        "stream-name-forms",
+        &crate::synchronous_invoke_run::package(SOURCE),
+    )
+    .await;
 
-    for case in dry_run_cases() {
+    for case in resolution_cases() {
         let label = case.name;
-        let reference = (case.reference)("stream-dry-run");
+        let reference = (case.reference)("stream-name-forms");
         let answer = invoke_with_response_stream(
             &router,
             &reference,
@@ -308,11 +337,12 @@ async fn a_dry_run_is_served_from_the_store_for_every_documented_name_form() {
             case.payload.as_bytes(),
         )
         .await;
-        // "For the DryRun invocation type, this status code is 204."
+        // Every admitted invocation type is answered by one event stream; which frames it
+        // carries is `tests/all/response_stream_invocation_types.rs`.
         assert_eq!(
             answer.status,
-            204,
-            "case {label:?}: expected the documented dry-run status, got {} {}",
+            200,
+            "case {label:?}: expected the event stream's 200, got {} {}",
             answer.status,
             answer.text()
         );
@@ -323,9 +353,8 @@ async fn a_dry_run_is_served_from_the_store_for_every_documented_name_form() {
             answer.executed_version()
         );
         assert!(
-            answer.body.is_empty(),
-            "case {label:?}: nothing ran, so no chunk is streamed, got {:?}",
-            answer.text()
+            !answer.body.is_empty(),
+            "case {label:?}: the invocation's own response is streamed back, got an empty body"
         );
     }
 }
@@ -334,11 +363,11 @@ async fn a_dry_run_is_served_from_the_store_for_every_documented_name_form() {
 async fn a_pair_that_names_no_function_is_the_modelled_not_found() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_active_function(&router, "stream-held").await;
+    create_active_function(&router, &engine, "stream-held", &unreadable_package()).await;
 
     // Each row names something the store does not hold, through a different name form, and
-    // for each of the two invocation types — the refusal is about resolution, so it does
-    // not depend on what the caller asked to be done once resolved. The expected message
+    // for each of three admitted invocation types — the refusal is about resolution, so it
+    // does not depend on what the caller asked to be done once resolved. The expected message
     // names the resource the invocation addressed: the function's ARN qualified by the version
     // this SYNCHRONOUS entry point resolved — the qualifier the request named, else the
     // unpublished version's own label, which is the version an unqualified invocation would
@@ -402,7 +431,7 @@ async fn a_pair_that_names_no_function_is_the_modelled_not_found() {
             )),
         ),
     ] {
-        for invocation_type in [None, Some("DryRun"), Some("RequestResponse")] {
+        for invocation_type in [None, Some("DryRun"), Some("Event")] {
             let answer = invoke_with_response_stream(
                 &router,
                 &reference,
@@ -482,7 +511,10 @@ async fn a_request_the_function_cannot_take_is_refused_on_its_own_terms() {
         "expected ResourceConflictException, got {}",
         while_pending.error_code()
     );
-    tokio::time::sleep(ACTIVATION_DELAY + SLACK).await;
+    // The move to `Active` is owed by the clock, so its due instant is brought forward and
+    // the state is polled for rather than waited out.
+    make_activation_due(&engine);
+    await_function_active(&router, "the function under test", "stream-pending").await;
 
     // A body that is not the JSON event the function takes, over a set of non-JSON bodies.
     for (label, payload) in [
@@ -509,11 +541,12 @@ async fn a_request_the_function_cannot_take_is_refused_on_its_own_terms() {
         );
     }
 
-    // An invocation type the modelled enum does not admit is refused as invalid, not
-    // served: `ResponseStreamingInvocationType` is `RequestResponse | DryRun`.
+    // An invocation type outside the set this route admits is refused as invalid, not
+    // served; the whole table over that set is
+    // `tests/all/response_stream_invocation_types.rs`.
     for (label, invocation_type) in [
-        ("the asynchronous type this operation does not model", "Event"),
-        ("a type no enum value spells", "Streaming"),
+        ("an admitted type differing only in case", "event"),
+        ("a type no value of the set spells", "Streaming"),
     ] {
         let answer = invoke_with_response_stream(
             &router,
@@ -526,7 +559,7 @@ async fn a_request_the_function_cannot_take_is_refused_on_its_own_terms() {
         assert_eq!(
             answer.status,
             400,
-            "case {label:?}: expected 400 for a value outside the modelled enum, got {} {}",
+            "case {label:?}: expected 400 for a value outside the admitted set, got {} {}",
             answer.status,
             answer.text()
         );
@@ -536,19 +569,22 @@ async fn a_request_the_function_cannot_take_is_refused_on_its_own_terms() {
 /// A package this emulator cannot READ is refused with the modelled failure for it, never
 /// answered with a stream the function did not produce.
 ///
-/// The function this suite creates carries 64 bytes that are not a .zip archive at all, so
-/// there is no handler to run: "Lambda could not unzip the deployment package"
-/// (`InvalidZipFileException`, `@httpError(502)`) is what that is. The two rows are the
-/// same path, because the default invocation type is the synchronous one.
+/// The function here carries 64 bytes that are not a .zip archive at all, so there is no
+/// handler to run: "Lambda could not unzip the deployment package"
+/// (`InvalidZipFileException`, `@httpError(502)`) is what that is. The rows differ along
+/// which admitted invocation type named the invocation, because every one of them runs the
+/// package.
 #[tokio::test]
 async fn a_package_that_cannot_be_read_is_refused_rather_than_streamed() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_active_function(&router, "stream-run").await;
+    create_active_function(&router, &engine, "stream-run", &unreadable_package()).await;
 
     for (label, invocation_type) in [
         ("the default invocation type", None),
         ("RequestResponse stated explicitly", Some("RequestResponse")),
+        ("DryRun stated explicitly", Some("DryRun")),
+        ("Event stated explicitly", Some("Event")),
     ] {
         let answer =
             invoke_with_response_stream(&router, "stream-run", None, invocation_type, b"{}").await;

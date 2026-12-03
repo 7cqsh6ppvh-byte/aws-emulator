@@ -12,8 +12,11 @@
 //! series dimensioned on the function and the resource the call addressed (`FunctionName`
 //! plus `Resource`, the function for an unqualified invocation and `name:qualifier` for an
 //! alias or a published version). A request Lambda refuses before the function is reached is
-//! no invocation of it and is counted in neither series, and so is the dry run, which
-//! "validate[s] parameter values" and invokes nothing. Both series are therefore discoverable
+//! no invocation of it and is counted in neither series, and so is the dry run on the
+//! BUFFERED surface, which "validate[s] parameter values" and invokes nothing — where the
+//! response-streaming entry point runs the function for every invocation type it admits
+//! (`crate::response_stream_invocation_types`), so each of its calls is one invocation.
+//! Both series are therefore discoverable
 //! through `ListMetrics`, which is how a client finds what it can alarm or chart on, and the
 //! SUM over a window is the number of invocations in it.
 //!
@@ -325,15 +328,15 @@ const ROWS: &[Row] = &[
         resource_sums: &[],
     },
     Row {
-        case: "response-streaming dry runs, which invoke nothing either",
+        case: "response-streaming dry runs, which invoke the function like any other",
         calls: &[Calls {
             surface: Surface::ResponseStream,
             invocation_type: DRY_RUN,
             target: Target::VersionQualifier,
             times: 3,
         }],
-        function_sum: 0.0,
-        resource_sums: &[],
+        function_sum: 3.0,
+        resource_sums: &[("metered:1", 3.0)],
     },
     Row {
         case: "every surface at once, beside dry runs that count for nothing",
@@ -455,10 +458,13 @@ async fn drive(router: &MultiServiceRouter, group: &Calls) -> Answer {
 
 /// The status a call of `group` must answer: the accepted status for an asynchronous
 /// invocation, the dry-run status for one that invokes nothing, and this emulator's refusal
-/// of the run itself for a synchronous one.
+/// of the run itself for a call that runs the package. The response-streaming entry point
+/// runs the function for EVERY invocation type it admits, so its answer is the run's own
+/// whichever one named it (`crate::response_stream_invocation_types`).
 fn expected_status(group: &Calls) -> u16 {
     match (group.surface, group.invocation_type) {
         (Surface::InvokeAsync, _) => ACCEPTED,
+        (Surface::ResponseStream, _) => RUN_NOT_IMPLEMENTED,
         (_, EVENT) => ACCEPTED,
         (_, DRY_RUN) => DRY_RUN_STATUS,
         _ => RUN_NOT_IMPLEMENTED,

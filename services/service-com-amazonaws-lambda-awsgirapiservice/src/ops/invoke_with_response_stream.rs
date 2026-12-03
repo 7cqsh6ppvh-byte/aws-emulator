@@ -31,14 +31,30 @@
 //! `ResourceConflictException` (409), the window `CreateFunction` documents as "During this
 //! time, you can't invoke or modify the function".
 //!
-//! `InvocationType=DryRun` is then the WHOLE operation: "Validate parameter values and
-//! verify that the user or role has permission to invoke the function" runs nothing, and
-//! the model's own `StatusCode` documentation states what it answers — "For the
-//! `RequestResponse` invocation type, this status code is 200. For the `DryRun` invocation
-//! type, this status code is 204."
+//! An admitted invocation then RUNS, whichever invocation type the call named: this route
+//! has one answer, "run the deployment package and stream what its handler returned", and the
+//! invocation type selects nothing beyond being a value the route admits. The three types it
+//! admits are the invoking surface's own set
+//! (`InvokeWithResponseStreamRequest$InvocationType`, declared from
+//! `smithy-model/local-additions.json` because the snapshot's
+//! `ResponseStreamingInvocationType` is two of the three; see
+//! `smithy-model/LOCAL-ADDITIONS.md`), and a value outside that set is refused before
+//! anything is resolved, by the model walk below, with the set stated as this service states
+//! it (`crate::service`).
 //!
-//! `InvocationType=RequestResponse` means "run the deployment package and stream what its
-//! handler returned". Whether that invocation happens at all is decided first by Lambda's
+//! That this route serves EVERY admitted type as one event stream is RECORDED behaviour, and
+//! it is why neither the member's own documentation of a dry run ("Validate parameter values
+//! and verify that the IAM user or role has permission to invoke the function") nor the
+//! output's `StatusCode` documentation ("For the `DryRun` invocation type, this status code
+//! is 204") describes what this entry point answers — both are the BUFFERED `Invoke`'s, where
+//! they do hold (`crate::ops::invoke`). The recordings: corpus `simparity-wire-aws-v1`,
+//! fixture `invoke-stream-invocation-type-enum-is-case-sensitive`, step `task#4`
+//! (`InvocationType=Event`) and step `task#6` (`InvocationType=DryRun`), each answered `200`
+//! with `Content-Type: application/vnd.amazon.eventstream`, the executed version on
+//! `X-Amz-Executed-Version` and the `PayloadChunk` -> `InvokeComplete` frame sequence of a
+//! run that happened.
+//!
+//! Whether an admitted invocation happens at all is decided first by Lambda's
 //! recursive-loop guardrail: one arriving as part of a request chain that has already come
 //! back round into this function is stopped when the function's recursive loop detection
 //! configuration is `Terminate`, which is the modelled `RecursiveInvocationException` and
@@ -60,8 +76,8 @@
 //! * **Route:** `POST /2021-11-15/functions/{FunctionName}/response-streaming-invocations
 //!   -> 200`
 //! * **Input:** `FunctionName` (`NamespacedFunctionName`, `@httpLabel`, **required**),
-//!   `InvocationType` (`ResponseStreamingInvocationType`, `@httpHeader
-//!   X-Amz-Invocation-Type`, one of `RequestResponse | DryRun`), `LogType`
+//!   `InvocationType` (`@httpHeader X-Amz-Invocation-Type`, the three types this route
+//!   admits — see above), `LogType`
 //!   (`@httpHeader X-Amz-Log-Type`), `ClientContext` (`@httpHeader
 //!   X-Amz-Client-Context`), `Qualifier`
 //!   (`NumericLatestPublishedOrAliasQualifier`, `@httpQuery Qualifier`), `Payload`
@@ -77,10 +93,10 @@ use super::types::*;
 
 use std::sync::Arc;
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
-use aws_smithy_types::body::SdkBody;
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use service_common::event_stream::{
     error_response, event_stream_response, frame_event, frame_payload_event, EventStreamOperation,
+    RequestRefusal,
 };
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
 
@@ -268,15 +284,22 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
     ) -> Result<RtResponse, InvokeWithResponseStreamError> {
         // Read through the service's own protocol and check against the model, so the
         // `@httpLabel`, `@httpQuery`, `@httpHeader` and `@httpPayload` bindings and every
-        // constraint this request is held to are the model's. A refusal is worded the way
-        // the framework's own boundary words one, and answered with the same 400
-        // `ValidationException` code it answers with.
-        let input: InvokeWithResponseStreamInput = service_common::event_stream::deserialize_request(
-            protocol,
-            req,
-            INVOKE_WITH_RESPONSE_STREAM_INPUT_SCHEMA,
-        )
-        .map_err(crate::scaffolded::Scaffolded::validation)?;
+        // constraint this request is held to are the model's. The refusal is handed back
+        // STRUCTURALLY — with every value echo RESTORED to what the request submitted, which
+        // is what a clause of this service quotes between its quotes
+        // (`crate::service::LARGEST_QUOTED_VALUE_BYTES`); the shared restorer's own 16 KiB
+        // ceiling is above every string member this input declares (`TenantId` and
+        // `NamespacedFunctionName` at 256 characters, `ClientContext` documented at "up to
+        // 3,583 bytes"), so a clause of this operation quotes its value whole — and worded by
+        // the renderer every other refusal of this service goes through ([`refused_request`]),
+        // at the same 400 `ValidationException` the framework's own boundary answers with.
+        let input: InvokeWithResponseStreamInput =
+            service_common::event_stream::read_request_restoring_submitted_values(
+                protocol,
+                req,
+                INVOKE_WITH_RESPONSE_STREAM_INPUT_SCHEMA,
+            )
+            .map_err(refused_request)?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(service_error("Lambda state is not reachable on this engine"));
@@ -288,9 +311,10 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
         crate::state::admitted_qualifier(input.qualifier.as_deref())?;
 
         // "By default, Lambda invokes your function synchronously (i.e. the
-        // InvocationType is RequestResponse)" — the one default `Invoke` documents for
-        // the same member, and the constraint walk above has already held the value to
-        // the model's `ResponseStreamingInvocationType` value set.
+        // InvocationType is RequestResponse)" — the one default the member documents, and
+        // the constraint walk above has already held the value to the set this route admits.
+        // What the value names is reported back in a refusal that quotes a quota of the
+        // invocation type; the run itself is the same for every admitted value.
         let invocation_type = input
             .invocation_type
             .clone()
@@ -436,15 +460,6 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             input.tenant_id.as_deref(),
         ) {
             return Err(invalid_parameter(message));
-        }
-
-        if invocation_type == INVOCATION_TYPE_DRY_RUN {
-            // "DryRun – Validate parameter values and verify that the user or role has
-            // permission to invoke the function." Nothing runs for a dry run even on the
-            // real service, so the validation above IS the operation, and the model's own
-            // `StatusCode` documentation states the status it answers. It invokes nothing,
-            // so it is no hop of any request chain either.
-            return Ok(dry_run_response(&executed_version));
         }
 
         // Lambda's recursive-loop guardrail decides whether this invocation happens at
@@ -624,12 +639,12 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             return Err(environment_key_refusal(fault));
         }
 
-        // "InvocationType=RequestResponse" here means "run the deployment package and
-        // stream what its handler returned": the handler is RUN, its response travels as
-        // the `PayloadChunk` events, and the stream ends with the `InvokeComplete` event
-        // that "is returned when the stream has ended and all the payload chunks have been
-        // returned" — carrying the error of a handler that raised, and the log tail when
-        // the caller asked for one.
+        // An invocation this route admitted means "run the deployment package and stream
+        // what its handler returned", whichever invocation type named it: the handler is
+        // RUN, its response travels as the `PayloadChunk` events, and the stream ends with
+        // the `InvokeComplete` event that "is returned when the stream has ended and all the
+        // payload chunks have been returned" — carrying the error of a handler that raised,
+        // and the log tail when the caller asked for one.
         // This operation starts no durable execution — it is not the operation that answers
         // a `DurableExecutionArn` — so the run it makes is no execution's run and reports no
         // step onto one.
@@ -878,17 +893,13 @@ const OPERATION_NAME: &str = "InvokeWithResponseStream";
 /// The last segment of this operation's route.
 const RESPONSE_STREAMING_INVOCATIONS: &str = "response-streaming-invocations";
 
-/// `ResponseStreamingInvocationType` values, from the model's enum
-/// (`RequestResponse | DryRun`).
+/// The `InvocationType` an invocation that names none is: "RequestResponse (default) –
+/// Invoke the function synchronously" (the member's own documentation). The whole set this
+/// route admits is
+/// [`ADMITTED_RESPONSE_STREAMING_INVOCATION_TYPES`](response_stream_shapes::ADMITTED_RESPONSE_STREAMING_INVOCATION_TYPES).
 const INVOCATION_TYPE_REQUEST_RESPONSE: &str = "RequestResponse";
-/// See [`INVOCATION_TYPE_REQUEST_RESPONSE`].
-const INVOCATION_TYPE_DRY_RUN: &str = "DryRun";
 
-/// The `StatusCode` a `DryRun` invocation answers with, which the model's own `StatusCode`
-/// documentation states: "For the DryRun invocation type, this status code is 204."
-const DRY_RUN_STATUS: u16 = 204;
-
-/// The `StatusCode` a `RequestResponse` invocation answers with: "For the
+/// The `StatusCode` this route answers an admitted invocation with: "For the
 /// `RequestResponse` invocation type, this status code is 200."
 const REQUEST_RESPONSE_STATUS: i32 = 200;
 
@@ -914,21 +925,26 @@ const PAYLOAD_CHUNK_CONTENT_TYPE: &str = "application/octet-stream";
 /// `Invoke` documentation).
 const MAX_SYNCHRONOUS_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
 
-/// The answer to a `DryRun`: the documented status, no event stream, and the version the
-/// invocation resolved to on the output's own `@httpHeader` binding
-/// (`ExecutedVersion`/`X-Amz-Executed-Version`).
+/// How a request the model's own walk REFUSED is answered: the 400 `ValidationException`
+/// every refusal of a bad request on this service carries, worded by the one renderer this
+/// service words a constraint refusal with (`crate::service`) — so the member path, the
+/// value echo, the requirement sentence, the expression a `@pattern` clause quotes and the
+/// ORDER an enum's value set is listed in are this service's, exactly as they are for the
+/// operations the generated routing table serves.
 ///
-/// The body is EMPTY rather than an event stream with no events in it: nothing ran, so
-/// there is no chunk sequence to frame, and the documented 204 carries no body at all.
-fn dry_run_response(version: &str) -> RtResponse {
-    let mut response = RtResponse::new(
-        StatusCode::try_from(DRY_RUN_STATUS).expect("the documented dry-run status is valid"),
-        SdkBody::empty(),
-    );
-    response
-        .headers_mut()
-        .insert("x-amz-executed-version", version.to_string());
-    response
+/// A request that could not be READ at all has no violation form, so its own sentence is
+/// carried. No member of this operation's input is one this service refuses opaquely
+/// (`crate::service::opaque_members` keys that on the member), so the code stays the
+/// validation one for every refusal of it.
+fn refused_request(refusal: RequestRefusal) -> InvokeWithResponseStreamError {
+    let stated = match &refusal {
+        RequestRefusal::Invalid(violations) => {
+            crate::service::stated_request_refusal(OPERATION_NAME, violations)
+                .map(|refused| refused.message)
+        }
+        RequestRefusal::Unreadable(_) => None,
+    };
+    crate::scaffolded::Scaffolded::validation(stated.unwrap_or_else(|| refusal.stated()))
 }
 
 /// The modelled 400 for a `FunctionName`/`Qualifier` pair that names no single resource.

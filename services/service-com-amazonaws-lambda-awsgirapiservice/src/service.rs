@@ -256,7 +256,12 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
     // model), reported by AWS as below. Source: the answers the corpus units
     // `lambda-batch-diag-submit-wrapper-function-handle-mistakes`,
     // `lambda-function-invocation-paths` and `lambda-lsrno-traj-invoke-reproduces-timeout`
-    // carry for an `InvocationType` outside its value set.
+    // carry for an `InvocationType` outside its value set. The response-streaming entry
+    // point admits the same three values and reports them in the same order — recorded from
+    // the answer the corpus unit `invoke-stream-invocation-type-enum-is-case-sensitive`
+    // carries for one outside the set — so this one row states both members, which is what
+    // matching a row by its value SET is for
+    // (`crate::ops::invoke_with_response_stream`).
     &["DryRun", "RequestResponse", "Event"],
     // com.amazonaws.lambda#EventSourcePosition (`TRIM_HORIZON | LATEST | AT_TIMESTAMP` in
     // the model), reported by AWS as below. Source: the answers the corpus units
@@ -742,6 +747,22 @@ fn stated_violations(
         |pattern| published_patterns::quoted_pattern_for(operation, pattern),
         |collection| collections.get(collection).cloned(),
         validation::element_set,
+    )
+}
+
+/// How this service words the refusal of a request the HAND-WRITTEN entry read for itself:
+/// the same renderer every other refusal of this service goes through ([`stated_violations`]),
+/// so one broken constraint is stated one way whichever seam found it.
+///
+/// `operation` is always named here — the entry knows which operation it serves — and no
+/// collection is quoted, because the walk reports the violations alone: a clause about a
+/// collection states the member and the set with no value, exactly as it does on the
+/// centralized path that is handed the violations by themselves.
+pub(crate) fn stated_request_refusal(operation: &str, violations: &[Violation]) -> Option<Refused> {
+    stated_violations(
+        Some(operation),
+        violations,
+        &std::collections::HashMap::new(),
     )
 }
 
