@@ -2658,13 +2658,10 @@ impl ResourceTags {
 /// members that "can also" carry an ARN — so the value is held to the same two-part
 /// SHAPE and SCOPE rule [`resolve_resource_arn`] states, through that one function.
 /// Anything else addresses no table from this endpoint, so it is an INPUT failure rather
-/// than a lookup miss, stated over the member the request actually carries.
+/// than a lookup miss, refused with the fixed sentence that member's resolution states for
+/// a value that is no table ARN ([`invalid_table_arn_message`]) whichever way it failed.
 pub fn check_table_arn(table_arn: &str, request_region: &str) -> Result<String, RequestError> {
-    let invalid = || {
-        RequestError::Validation(format!(
-            "Invalid TableArn: Invalid TableArn provided as input {table_arn}"
-        ))
-    };
+    let invalid = || RequestError::Validation(invalid_table_arn_message());
     let resource = resolve_resource_arn(table_arn, request_region).map_err(|_| invalid())?;
     // The member names the TABLE, so the one resource it accepts is the table itself: a
     // stream's ARN, which the tagging surface does address, names something this member

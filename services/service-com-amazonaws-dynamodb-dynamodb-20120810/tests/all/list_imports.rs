@@ -549,8 +549,9 @@ async fn a_table_arn_that_addresses_no_table_of_this_endpoint_is_refused() {
         );
         assert_eq!(
             message(&answered),
-            format!("Invalid TableArn: Invalid TableArn provided as input {value}"),
-            "case {case:?}: the refusal states the member and echoes the value sent"
+            "Invalid TableArn: Invalid Table ARN",
+            "case {case:?}: the refusal states the member and the ARN kind it takes \
+             (`tests/all/arn_and_index_name_refusal_sentences.rs` holds the rule)"
         );
     }
 }
@@ -589,17 +590,14 @@ async fn a_request_outside_the_members_own_bounds_is_refused() {
         );
     }
 
-    // A token this operation did not mint is refused in the wording this service states
-    // for that case, rather than taken for the first page.
-    let (_, answered) = call(
-        &router,
-        "ListImports",
-        json!({"NextToken": "0".repeat(112)}),
-    )
-    .await;
+    // A token this operation did not mint is refused in the sentence DynamoDB states for
+    // that case, which names the token the request sent, rather than taken for the first
+    // page (`tests/all/arn_and_index_name_refusal_sentences.rs` holds that rule).
+    let token = "0".repeat(112);
+    let (_, answered) = call(&router, "ListImports", json!({"NextToken": token.clone()})).await;
     assert_eq!(
         message(&answered),
-        "Invalid NextToken",
-        "a token standing for no cursor is refused as an invalid NextToken, got {answered}"
+        format!("Invalid Request: Provided nextToken is invalid: {token}"),
+        "a token standing for no cursor is refused naming that token, got {answered}"
     );
 }

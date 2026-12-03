@@ -564,6 +564,19 @@ pub fn check_export_request_members(
     }
 }
 
+/// The `ValidationException` message every export-addressed operation answers an
+/// `ExportArn` it cannot read as an export ARN of this endpoint with.
+///
+/// AWS's own text, fixed: it states the member's KIND and nothing else — no `<N> validation
+/// error(s) detected: ` envelope, no constraint clause and no echo of the value that was
+/// sent, whichever way the value failed (the bound the model declares on it included,
+/// `smithy_query(query="shape", shape="com.amazonaws.dynamodb#ExportArn")` giving `@length`
+/// 37..1024). The same shape of sentence the backup member's resolution states
+/// ([`INVALID_BACKUP_ARN_MESSAGE`]); because the bound is the model's, the validating walk
+/// can reach such a value before the handler does, and `src/service.rs` restates the refusal
+/// from here rather than letting that walk's clause stand.
+pub const INVALID_EXPORT_ARN_MESSAGE: &str = "Invalid Export ARN";
+
 /// Hold an ARN-addressed EXPORT operation's `ExportArn` to the form such an ARN takes in
 /// the scope the request itself was made in.
 ///
@@ -575,12 +588,11 @@ pub fn check_export_request_members(
 /// mints for a table of this region. Anything else names no export whose existence could
 /// be looked up, so it is an INPUT failure ([`RequestError::Validation`]) rather than a
 /// missing resource, and only a well-formed, in-scope ARN reaches the catalogue.
+///
+/// However the value fails, the refusal is AWS's FIXED sentence for this member
+/// ([`INVALID_EXPORT_ARN_MESSAGE`]).
 pub fn check_export_arn(export_arn: &str, request_region: &str) -> Result<(), RequestError> {
-    let invalid = || {
-        RequestError::Validation(format!(
-            "Invalid ExportArn: Invalid ExportArn provided as input {export_arn}"
-        ))
-    };
+    let invalid = || RequestError::Validation(INVALID_EXPORT_ARN_MESSAGE.to_string());
     // `arn`, partition, service, region, account, resource — the resource field is the
     // last one and carries `/`, so the split stops at six.
     let fields: Vec<&str> = export_arn.splitn(6, ':').collect();

@@ -829,8 +829,9 @@ async fn a_table_arn_that_addresses_no_table_of_this_endpoint_is_refused() {
         );
         assert_eq!(
             message(&answered),
-            format!("Invalid TableArn: Invalid TableArn provided as input {value}"),
-            "case {case:?}: the refusal states the member and echoes the value sent"
+            "Invalid TableArn: Invalid Table ARN",
+            "case {case:?}: the refusal states the member and the ARN kind it takes \
+             (`tests/all/arn_and_index_name_refusal_sentences.rs` holds the rule)"
         );
     }
 }

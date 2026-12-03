@@ -174,6 +174,27 @@ pub fn invalid_resource_arn_message(resource_arn: &str) -> String {
 /// the walk is what finds a member missing.
 pub const INVALID_TABLE_ARN: &str = "Invalid TableArn";
 
+/// The REASON an operation states for a value its own ARN resolution cannot read as a table
+/// ARN of this endpoint: DynamoDB's fixed sentence for that resource kind, one of the family
+/// the backup and export resolutions state ([`super::INVALID_BACKUP_ARN_MESSAGE`],
+/// [`super::INVALID_EXPORT_ARN_MESSAGE`]) — the kind of ARN the member takes, with no bound,
+/// no member path and nothing of the rejected value in it.
+pub const INVALID_TABLE_ARN_REASON: &str = "Invalid Table ARN";
+
+/// The whole message a member that takes a TABLE's ARN alone is refused with: the class
+/// sentence of the member the ARN was stated in ([`INVALID_TABLE_ARN`]), then that reason.
+///
+/// Fixed text whichever way the value failed — not an ARN at all, an ARN of another service,
+/// partition, account or Region, an ARN naming another kind of resource, or a value outside
+/// the bound the model declares on the member (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TableArn")` gives `@length` 1..1024). The bound is the
+/// model's, so the validating walk reaches such a value before any handler does, and
+/// `src/service.rs` restates the refusal from here rather than letting that walk's clause
+/// stand.
+pub fn invalid_table_arn_message() -> String {
+    format!("{INVALID_TABLE_ARN}: {INVALID_TABLE_ARN_REASON}")
+}
+
 /// The member path the validating walk reports an ARN-ADDRESSED operation's selector
 /// under: the lowerCamel spelling of `ResourceArn`, which is the path a clause about that
 /// member names it by.

@@ -613,6 +613,29 @@ pub fn contributor_insights_not_disableable() -> RequestError {
 pub const CONTRIBUTOR_INSIGHTS_ENABLE: &str = "ENABLE";
 pub const CONTRIBUTOR_INSIGHTS_DISABLE: &str = "DISABLE";
 
+/// The shortest and longest an `IndexName` may be, from the shape every member that carries
+/// one targets (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#IndexName")`
+/// gives `@length` 3..255).
+pub const MIN_INDEX_NAME_CHARACTERS: usize = 3;
+pub const MAX_INDEX_NAME_CHARACTERS: usize = 255;
+
+/// The `ValidationException` message the KEY ACCESS INSIGHTS surface answers an `IndexName`
+/// outside those bounds with, at either end of them.
+///
+/// DynamoDB's own sentence for the class rather than a constraint clause: ONE sentence
+/// covering both bounds, stating them as the model declares them
+/// ([`MIN_INDEX_NAME_CHARACTERS`], [`MAX_INDEX_NAME_CHARACTERS`]), with no
+/// `<N> validation error(s) detected: ` envelope, no member path and nothing of the rejected
+/// name echoed back. The bound is the MODEL's, so the validating walk reaches such a value
+/// before either handler of that surface does, and `src/service.rs` restates the refusal from
+/// here rather than letting that walk's clause stand.
+pub fn index_name_outside_its_bounds_message() -> String {
+    format!(
+        "IndexName must be at least {MIN_INDEX_NAME_CHARACTERS} characters long and at most \
+         {MAX_INDEX_NAME_CHARACTERS} characters long"
+    )
+}
+
 /// The mode an enable that names none settles on: the wider of the two the model
 /// declares, which tracks "all access and throttled events" rather than "throttled
 /// events only" (`UpdateContributorInsights$ContributorInsightsMode`) — an enable that

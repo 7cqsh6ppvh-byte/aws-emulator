@@ -1137,8 +1137,58 @@ const CLAUSE_FORMS: &[ClauseFormRow] = &[
     ),
 ];
 
+/// One member whose DECLARED BOUND an operation states in a sentence of its own: the member
+/// path the validating walk reports it under, and the sentence that operation's own
+/// resolution of the value states for a value outside that bound.
+type WordedBound = (&'static str, fn() -> String);
+
+/// No member of this operation has a bound the operation words itself.
+const NO_WORDED_BOUNDS: &[WordedBound] = &[];
+
+/// The member the KEY ACCESS INSIGHTS surface addresses a table's index by, whose bound that
+/// surface states as ONE sentence covering both ends of it
+/// ([`crate::state::index_name_outside_its_bounds_message`]).
+const INSIGHTS_INDEX_NAME_BOUND: &[WordedBound] = &[(
+    "indexName",
+    crate::state::index_name_outside_its_bounds_message,
+)];
+
+/// The operations that state the bound of a member of their own input in a sentence of their
+/// own, in place of the clause the validating walk would render about the END of that bound
+/// the value broke.
+///
+/// The two KEY ACCESS INSIGHTS operations resolve the `IndexName` they address an index by
+/// through a check of their own, and that check states one sentence for both ends of the
+/// bound, with the limits as the model declares them, no `<N> validation error(s) detected: `
+/// envelope, no member path and nothing of the rejected name echoed.
+///
+/// Keyed by the OPERATION as well as the member, because the same member name under the same
+/// trait is stated as the WALK's own clause elsewhere: the reads that narrow their result by
+/// an index carry `IndexName` targeting the same shape (`smithy_query(query="operation",
+/// operation="Query")` gives `IndexName`, target `IndexName`, `@length` 3..255) and are
+/// recorded stating that clause, which `tests/all/validation_message_wording.rs` pins.
+/// Nothing in the model distinguishes the two groups, so this table is the only place the
+/// difference is recorded and an operation later observed to word one of its bounded members
+/// itself is a row here;
+/// `tests/all/arn_and_index_name_refusal_sentences.rs` reads both sides back side by side.
+///
+/// NOT the same seam as [`SelfWordedMember`], which is keyed by the member PATH alone: the
+/// sentence a member of that group earns is the same wherever any operation carries it.
+const OPERATION_WORDED_BOUNDS: &[(&str, &[WordedBound])] = &[
+    ("DescribeContributorInsights", INSIGHTS_INDEX_NAME_BOUND),
+    ("UpdateContributorInsights", INSIGHTS_INDEX_NAME_BOUND),
+];
+
+/// The bounds `operation` words itself ([`OPERATION_WORDED_BOUNDS`]).
+fn worded_bounds(operation: &str) -> &'static [WordedBound] {
+    OPERATION_WORDED_BOUNDS
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map_or(NO_WORDED_BOUNDS, |(_, bounds)| *bounds)
+}
+
 /// The forms the clauses of one served operation take: the form its members are stated in,
-/// and the members it states otherwise.
+/// the members it states otherwise, and the members whose bound it words itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ClauseForms {
     /// The form every member of the operation is stated in unless [`Self::otherwise`]
@@ -1146,6 +1196,9 @@ struct ClauseForms {
     stated: ClauseForm,
     /// The members recorded in another form, by the validator's path.
     otherwise: &'static [(&'static str, ClauseForm)],
+    /// The members whose declared bound this operation states in a sentence of its own
+    /// rather than as a clause at all ([`OPERATION_WORDED_BOUNDS`]).
+    worded: &'static [WordedBound],
 }
 
 impl ClauseForms {
@@ -1156,10 +1209,34 @@ impl ClauseForms {
             .find(|(member, _)| *member == path)
             .map_or(self.stated, |(_, form)| *form)
     }
+
+    /// The sentence this operation states for a member of this refusal whose declared bound
+    /// it words itself, or `None` when the refusal is about no such member.
+    ///
+    /// Only a violation of that LENGTH bound is restated: the sentence is what that bound's
+    /// own check words, so every other way the same member can be refused — a value outside
+    /// the pattern the model declares on it, the member's absence — keeps the reading the
+    /// walk gives it.
+    fn worded_bound(self, violations: &[Violation]) -> Option<String> {
+        violations.iter().find_map(|violation| {
+            if !matches!(
+                violation.kind,
+                ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+            ) {
+                return None;
+            }
+            let member = violation.path.rsplit('.').next()?;
+            self.worded
+                .iter()
+                .find(|(named, _)| *named == member)
+                .map(|(_, stated)| stated())
+        })
+    }
 }
 
 /// The forms the refusals of `operation` take ([`CLAUSE_FORMS`]).
 fn clause_forms(operation: &str) -> ClauseForms {
+    let worded = worded_bounds(operation);
     CLAUSE_FORMS
         .iter()
         .find(|(named, _, _)| *named == operation)
@@ -1167,10 +1244,12 @@ fn clause_forms(operation: &str) -> ClauseForms {
             ClauseForms {
                 stated: ClauseForm::PathAndValue,
                 otherwise: EVERY_MEMBER_ALIKE,
+                worded,
             },
             |(_, stated, otherwise)| ClauseForms {
                 stated: *stated,
                 otherwise,
+                worded,
             },
         )
 }
@@ -1249,10 +1328,9 @@ tokio::task_local! {
 /// there is no served operation to read a form off; the request validator's form is
 /// the general one, so that is what such a refusal states.
 fn served_clause_form() -> ClauseForms {
-    SERVED_CLAUSE_FORM.try_with(|form| *form).unwrap_or(ClauseForms {
-        stated: ClauseForm::PathAndValue,
-        otherwise: EVERY_MEMBER_ALIKE,
-    })
+    SERVED_CLAUSE_FORM
+        .try_with(|form| *form)
+        .unwrap_or_else(|_| clause_forms(""))
 }
 
 /// Whether the operation this task is serving states such a clause bare. Absent
@@ -1974,8 +2052,14 @@ fn masking_violation(violations: &[Violation]) -> Option<&Violation> {
 enum SelfWordedMember {
     /// An ARN naming a BACKUP, resolved by `crate::state::check_backup_arn`.
     BackupArn,
+    /// An ARN naming an EXPORT, resolved by `crate::state::check_export_arn`.
+    ExportArn,
     /// An ARN naming an IMPORT, resolved by `crate::state::check_import_arn`.
     ImportArn,
+    /// An ARN naming a TABLE and nothing else — the member the export surface and the two
+    /// control-plane listings of this service address a table by — resolved by
+    /// `crate::state::check_table_arn`.
+    TableArn,
     /// The VALUE of a tag the request asks the account to carry.
     TagValue,
     /// The KEY of a tag the request asks the account to carry, or to drop.
@@ -2038,7 +2122,9 @@ fn self_worded_member(path: &str) -> Option<SelfWordedMember> {
     }
     match *segments.last()? {
         "backupArn" => Some(SelfWordedMember::BackupArn),
+        "exportArn" => Some(SelfWordedMember::ExportArn),
         "importArn" => Some(SelfWordedMember::ImportArn),
+        "tableArn" => Some(SelfWordedMember::TableArn),
         _ => None,
     }
 }
@@ -2049,7 +2135,9 @@ impl SelfWordedMember {
     fn refusal(&self, submitted: &str) -> Option<String> {
         match self {
             Self::BackupArn => Some(crate::state::INVALID_BACKUP_ARN_MESSAGE.to_string()),
+            Self::ExportArn => Some(crate::state::INVALID_EXPORT_ARN_MESSAGE.to_string()),
             Self::ImportArn => Some(crate::state::invalid_import_arn_message(submitted)),
+            Self::TableArn => Some(crate::state::invalid_table_arn_message()),
             Self::TagValue => Some(crate::state::invalid_tag_value_message(submitted)),
             Self::TagKey => Some(crate::state::invalid_tag_key_message(submitted)),
             Self::AttributeName(key) => Some(crate::state::attribute_name_too_large_message(
@@ -2144,6 +2232,13 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // by ([`TABLE_NAME_FORM_OPERATIONS`]).
     if let Some(refusal) = crate::state::validation_message(served_table_name_clauses()) {
         return Some(refusal);
+    }
+    // A member whose DECLARED bound the served operation words itself is refused in that
+    // check's own sentence rather than as the walk's clause about the end of the bound the
+    // value broke ([`OPERATION_WORDED_BOUNDS`]). It states nothing of any other member: the
+    // check is the operation's own reading of the resource the request addresses.
+    if let Some(stated) = served_clause_form().worded_bound(violations) {
+        return Some(stated);
     }
     // Every other member whose VALUE this service resolves itself is refused with the
     // sentence that resolution words for it, whatever way the value failed — the bound the

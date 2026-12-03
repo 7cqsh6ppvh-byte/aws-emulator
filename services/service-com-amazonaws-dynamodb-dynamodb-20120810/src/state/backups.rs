@@ -522,8 +522,9 @@ pub const INVALID_BACKUP_ARN_MESSAGE: &str = "Invalid Backup ARN";
 /// The same two-part rule [`resolve_resource_arn`] states for a table ARN, over the
 /// deeper form a backup carries
 /// (`arn:<partition>:dynamodb:<region>:<account>:table/<table>/backup/<id>`): the value
-/// must be an ARN of this service naming a backup, and it must address the partition,
-/// account and REGION this request reached — which is exactly the prefix [`table_arn`]
+/// must be an ARN of this service naming a backup — its last segment taking the form a
+/// backup id has ([`names_a_backup`]) — and it must address the partition, account and
+/// REGION this request reached — which is exactly the prefix [`table_arn`]
 /// mints for a table of this region. Anything else names no backup whose existence could
 /// be looked up, so it is an INPUT failure ([`RequestError::Validation`]) rather than a
 /// missing resource, and only a well-formed, in-scope ARN reaches the catalogue.
@@ -544,7 +545,7 @@ pub fn check_backup_arn(backup_arn: &str, request_region: &str) -> Result<(), Re
         .strip_prefix("table/")
         .and_then(|path| path.split_once("/backup/"))
         .ok_or_else(invalid)?;
-    if backup.is_empty() || backup.contains('/') {
+    if !names_a_backup(backup) {
         return Err(invalid());
     }
     let table = resolve_table_name(table).map_err(|_| invalid())?;
@@ -552,6 +553,25 @@ pub fn check_backup_arn(backup_arn: &str, request_region: &str) -> Result<(), Re
         return Err(invalid());
     }
     Ok(())
+}
+
+/// Whether `backup` identifies a backup: the form the last segment of a `BackupArn` carries
+/// ([`new_backup_arn`] mints exactly it) — the instant the backup was requested in epoch
+/// milliseconds, a hyphen, then the hexadecimal suffix that tells two backups of the same
+/// millisecond apart.
+///
+/// A segment of any other shape names no backup at all, whatever its length, so the value
+/// is not an ARN this endpoint can look a backup up by and is refused as the ARN it is not
+/// ([`INVALID_BACKUP_ARN_MESSAGE`]) rather than reported as a backup that is merely absent:
+/// nothing could ever be catalogued under it.
+fn names_a_backup(backup: &str) -> bool {
+    let Some((requested_at, unique)) = backup.split_once('-') else {
+        return false;
+    };
+    !requested_at.is_empty()
+        && requested_at.bytes().all(|digit| digit.is_ascii_digit())
+        && !unique.is_empty()
+        && unique.bytes().all(|digit| digit.is_ascii_hexdigit())
 }
 
 

@@ -286,7 +286,7 @@ fn encode_token(cursor: &str) -> String {
 /// The cursor a `NextToken` stands for, or the refusal for a token this operation did
 /// not mint.
 fn decode_token(token: &str) -> Result<String, ListImportsError> {
-    let mut bytes = ::hex::decode(token).map_err(|_| invalid_next_token())?;
+    let mut bytes = ::hex::decode(token).map_err(|_| invalid_next_token(token))?;
     // Drop the NUL padding [`encode_token`] added, without indexing: the position is
     // derived from the vector itself, so there is no request-derived index at all.
     let unpadded = bytes
@@ -294,17 +294,29 @@ fn decode_token(token: &str) -> Result<String, ListImportsError> {
         .rposition(|byte| *byte != 0)
         .map_or(0, |last| last + 1);
     bytes.truncate(unpadded);
-    let cursor = String::from_utf8(bytes).map_err(|_| invalid_next_token())?;
+    let cursor = String::from_utf8(bytes).map_err(|_| invalid_next_token(token))?;
     if cursor.is_empty() {
-        return Err(invalid_next_token());
+        return Err(invalid_next_token(token));
     }
     Ok(cursor)
 }
 
-/// How a `NextToken` that is not one of this operation's is refused: the wording this
-/// service states for that case wherever a reader pages by a token.
-fn invalid_next_token() -> ListImportsError {
-    crate::scaffolded::Scaffolded::validation("Invalid NextToken")
+/// How a `NextToken` that is not one of this operation's is refused: DynamoDB's own sentence
+/// for a pagination token that stands for no page, under the sentence this surface states its
+/// own request refusals with ([`crate::state::INVALID_REQUEST_PREFIX`]), naming the token the
+/// request sent and nothing else.
+///
+/// The token is a value the CALLER is told to copy from a previous page ("must be copied from
+/// the output of a previous call to ListImports" — `ListImports$NextToken`), so the refusal
+/// names the value it refused: that is what tells a paginating client WHICH of its tokens no
+/// longer stands for a page. It is this sentence whatever is wrong with a token the model's
+/// own bounds admit — a value that is not a token this operation minted, and one that takes
+/// the token form and stands for no cursor — rather than a constraint clause about the member.
+fn invalid_next_token(token: &str) -> ListImportsError {
+    crate::scaffolded::Scaffolded::validation(format!(
+        "{}Provided nextToken is invalid: {token}",
+        crate::state::INVALID_REQUEST_PREFIX
+    ))
 }
 
 /// The modelled server error for a request that cannot reach this service's store.
