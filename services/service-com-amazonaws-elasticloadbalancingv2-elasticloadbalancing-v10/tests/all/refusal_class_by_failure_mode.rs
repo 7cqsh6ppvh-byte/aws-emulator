@@ -1165,8 +1165,9 @@ async fn a_rule_whose_actions_or_counts_the_model_refuses_states_which_bound_it_
         ),
         (
             // Two routing actions do not say which of them routes the request, and the
-            // refusal names the two TYPES that clash, the LAST routing action of the list
-            // first — the one a rule performs — then the one the caller has to drop.
+            // refusal names the two TYPES that clash in the order the types themselves fix —
+            // the reverse of the order the model's sentence lists the routing actions in —
+            // whichever order the request listed them in.
             "a forward beside a fixed response",
             {
                 let mut fields = forward(1, &tg);

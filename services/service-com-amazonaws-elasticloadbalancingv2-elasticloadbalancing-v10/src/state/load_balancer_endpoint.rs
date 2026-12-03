@@ -29,10 +29,11 @@
 //! internal one's "have only private IP addresses", so "internal load balancers can route
 //! requests only from clients with access to the VPC for the load balancer" — and in this
 //! emulator every such client reaches a load balancer at the one address this emulator serves
-//! it on, so that address is what both schemes publish. A Gateway Load Balancer keeps the
-//! name Elastic Load Balancing's own zone would give it: its `GENEVE` listeners carry no
-//! request of this kind, and its traffic is served on that name all the same — a listener of
-//! its is reached by the name it published ([`crate::service::data_plane`]).
+//! it on, so that address is what both schemes publish. A Gateway Load Balancer is no
+//! exception: `DNSName` is the address a client is handed whatever the family, so its
+//! listeners are reached at an address of this emulator's own too, and the name Elastic Load
+//! Balancing's own zone would give it — which resolves nowhere near this process — is
+//! published by nothing but an engine that vends no listeners at all.
 //!
 //! The socket is the ADDRESS, not the data plane: everything a request is answered BY — the
 //! listener it reached, the rules, the web ACL in front of the load balancer and the target

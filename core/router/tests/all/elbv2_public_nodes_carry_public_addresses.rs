@@ -20,17 +20,14 @@
 //!   association, and neither do a Gateway Load Balancer's: "You can't specify a scheme for a
 //!   Gateway Load Balancer".
 //! * THE NAME IT PUBLISHES. `LoadBalancer$DNSName` is "the public DNS name of the load
-//!   balancer" — the address a client then sends traffic to — so a load balancer whose
-//!   listeners carry a client's own traffic publishes an address a client ON THIS MACHINE can
-//!   dial, the `host:port` of the socket this emulator opened for it. Both the Application and
-//!   the Network family's listeners carry that traffic, under EITHER scheme: `Scheme` decides
-//!   which clients may reach the load balancer in a real network, and in this emulator every
-//!   such client reaches it at the one address the emulator serves it on. A Gateway Load
-//!   Balancer's `GENEVE` listeners carry no request of that kind, so it keeps the host Elastic
-//!   Load Balancing's own zone gives it. The whole table of host FORMS is the ELBv2 crate's
-//!   `tests/all/load_balancer_dns_name_form.rs`; what this suite adds is that a published
-//!   address really ACCEPTS a connection, beside the addresses the same load balancer's nodes
-//!   carry.
+//!   balancer" — the address a client then sends traffic to — so a load balancer publishes an
+//!   address a client ON THIS MACHINE can dial, the `host:port` of the socket this emulator
+//!   opened for it. Every family and EITHER scheme: `Scheme` decides which clients may reach
+//!   the load balancer in a real network, and in this emulator every such client reaches it at
+//!   the one address the emulator serves it on. The whole table of host FORMS is the ELBv2
+//!   crate's `tests/all/load_balancer_dns_name_form.rs`; what this suite adds is that a
+//!   published address really ACCEPTS a connection, beside the addresses the same load
+//!   balancer's nodes carry.
 //!
 //! The rows span what the rules generalise over: every family the model's
 //! `LoadBalancerTypeEnum` names against both schemes its `LoadBalancerSchemeEnum` names, and
@@ -44,9 +41,7 @@ use std::sync::Arc;
 use aws_emulator_router::{build_router, InMemoryEngine};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::elbv2_network_resolution::{
-    attach_internet_gateway, ec2_ok, elbv2, BOOT_STACK_SIZE, REGION,
-};
+use crate::elbv2_network_resolution::{attach_internet_gateway, ec2_ok, elbv2, BOOT_STACK_SIZE};
 use crate::query_wire::{element, elements, opt_element};
 
 /// The alias `NetworkInterface$RequesterId` carries for an interface Elastic Load Balancing
@@ -114,7 +109,7 @@ const ROWS: &[Row] = &[
         scheme: None,
         subnets: 1,
         public_nodes: false,
-        dialable: false,
+        dialable: true,
     },
 ];
 
@@ -251,11 +246,10 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                 );
                 let dns_name = element(&created.text, "DNSName");
 
-                // The name it published is an address a client can dial exactly where its
-                // listeners carry a client's own traffic — and where it is, the address really
-                // ACCEPTS a connection. What each family then serves on it, over a dialled
-                // connection, is `elbv2_serves_an_instance_targets_own_response.rs`; what is
-                // under test here is the address.
+                // The name it published is an address a client can dial, and the address
+                // really ACCEPTS a connection. What each family then serves on it, over a
+                // dialled connection, is `elbv2_serves_an_instance_targets_own_response.rs`;
+                // what is under test here is the address.
                 let address = dns_name.parse::<std::net::SocketAddr>().ok();
                 assert_eq!(
                     address.is_some(),
@@ -270,10 +264,8 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                         "case {:?}: the published address {dns_name} accepted no connection",
                         row.case
                     ),
-                    None => assert!(
-                        dns_name.ends_with("elb.amazonaws.com")
-                            || dns_name.ends_with(&format!("elb.{REGION}.amazonaws.com")),
-                        "case {:?}: expected the host its own zone gives it, got {dns_name:?}",
+                    None => panic!(
+                        "case {:?}: expected an address of this emulator, got {dns_name:?}",
                         row.case
                     ),
                 }

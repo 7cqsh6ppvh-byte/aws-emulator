@@ -842,27 +842,17 @@ async fn load_balancer_identity_follows_name_scheme_and_type() {
         );
         seen_ids.push(id.clone());
 
-        // What each load balancer publishes as its `DNSName`: a Gateway Load Balancer's
-        // `GENEVE` listeners carry no traffic of this kind, so it keeps the host Elastic Load
-        // Balancing's own zone gives it (the ARN's own id, the `elb` label ahead of the
-        // Region, no scheme stated in it), while an Application or Network Load Balancer —
-        // whose listeners carry a client's own traffic — publishes the address of the socket
-        // this emulator opened for it, an address a client can dial, whatever its scheme. The
-        // whole table of forms is `load_balancer_dns_name_form.rs`.
+        // What each load balancer publishes as its `DNSName`: the address of the socket this
+        // emulator opened for it, an address a client can dial, whatever its family or
+        // scheme — `DNSName` is the address a client is handed, and a host under Elastic Load
+        // Balancing's own zone resolves nowhere near this process. The whole table of forms is
+        // `load_balancer_dns_name_form.rs`.
         let dns_name = reply.text("DNSName").unwrap_or_default();
-        if lb_type == "gateway" {
-            let host = format!("{name}-{id}.elb.{REGION}.amazonaws.com");
-            assert_eq!(
-                dns_name, host,
-                "case {name}/{lb_type}/{scheme:?}: unexpected DNS name {dns_name:?}"
-            );
-        } else {
-            assert!(
-                dns_name.parse::<std::net::SocketAddr>().is_ok(),
-                "case {name}/{lb_type}/{scheme:?}: expected an address a client can dial, got \
-                 {dns_name:?}"
-            );
-        }
+        assert!(
+            dns_name.parse::<std::net::SocketAddr>().is_ok(),
+            "case {name}/{lb_type}/{scheme:?}: expected an address a client can dial, got \
+             {dns_name:?}"
+        );
         assert_eq!(
             reply.text("Type").as_deref(),
             Some(lb_type),

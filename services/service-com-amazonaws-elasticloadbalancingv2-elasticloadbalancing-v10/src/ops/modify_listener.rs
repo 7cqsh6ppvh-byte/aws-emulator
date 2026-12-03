@@ -331,7 +331,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated.mutual_authentication = None;
         }
 
+        // Which members the listener carries AT ALL is its load balancer's FAMILY to say, and
+        // a modification is judged on the values it LEAVES behind: the Gateway family's
+        // listeners carry neither a `Protocol` nor a `Port` ("you can't specify a protocol for
+        // a Gateway Load Balancer", "you can't specify a port for a Gateway Load Balancer"),
+        // so a call that would leave one on such a listener is refused and nothing is written
+        // ([`crate::state::family_members`]). A load balancer this store no longer holds is
+        // judged by no rule here.
+        if let Some(family) = guard
+            .load_balancers
+            .get(&updated.load_balancer_arn)
+            .map(crate::state::LoadBalancerRecord::family)
+        {
+            crate::state::check_listener_socket_members(
+                family,
+                updated.protocol.as_deref(),
+                updated.port,
+            )
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        }
+
         apply_certificate_rules(&mut updated, input.certificates.as_deref())?;
+
+        // The clauses the model states about the ACTIONS of a RULE hold of the default
+        // actions this call LEAVES the listener with: they are "the actions for the default
+        // rule" (`ModifyListenerInput$DefaultActions`), the rule `DescribeRules` reports as
+        // this listener's default — so a modification cannot leave a listener with an action
+        // list the create of a rule, or of this very listener, would refuse
+        // ([`crate::state::check_rule_actions`]). Judged FIRST of the action clauses, as a
+        // rule's own are: the COUNT is the first thing it reads, so every walk below is bounded
+        // by that number rather than by the length of the list a caller chose to send.
+        crate::state::check_rule_actions(&updated.default_actions).map_err(|message| {
+            ModifyListenerErrorModeled::InvalidLoadBalancerActionException(
+                InvalidLoadBalancerActionException {
+                    message: Some(message),
+                },
+            )
+        })?;
 
         // A redirect action is judged against the protocol of the listener it is attached
         // to — here the protocol this call LEAVES the listener on, since a request may
@@ -380,7 +416,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // actions this call LEAVES the listener with — so a modification cannot drain every
         // group of a forward at once and leave the listener with nothing to forward to.
         // Recorded behaviour: this service's own `ValidationError`, and the listener keeps
-        // the weights it held.
+        // the weights it held. Each weight those actions STATE is one a target group may
+        // carry, and their stickiness states the period it pins a client for, both judged
+        // BEFORE the distribution those weights leave as a whole, because a value the member
+        // does not admit is wrong whatever the values beside it are
+        // ([`crate::state::forward_distribution`]).
+        crate::state::check_forward_weight_range(&updated.default_actions)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        crate::state::check_target_group_stickiness(&updated.default_actions)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+
         crate::state::check_forward_weights(&updated.default_actions)
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 

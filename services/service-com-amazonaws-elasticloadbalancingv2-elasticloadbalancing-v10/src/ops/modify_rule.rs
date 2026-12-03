@@ -300,6 +300,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // call LEAVES the rule with — so a modification cannot drain every group of a
         // forward at once; the refusal is this service's own `ValidationError` and the rule
         // keeps the weights it held.
+        // Each weight those actions STATE is one a target group may carry, and their
+        // stickiness states the period it pins a client for, judged on the actions this call
+        // LEAVES the rule with and BEFORE the distribution those weights leave as a whole
+        // ([`crate::state::forward_distribution`]).
+        crate::state::check_forward_weight_range(&updated.actions)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        crate::state::check_target_group_stickiness(&updated.actions)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+
         crate::state::check_forward_weights(&updated.actions)
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 

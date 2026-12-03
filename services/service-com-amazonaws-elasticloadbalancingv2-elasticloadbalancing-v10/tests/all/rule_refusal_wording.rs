@@ -10,10 +10,9 @@
 //! Three rules are asserted here, each over a SET of inputs:
 //!
 //! * an action list naming two actions that cannot be performed together is refused naming
-//!   the TYPES that clash, comma-joined — the LAST routing action of the list, which is the one
-//!   a rule performs, then the one before it, which is what the caller has to drop — and a
-//!   list naming no routing action at all, which has no type of the request to name, states
-//!   the types a rule may end with instead;
+//!   the TYPES that clash, comma-joined, in the order the TYPES fix rather than the order the
+//!   request listed them in — and a list naming no routing action at all, which has no type of
+//!   the request to name, states the types a rule may end with instead;
 //! * a rule read naming neither selector is refused about the two SELECTORS it could have
 //!   named;
 //! * a re-prioritisation naming a rule the store does not hold is refused about the RULES it
@@ -99,21 +98,22 @@ type ClashRow = (
 );
 
 /// RULE: an action list naming two actions that cannot be performed together is refused
-/// naming those types: the last routing action of the list first, then the one before it.
+/// naming those types, in the order the types themselves fix — so the same two types earn the
+/// same sentence whichever order the request listed them in.
 #[tokio::test]
 async fn two_routing_actions_are_refused_naming_the_types_that_clash() {
     let (router, _engine) = emulator();
     let listener = listener_on(&router, "clashing-actions", 80).await;
 
     // The rows span what the rule generalises over: WHICH two routing actions clash and in
-    // which order the request listed them — the refusal names the LAST of them first, which
-    // is the one a rule performs, and then the one the caller has to drop — plus the list that
-    // names no clash at all, whose refusal is about something else.
+    // which order the request listed them — the refusal names the same two types in the same
+    // order either way — plus the list that names no clash at all, whose refusal is about
+    // something else.
     let rows: &[ClashRow] = &[
         (
             "a redirect and a fixed response",
             &["redirect", "fixed-response"],
-            Some(&["fixed-response", "redirect"]),
+            Some(&["redirect", "fixed-response"]),
         ),
         (
             "the mirror: the fixed response first",

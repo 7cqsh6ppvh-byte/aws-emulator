@@ -20,7 +20,7 @@
 //! Read here ONCE, so the create that mints a load balancer, the reads that report one and
 //! every rule keyed on a scheme agree on which load balancers have one.
 
-use super::{family_type_name, LoadBalancerFamily, Refusal, INTERNET_FACING_SCHEME};
+use super::{LoadBalancerFamily, Refusal, INTERNET_FACING_SCHEME};
 
 /// Whether a load balancer of `family` carries a `Scheme` at all.
 ///
@@ -36,16 +36,17 @@ pub fn family_carries_scheme(family: LoadBalancerFamily) -> bool {
 /// A family that carries a scheme takes the one the request named, else the value the member
 /// documents as its default. A family that carries none is refused a request that names one
 /// at all, rather than storing a scheme no load balancer of that family can have or dropping
-/// a value the caller asked for: it is the two members TOGETHER that no load balancer can
-/// hold, which is the class Elastic Load Balancing answers as the modelled "the requested
-/// configuration is not valid" ([`Refusal::Configuration`]).
+/// a value the caller asked for: it is a MEMBER stated for a family that carries none of it,
+/// which is this service's own input refusal ([`Refusal::Validation`], answered under
+/// `ValidationError`) and is worded for every such member in one place
+/// ([`super::family_members`]).
 pub fn created_scheme(
     family: LoadBalancerFamily,
     requested: Option<&str>,
 ) -> Result<Option<String>, Refusal> {
     if !family_carries_scheme(family) {
         return match requested {
-            Some(_) => Err(Refusal::Configuration(unsupported_scheme_message(family))),
+            Some(_) => Err(Refusal::Validation(unsupported_scheme_message(family))),
             None => Ok(None),
         };
     }
@@ -54,15 +55,15 @@ pub fn created_scheme(
     ))
 }
 
-/// The sentence a request naming a scheme for a family that carries none earns: what it
-/// cannot specify, and the type of load balancer it asked for.
+/// The sentence a request naming a scheme for a family that carries none earns: the MEMBER it
+/// cannot specify, and the family of load balancer that carries none of it.
 ///
-/// Worded as this service words a member asked for on a load balancer whose family is not
-/// documented for it (see [`super::check_subnet_mapping`], which states the same rule for the
-/// addresses a `SubnetMapping` pins).
+/// One wording for every member a family does not carry
+/// ([`super::family_members::unsupported_family_member_message`]), so the scheme of a load
+/// balancer and the protocol and port of its listeners are refused in the same sentence.
 pub fn unsupported_scheme_message(family: LoadBalancerFamily) -> String {
-    format!(
-        "You cannot specify a scheme with a load balancer of type '{}'",
-        family_type_name(family)
+    super::family_members::unsupported_family_member_message(
+        super::family_members::SCHEME_MEMBER,
+        family,
     )
 }

@@ -304,6 +304,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        // The clauses the model states about the ACTIONS of a RULE hold of these: a
+        // listener's `DefaultActions` are "the actions for the default rule"
+        // (`CreateListenerInput$DefaultActions`), the rule this create mints with the listener
+        // and `DescribeRules` reports as its default — so how many actions they carry, the one
+        // routing action they must end with and the one authentication action that may precede
+        // it are read off the same clauses a rule's own actions are
+        // ([`crate::state::check_rule_actions`]), and answer the same modelled "the requested
+        // action is not valid". Judged FIRST of the action clauses, as a rule's own are: the
+        // COUNT is the first thing it reads, so every walk below is bounded by that number
+        // rather than by the length of the list a caller chose to send.
+        crate::state::check_rule_actions(&input.default_actions).map_err(|message| {
+            CreateListenerErrorModeled::InvalidLoadBalancerActionException(
+                InvalidLoadBalancerActionException {
+                    message: Some(message),
+                },
+            )
+        })?;
+
         // A redirect action is judged against the protocol of the listener it is attached
         // to — here the one this listener is created on — so a listener that terminates
         // TLS cannot carry a default action redirecting to cleartext.
@@ -345,6 +363,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+
+        // And each weight a forward STATES is one a target group may carry, and its stickiness
+        // states the period it pins a client for — the two clauses a forward's own
+        // configurations hold, read off the request alone and judged BEFORE the distribution
+        // those weights leave as a whole, because a value the member does not admit is wrong
+        // whatever the values beside it are ([`crate::state::forward_distribution`]).
+        crate::state::check_forward_weight_range(&input.default_actions)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        crate::state::check_target_group_stickiness(&input.default_actions)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
         // And a forward's weights leave a target group to select: a listener whose default
         // action can select none would answer nothing it is sent, so the action is refused
@@ -429,6 +457,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             load_balancer.lb_type.clone(),
         );
         let listener_arns = load_balancer.listener_arns.clone();
+
+        // Which members this listener carries AT ALL is its load balancer's FAMILY to say:
+        // the families whose listeners accept a client's own connection carry the `Protocol`
+        // and `Port` that connection arrives on, and the Gateway family's carry neither — "you
+        // can't specify a protocol for a Gateway Load Balancer", "you can't specify a port for
+        // a Gateway Load Balancer". A request that states one of them for a family that
+        // carries none asks for a listener this service cannot hold, so it is refused and
+        // nothing is minted ([`crate::state::family_members`]); the request that states
+        // neither is the valid form of such a create and is served.
+        crate::state::check_listener_socket_members(
+            crate::state::load_balancer_family(&lb_type),
+            candidate.protocol.as_deref(),
+            candidate.port,
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
         // A default action may forward only to a target group that exists.
         let forwarded = crate::state::action_target_group_arns(&candidate.default_actions);

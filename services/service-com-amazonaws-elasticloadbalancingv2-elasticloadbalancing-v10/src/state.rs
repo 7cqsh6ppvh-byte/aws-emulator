@@ -84,6 +84,17 @@ pub use rule_actions::{
     REDIRECT_LOOP_MESSAGE, TARGET_GROUPS_PER_FORWARD_ACTION,
 };
 
+/// What a forward action's own two configurations admit: the WEIGHT one of its target groups
+/// carries, and the period its stickiness pins a client for.
+pub mod forward_distribution;
+
+pub use forward_distribution::{
+    check_forward_weight_range, check_target_group_stickiness, HIGHEST_STICKINESS_DURATION,
+    HIGHEST_TARGET_GROUP_WEIGHT, LOWEST_STICKINESS_DURATION, LOWEST_TARGET_GROUP_WEIGHT,
+    STICKINESS_DURATION_RANGE_MESSAGE, STICKINESS_DURATION_REQUIRED_MESSAGE,
+    TARGET_GROUP_WEIGHT_MESSAGE,
+};
+
 /// The address blocks a `source-ip` rule condition matches on: what makes one of its
 /// values a block, and the block a value names.
 ///
@@ -278,6 +289,16 @@ pub use protocol_ports::{
 pub mod load_balancer_scheme;
 
 pub use load_balancer_scheme::{created_scheme, family_carries_scheme, unsupported_scheme_message};
+
+/// The members a load balancer's FAMILY does not carry — its `Scheme`, and the `Protocol`
+/// and `Port` of its listeners — and the refusal a request stating one earns.
+pub mod family_members;
+
+pub use family_members::{
+    check_listener_socket_members, family_carries_listener_socket, family_plural_name,
+    unsupported_family_member_message, unsupported_listener_member_message, LISTENER_PORT_MEMBER,
+    LISTENER_PROTOCOL_MEMBER, SCHEME_MEMBER,
+};
 
 /// Which members a target group HAS for the kind of target it holds: the target type whose
 /// targets are invoked rather than connected to carries no network identity at all.
@@ -3518,11 +3539,12 @@ pub const AUTHENTICATION_ACTION_TYPES: &[&str] =
 /// The message Elastic Load Balancing refuses an action list naming two actions that cannot
 /// be performed together with: fixed text around the TYPES that clash, comma-joined.
 ///
-/// Built from the request, because which types clashed is what the caller has to choose
-/// between — unlike the refusal for a list naming NO routing action at all, which has no
-/// type of the request to name and states the three a rule may end with instead. The ORDER is
-/// the one [`check_rule_actions`] states: the LAST routing action of the list, which is the
-/// one a rule performs, then the ones before it, which are what the caller has to drop.
+/// Built from the TYPES the request carried, because which types clashed is what the caller
+/// has to choose between — unlike the refusal for a list naming NO routing action at all,
+/// which has no type of the request to name and states the three a rule may end with instead.
+/// The ORDER is the types' own, not the request's: the reverse of the order
+/// [`ROUTING_ACTION_TYPES`] lists them in, which is what [`check_rule_actions`] states and the
+/// recorded refusals carry.
 pub fn incompatible_action_types_message(types: &[&str]) -> String {
     format!(
         "Action types '{}' cannot be specified together",
@@ -3571,18 +3593,19 @@ pub fn check_rule_actions(actions: &[Action]) -> Result<(), String> {
         .filter(|kind| ROUTING_ACTION_TYPES.contains(kind))
         .collect();
     // Two routing actions do not say which of them routes the request. AWS's own wording for
-    // that refusal names the types that CLASH, comma-joined, with the action the rule cannot
-    // ADD named first and the one it clashes with after it: a rule's routing action is its
-    // LAST ("it must be the last action to be performed"), so the one the caller has to drop
-    // is the one before it, and that is the order the recorded refusal of a list naming a
-    // forward and then a redirect states ("Action types 'redirect,forward' …").
+    // that refusal names the types that CLASH, comma-joined — and the ORDER it names them in is
+    // fixed by the TYPES rather than by the request: it is the reverse of the order the model's
+    // own sentence lists the routing actions in ([`ROUTING_ACTION_TYPES`]), which is what the
+    // recorded refusals state for each pair of them (a list naming a forward and a redirect is
+    // refused "Action types 'redirect,forward' …", one naming a fixed response and a forward
+    // "Action types 'fixed-response,forward' …", whichever order the request listed the two in).
     if routing.len() > 1 {
-        let mut clashing: Vec<&str> = Vec::with_capacity(routing.len());
-        let (last, earlier) = routing
-            .split_last()
-            .expect("a list of more than one routing action has a last entry");
-        clashing.push(last);
-        clashing.extend(earlier);
+        let clashing: Vec<&str> = ROUTING_ACTION_TYPES
+            .iter()
+            .rev()
+            .copied()
+            .filter(|kind| routing.contains(kind))
+            .collect();
         return Err(incompatible_action_types_message(&clashing));
     }
     if routing.is_empty() {

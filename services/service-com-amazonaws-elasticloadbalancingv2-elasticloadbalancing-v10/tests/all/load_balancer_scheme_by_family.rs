@@ -8,8 +8,8 @@
 //! Internet-facing load balancer") — and the family it is documented AGAINST ("you can't
 //! specify a scheme for a Gateway Load Balancer", `CreateLoadBalancerInput$Scheme`) carries
 //! none: nothing is defaulted in for it, a read reports no `Scheme` member at all, and a
-//! create that names one is refused the modelled `InvalidConfigurationRequest` and stores
-//! nothing.
+//! create that names one is refused this service's own `ValidationError` — the refusal a
+//! member stated for a family that carries none earns — and stores nothing.
 //!
 //! Why the member's ABSENCE is the assertion: `LoadBalancer$Scheme` is optional, so an absent
 //! member is how the service says this load balancer has no scheme — a client that branches on
@@ -32,9 +32,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::provisioning_loop::{action, call, emulator, p, Reply};
 use crate::target_group_attributes_and_modification::unescaped;
 
-/// The awsQuery code a configuration no load balancer can hold is refused with
-/// (`InvalidConfigurationRequestException`), and the status it is answered under.
-const INVALID_CONFIGURATION: &str = "InvalidConfigurationRequest";
+/// The code a member stated for a load balancer family that carries none of it is refused
+/// with, and the status it is answered under.
+const UNSUPPORTED_MEMBER: &str = "ValidationError";
 const REFUSED_STATUS: u16 = 400;
 
 /// The code a read of a load balancer that is not there is refused with, which is what says a
@@ -116,10 +116,15 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// The sentence a create naming a scheme for a family that carries none is refused with: what
-/// cannot be specified, and the type of load balancer it was asked for.
+/// The sentence a create naming a scheme for a family that carries none is refused with: the
+/// MEMBER it cannot state, and the family of load balancer that carries none of it.
 fn unsupported_scheme(lb_type: &str) -> String {
-    format!("You cannot specify a scheme with a load balancer of type '{lb_type}'")
+    let family = match lb_type {
+        "application" => "Application",
+        "network" => "Network",
+        _ => "Gateway",
+    };
+    format!("Scheme is not supported for {family} Load Balancers.")
 }
 
 /// Ask `CreateLoadBalancer` for the load balancer `row` describes, under `name`.
@@ -158,8 +163,8 @@ async fn a_load_balancer_carries_a_scheme_only_where_its_family_has_one() {
             Expected::Refused => {
                 assert_eq!(
                     (created.status, created.error_code().as_str()),
-                    (REFUSED_STATUS, INVALID_CONFIGURATION),
-                    "case {case:?}: expected {REFUSED_STATUS} {INVALID_CONFIGURATION}, got {} \
+                    (REFUSED_STATUS, UNSUPPORTED_MEMBER),
+                    "case {case:?}: expected {REFUSED_STATUS} {UNSUPPORTED_MEMBER}, got {} \
                      body {}",
                     created.status,
                     created.body
@@ -240,8 +245,8 @@ async fn no_scheme_the_model_names_is_accepted_on_a_gateway_load_balancer() {
         let refused = create(&router, name, &row).await;
         assert_eq!(
             (refused.status, refused.error_code().as_str()),
-            (REFUSED_STATUS, INVALID_CONFIGURATION),
-            "case scheme {scheme:?}: expected {REFUSED_STATUS} {INVALID_CONFIGURATION}, got {} \
+            (REFUSED_STATUS, UNSUPPORTED_MEMBER),
+            "case scheme {scheme:?}: expected {REFUSED_STATUS} {UNSUPPORTED_MEMBER}, got {} \
              body {}",
             refused.status,
             refused.body

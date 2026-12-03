@@ -23,10 +23,11 @@
 //! already exists.
 //!
 //! What the create itself fills: the ARN and the `DNSName` the load balancer publishes —
-//! the `host:port` of the socket this emulator opens for every load balancer whose listeners
-//! carry a client's own traffic ([`crate::state::open_load_balancer_endpoint`]), which is the
-//! address a client that honours that name can actually reach it at, and otherwise the form
-//! its FAMILY and SCHEME publish ([`crate::state::load_balancer_dns_name`]) — and, for an
+//! the `host:port` of the socket this emulator opens for EVERY load balancer
+//! ([`crate::state::open_load_balancer_endpoint`]), which is the address a client that
+//! honours that name can actually reach it at, and, only on an engine that vends no
+//! listeners, the form its FAMILY and SCHEME publish
+//! ([`crate::state::load_balancer_dns_name`]) — and, for an
 //! Application Load Balancer a request names no `SecurityGroups` for, the default security
 //! group of the VPC it is placed in ([`starting_security_groups`]) — and the `Scheme` the
 //! load balancer carries, which is the family's to have at all
@@ -554,31 +555,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ADDRESS this load balancer answers on, opened BEFORE the store is locked
-        // because opening a socket is asynchronous. A load balancer whose listeners carry a
-        // client's own traffic gets one and publishes it; any other keeps the name Elastic
-        // Load Balancing's own zone would carry, which is the name its own traffic is served
-        // on in process ([`crate::service::data_plane`]). A create this request goes on to
-        // refuse drops the handle, which closes the port again.
+        // because opening a socket is asynchronous. `DNSName` is "the public DNS name of the
+        // load balancer" — the address a client is handed and sends its traffic to — so EVERY
+        // load balancer gets a socket of this emulator's own and publishes the address that
+        // socket answers at: a value no client can reach is the one thing a published address
+        // must never be, and a name under Elastic Load Balancing's own zone resolves nowhere
+        // near this process. A create this request goes on to refuse drops the handle, which
+        // closes the port again; an engine that vends no listeners leaves the create without
+        // one, and only then is the name that zone would carry published.
         //
-        // That is every family whose listeners carry the traffic a client sends — the
-        // Application family, whose listeners answer the client's own request, and the Network
-        // family, whose listeners hand the connection they accept to what their target group
-        // selects — WHATEVER its scheme: `Scheme` decides which clients may reach the load
-        // balancer in a real network ("the nodes of an internal load balancer have only
-        // private IP addresses … internal load balancers can route requests only from clients
-        // with access to the VPC for the load balancer"), and in this emulator every such
-        // client — a function, an instance, a CloudFront VPC origin, a client on this machine
-        // — reaches it at the one address the emulator serves it on, so the published value is
-        // that address for both schemes. A Gateway Load Balancer's `GENEVE` listeners carry no
-        // request of this kind at all, so it keeps the name.
-        let endpoint = match family {
-            crate::state::LoadBalancerFamily::Application
-            | crate::state::LoadBalancerFamily::Network => {
-                crate::state::open_load_balancer_endpoint(&*self.engine, ctx.callback().clone())
-                    .await
-            }
-            crate::state::LoadBalancerFamily::Gateway => None,
-        };
+        // Every family and both schemes, for the same reason: `Scheme` decides which clients
+        // may reach the load balancer in a real network ("the nodes of an internal load
+        // balancer have only private IP addresses … internal load balancers can route
+        // requests only from clients with access to the VPC for the load balancer"), and in
+        // this emulator every such client — a function, an instance, a CloudFront VPC origin,
+        // a client on this machine — reaches it at the one address the emulator serves it on.
+        let endpoint =
+            crate::state::open_load_balancer_endpoint(&*self.engine, ctx.callback().clone()).await;
 
         let mut guard = state.lock();
         guard.settle(now);

@@ -244,6 +244,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // And a forward's weights leave a target group to select: a rule whose action can
         // select none would answer nothing the rule matches, so the action is refused with
         // this service's own `ValidationError` and no rule is created.
+        // Each weight the actions STATE is one a target group may carry, and their stickiness
+        // states the period it pins a client for, judged BEFORE the distribution those weights
+        // leave as a whole ([`crate::state::forward_distribution`]).
+        crate::state::check_forward_weight_range(&input.actions)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        crate::state::check_target_group_stickiness(&input.actions)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+
         crate::state::check_forward_weights(&input.actions)
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // And a forward distributes among no more target groups than one action may name
