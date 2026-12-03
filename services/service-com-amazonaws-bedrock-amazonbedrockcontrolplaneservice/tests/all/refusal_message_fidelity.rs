@@ -1063,20 +1063,26 @@ async fn a_policy_arn_naming_a_version_that_was_never_cut_reports_the_missing_ve
 /// request sent nor the account it looked in.
 const POLICY_NOT_FOUND: &str = "Policy does not exist";
 
-/// The same class as [`POLICY_NOT_FOUND`], as the two calls that write the POLICY ITSELF
-/// word it: `UpdateAutomatedReasoningPolicy` rewriting its draft and
-/// `DeleteAutomatedReasoningPolicy` removing it. Recorded from those two operations, which
-/// is why the sentence a row expects is chosen by the operation it drives.
+/// The same class as [`POLICY_NOT_FOUND`], as the calls that write the POLICY ITSELF word
+/// it — `UpdateAutomatedReasoningPolicy` rewriting its draft and
+/// `DeleteAutomatedReasoningPolicy` removing it — and as the calls that START a workflow on
+/// it word it. Recorded from those operations, which is why the sentence a row expects is
+/// chosen by the operation it drives.
 const POLICY_NOT_FOUND_ON_WRITE: &str = "Policy was not found";
 
 /// The operations that answer [`POLICY_NOT_FOUND_ON_WRITE`]; every other row of this
 /// suite's table answers the sentence [`policy_not_found_sentence`] picks for it.
-const POLICY_WRITES: [&str; 3] = [
+const POLICY_WRITES: [&str; 4] = [
     "UpdateAutomatedReasoningPolicy",
     "DeleteAutomatedReasoningPolicy",
     // A build is started ON the policy, which is a write of the policy itself rather than a
     // call addressing one of its children.
     "StartAutomatedReasoningPolicyBuildWorkflow",
+    // And so is the start of the test workflow that runs the policy's tests: it is addressed
+    // by a build workflow of the policy, and the sentence it answers for an absent POLICY is
+    // the one the policy's own writes answer, not the one its reads and its children's calls
+    // answer.
+    "StartAutomatedReasoningPolicyTestWorkflow",
 ];
 
 /// The same class as [`POLICY_NOT_FOUND`] as the LISTING of the policies themselves words
@@ -1118,8 +1124,8 @@ fn well_formed_hash() -> String {
 /// `(operation, method, path, body)` — one row per operation that resolves an
 /// `AutomatedReasoningPolicyArn`, with the sentence each one words the absent policy in
 /// chosen by [`policy_not_found_sentence`]: most operations share one wording, while the
-/// two writes of the policy itself and the listing of the policies themselves word it their
-/// own way. `versioned` says whether the ARN carries a
+/// writes of the policy itself, the starts of its workflows and the listing of the policies
+/// themselves word it their own way. `versioned` says whether the ARN carries a
 /// `:<version>` suffix: a call that acts on the policy ITSELF — a write of its draft, a cut
 /// of a version from it, a build started on it — refuses such an ARN on its own terms
 /// before resolving anything (`build_workflow_policy_arn_version.rs`), so those rows are

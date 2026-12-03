@@ -13,7 +13,9 @@
 //! reaches the same way (`src/service/validation.rs`, rule 2). The model declares those
 //! shapes exactly as it declares the ones that quote — a pattern-constrained string in a
 //! `@httpLabel` — so the catalogue is recorded service metadata, and these rows are what
-//! pins both sides of it.
+//! pins both sides of it. The build workflow's two labels are in the same catalogue and are
+//! the rule of `tests/all/build_workflow_refusal_wording.rs`, which reaches the one ENUM in
+//! it as well.
 //!
 //! The rows span what the rule generalises over rather than one request: the shape
 //! (two of them, against three that keep their value), the member path reaching it

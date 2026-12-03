@@ -742,29 +742,33 @@ pub const AUTOMATED_REASONING_POLICY_VERSION_NOT_FOUND: &str = "Policy version d
 
 /// What a request addressing an Automated Reasoning policy this account holds no record of
 /// answers as its `ResourceNotFoundException` message: a read of the policy, a listing of
-/// its children, or a call addressing one of those children.
+/// its children, or a call that reads or writes one of those children.
 ///
 /// RECORDED behaviour, and a message with NO variable parts: Amazon Bedrock reports that the
 /// policy is not there and names neither the ARN the request carried nor the account it
 /// looked in, so the wording is the whole requirement. Worded as its sibling
 /// [`AUTOMATED_REASONING_POLICY_VERSION_NOT_FOUND`] is, which reports the missing VERSION of
-/// a policy that IS there. The two writes of the POLICY ITSELF word this same error class
-/// their own way ([`AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE`]), and so does the
+/// a policy that IS there. The writes of the POLICY ITSELF and the calls that START a
+/// workflow on it word this same error class their own way
+/// ([`AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE`]), and so does the
 /// LISTING of the policies themselves
 /// ([`AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_LISTING`]).
 pub const AUTOMATED_REASONING_POLICY_NOT_FOUND: &str = "Policy does not exist";
 
 /// What a write of the POLICY ITSELF — `UpdateAutomatedReasoningPolicy` rewriting its draft,
-/// `DeleteAutomatedReasoningPolicy` removing it, `StartAutomatedReasoningPolicyBuildWorkflow`
-/// starting a build on it — answers as its `ResourceNotFoundException` message for an
-/// `AutomatedReasoningPolicyArn` this account holds no policy under.
+/// `DeleteAutomatedReasoningPolicy` removing it — and a call that STARTS a workflow on it —
+/// `StartAutomatedReasoningPolicyBuildWorkflow` starting a build of the policy,
+/// `StartAutomatedReasoningPolicyTestWorkflow` starting the run of its tests — answer as
+/// their `ResourceNotFoundException` message for an `AutomatedReasoningPolicyArn` this
+/// account holds no policy under.
 ///
 /// RECORDED behaviour, and a message with NO variable parts like its sibling
-/// [`AUTOMATED_REASONING_POLICY_NOT_FOUND`]: Amazon Bedrock words this error class
-/// differently for the two calls that write the policy as a whole, so the two sentences are
-/// held apart here rather than one standing for both. The calls that address a CHILD of the
-/// policy — its tests, its build workflows, its versions — report the absent policy in the
-/// other sentence, whether they read or write that child.
+/// [`AUTOMATED_REASONING_POLICY_NOT_FOUND`]: Amazon Bedrock words this error class PER
+/// OPERATION, so the sentences are held apart here rather than one standing for the others,
+/// and which operation answers which is read off the corpus and not off the kind of call it
+/// is. The calls that READ the policy, and the ones that read or write a CHILD of it — its
+/// tests, its build workflows, its versions — report the absent policy in the other
+/// sentence.
 pub const AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE: &str = "Policy was not found";
 
 /// What `ListAutomatedReasoningPolicies` answers as its `ResourceNotFoundException` message

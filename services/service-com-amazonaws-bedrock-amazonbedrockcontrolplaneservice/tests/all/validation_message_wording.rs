@@ -88,6 +88,23 @@ pub(crate) const APO_JOB_IDENTIFIER: &str = r"((arn:aws(-[^:]+)?:bedrock:[a-z0-9
 /// member rather than keeping a second copy of it.
 pub(crate) const TEST_CASE_ID: &str = r"[0-9A-Z]{12}";
 
+/// `AutomatedReasoningPolicyBuildWorkflowId`'s `@pattern`, unanchored. Model
+/// (`query="shape"`, shape `AutomatedReasoningPolicyBuildWorkflowId`):
+/// `^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$`,
+/// `@length(max: 36)`.
+///
+/// `pub(crate)` because `tests/all/build_workflow_refusal_wording.rs` and
+/// `tests/all/refused_subject_follows_the_member_shape.rs` quote the same expression for the
+/// same shape rather than keeping a second copy of it.
+pub(crate) const BUILD_WORKFLOW_ID: &str =
+    r"[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}";
+
+/// The `@length` MAXIMUM the same shape declares, as a requirement reads it — the other
+/// constraint class that member carries, so one clause rule is asserted over both.
+///
+/// `pub(crate)` for the reason [`BUILD_WORKFLOW_ID`] is.
+pub(crate) const BUILD_WORKFLOW_ID_MAX_LENGTH: usize = 36;
+
 /// `TaggableResourcesArn`'s `@pattern`, which the model anchors INSIDE each of its
 /// alternatives rather than at the ends (it opens `(^[a-zA-Z0-9]…` and closes `…)`), so
 /// the reported expression is the model's verbatim: there are no end anchors to strip, and

@@ -165,12 +165,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARN is matched as the caller spelled it, exactly as a read of the policy
         // matches it, so an ARN of another region — and a versioned ARN of a version
         // nothing has minted — names no policy whose tests could run.
+        //
+        // The sentence is the one the corpus records for a call that STARTS a workflow on the
+        // policy, which is the wording the policy's own writes answer and not the one its
+        // reads and its children's calls answer
+        // (`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE`).
         if store.automated_reasoning_policy(&input.policy_arn).is_none() {
             return Err(
                 StartAutomatedReasoningPolicyTestWorkflowErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(
-                            crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND.to_string(),
+                            crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE
+                                .to_string(),
                         ),
                     },
                 )

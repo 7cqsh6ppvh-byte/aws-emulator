@@ -23,7 +23,8 @@
 //!    it also QUOTES the value the member held is decided by the SHAPE reached at that
 //!    member, and only where the shape cannot be told apart by the member's HTTP binding
 //!    ([`quotes_the_value`]): a shape whose refusals this service is recorded stating
-//!    without a value ([`VALUE_FREE_SHAPES`]) is reported by its position alone, a shape
+//!    without a value ([`VALUE_FREE_SHAPES`], [`VALUE_FREE_ENUMS`] for the enums, which
+//!    carry no `@pattern` to name them by) is reported by its position alone, a shape
 //!    whose refusals it is recorded QUOTING ([`VALUE_QUOTING_SHAPES`]) is quoted — either
 //!    way wherever that shape is reached, whatever operation, binding, member path and
 //!    constraint class gets there, in a URI token or in the request body, on its own or as
@@ -38,9 +39,10 @@
 //!    binding.
 //!
 //!    What the SHAPE half rests on is the shape being KNOWN, which a violation's path alone
-//!    is not enough for: it is known from the expression a `@pattern` violation carries, and
-//!    otherwise only where every shape the model declares at that path is the same one
-//!    ([`DECLARED_PATTERNS`]). So a member whose name the model declares over several shapes
+//!    is not enough for: it is known from the expression a `@pattern` violation carries and
+//!    from the admitted value set an enum violation carries, and otherwise only where every
+//!    shape the model declares at that path is the same one ([`DECLARED_PATTERNS`]). So a
+//!    member whose name the model declares over several shapes
 //!    — `jobIdentifier` is an evaluation-job, a model-invocation-job and an
 //!    advanced-prompt-optimization-job identifier — keeps the binding rule for a violation
 //!    that names no expression, a `@length` on it say, which is the one case where two
@@ -63,13 +65,16 @@
 //!    ITSELF (its own `@length`, its `@uniqueItems`) is not nested, and neither is one on
 //!    a member INSIDE a structure element, which keeps its own full path;
 //! 5. an enum clause states the admitted VALUE SET —
-//!    `Member must satisfy enum value set: [ … ]`. The set's MEMBERSHIP is the
-//!    model's; the ORDER it is listed in is the service's own listing of that enum's values
-//!    ([`VALUE_LISTINGS`], [`listed`]), which no order the model carries reproduces. The
-//!    order is a property of the ENUM, not of the member or the operation reaching it, so
-//!    one enum states one ordered set wherever it is reached — in the body, in the query
-//!    string, in a URI label, inside a nested structure, as a list element, and beside other
-//!    clauses of the same refusal.
+//!    `Member must satisfy enum value set: [ … ]` — which is the set the SERVICE admits, in
+//!    the order the service publishes it ([`VALUE_LISTINGS`], [`listed`]): the model's own
+//!    set in the model's own order for an enum this service publishes no listing for, and
+//!    for one it does, the recorded listing — an order no order the model carries
+//!    reproduces, over a membership that is the model's where the two agree and the
+//!    service's where the live service admits a value the checked-in model omits. Both are
+//!    a property of the ENUM, not of the member or the operation reaching it, so one enum
+//!    states one ordered set wherever it is reached — in the body, in the query string, in a
+//!    URI label, inside a nested structure, as a list element, and beside other clauses of
+//!    the same refusal.
 //!
 //! Rule 4's constraint set is read off the MODEL, not off the refusal: the structured
 //! refusal carries only the constraints that failed, so the ones a value satisfied would
@@ -186,58 +191,107 @@ fn enum_requirement<S: AsRef<str>>(values: &[S]) -> String {
     )
 }
 
-/// The order this service states an enum's admitted values in, for the enums it is observed
-/// to publish a listing for.
+/// One enum's PUBLISHED value set: the set this service states in an enum clause, beside
+/// the set the model DECLARES for the same enum, which is what identifies it.
 ///
-/// An enum clause states a MEMBERSHIP and an ORDER. The membership is the model's, always.
-/// The order is not: this service lists `DataRetentionMode` as
-/// `default, provider_data_share, …` while the model declares `default, none, …`, and no
-/// order derivable from the model — declaration order, sorted, reversed, by length, by the
-/// bucket order of a hashed set — produces it. It is service metadata the public model does
-/// not carry, the way rule 4's requirement order is: the only source for either is what the
-/// service's refusals are recorded stating. So a listing is recorded per enum HERE, beside
-/// the one renderer every enum-constrained member of every operation goes through, rather
-/// than in an operation handler.
+/// The two are held together because a clause's set is resolved from what a violation
+/// carries, and a violation carries the model's set and no shape id ([`listed`]).
+#[derive(Debug)]
+struct ValueListing {
+    /// The values the MODEL declares for this enum, in any order: the membership that
+    /// identifies the enum this listing is about.
+    declared: &'static [&'static str],
+    /// The values this service PUBLISHES for it, in the order it lists them: what the
+    /// clause states.
+    published: &'static [&'static str],
+}
+
+/// The value set this service publishes for an enum, and the order it publishes it in, for
+/// the enums it is observed to publish a listing for.
 ///
-/// A listing is identified by the SET it orders — which is what a violation carries, the
-/// clause having no shape id — and is applied ONLY to an enum whose admitted set it is a
-/// permutation of. A listing can therefore neither add a value this model does not declare
-/// nor drop one it does, and an enum whose membership changes in the model stops matching a
-/// stale listing and states the model's order rather than an outdated set. An enum with no
-/// recorded listing keeps the order the member schema carries, which is the model's.
+/// Neither half is derivable from the model. The ORDER is not: this service lists
+/// `DataRetentionMode` as `default, provider_data_share, …` while the model declares
+/// `default, none, …`, and no order derivable from the model — declaration order, sorted,
+/// reversed, by length, by the bucket order of a hashed set — produces it. Nor is the
+/// MEMBERSHIP always: the live service admits `BUILD_FIXED_SCHEMA_POLICY` as an
+/// `AutomatedReasoningPolicyBuildWorkflowType` and states it in the set it advertises, while
+/// the checked-in model declares the other seven only — and the set in this clause is how a
+/// caller discovers what the service accepts, so one that drops a value the service accepts
+/// tells the caller not to attempt a workflow type it would serve. Both are service metadata
+/// the public model does not carry, the way rule 4's requirement order is: the only source
+/// for either is what the service's refusals are recorded stating. So a listing is recorded
+/// per enum HERE, beside the one renderer every enum-constrained member of every operation
+/// goes through, rather than in an operation handler.
+///
+/// A listing is identified by the SET THE MODEL DECLARES ([`ValueListing::declared`]) —
+/// which is what a violation carries, the clause having no shape id — and is applied ONLY to
+/// an enum whose declared set it is a permutation of. So an enum whose membership changes in
+/// the model stops matching a stale listing and states the model's own set in the model's own
+/// order rather than an outdated one, and an enum with no recorded listing keeps the set and
+/// the order the member schema carries, which are the model's.
 ///
 /// What a membership CANNOT identify is one enum among several declared over the same
 /// values: this model declares `Active, Creating, Failed` as both `ModelStatus`
 /// (`ListCustomModels.modelStatus`) and `CustomModelDeploymentStatus`
 /// (`ListCustomModelDeployments.statusEquals`), and `CreationTime` as three distinct sort
-/// enums. No listing below orders such a membership — the one recorded listing's five values
-/// are declared by one enum only, so it reaches exactly that enum — and a listing recorded
+/// enums. No listing below is about such a membership — each recorded listing's declared set
+/// is declared by one enum only, so it reaches exactly that enum — and a listing recorded
 /// for one of those enums would need narrower identification than its set before it could be
 /// applied to either. Both orders those two state today are their own model order, pinned by
 /// `tests/all/enum_value_set_listing.rs`.
-const VALUE_LISTINGS: &[&[&str]] = &[
-    // `DataRetentionMode` (`PutAccountDataRetention.mode`), which the model declares
-    // `default, none, aws_review, provider_data_share, inherit`. The listing is the one
-    // both recorded refusals of that surface state
+const VALUE_LISTINGS: &[ValueListing] = &[
+    // `DataRetentionMode` (`PutAccountDataRetention.mode`). The listing is the one both
+    // recorded refusals of that surface state
     // (`bedrock.put-account-data-retention-invalid-period-out-of-range-rejected` and
-    // `bedrock.account-data-retention-ttl-enforced-on-logs`).
-    &[
-        "default",
-        "provider_data_share",
-        "none",
-        "aws_review",
-        "inherit",
-    ],
+    // `bedrock.account-data-retention-ttl-enforced-on-logs`), over the membership the model
+    // declares.
+    ValueListing {
+        declared: &[
+            "default",
+            "none",
+            "aws_review",
+            "provider_data_share",
+            "inherit",
+        ],
+        published: &[
+            "default",
+            "provider_data_share",
+            "none",
+            "aws_review",
+            "inherit",
+        ],
+    },
+    // `AutomatedReasoningPolicyBuildWorkflowType`
+    // (`StartAutomatedReasoningPolicyBuildWorkflow.buildWorkflowType`), the one enum of this
+    // service whose published set is not the checked-in model's: the recorded refusal
+    // advertises `BUILD_FIXED_SCHEMA_POLICY` beside the seven the model declares, in this
+    // order. What is ENFORCED stays the model's seven values, because the constraint walk
+    // reads the member schema codegen built from the model — so this one value is advertised
+    // and not yet admitted, which closes when the checked-in enum grows it.
+    ValueListing {
+        declared: AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE,
+        published: &[
+            "GENERATE_POLICY_SCENARIOS",
+            "GENERATE_FIDELITY_REPORT",
+            "REFINE_POLICY",
+            "IMPORT_POLICY",
+            "RESOLVE_POLICY_AMBIGUITIES",
+            "BUILD_FIXED_SCHEMA_POLICY",
+            "INGEST_CONTENT",
+            "ITERATIVELY_REFINE_POLICY",
+        ],
+    },
 ];
 
-/// `values` in the order this service lists them, or in the order they arrived — the
-/// model's, off the member schema — when this service publishes no listing for that enum.
+/// The set a clause states for the enum `values` were declared by: the one this service
+/// publishes for that enum, or `values` as they arrived — the model's, off the member
+/// schema — when this service publishes no listing for it.
 fn listed<'v>(values: &[&'v str]) -> Vec<&'v str> {
     match VALUE_LISTINGS
         .iter()
-        .find(|listing| orders_the_same_set(listing, values))
+        .find(|listing| orders_the_same_set(listing.declared, values))
     {
-        Some(listing) => listing.to_vec(),
+        Some(listing) => listing.published.to_vec(),
         None => values.to_vec(),
     }
 }
@@ -284,6 +338,13 @@ const ADVANCED_PROMPT_OPTIMIZATION_JOB_IDENTIFIER: &str =
 /// `testCaseIds` list a test workflow takes.
 const AUTOMATED_REASONING_POLICY_TEST_CASE_ID: &str = "^[0-9A-Z]{12}$";
 
+/// `AutomatedReasoningPolicyBuildWorkflowId` (`query="shape"`, shape
+/// `AutomatedReasoningPolicyBuildWorkflowId`): the `buildWorkflowId` label of a build
+/// workflow's read, cancel and delete, of the test workflow its tests run under, and of a
+/// test result's read.
+const AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_ID: &str =
+    "^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$";
+
 /// The `@pattern` the model declares for an identifier shape whose refusals this service
 /// states WITH the value ([`VALUE_QUOTING_SHAPES`]).
 ///
@@ -317,12 +378,44 @@ const EVALUATION_JOB_IDENTIFIER: &str =
 const VALUE_FREE_SHAPES: &[&str] = &[
     ADVANCED_PROMPT_OPTIMIZATION_JOB_IDENTIFIER,
     AUTOMATED_REASONING_POLICY_TEST_CASE_ID,
+    AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_ID,
 ];
 
 /// Whether `pattern` is the expression a shape this service states by position alone
 /// declares.
 fn value_free_shape(pattern: &str) -> bool {
     VALUE_FREE_SHAPES.contains(&pattern)
+}
+
+/// `AutomatedReasoningPolicyBuildWorkflowType`'s value set as the MODEL declares it
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowType")`):
+/// reached as the `buildWorkflowType` label of a build workflow's start.
+const AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE: &[&str] = &[
+    "INGEST_CONTENT",
+    "REFINE_POLICY",
+    "IMPORT_POLICY",
+    "GENERATE_FIDELITY_REPORT",
+    "GENERATE_POLICY_SCENARIOS",
+    "RESOLVE_POLICY_AMBIGUITIES",
+    "ITERATIVELY_REFINE_POLICY",
+];
+
+/// The ENUMS whose refusals this service states by the member's position alone — the same
+/// recorded metadata [`VALUE_FREE_SHAPES`] holds, for the shapes that carry no `@pattern` to
+/// be identified by.
+///
+/// An enum is named here by the value set the MODEL declares for it, which is what an enum
+/// violation carries and how [`VALUE_LISTINGS`] identifies a listing's enum; so an entry
+/// reaches every operation, binding, member path and constraint class reaching that enum
+/// rather than the one a report happened to cite, and an enum whose membership changes in
+/// the model stops matching a stale entry.
+const VALUE_FREE_ENUMS: &[&[&str]] = &[AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE];
+
+/// Whether `values` is the set a shape this service states by position alone declares.
+fn value_free_enum(values: &[&str]) -> bool {
+    VALUE_FREE_ENUMS
+        .iter()
+        .any(|declared| orders_the_same_set(declared, values))
 }
 
 /// The SHAPES whose refusals this service QUOTES the value of wherever they are reached,
@@ -349,12 +442,13 @@ fn value_quoting_shape(pattern: &str) -> bool {
 }
 
 /// Whether a clause reported at `member_path` QUOTES the value the request carried there,
-/// given the `@pattern`s the shapes reached at that path declare (`declared`).
+/// given the `@pattern`s the shapes reached at that path declare (`declared`) and the
+/// enumerated value sets they admit (`admitted`).
 ///
 /// Two rules, in order:
 ///
 /// 1. the SHAPE decides it where this service is recorded stating that shape's refusals
-///    without a value ([`VALUE_FREE_SHAPES`]) or recorded QUOTING them
+///    without a value ([`VALUE_FREE_SHAPES`], [`VALUE_FREE_ENUMS`]) or recorded QUOTING them
 ///    ([`VALUE_QUOTING_SHAPES`]) — whatever constraint class failed, whatever
 ///    binding carried it, and whichever operation reached it. Only when EVERY shape the
 ///    clause can be about is such a shape: `declared` holds the expressions the clause's own
@@ -362,7 +456,8 @@ fn value_quoting_shape(pattern: &str) -> bool {
 ///    the ones the model declares at that path ([`DECLARED_PATTERNS`]) for a clause whose
 ///    violations carry none — so one member NAME the model declares over several shapes is
 ///    reported for the shape that failed, and keeps the binding rule below when its shape
-///    cannot be told apart;
+///    cannot be told apart. `admitted` is the same half for an enum, which declares no
+///    `@pattern`: the value sets the clause's own violations carried;
 /// 2. otherwise WHERE the service read the value decides it, which is what the model's HTTP
 ///    binding says: a member bound to the request URI — a `@httpLabel` path segment or a
 ///    `@httpQuery` parameter, the tokens the service reads off the request line — is quoted
@@ -371,7 +466,7 @@ fn value_quoting_shape(pattern: &str) -> bool {
 ///    one decision covers every constraint class reaching it; a member NESTED inside a body
 ///    structure is never URI-bound, so its path reaches this with no entry and is reported
 ///    by position.
-fn quotes_the_value(member_path: &str, declared: &[&str]) -> bool {
+fn quotes_the_value(member_path: &str, declared: &[&str], admitted: &[Vec<&str>]) -> bool {
     let model = DECLARED_PATTERNS.get(member_path);
     // The shapes the clause can be about: the ones its violations named, else the ones the
     // model declares at that path.
@@ -387,6 +482,9 @@ fn quotes_the_value(member_path: &str, declared: &[&str]) -> bool {
         if shapes.iter().all(|pattern| value_quoting_shape(pattern)) {
             return true;
         }
+    }
+    if !admitted.is_empty() && admitted.iter().all(|values| value_free_enum(values)) {
+        return false;
     }
     URI_BOUND_MEMBERS.contains(member_path)
 }
@@ -892,20 +990,31 @@ pub(crate) fn envelope(
         .map(|(path, failures)| (*path, element_constraint_set(path, failures).join(", ")))
         .collect();
 
-    // The SHAPES each member path can be reporting, as the `@pattern`s the violations
-    // themselves carry — which name the shape the request actually broke. Resolved once per
-    // path, so every clause about one member decides its subject the same way; a path whose
-    // violations carry no expression is left to the shapes the model declares there
-    // ([`quotes_the_value`]).
+    // The SHAPES each member path can be reporting, as the `@pattern`s and the enumerated
+    // value sets the violations themselves carry — which name the shape the request actually
+    // broke. Resolved once per path, so every clause about one member decides its subject
+    // the same way; a path whose violations carry neither is left to the shapes the model
+    // declares there ([`quotes_the_value`]).
     let mut declared: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut admitted: HashMap<&str, Vec<Vec<&str>>> = HashMap::new();
     for violation in violations {
         let (path, _) = collapsed(&violation.path);
-        if let ViolationKind::Pattern(pattern) = &violation.kind {
-            let patterns = declared.entry(path).or_default();
-            let pattern: &str = pattern;
-            if !patterns.contains(&pattern) {
-                patterns.push(pattern);
+        match &violation.kind {
+            ViolationKind::Pattern(pattern) => {
+                let patterns = declared.entry(path).or_default();
+                let pattern: &str = pattern;
+                if !patterns.contains(&pattern) {
+                    patterns.push(pattern);
+                }
             }
+            ViolationKind::EnumValue(allowed) => {
+                let values: Vec<&str> = allowed.iter().map(String::as_str).collect();
+                let sets = admitted.entry(path).or_default();
+                if !sets.contains(&values) {
+                    sets.push(values);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -950,6 +1059,7 @@ pub(crate) fn envelope(
                     quotes_value: quotes_the_value(
                         path,
                         declared.get(path).map(Vec::as_slice).unwrap_or_default(),
+                        admitted.get(path).map(Vec::as_slice).unwrap_or_default(),
                     ),
                     withheld: false,
                     // The list the request carried at this member, for a clause stated at a
@@ -1135,10 +1245,38 @@ mod tests {
         sets
     }
 
-    /// A listing orders a set this MODEL declares: it is a permutation of one of them, so
-    /// it can neither add a value the model does not admit nor drop one it does.
+    /// The member paths of this service's input shapes whose enum declares `values`, read
+    /// off the generated schemas the way [`DECLARED_PATTERNS`] is.
+    fn members_declaring_enum(values: &[&str]) -> Vec<String> {
+        let mut paths: Vec<String> = Vec::new();
+        for schema in input_schemas() {
+            for member in schema.members() {
+                let Some(name) = member.member_name() else {
+                    continue;
+                };
+                let Some(traits) = member.traits() else {
+                    continue;
+                };
+                let Some(allowed) = constraint_trait::<EnumTrait>(traits, &EnumTrait::TRAIT_ID)
+                else {
+                    continue;
+                };
+                let declared: Vec<&str> = allowed.values.to_vec();
+                let path = constraints::path::member(name);
+                if orders_the_same_set(&declared, values) && !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
+    /// A listing is ABOUT a set this MODEL declares — its declared half is a permutation of
+    /// one of them — and what it publishes holds every value that set does, so a listing can
+    /// drop no value the model admits and adds only the ones the live service is recorded
+    /// advertising.
     #[test]
-    fn every_listing_orders_a_value_set_this_model_declares() {
+    fn every_listing_is_about_a_value_set_this_model_declares() {
         let declared = declared_enum_sets();
         assert!(
             !declared.is_empty(),
@@ -1149,10 +1287,26 @@ mod tests {
             assert!(
                 declared
                     .iter()
-                    .any(|set| orders_the_same_set(listing, set)),
-                "case {listing:?}: a listing must order a value set this model declares, \
+                    .any(|set| orders_the_same_set(listing.declared, set)),
+                "case {listing:?}: a listing must be about a value set this model declares, \
                  and none of {declared:?} holds those values"
             );
+            for value in listing.declared {
+                assert!(
+                    listing.published.contains(value),
+                    "case {listing:?}: a listing publishes every value the model declares, \
+                     and {value:?} is missing"
+                );
+            }
+            let mut seen: Vec<&str> = Vec::new();
+            for value in listing.published {
+                assert!(
+                    !seen.contains(value),
+                    "case {listing:?}: a published set states each value once, got {value:?} \
+                     twice"
+                );
+                seen.push(value);
+            }
         }
     }
 
@@ -1171,7 +1325,7 @@ mod tests {
         for listing in VALUE_LISTINGS {
             let sharing: Vec<Vec<&str>> = declared_enum_sets()
                 .into_iter()
-                .filter(|set| orders_the_same_set(listing, set))
+                .filter(|set| orders_the_same_set(listing.declared, set))
                 .collect();
             assert_eq!(
                 sharing.len(),
@@ -1182,11 +1336,24 @@ mod tests {
         }
     }
 
-    /// A listing is resolved by the SET it orders, whatever order the set arrives in, and
-    /// an enum with no listing keeps the order it arrived in — the model's.
+    /// A listing is resolved by the set the MODEL declares for its enum, whatever order that
+    /// set arrives in, and an enum with no listing keeps the set and the order it arrived in
+    /// — the model's.
     #[test]
-    fn a_listing_is_applied_only_to_the_enum_whose_set_it_orders() {
+    fn a_listing_is_applied_only_to_the_enum_whose_set_it_is_about() {
         let retention_modes = ["default", "provider_data_share", "none", "aws_review", "inherit"];
+        // The one published set this service states a value the checked-in model does not
+        // declare in.
+        let build_workflow_types = [
+            "GENERATE_POLICY_SCENARIOS",
+            "GENERATE_FIDELITY_REPORT",
+            "REFINE_POLICY",
+            "IMPORT_POLICY",
+            "RESOLVE_POLICY_AMBIGUITIES",
+            "BUILD_FIXED_SCHEMA_POLICY",
+            "INGEST_CONTENT",
+            "ITERATIVELY_REFINE_POLICY",
+        ];
         // (case, the set as it arrives off a member schema, the order the clause states)
         let rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
             (
@@ -1239,6 +1406,26 @@ mod tests {
                 vec!["TEXT", "IMAGE", "EMBEDDING"],
             ),
             ("a single-valued enum", vec!["CreationTime"], vec!["CreationTime"]),
+            (
+                "the enum whose published set holds one value the model does not declare",
+                AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE.to_vec(),
+                build_workflow_types.to_vec(),
+            ),
+            (
+                "that enum's set arriving sorted",
+                {
+                    let mut sorted = AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE.to_vec();
+                    sorted.sort_unstable();
+                    sorted
+                },
+                build_workflow_types.to_vec(),
+            ),
+            (
+                "the set that enum PUBLISHES, arriving as an enum's own: no listing is about \
+                 it",
+                build_workflow_types.to_vec(),
+                build_workflow_types.to_vec(),
+            ),
         ];
         for (case, arriving, expected) in rows {
             let actual = listed(&arriving);
@@ -1382,8 +1569,26 @@ mod tests {
             );
             for path in reached {
                 assert!(
-                    !quotes_the_value(path, &[declared]),
+                    !quotes_the_value(path, &[declared], &[]),
                     "case {declared:?}: the entry must reach every member declaring it, \
+                     {path:?} quotes its value"
+                );
+            }
+        }
+        // The same, for an enum this service states by position alone: the member paths the
+        // model declares that enum at, read off the input schemas the way the pattern
+        // catalog is.
+        for admitted in VALUE_FREE_ENUMS {
+            let reached = members_declaring_enum(admitted);
+            assert!(
+                !reached.is_empty(),
+                "case {admitted:?}: no input member of this model declares that value set, \
+                 so the entry reaches nothing"
+            );
+            for path in reached {
+                assert!(
+                    !quotes_the_value(&path, &[], &[admitted.to_vec()]),
+                    "case {admitted:?}: the entry must reach every member declaring it, \
                      {path:?} quotes its value"
                 );
             }
@@ -1406,7 +1611,7 @@ mod tests {
             );
             for path in reached {
                 assert!(
-                    quotes_the_value(path, &[declared]),
+                    quotes_the_value(path, &[declared], &[]),
                     "case {declared:?}: the entry must reach every member declaring it, \
                      {path:?} states its position alone"
                 );
@@ -1425,47 +1630,82 @@ mod tests {
         let evaluation_job_identifier = EVALUATION_JOB_IDENTIFIER;
         let guardrail_identifier = "^(([a-z0-9]+)|(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:\
                                     [0-9]{12}:guardrail/[a-z0-9]+))$";
-        for (path, declared, quotes) in [
+        for (path, declared, admitted, quotes) in [
             // The recorded shapes: no value, whatever broke and wherever they are reached.
             (
                 "jobIdentifier",
                 vec![ADVANCED_PROMPT_OPTIMIZATION_JOB_IDENTIFIER],
+                vec![],
                 false,
             ),
             (
                 "jobIdentifiers",
                 vec![ADVANCED_PROMPT_OPTIMIZATION_JOB_IDENTIFIER],
+                vec![],
                 false,
             ),
             (
                 "testCaseId",
                 vec![AUTOMATED_REASONING_POLICY_TEST_CASE_ID],
+                vec![],
                 false,
             ),
+            (
+                "buildWorkflowId",
+                vec![AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_ID],
+                vec![],
+                false,
+            ),
+            // The recorded ENUM, named by the value set the violation carries.
+            (
+                "buildWorkflowType",
+                vec![],
+                vec![AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE.to_vec()],
+                false,
+            ),
+            // An enum in no catalog: the binding decides it.
+            (
+                "sortOrder",
+                vec![],
+                vec![vec!["Ascending", "Descending"]],
+                true,
+            ),
+            ("mode", vec![], vec![vec!["default", "none"]], false),
             // The same member NAMES over the shape this service is recorded QUOTING: the
             // value is stated in a URI label and in a body collection alike.
-            ("jobIdentifier", vec![evaluation_job_identifier], true),
-            ("jobIdentifiers", vec![evaluation_job_identifier], true),
+            (
+                "jobIdentifier",
+                vec![evaluation_job_identifier],
+                vec![],
+                true,
+            ),
+            (
+                "jobIdentifiers",
+                vec![evaluation_job_identifier],
+                vec![],
+                true,
+            ),
             // A shape in neither catalog: the binding decides it.
-            ("guardrailIdentifier", vec![guardrail_identifier], true),
+            ("guardrailIdentifier", vec![guardrail_identifier], vec![], true),
             // A clause whose violations carry no expression falls back to the shapes the
             // model declares at that path: unanimous for `testCaseId`, several for
             // `jobIdentifier`.
-            ("testCaseId", vec![], false),
-            ("jobIdentifier", vec![], true),
-            ("modelStatus", vec![], true),
-            ("maxResults", vec![], true),
-            ("sortOrder", vec![], true),
-            ("name", vec![], false),
-            ("modelSourceIdentifier", vec![], false),
-            ("inputDataConfig.s3InputDataConfig.s3Uri", vec![], false),
-            ("resourceArn", vec![], false),
+            ("testCaseId", vec![], vec![], false),
+            ("buildWorkflowId", vec![], vec![], false),
+            ("jobIdentifier", vec![], vec![], true),
+            ("modelStatus", vec![], vec![], true),
+            ("maxResults", vec![], vec![], true),
+            ("sortOrder", vec![], vec![], true),
+            ("name", vec![], vec![], false),
+            ("modelSourceIdentifier", vec![], vec![], false),
+            ("inputDataConfig.s3InputDataConfig.s3Uri", vec![], vec![], false),
+            ("resourceArn", vec![], vec![], false),
         ] {
-            let actual = quotes_the_value(path, &declared);
+            let actual = quotes_the_value(path, &declared, &admitted);
             assert_eq!(
                 actual, quotes,
-                "case {path:?} over {declared:?}: expected quotes_the_value {quotes}, got \
-                 {actual}"
+                "case {path:?} over {declared:?} and {admitted:?}: expected \
+                 quotes_the_value {quotes}, got {actual}"
             );
         }
     }

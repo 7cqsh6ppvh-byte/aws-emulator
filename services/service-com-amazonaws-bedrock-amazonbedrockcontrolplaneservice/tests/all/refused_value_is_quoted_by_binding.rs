@@ -19,7 +19,7 @@
 //!    identifier SHAPES this service is recorded reporting by position alone whatever their
 //!    binding, and the ones it is recorded QUOTING whatever their binding, are the rule of
 //!    `tests/all/refused_subject_follows_the_member_shape.rs` and are decided ahead of the
-//!    binding; no BODY row below reaches either, so each row's subject is the binding's.
+//!    binding; no row below reaches either, so each row's subject is the binding's.
 //! 2. **A reported `@pattern` is the expression the WHOLE value must match**: the model's
 //!    expression with the `^` / `$` at its ends stripped where it anchors the match, and
 //!    between the unconstrained runs a Smithy `@pattern`'s partial match admits — spelled
@@ -64,11 +64,6 @@ const CUSTOM_MODEL_NAME: &str = r"([0-9a-zA-Z][_-]?){1,63}";
 /// `^(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:evaluation-job/[a-z0-9]{12})$`.
 const EVALUATION_JOB_IDENTIFIER: &str =
     r"(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:evaluation-job/[a-z0-9]{12})";
-
-/// A well-formed `AutomatedReasoningPolicyArn` for the URI-label rows: the policy need not
-/// exist, since the constraint walk refuses the request before any handler reads state.
-const POLICY_ARN: &str =
-    "arn:aws:bedrock:us-west-2:000000000000:automated-reasoning-policy/abcdef123456";
 
 /// Where the service READ the value a clause reports, which is what decides the clause's
 /// subject.
@@ -138,7 +133,7 @@ fn tag_key_element_set() -> String {
 }
 
 /// The rows: the same two dimensions crossed — five bindings against four constraint
-/// classes, over nine operations.
+/// classes, over eight operations.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -181,7 +176,9 @@ fn rows() -> Vec<Row> {
         Row {
             // `query="operation"`, `GetGuardrail`: `guardrailVersion` is `@httpQuery` over
             // `GuardrailVersion`; `abc123` is inside `guardrailIdentifier`'s own pattern,
-            // so the version is the only thing the request breaks.
+            // so the version is the only thing the request breaks. An enum in a URI LABEL is
+            // the sibling suite's row: the one this model binds that way reaches a shape
+            // this service states by position alone, so the binding does not decide it.
             case: "GetGuardrail guardrailVersion: a pattern in the query string",
             method: "GET",
             path: "/guardrails/abc123?guardrailVersion=0".to_string(),
@@ -203,26 +200,6 @@ fn rows() -> Vec<Row> {
             read_from: ReadFrom::Uri,
             carried: "not-a-job-identifier".to_string(),
             requirement: pattern_requirement(EVALUATION_JOB_IDENTIFIER),
-        },
-        Row {
-            // `query="operation"`, `StartAutomatedReasoningPolicyBuildWorkflow`:
-            // `buildWorkflowType` is `@httpLabel` over the enum
-            // `AutomatedReasoningPolicyBuildWorkflowType` — an enum in a label.
-            case: "StartAutomatedReasoningPolicyBuildWorkflow buildWorkflowType: an enum in \
-                   a URI label",
-            method: "POST",
-            path: format!(
-                "/automated-reasoning-policies/{}/build-workflows/NOT_A_WORKFLOW_TYPE/start",
-                label(POLICY_ARN)
-            ),
-            body: Some(json!({})),
-            member: "buildWorkflowType",
-            read_from: ReadFrom::Uri,
-            carried: "NOT_A_WORKFLOW_TYPE".to_string(),
-            requirement: "Member must satisfy enum value set: [INGEST_CONTENT, REFINE_POLICY, \
-                          IMPORT_POLICY, GENERATE_FIDELITY_REPORT, GENERATE_POLICY_SCENARIOS, \
-                          RESOLVE_POLICY_AMBIGUITIES, ITERATIVELY_REFINE_POLICY]"
-                .to_string(),
         },
         Row {
             // `query="operation"`, `RegisterMarketplaceModelEndpoint`:

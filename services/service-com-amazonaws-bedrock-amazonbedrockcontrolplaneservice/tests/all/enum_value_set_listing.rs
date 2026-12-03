@@ -3,11 +3,11 @@
 //! WHERE the order of an enum-constraint clause's bracketed set comes from, driven
 //! end-to-end through the same `MultiServiceRouter` the emulator boots.
 //!
-//! One rule: **the bracketed set of an enum clause states the MEMBERSHIP the model declares
-//! in the order this service lists that enum's values, which is a property of the ENUM** —
+//! One rule: **the bracketed set of an enum clause states the value set this service
+//! PUBLISHES for that enum, in the order it lists them, which is a property of the ENUM** —
 //! so it is the same wherever that enum is reached and whatever else the request got wrong.
 //! The service's own listing is used for an enum it is observed to publish one for, and the
-//! model's declaration order for every enum it does not.
+//! model's own set in the model's own order for every enum it does not.
 //!
 //! `tests/all/enum_value_set_order.rs` pins the clause per member; these rows pin what makes
 //! the order a fact about the enum rather than about one surface, which is what says
@@ -17,7 +17,7 @@
 //!   through four list operations, `CreationTime` through two single-valued sort enums);
 //! * the set does not vary with where the value travels — a body member, a query-string
 //!   parameter, a URI LABEL, or a member of a structure nested in a list;
-//! * nor with the enum's size (one, two, three, four, six, seven and ten values), nor with
+//! * nor with the enum's size (one, two, three, four, six, eight and ten values), nor with
 //!   the value the request offends with;
 //! * a refusal reporting SEVERAL enum members states each one's own enum's listing, so one
 //!   clause's order never leaks into another's;
@@ -26,7 +26,11 @@
 //!
 //! Every expected set is cited from the model (`smithy_query(query="shape",shape=...)`), and
 //! each row also asserts the invariant that holds whatever the order is: the values stated
-//! are exactly the model's, none added and none dropped.
+//! are the ones the row's source names, none added and none dropped. For all but one enum
+//! that source is the model; the one exception is
+//! `AutomatedReasoningPolicyBuildWorkflowType`, whose published set holds a value the live
+//! service accepts and the checked-in model does not declare — the set in this clause is how
+//! a caller discovers what the service accepts, so what it states is the service's set.
 
 use std::collections::BTreeSet;
 
@@ -104,14 +108,24 @@ const APPLICATION_TYPE: &[&str] = &["ModelEvaluation", "RagEvaluation"];
 const MODEL_CUSTOMIZATION: &[&str] = &["FINE_TUNING", "CONTINUED_PRE_TRAINING", "DISTILLATION"];
 
 /// `AutomatedReasoningPolicyBuildWorkflowType` (`query="shape"`, shape
-/// `AutomatedReasoningPolicyBuildWorkflowType`), seven values, reached through a URI LABEL.
-const BUILD_WORKFLOW_TYPE: &[&str] = &[
-    "INGEST_CONTENT",
+/// `AutomatedReasoningPolicyBuildWorkflowType` declares `INGEST_CONTENT, REFINE_POLICY,
+/// IMPORT_POLICY, GENERATE_FIDELITY_REPORT, GENERATE_POLICY_SCENARIOS,
+/// RESOLVE_POLICY_AMBIGUITIES, ITERATIVELY_REFINE_POLICY`) — the one enum whose PUBLISHED
+/// set is not the checked-in model's: the recorded refusal advertises
+/// `BUILD_FIXED_SCHEMA_POLICY` beside those seven, in this order. Reached through a URI
+/// LABEL, whose enum this service states the refusals of by position alone, so the row below
+/// quotes nothing.
+///
+/// `pub(crate)` because `tests/all/build_workflow_refusal_wording.rs` states the same
+/// published set for the same enum rather than keeping a second copy of it.
+pub(crate) const BUILD_WORKFLOW_TYPE: &[&str] = &[
+    "GENERATE_POLICY_SCENARIOS",
+    "GENERATE_FIDELITY_REPORT",
     "REFINE_POLICY",
     "IMPORT_POLICY",
-    "GENERATE_FIDELITY_REPORT",
-    "GENERATE_POLICY_SCENARIOS",
     "RESOLVE_POLICY_AMBIGUITIES",
+    "BUILD_FIXED_SCHEMA_POLICY",
+    "INGEST_CONTENT",
     "ITERATIVELY_REFINE_POLICY",
 ];
 
@@ -158,13 +172,13 @@ fn clause_for(quoted: Option<&str>, member: &str, listed: &[&str]) -> String {
     )
 }
 
-/// That the set a clause stated holds exactly the values the model declares.
+/// That the set a clause stated holds exactly the values its source names.
 fn assert_membership(case: &str, message: &str, declared: &[&str]) {
     let stated: BTreeSet<String> = bracketed(case, message).into_iter().collect();
     let declared: BTreeSet<String> = declared.iter().map(|value| (*value).to_string()).collect();
     assert_eq!(
         stated, declared,
-        "case {case:?}: the set stated must hold exactly the values the model declares, got \
+        "case {case:?}: the set stated must hold exactly the values its source names, got \
          {message:?}"
     );
 }
@@ -177,8 +191,10 @@ struct Row {
     body: Option<Value>,
     /// The member path the clause is reported at.
     member: &'static str,
-    /// The value the request carries, when the clause quotes it: `Some` for a member the
-    /// model binds to the request URI, `None` for one the service reads out of the body.
+    /// The value the request carries, when the clause quotes it: `Some` where the subject
+    /// the member's shape and binding decide quotes it (a URI-bound member of an enum in
+    /// neither recorded catalogue), `None` where the clause states the position alone — the
+    /// rule of `tests/all/refused_subject_follows_the_member_shape.rs`, not this suite's.
     quoted: Option<&'static str>,
     /// The admitted values in the order the clause must list them.
     listed: &'static [&'static str],
@@ -361,8 +377,8 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             listed: MODEL_CUSTOMIZATION,
         },
         Row {
-            case: "StartAutomatedReasoningPolicyBuildWorkflow buildWorkflowType: seven \
-                   values, bound to a URI label",
+            case: "StartAutomatedReasoningPolicyBuildWorkflow buildWorkflowType: eight \
+                   published values, bound to a URI label",
             method: "POST",
             path: format!(
                 "/automated-reasoning-policies/{}/build-workflows/NOT_A_WORKFLOW_TYPE/start",
@@ -370,7 +386,7 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             ),
             body: Some(json!({})),
             member: "buildWorkflowType",
-            quoted: Some("NOT_A_WORKFLOW_TYPE"),
+            quoted: None,
             listed: BUILD_WORKFLOW_TYPE,
         },
         Row {
