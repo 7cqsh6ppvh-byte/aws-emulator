@@ -39,6 +39,40 @@ Actual (emulator): the positive control never completes. No message is ever rece
 
 Note on per-run values: the alarm name, namespace, topic ARN, queue URL/ARN and the StateReason strings are generated per run and are not part of the requirement — the requirement is that a differing-state SetAlarmState publishes one notification naming the alarm from the request with NewStateValue/NewStateReason taken from that request, gated on ActionsEnabled.
 
+## Resolution
+
+* Cause 1 of 1 — "a state transition forced by SetAlarmState invokes no configured AlarmAction" — is
+  DECLINED: the transition does invoke it, and this report's reading of WHERE the check stopped is
+  what does not hold. A forced transition's publish is made INSIDE the forcing call
+  (`src/ops/set_alarm_state.rs` forces the state under the store's lock and then settles the alarms
+  it moved with the lock released, before it answers), so the notification is on the subscribed
+  queue by the time `SetAlarmState` replies. The switch is written for every kind of alarm by the
+  one writer both `DisableAlarmActions` and `EnableAlarmActions` share
+  (`src/state/alarm_action_switch.rs::set_actions_enabled`) and read ONCE, at the transition, where
+  the record of what that transition owes is built (`src/state/alarm_actions.rs`), so a withheld
+  action is never queued and cannot be delivered late.
+  `core/router/tests/all/cloudwatch_client_forced_alarm_action_on_a_started_emulator.rs` already
+  drives this report's whole sequence against the BUILT BINARY with request authentication on and
+  passes in ~9 s including starting the process. The replay key's line sits in `_receive`, the
+  helper EVERY poll of the check goes through — the baseline poll, the absence hold and the
+  restored poll alike — so the trace does not say which poll was cut, and the check's own mandatory
+  waits (a baseline poll window and an absence window held for a wall-clock span) are what the
+  60 s per-check cap is spent on. The same reason is recorded for this trace id in
+  `issues/things-that-now-work/20261125T151059Z-cloudwatch-the-disablealarmactions-suppression-scenario-reaches-no-verdict.md`
+  and `issues/things-that-now-work/20261116T220552Z-cloudwatch-a-metric-alarm-forced-into-alarm-by.md`.
+* No handler changed, because each already implements the rule.
+* What this change adds is the one axis of that rule no suite reached: the LATE half of the
+  suppression contrast. Every sibling suite turns the switch off, reads the queue once, turns it
+  back on and forces the next transition immediately, so a notification the emulator remembered and
+  handed over a moment later — or one the alarm clock delivered on a re-evaluation after the switch
+  came back — is a failure none of them can see.
+  `core/router/tests/all/cloudwatch_suppressed_transition_is_never_delivered_late.rs` WATCHES the
+  subscribed queue across both: the suppressed state is held while the alarm's own evaluation falls
+  due over it again and again, and the restored switch is then left standing with nothing forced,
+  before the next transition is made at all. Its rows span which action list the firing transition
+  executes (`AlarmActions` on a move into `ALARM`, `OKActions` on a move into `OK`), the Region the
+  wiring lives in and how the subscribed queue's policy scopes its grant to SNS.
+
 ## Steps to Reproduce
 1. Create an SNS topic and an SQS queue; set a queue policy allowing Principal Service sns.amazonaws.com to sqs:SendMessage on the queue ARN with Condition ArnEquals aws:SourceArn = the topic ARN; subscribe the queue to the topic (Protocol=sqs, Endpoint=<queue ARN>).
 2. cloudwatch PutMetricAlarm: AlarmName=<name>, Namespace=<ns>, MetricName=Errors, Statistic=Average, Period=60, EvaluationPeriods=1, Threshold=1.0, ComparisonOperator=GreaterThanThreshold, AlarmActions=[<topic ARN>], TreatMissingData=missing.
