@@ -292,15 +292,85 @@ pub fn source_uri(bucket: &str, key: &str) -> String {
     format!("s3://{bucket}/{key}")
 }
 
+/// The `connectionConfiguration` member a managed connector that reads an object
+/// store names the container its documents live in.
+///
+/// RECORDED, not documented: `connectorParameters` is a free-form document the
+/// API reference describes as connector-specific, and this is the member the
+/// service's own responses carry a managed S3 connector's bucket in.
+pub const CONNECTOR_BUCKET_PARAMETER: &str = "bucketName";
+
+/// The container of an object store one pass over a data source's source
+/// enumerates, and the prefixes inside it that pass includes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CrawledBucket {
+    /// The bucket the documents live in.
+    bucket: String,
+    /// The prefixes the configuration includes; empty when it includes the whole
+    /// bucket.
+    prefixes: Vec<String>,
+}
+
+/// Where the documents of the data source `configuration` describes are read, or
+/// `None` for a configuration that names no source this service enumerates
+/// itself.
+///
+/// Two configurations name one: the SELF-MANAGED S3 data source, which carries
+/// the connection details itself — its `bucketArn` is the bucket and its
+/// `inclusionPrefixes` are the prefixes
+/// (`smithy_query(query="shape",shape="S3DataSourceConfiguration")`) — and the
+/// managed knowledge base connector whose connector is the S3 one
+/// ([`S3_DATA_SOURCE_TYPE`], read from the parameters the service runs the
+/// connector with, [`connector_kind`]), which names its bucket in the
+/// `connectionConfiguration` those parameters carry
+/// ([`CONNECTOR_BUCKET_PARAMETER`]) and no prefix of its own. Both are objects of
+/// the object store, so ONE crawl answers for both and a document of either is
+/// addressed by where that object lives.
+///
+/// A connector that reads a source outside this emulator names no such container,
+/// so nothing here enumerates it: the job accounts for the documents the store
+/// already holds for that data source instead
+/// (`ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState::pushed_ingestion_outcome`).
+fn crawled_bucket(configuration: &DataSourceConfiguration) -> Option<CrawledBucket> {
+    if let Some(s3) = configuration.s3_configuration.as_ref() {
+        return Some(CrawledBucket {
+            bucket: data_source_bucket(&s3.bucket_arn)?.to_string(),
+            prefixes: s3.inclusion_prefixes.clone().unwrap_or_default(),
+        });
+    }
+    if connector_kind(configuration).as_deref() != Some(S3_DATA_SOURCE_TYPE) {
+        return None;
+    }
+    let parameters = configuration
+        .managed_knowledge_base_connector_configuration
+        .as_ref()?
+        .connector_parameters
+        .as_ref()
+        .and_then(connector_parameter_members)?;
+    let Some(Document::Object(connection)) = parameters.get(CONNECTOR_CONNECTION_PARAMETER) else {
+        return None;
+    };
+    let Some(Document::String(bucket)) = connection.get(CONNECTOR_BUCKET_PARAMETER) else {
+        return None;
+    };
+    Some(CrawledBucket {
+        bucket: bucket.clone(),
+        // The connector reads the bucket its connection names; its own parameters
+        // carry no prefix inside it.
+        prefixes: Vec::new(),
+    })
+    .filter(|crawled| !crawled.bucket.is_empty())
+}
+
 /// The source documents of the data source `configuration` describes, read in
 /// the service that owns them, each with the vector of its text in `dimension`
 /// values — the dimension of the store that will answer a retrieval of them
 /// (`None` to compute no vector at all). `None` when the configuration
-/// names no source this service enumerates.
+/// names no source this service enumerates ([`crawled_bucket`]).
 ///
-/// Only the objects under one of the configured `inclusionPrefixes` are taken
-/// where the configuration lists any — they are "a list of S3 prefixes to
-/// include certain files or content" — and the whole bucket where it lists none.
+/// Only the objects under one of the configured prefixes are taken where the
+/// configuration lists any — they are "a list of S3 prefixes to include certain
+/// files or content" — and the whole container where it lists none.
 ///
 /// A data source holds at most [`DOCUMENT_QUOTA`] documents, which is what
 /// bounds what one crawl takes into this process however many objects the bucket
@@ -314,9 +384,8 @@ pub fn crawl_data_source<Eng: Send + Sync + 'static>(
     configuration: &DataSourceConfiguration,
     dimension: Option<i32>,
 ) -> Option<CrawledSource> {
-    let s3 = configuration.s3_configuration.as_ref()?;
-    let bucket = data_source_bucket(&s3.bucket_arn)?;
-    let prefixes = s3.inclusion_prefixes.clone().unwrap_or_default();
+    let CrawledBucket { bucket, prefixes } = crawled_bucket(configuration)?;
+    let bucket = bucket.as_str();
     // "A list of S3 prefixes to include certain files or content": where the
     // configuration lists any, only the objects under one of them are the data
     // source's source, and where it lists none the whole bucket is.

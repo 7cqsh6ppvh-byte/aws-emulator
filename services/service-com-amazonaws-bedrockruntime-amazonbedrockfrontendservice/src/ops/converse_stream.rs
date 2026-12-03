@@ -176,10 +176,9 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             }
         };
         if !model.supports_converse {
-            return Err(validation(format!(
-                "The model {} does not support the Converse API.",
-                model.model_id
-            )));
+            return Err(validation(
+                crate::state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
+            ));
         }
         // The preconditions `Converse` decides too, over the submitted
         // conversation and before anything is generated for it: it OPENS on a

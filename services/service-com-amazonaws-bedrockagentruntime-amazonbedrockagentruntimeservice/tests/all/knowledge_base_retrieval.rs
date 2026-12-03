@@ -68,6 +68,10 @@ const VECTOR_DATA_TYPE: &str = "float32";
 /// The terminal `IngestionJobStatus` a job that finished reports.
 const INGESTION_JOB_COMPLETE: &str = "COMPLETE";
 
+/// The one `DataSourceStatus` the model documents as ready for ingestion, which a start
+/// waits for.
+const DATA_SOURCE_AVAILABLE: &str = "AVAILABLE";
+
 /// How long a setup waits for an ingestion job to reach [`INGESTION_JOB_COMPLETE`]: far
 /// above the spans the Bedrock Agent plane's clock owes a job it accepted
 /// (`INGESTION_JOB_START_SPAN` + `INGESTION_JOB_RUN_SPAN`), so a loaded host converges too.
@@ -230,6 +234,98 @@ impl Emulator {
             .as_str()
             .unwrap_or_else(|| panic!("setup: no dataSourceId in {body:?}"))
             .to_string()
+    }
+
+    /// Create a service-managed knowledge base — the kind whose vector store the SERVICE
+    /// provisions, which therefore names no `storageConfiguration` of its own — and answer
+    /// its minted id.
+    pub(crate) async fn managed_knowledge_base(&self, name: &str) -> String {
+        let (status, body) = call(
+            &self.router,
+            "PUT",
+            "/knowledgebases/",
+            json!({
+                "name": name,
+                "roleArn": KB_ROLE,
+                "knowledgeBaseConfiguration": {
+                    "type": "MANAGED",
+                    "managedKnowledgeBaseConfiguration": { "embeddingModelType": "MANAGED" },
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "setup: expected CreateKnowledgeBase -> 202, got {status} {body:?}"
+        );
+        body["knowledgeBase"]["knowledgeBaseId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("setup: no knowledgeBaseId in {body:?}"))
+            .to_string()
+    }
+
+    /// Attach the data source a SERVICE-MANAGED knowledge base takes — one the service
+    /// connects to its source itself — over `bucket`, and answer its minted id.
+    pub(crate) async fn managed_data_source(
+        &self,
+        knowledge_base_id: &str,
+        name: &str,
+        bucket: &str,
+    ) -> String {
+        let (status, body) = call(
+            &self.router,
+            "PUT",
+            &format!("/knowledgebases/{knowledge_base_id}/datasources/"),
+            json!({
+                "name": name,
+                "dataSourceConfiguration": {
+                    "type": "MANAGED_KNOWLEDGE_BASE_CONNECTOR",
+                    "managedKnowledgeBaseConnectorConfiguration": {
+                        "connectorParameters": {
+                            "type": "S3",
+                            "version": "1",
+                            "connectionConfiguration": { "bucketName": bucket },
+                        },
+                    },
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: expected CreateDataSource -> 200, got {status} {body:?}"
+        );
+        body["dataSource"]["dataSourceId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("setup: no dataSourceId in {body:?}"))
+            .to_string()
+    }
+
+    /// Read the data source until the plane reports it ready for ingestion — the CONDITION
+    /// a start depends on, rather than a fixed wait.
+    pub(crate) async fn data_source_ready(&self, knowledge_base_id: &str, data_source_id: &str) {
+        let deadline = std::time::Instant::now() + INGESTION_DEADLINE;
+        loop {
+            let (status, body) = call(
+                &self.router,
+                "GET",
+                &format!("/knowledgebases/{knowledge_base_id}/datasources/{data_source_id}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "setup: expected GetDataSource -> 200, got {status} {body:?}"
+            );
+            if body["dataSource"]["status"].as_str() == Some(DATA_SOURCE_AVAILABLE) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "setup: expected the data source to reach {DATA_SOURCE_AVAILABLE:?}, got {body:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
     }
 
     /// Start one ingestion job WITHOUT waiting for it, and answer its minted id.

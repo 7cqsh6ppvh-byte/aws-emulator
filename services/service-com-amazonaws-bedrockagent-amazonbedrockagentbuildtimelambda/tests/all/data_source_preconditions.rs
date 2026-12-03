@@ -706,38 +706,57 @@ async fn an_ingestion_job_is_refused_on_a_data_source_whose_status_does_not_serv
         .data_source_id(&managed_kb, connector_over_an_external_source("gate-creating"))
         .await;
     let case = "a data source whose connector's connection is still being brought up";
-    let refused = emulator.start_ingestion_job(&managed_kb, &creating).await;
-    let named = refused_status(case, &refused);
-    assert!(
-        ["CREATING", "FAILED"].contains(&named.as_str()),
-        "case {case}: expected the refusal to name the transient status a create leaves a \
-         connector in or the one it settles at, got {named:?} in {refused:?}"
-    );
-    assert_eq!(
-        emulator.ingestion_job_count(&managed_kb, &creating).await,
-        0,
-        "case {case}: a refused start begins no job"
-    );
+    // Read the status the data source is actually in FIRST, so what is asserted is the one
+    // outcome that status implies rather than whichever branch the clock happened to take.
+    let reported = emulator
+        .get_data_source(&managed_kb, &creating)
+        .await
+        .data_source_status();
+    if reported == READY_FOR_INGESTION {
+        let started = emulator.start_ingestion_job(&managed_kb, &creating).await;
+        assert_eq!(
+            started.status, 202,
+            "case {case}: a data source the clock had settled ready serves the start, got \
+             {started:?}"
+        );
+        assert_eq!(
+            emulator.ingestion_job_count(&managed_kb, &creating).await,
+            1,
+            "case {case}: the accepted start leaves one job behind"
+        );
+    } else {
+        let refused = emulator.start_ingestion_job(&managed_kb, &creating).await;
+        let named = refused_status(case, &refused);
+        assert_eq!(
+            named, reported,
+            "case {case}: expected the refusal to name the status the data source reports, \
+             got {named:?} in {refused:?}"
+        );
+        assert_eq!(
+            emulator.ingestion_job_count(&managed_kb, &creating).await,
+            0,
+            "case {case}: a refused start begins no job"
+        );
 
-    // Once the clock has settled that connection's outcome the data source is
-    // FAILED, and the refusal names that status.
-    let case = "a data source whose connector's connection did not come up";
-    emulator
-        .data_source_in_status(case, &managed_kb, &creating, "FAILED")
-        .await;
-    let refused = emulator.start_ingestion_job(&managed_kb, &creating).await;
-    assert_refusal(
-        case,
-        "ConflictException",
-        409,
-        "You cannot start an ingestion job on a data source with status FAILED.",
-        &refused,
-    );
-    assert_eq!(
-        emulator.ingestion_job_count(&managed_kb, &creating).await,
-        0,
-        "case {case}: a refused start begins no job"
-    );
+        // Once the clock has settled that connection's outcome the data source is
+        // ready to be ingested from — a create tests no connection to the source a
+        // connector names, so nothing about the stored configuration has failed —
+        // and the start the transient status refused is served.
+        let case = "a data source whose connector's connection has been brought up";
+        emulator
+            .data_source_in_status(case, &managed_kb, &creating, "AVAILABLE")
+            .await;
+        let started = emulator.start_ingestion_job(&managed_kb, &creating).await;
+        assert_eq!(
+            started.status, 202,
+            "case {case}: expected StartIngestionJob -> 202, got {started:?}"
+        );
+        assert_eq!(
+            emulator.ingestion_job_count(&managed_kb, &creating).await,
+            1,
+            "case {case}: the accepted start leaves one job behind"
+        );
+    }
 
     // An accepted update leaves the data source in the transient status the
     // service applies the change in: either the start is refused naming that

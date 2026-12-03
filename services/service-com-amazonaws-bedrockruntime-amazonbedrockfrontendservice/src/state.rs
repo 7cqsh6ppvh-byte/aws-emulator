@@ -924,6 +924,17 @@ pub fn absent_resource_message(model_id: &str) -> String {
 /// model it offers.
 pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str = "The provided model identifier is invalid.";
 
+/// The service's fixed message for a call to the Converse API naming a model that API
+/// does not serve ([`ModelEntry::supports_converse`]): a model that is not a text or chat
+/// model is outside what the action accepts, whatever the conversation asks of it.
+///
+/// ONE spelling for both surfaces of that API — `Converse` and `ConverseStream` — and for
+/// every caller that reaches it on a client's behalf, so a client matching the rule matches
+/// one sentence.
+pub const CONVERSE_UNSUPPORTED_MODEL_MESSAGE: &str =
+    "This action doesn't support the model that you provided. Try again with a supported \
+     text or chat model.";
+
 /// The service's message for a model id whose model has reached end of life
 /// ("Model lifecycle" in the Amazon Bedrock User Guide).
 pub const END_OF_LIFE_MESSAGE: &str = "This model version has reached the end of its life. \

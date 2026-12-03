@@ -203,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The status the updated configuration settles at, by the same rule the
         // create settles one by: the outcome belongs to the configuration, not
         // to the call that stored it.
-        let settled = crate::state::settled_data_source_status(&data_source_configuration);
+        let settled = crate::state::settled_data_source_status();
 
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();

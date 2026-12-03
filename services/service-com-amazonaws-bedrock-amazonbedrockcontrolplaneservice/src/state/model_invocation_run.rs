@@ -625,12 +625,11 @@ fn converse_output(model: &runtime::ModelEntry, model_input: &Value) -> Result<V
         return Err(no_inference_message(model));
     }
     // Not every base model is served by the Converse API, and the operation refuses one
-    // that is not — so a record addressed to such a model is one that failed to process.
+    // that is not — so a record addressed to such a model is one that failed to process,
+    // and the reason it reports is that API's own sentence for the class, stated once in
+    // the plane that owns it.
     if !model.supports_converse {
-        return Err(format!(
-            "The model {} does not support the Converse API.",
-            model.model_id
-        ));
+        return Err(runtime::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string());
     }
     let messages = model_input
         .get("messages")

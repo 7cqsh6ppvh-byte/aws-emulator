@@ -1978,8 +1978,11 @@ pub enum DataSourceStatus {
     /// once [`DATA_SOURCE_VALIDATION_SPAN`] has elapsed, the same outcome the
     /// same configuration takes at create time.
     Updating,
-    /// The connection to the source the data source's connector names did not
-    /// come up, so the data source serves no ingestion.
+    /// A modelled `DataSourceStatus` value nothing in this slice reaches: it is
+    /// the status of a data source whose own creation did not complete, and
+    /// every configuration this service accepts is stored and settles ready
+    /// ([`settled_data_source_status`]). A data source in it serves no
+    /// ingestion.
     Failed,
     /// `DeleteDataSource` accepted, or the deletion of the knowledge base that
     /// contains it — the modelled `DataSource$status` documents this as the
@@ -2023,24 +2026,22 @@ pub fn ingestion_blocked_by_status_message(status: DataSourceStatus) -> String {
     )
 }
 
-/// The status a data source whose EFFECTIVE configuration is `configuration`
-/// settles at once the clock has made the outcome of that configuration due.
+/// The status a data source the service STORED settles at once the clock has
+/// made the outcome of storing it due.
 ///
-/// A data source the service has nothing to connect out for is ready to be
-/// ingested from, which is what the modelled `DataSource$status` documents
-/// `AVAILABLE` as. One whose connector has a source outside the service to
-/// reach settles at `FAILED`: this emulator runs no connector, so that
-/// connection never comes up, and reporting the data source ready to ingest
-/// from a source nothing ever read would be a readiness it does not have.
+/// Every data source the service stored settles ready to be ingested from,
+/// which is what the modelled `DataSource$status` documents `AVAILABLE` as: a
+/// create tests no connection to the source a connector names — whether that
+/// source answers, and what it offers, is an ingestion job's to report — so
+/// nothing about a configuration this service accepted has failed by the time
+/// its status settles. `FAILED` is the status of a data source whose own
+/// creation did not complete, which is not an outcome a stored configuration
+/// reaches.
 ///
-/// The outcome is the configuration's, not the call's, so a create and an
-/// update that store the same configuration settle at the same status.
-pub fn settled_data_source_status(configuration: &DataSourceConfiguration) -> DataSourceStatus {
-    if connects_to_an_external_source(configuration) {
-        DataSourceStatus::Failed
-    } else {
-        DataSourceStatus::Available
-    }
+/// Stated here rather than at each call site, so the create and the update that
+/// store a configuration settle it the same way.
+pub fn settled_data_source_status() -> DataSourceStatus {
+    DataSourceStatus::Available
 }
 
 /// Whether a knowledge base whose `knowledgeBaseConfiguration.type` is

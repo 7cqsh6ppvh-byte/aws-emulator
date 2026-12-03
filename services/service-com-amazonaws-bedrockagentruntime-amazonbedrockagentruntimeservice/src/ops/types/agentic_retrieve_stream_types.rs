@@ -174,16 +174,42 @@ pub struct AgenticRetrieveBedrockGuardrailConfiguration {
     pub guardrail_version: String,
 }
 
-/// The AgentCore memory a retrieval reads, declared for its PRESENCE: this emulator holds
-/// no such memory, so a request naming one is refused and its namespaces are never read.
+/// The AgentCore memory a retrieval reads. `sessionBinding` and `retrievalConfigs` are the
+/// two legs the configuration is only complete with one of, so both are declared: which
+/// refusal a request earns depends on which of them it carries.
 #[smithy_macros::smithy(
-    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryConfiguration",
-    unsupported = ["sessionBinding", "retrievalConfigs"]
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryConfiguration"
 )]
 #[derive(Debug, Clone, Default)]
 pub struct AgenticRetrieveMemoryConfiguration {
     pub memory_id: String,
+    pub session_binding: Option<AgenticRetrieveMemorySessionBinding>,
+    pub retrieval_configs: Option<Vec<AgenticRetrieveMemoryRetrievalConfig>>,
     pub persistence_mode: Option<String>,
+}
+
+/// The short-term memory session such a configuration continues.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemorySessionBinding"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveMemorySessionBinding {
+    pub actor_id: String,
+    pub session_id: String,
+}
+
+/// One long-term memory namespace such a configuration retrieves from, declared for its
+/// PRESENCE: this emulator holds no AgentCore memory, so the filters one would narrow a
+/// memory retrieval by are never read.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveMemoryRetrievalConfig",
+    unsupported = ["metadataFilters"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveMemoryRetrievalConfig {
+    pub namespace: Option<String>,
+    pub namespace_path: Option<String>,
+    pub strategy_id: Option<String>,
 }
 
 /// The retrieval instruction a request applies.
@@ -267,4 +293,78 @@ pub struct AgenticRetrieveCitationReference {
 #[derive(Debug, Clone, Default)]
 pub struct AgenticRetrieveResponseEvent {
     pub text: String,
+}
+
+/// The `traceEvent` member of the response stream: ONE step the retrieval took, as the
+/// agent took it.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveTraceEvent")]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveTraceEvent {
+    pub id: String,
+    pub timestamp: i64,
+    pub attributes: AgenticRetrieveTraceEventAttributes,
+}
+
+/// What one such step reports. The members a step of THIS service never has are
+/// unsupported: no guardrail is evaluated and no retrieval instruction is applied here, so
+/// neither a warning nor an applied instruction can be reported.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveTraceEventAttributes",
+    unsupported = ["warnings", "appliedInstruction"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveTraceEventAttributes {
+    pub step: String,
+    pub status: String,
+    pub message: String,
+    pub actions: Option<Vec<AgenticRetrieveAction>>,
+    pub failures: Option<Vec<AgenticRetrieveFailure>>,
+    pub retrieval_metadata: Option<Vec<AgenticRetrieveSourceMetadata>>,
+    pub retrieval_response: Option<Vec<AgenticRetrieveTraceResultItem>>,
+}
+
+/// One failure a step ran into, which is what stopped it.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveFailure")]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveFailure {
+    pub message: String,
+}
+
+/// One action a step took. Only the retrieve leg is declared: this service expands no full
+/// document, reads no AgentCore memory and runs no agent-generated code, so no step of it
+/// takes an action of any other kind.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveAction",
+    unsupported = ["fullDocumentExpansion", "memoryRetrieve", "codeExecution"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveAction {
+    pub retrieve: Option<AgenticRetrieveActionDetails>,
+}
+
+/// What one retrieve action read: the query it ran and the retrievers it ran it against.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveActionDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveActionDetails {
+    pub input_query: AgenticRetrieveMessageContent,
+    pub source_retrievers: Vec<AgenticRetrieveSourceRetriever>,
+}
+
+/// One source a step read, and what kind of source it is.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveSourceMetadata")]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveSourceMetadata {
+    pub identifier: Option<String>,
+    pub retrieval_type: Option<String>,
+}
+
+/// One item a step's retrieval returned, as the trace reports it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentruntime#AgenticRetrieveTraceResultItem"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticRetrieveTraceResultItem {
+    pub content: Option<RetrievalContent>,
+    pub metadata: Option<std::collections::HashMap<String, ::aws_smithy_types::Document>>,
+    pub source_retriever: Option<AgenticRetrieveSourceRetriever>,
 }

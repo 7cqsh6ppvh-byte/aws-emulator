@@ -364,16 +364,39 @@ pub fn resolve_knowledge_base<Eng: Send + Sync + 'static>(
     engine: &Eng,
     knowledge_base_id: &str,
 ) -> Result<(), RetrievalRefusal> {
+    knowledge_base_kind(engine, knowledge_base_id).map(|_| ())
+}
+
+/// The `knowledgeBaseConfiguration.type` of the knowledge base `knowledge_base_id` names:
+/// which KIND of knowledge base it is, which is what decides where its content lives and
+/// which reads it serves.
+///
+/// Resolved exactly as [`resolve_knowledge_base`] resolves the resource itself, so an
+/// operation that admits only some kinds answers the same refusal for a knowledge base that
+/// is not there as one that reads every kind.
+///
+/// READ-ONLY for everything a later caller can observe; the one write on its path is the
+/// Bedrock Agent plane materialising the status transitions its own clock had already made
+/// due, which is owed whether or not anybody called.
+pub fn knowledge_base_kind<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    knowledge_base_id: &str,
+) -> Result<String, RetrievalRefusal> {
     let Some(agent) = agent_state::service_state(engine) else {
         return Err(RetrievalRefusal::StoreUnavailable);
     };
     let mut agent = agent.lock();
     agent.materialise_due_transitions(SystemTime::now());
-    if agent.live_knowledge_base(knowledge_base_id).is_none() {
+    let Some(knowledge_base) = agent.live_knowledge_base(knowledge_base_id) else {
         return Err(RetrievalRefusal::UnknownKnowledgeBase);
-    }
-    Ok(())
+    };
+    Ok(knowledge_base.knowledge_base_configuration.r#type.clone())
 }
+
+/// The one `knowledgeBaseConfiguration.type` whose vector store the SERVICE provisions and
+/// queries, which is therefore the kind a read the service runs the retrieval agent for
+/// serves (`agent_state::MANAGED_KNOWLEDGE_BASE_TYPE`).
+pub const SERVICE_MANAGED_KNOWLEDGE_BASE_KIND: &str = agent_state::MANAGED_KNOWLEDGE_BASE_TYPE;
 
 /// The chunks of `knowledge_base_id` nearest to `query`, most relevant first, at most
 /// `keep` of them, and only those whose own metadata `filter` admits.
@@ -439,17 +462,27 @@ pub fn nearest_chunks<Eng: Send + Sync + 'static>(
 /// values the vectors of its chunks carry.
 ///
 /// `None` for a knowledge base whose binding names no index of any store this emulator
-/// serves: what such a knowledge base holds is read from the ingestion record of the plane
-/// that took it in, because no API here writes the store it names. A knowledge base that
-/// names no vector store at all, and one whose S3 Vectors configuration names no index —
-/// the one binding this plane resolves to an index from the configuration alone, and the one
-/// a knowledge base is only as created as, since its create resolves it against that store —
-/// holds its content nowhere this plane can read, which is refused rather than answered
-/// empty.
+/// serves, and for one whose store the SERVICE manages: what such a knowledge base holds is
+/// read from the ingestion record of the plane that took it in, because no API here writes
+/// the store it names ([`service_manages_the_store`]). A knowledge base that was to name a
+/// vector store of its own and names none, and one whose S3 Vectors configuration names no
+/// index — the one binding this plane resolves to an index from the configuration alone, and
+/// the one a knowledge base is only as created as, since its create resolves it against that
+/// store — holds its content nowhere this plane can read, which is refused rather than
+/// answered empty.
 fn bound_index(
     knowledge_base: &agent_state::KnowledgeBaseRecord,
 ) -> Result<(Option<agent_state::BoundVectorIndex>, i32), RetrievalRefusal> {
     let Some(storage) = knowledge_base.storage_configuration.as_ref() else {
+        // A knowledge base whose vector store the SERVICE itself provisions and queries
+        // carries no customer `storageConfiguration` at all, by design: its content lives
+        // in the store the service manages, which here is the record the ingestion that
+        // took each document in wrote ([`nearest_recorded_chunks`]). So such a knowledge
+        // base is READ rather than refused — the refusal below is for a knowledge base
+        // that was supposed to name a store of its own and names none this plane can read.
+        if service_manages_the_store(knowledge_base) {
+            return Ok((None, agent_state::record_dimension(knowledge_base)));
+        }
         return Err(RetrievalRefusal::UnreachableVectorStore(
             "a knowledge base with no vector store".to_string(),
         ));
@@ -463,6 +496,18 @@ fn bound_index(
         ));
     }
     Ok((bound, agent_state::record_dimension(knowledge_base)))
+}
+
+/// Whether the vector store `knowledge_base`'s content lives in is the SERVICE's own rather
+/// than one the customer configured.
+///
+/// A service-managed knowledge base is provisioned with its store by the service, which also
+/// queries it, so it carries no `storageConfiguration` to resolve: the build-time plane's
+/// `CreateKnowledgeBase` requires one only of the self-managed vector kind
+/// (`agent_state::knowledge_base_configuration_problem`). Every other kind names a store of
+/// its own, and the kind is what says which.
+fn service_manages_the_store(knowledge_base: &agent_state::KnowledgeBaseRecord) -> bool {
+    knowledge_base.knowledge_base_configuration.r#type == SERVICE_MANAGED_KNOWLEDGE_BASE_KIND
 }
 
 /// The page of chunks the knowledge base's own ingestion record answers for `query`.
@@ -535,6 +580,29 @@ fn page_of_chunks<Candidate>(
         chunks.push(read);
     }
     chunks
+}
+
+/// The identity of the DOCUMENT one chunk came from, as the knowledge base that took it in
+/// addresses one: the `s3://` URI of the object a crawled document was read from, and the
+/// id a document pushed straight into a custom data source was ingested under — the two
+/// forms [`location_of`] reports as the chunk's location.
+///
+/// `None` for a chunk whose location names neither, so nothing is invented for a document
+/// this plane cannot address.
+pub fn document_identity(chunk: &RetrievedChunk) -> Option<String> {
+    if let Some(uri) = chunk
+        .location
+        .s3_location
+        .as_ref()
+        .and_then(|location| location.uri.clone())
+    {
+        return Some(uri);
+    }
+    chunk
+        .location
+        .custom_document_location
+        .as_ref()
+        .and_then(|location| location.id.clone())
 }
 
 /// The `DependencyFailedException` message a retrieval answers when the knowledge base's

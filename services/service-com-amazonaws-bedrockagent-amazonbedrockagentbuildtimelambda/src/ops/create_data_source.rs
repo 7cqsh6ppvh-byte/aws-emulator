@@ -213,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let connects_out = crate::state::connects_to_an_external_source(&data_source_configuration);
         // The status this configuration settles at, by the rule every call that
         // stores a configuration settles it by.
-        let settled = crate::state::settled_data_source_status(&data_source_configuration);
+        let settled = crate::state::settled_data_source_status();
 
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();

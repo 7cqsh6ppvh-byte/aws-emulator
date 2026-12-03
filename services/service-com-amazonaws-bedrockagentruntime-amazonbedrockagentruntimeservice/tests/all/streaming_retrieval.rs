@@ -69,7 +69,7 @@ const TEXT_MEDIA_TYPE: &str = "text/plain";
 /// One HTTP answer, with the headers and the raw body a streaming response needs.
 pub(crate) struct StreamReply {
     pub(crate) status: u16,
-    content_type: String,
+    pub(crate) content_type: String,
     /// The modelled response headers, as the client reads them.
     headers: Vec<(String, String)>,
     pub(crate) body: Bytes,
@@ -176,17 +176,21 @@ pub(crate) async fn stream_post(
     }
 }
 
-/// The suite's knowledge base over one ingested S3 data source, and the passages it holds.
+/// The suite's knowledge bases over the same ingested objects, and the passages they hold.
 pub(crate) struct Knowledge {
     emulator: Emulator,
+    /// The self-managed vector knowledge base `RetrieveAndGenerateStream` reads.
     pub(crate) knowledge_base_id: String,
-    /// Every passage the knowledge base holds: a chunk's text is the whitespace-collapsed
+    /// The SERVICE-MANAGED knowledge base `AgenticRetrieveStream` reads: the one kind that
+    /// operation serves, since the agent plans over the store the service manages.
+    pub(crate) agentic_knowledge_base_id: String,
+    /// Every passage the knowledge bases hold: a chunk's text is the whitespace-collapsed
     /// text of the object it was read from.
     passages: Vec<String>,
 }
 
 impl Knowledge {
-    /// One emulator holding a knowledge base over the three ingested objects.
+    /// One emulator holding both knowledge bases over the three ingested objects.
     pub(crate) async fn new(index: &str) -> Self {
         let emulator = Emulator::new(index);
         for (key, text) in SOURCES {
@@ -197,9 +201,21 @@ impl Knowledge {
             .data_source(&knowledge_base_id, "plant", BUCKET, None)
             .await;
         emulator.ingest(&knowledge_base_id, &data_source).await;
+
+        let agentic_knowledge_base_id = emulator.managed_knowledge_base("plant-managed").await;
+        let managed_source = emulator
+            .managed_data_source(&agentic_knowledge_base_id, "plant-managed", BUCKET)
+            .await;
+        emulator
+            .data_source_ready(&agentic_knowledge_base_id, &managed_source)
+            .await;
+        emulator
+            .ingest(&agentic_knowledge_base_id, &managed_source)
+            .await;
         Self {
             emulator,
             knowledge_base_id,
+            agentic_knowledge_base_id,
             passages: SOURCES
                 .iter()
                 .map(|(_, text)| collapsed(text))
@@ -361,7 +377,7 @@ async fn an_enum_member_outside_its_value_set_is_refused_with_the_constraint_cla
 #[tokio::test]
 async fn a_knowledge_base_the_plane_does_not_hold_is_refused_as_not_found() {
     let knowledge = Knowledge::new("not-found").await;
-    let held = knowledge.knowledge_base_id.clone();
+    let agentic_held = knowledge.agentic_knowledge_base_id.clone();
 
     // (case, the identifier the refusal must name, the agentic request, the generate
     // request) — the second is `None` where the shape of the row has no counterpart there.
@@ -387,7 +403,10 @@ async fn a_knowledge_base_the_plane_does_not_hold_is_refused_as_not_found() {
             "KBNOTFOUND",
             agentic_request(
                 "launch code",
-                json!([retriever(&held, None), retriever("KBNOTFOUND", None)]),
+                json!([
+                    retriever(&agentic_held, None),
+                    retriever("KBNOTFOUND", None)
+                ]),
                 json!({}),
             ),
             None,
@@ -486,7 +505,10 @@ async fn an_agentic_retrieval_streams_the_chunks_the_knowledge_base_holds() {
         }
         let body = agentic_request(
             "hydraulic pump service interval",
-            json!([retriever(&knowledge.knowledge_base_id, row.overrides.clone())]),
+            json!([retriever(
+                &knowledge.agentic_knowledge_base_id,
+                row.overrides.clone()
+            )]),
             extra,
         );
         let reply = knowledge.agentic(body).await;
@@ -500,11 +522,13 @@ async fn an_agentic_retrieval_streams_the_chunks_the_knowledge_base_holds() {
         );
         let frames = reply.frames(row.case);
         let answered = row.generate != Some(false);
-        let expected: Vec<&str> = if answered {
-            vec!["result", "responseEvent"]
-        } else {
-            vec!["result"]
-        };
+        // The steps the agent took travel first, the generated answer next and the ONE
+        // result event last: the stream ends on the result.
+        let mut expected: Vec<&str> = vec!["traceEvent", "traceEvent"];
+        if answered {
+            expected.push("responseEvent");
+        }
+        expected.push("result");
         assert_eq!(
             frame_names(&frames),
             expected,
@@ -512,7 +536,7 @@ async fn an_agentic_retrieval_streams_the_chunks_the_knowledge_base_holds() {
             row.case
         );
 
-        let result = &frames[0].payload;
+        let result = &frames[frames.len() - 1].payload;
         let items = result["results"].as_array().unwrap_or_else(|| {
             panic!("case {:?}: the result event must carry results, got {result:?}", row.case)
         });
@@ -534,7 +558,7 @@ async fn an_agentic_retrieval_streams_the_chunks_the_knowledge_base_holds() {
                 );
                 assert_eq!(
                     item["sourceRetriever"]["identifier"].as_str(),
-                    Some(knowledge.knowledge_base_id.as_str()),
+                    Some(knowledge.agentic_knowledge_base_id.as_str()),
                     "case {:?}: every item names the retriever it came from, got {item:?}",
                     row.case
                 );
@@ -580,11 +604,11 @@ async fn an_agentic_retrieval_streams_the_chunks_the_knowledge_base_holds() {
             );
         }
         assert_eq!(
-            frames[1].payload["text"].as_str(),
+            frames[frames.len() - 2].payload["text"].as_str(),
             Some(answer),
             "case {:?}: the response event must carry the same answer, got {:?}",
             row.case,
-            frames[1].payload
+            frames[frames.len() - 2].payload
         );
         let characters: Vec<char> = answer.chars().collect();
         for citation in generated["citations"].as_array().cloned().unwrap_or_default() {
@@ -620,11 +644,25 @@ async fn an_agentic_retrieval_streams_the_chunks_the_knowledge_base_holds() {
 
 /// The `(member, payload)` of every frame of a stream, so two streams are compared by what
 /// they carry rather than by their bytes.
+///
+/// A trace event is identified on its own and stamped with the instant its step ran, so
+/// those two members are the ones two streams of the same retrieval MAY differ in: they are
+/// replaced by a placeholder, which is what lets the rest of the events be compared.
 pub(crate) fn frame_payloads(case: &str, reply: &StreamReply) -> Vec<(String, Value)> {
     reply
         .frames(case)
         .into_iter()
-        .map(|frame| (frame.name, frame.payload))
+        .map(|frame| {
+            let mut payload = frame.payload;
+            if frame.name == "traceEvent" {
+                for member in ["id", "timestamp"] {
+                    if payload.get(member).is_some() {
+                        payload[member] = json!("per event");
+                    }
+                }
+            }
+            (frame.name, payload)
+        })
         .collect()
 }
 
@@ -638,6 +676,7 @@ pub(crate) fn frame_payloads(case: &str, reply: &StreamReply) -> Vec<(String, Va
 async fn a_streamed_retrieval_scoped_to_an_identity_is_served_like_the_unscoped_one() {
     let knowledge = Knowledge::new("streaming-identity").await;
     let held = knowledge.knowledge_base_id.clone();
+    let agentic_held = knowledge.agentic_knowledge_base_id.clone();
     let query = "hydraulic pump service interval";
 
     let agentic_body = |identity: Option<&str>| {
@@ -645,7 +684,7 @@ async fn a_streamed_retrieval_scoped_to_an_identity_is_served_like_the_unscoped_
         if let Some(user_id) = identity {
             extra["userContext"] = json!({ "userId": user_id });
         }
-        agentic_request(query, json!([retriever(&held, None)]), extra)
+        agentic_request(query, json!([retriever(&agentic_held, None)]), extra)
     };
     let generate_body = |identity: Option<&str>| {
         let mut extra = json!({});
@@ -725,7 +764,7 @@ async fn a_streamed_retrieval_scoped_to_an_identity_is_served_like_the_unscoped_
 #[tokio::test]
 async fn an_agentic_retrieval_leg_this_service_cannot_compute_is_refused() {
     let knowledge = Knowledge::new("agentic-refusals").await;
-    let held = knowledge.knowledge_base_id.clone();
+    let held = knowledge.agentic_knowledge_base_id.clone();
     let retrievers = json!([retriever(&held, None)]);
 
     // (case, the members merged into the request, the member the refusal must name)
@@ -748,8 +787,15 @@ async fn an_agentic_retrieval_leg_this_service_cannot_compute_is_refused() {
             "policyConfiguration",
         ),
         (
+            // A memory configuration the SERVICE admits (one that says what it reads from
+            // the memory it names) is still a memory this emulator holds none of.
             "an AgentCore memory to retrieve from",
-            json!({ "memoryConfiguration": { "memoryId": "Memory-abcdefghij" } }),
+            json!({
+                "memoryConfiguration": {
+                    "memoryId": "Memory-abcdefghij",
+                    "sessionBinding": { "actorId": "actor-1", "sessionId": "session-1" },
+                },
+            }),
             "memoryConfiguration",
         ),
         (
@@ -826,7 +872,7 @@ async fn an_agentic_retrieval_leg_this_service_cannot_compute_is_refused() {
 #[tokio::test]
 async fn the_number_of_retrievers_one_retrieval_reads_is_bounded() {
     let knowledge = Knowledge::new("retriever-bound").await;
-    let held = knowledge.knowledge_base_id.clone();
+    let held = knowledge.agentic_knowledge_base_id.clone();
     let most = service_com_amazonaws_bedrockagentruntime_amazonbedrockagentruntimeservice::state::MAX_RETRIEVERS_PER_RETRIEVAL;
 
     /// `count` retrievers over distinct knowledge bases: the held one first, then

@@ -178,6 +178,92 @@ pub fn resolve_model<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Why the model an agentic retrieval would be PLANNED with cannot be used.
+///
+/// The planner plans by STREAMING a turn against that model through the Converse API, so
+/// every reason a reference cannot be planned with is that call's: either the catalogue is
+/// not here at all, or the call the planner made is one that API refuses.
+#[derive(Debug, Clone)]
+pub enum StreamingModelRefusal {
+    /// The model catalogue is not on this engine, so nothing can be said about the model —
+    /// answered with a modelled server error, never with a client fault.
+    StoreUnavailable,
+    /// The call the planner made is refused by the Converse API: the modelled error shape
+    /// that call answered under, and the sentence it carried. Both are that API's own, so
+    /// the planner reports its call's failure rather than a sentence of its own.
+    ConverseStream {
+        error: &'static str,
+        message: String,
+    },
+}
+
+/// The modelled error a `ConverseStream` call refuses an identifier it does not resolve
+/// with: its `modelId` names a CONVERSATIONAL model, so an identifier that names no model
+/// that API streams a turn against is a fault in the request the planner sent.
+pub const CONVERSE_STREAM_VALIDATION_ERROR: &str = "ValidationException";
+
+/// The modelled error that call refuses a model it DOES hold but no longer serves with: the
+/// identifier named a resource, and that resource serves no inference.
+pub const CONVERSE_STREAM_NOT_FOUND_ERROR: &str = "ResourceNotFoundException";
+
+/// The model the PLANNER of an agentic retrieval streams with, resolved the way the
+/// `ConverseStream` call the planner makes resolves it, so the models an agentic retrieval
+/// can be planned with are exactly the models that plane serves a streamed conversation
+/// from.
+///
+/// The reference is read in the two steps that call reads it in, and each refusal carries
+/// what that step answers:
+///
+/// * an identifier the plane cannot interpret as naming a model it offers names no model to
+///   stream a turn against, and neither does one of the right form naming nothing stored:
+///   the call's `modelId` is a conversational model id either way, so what it carried is an
+///   identifier that call does not resolve, and the plane's fixed sentence for one is what
+///   it answers (`runtime_state::INVALID_MODEL_IDENTIFIER_MESSAGE`);
+/// * a model the catalogue DOES hold past its end of life is a resource that serves no
+///   inference, which that plane reports as the missing resource it is, with its own reason
+///   (`runtime_state::END_OF_LIFE_MESSAGE`);
+/// * a model the Converse API does not serve — every model that is not a text or chat
+///   model — is outside what the action accepts, with that plane's sentence for one
+///   (`runtime_state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE`).
+///
+/// READ-ONLY: the catalogue is published, not stored per account, so nothing is written.
+pub fn resolve_streaming_model<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    model_arn: &str,
+) -> Result<GenerationModel, StreamingModelRefusal> {
+    let Some(runtime) = runtime_state::service_state(engine) else {
+        return Err(StreamingModelRefusal::StoreUnavailable);
+    };
+    let guard = runtime.lock();
+    let refused = |error: &'static str, message: &str| StreamingModelRefusal::ConverseStream {
+        error,
+        message: message.to_string(),
+    };
+    let Ok(entry) = guard.recognise_model(model_arn) else {
+        return Err(refused(
+            CONVERSE_STREAM_VALIDATION_ERROR,
+            runtime_state::INVALID_MODEL_IDENTIFIER_MESSAGE,
+        ));
+    };
+    if entry.lifecycle == runtime_state::ModelLifecycle::EndOfLife {
+        return Err(refused(
+            CONVERSE_STREAM_NOT_FOUND_ERROR,
+            runtime_state::END_OF_LIFE_MESSAGE,
+        ));
+    }
+    if !entry.supports_converse {
+        return Err(refused(
+            CONVERSE_STREAM_VALIDATION_ERROR,
+            runtime_state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE,
+        ));
+    }
+    Ok(GenerationModel {
+        model_id: entry.model_id.clone(),
+        max_output_tokens: entry.max_output_tokens,
+        family: entry.family,
+    })
+}
+
 /// One cited segment of a response: the passage, where it sits in the response text, and the
 /// retrieved chunk it was quoted from.
 #[derive(Debug, Clone)]

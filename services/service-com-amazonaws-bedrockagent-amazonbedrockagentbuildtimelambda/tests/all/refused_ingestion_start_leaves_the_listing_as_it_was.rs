@@ -23,7 +23,6 @@
 //! clock owes rather than a fixed sleep.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -67,23 +66,6 @@ const BLOCKED_PREFIX: &str = "You cannot start an ingestion job on a data source
 /// Source: this service's Smithy model
 /// (`smithy_query(query="shape",shape="DataSourceStatus")`).
 const READY_FOR_INGESTION: &str = "AVAILABLE";
-
-/// The `DataSourceStatus` values the model declares for a data source the
-/// service is still working on — the ones an accepted create and an accepted
-/// update leave it in while that change is applied — so a status outside them
-/// and outside [`READY_FOR_INGESTION`] is one the clock owes nothing more
-/// after.
-///
-/// Source: as [`READY_FOR_INGESTION`].
-const TRANSIENT_STATUSES: [&str; 2] = ["CREATING", "UPDATING"];
-
-/// How long a poll waits for a status the CLOCK owes: many times the spans this
-/// service owes, so a loaded machine still converges, and bounded so a hung poll
-/// fails the test rather than hanging the suite.
-const POLL_CAP: Duration = Duration::from_secs(60);
-
-/// How long one poll attempt waits before reading again.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One HTTP answer from the emulator, parsed.
 #[derive(Debug)]
@@ -265,37 +247,6 @@ impl Emulator {
         read.string(&["dataSource", "status"])
     }
 
-    /// Read the data source until it has SETTLED on a status that does not
-    /// serve ingestion — neither the one that does nor one of the transient
-    /// ones the service is still working through — and report that status. The
-    /// CONDITION is what is waited for, not a span of time, and a settled
-    /// status is what makes the sentence of the next refusal the data source's
-    /// own rather than a race.
-    async fn data_source_settled_outside_ready(
-        &self,
-        case: &str,
-        knowledge_base_id: &str,
-        data_source_id: &str,
-    ) -> String {
-        let deadline = Instant::now() + POLL_CAP;
-        loop {
-            let reported = self
-                .data_source_status(knowledge_base_id, data_source_id)
-                .await;
-            if reported != READY_FOR_INGESTION && !TRANSIENT_STATUSES.contains(&reported.as_str())
-            {
-                return reported;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "case {case}: expected the data source to settle on a status outside \
-                 {READY_FOR_INGESTION} and {TRANSIENT_STATUSES:?}, it still reports \
-                 {reported:?}"
-            );
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
-    }
-
     /// `StartIngestionJob`, exactly as a client sends it — whatever the service
     /// answers.
     async fn start(&self, knowledge_base_id: &str, data_source_id: &str) -> Answer {
@@ -453,9 +404,11 @@ async fn the_listing_enumerates_only_the_starts_the_service_accepted() {
         .await;
 
     // Row 1 — nothing accepted for this pair: a data source whose connector has
-    // a source outside the service to reach does not serve ingestion once the
-    // clock has settled the outcome of bringing that connection up, so the one
-    // start issued for it is refused and the listing stays present and empty.
+    // a source outside the service to reach is not ready while the service is
+    // still bringing that connection up, so a start issued for it in that
+    // transient status is refused and the listing stays present and empty. Once
+    // the clock has settled the data source ready, the start is served instead —
+    // and then it is that acceptance the listing enumerates.
     let case = "a data source that does not serve ingestion, no start accepted";
     let external = emulator
         .data_source(
@@ -464,9 +417,6 @@ async fn the_listing_enumerates_only_the_starts_the_service_accepted() {
             connector_over_an_external_source("refused-start-external"),
         )
         .await;
-    let status = emulator
-        .data_source_settled_outside_ready(case, &knowledge_base_id, &external)
-        .await;
     assert_eq!(
         emulator
             .listed_job_ids(case, &knowledge_base_id, &external)
@@ -474,15 +424,35 @@ async fn the_listing_enumerates_only_the_starts_the_service_accepted() {
         Vec::<String>::new(),
         "case {case}: a pair nothing was started for enumerates nothing"
     );
-    let refused = emulator.start(&knowledge_base_id, &external).await;
-    assert_blocked_by_status(case, &status, &refused);
-    assert_eq!(
-        emulator
-            .listed_job_ids(case, &knowledge_base_id, &external)
-            .await,
-        Vec::<String>::new(),
-        "case {case}: the refused start persisted no job, so the listing is still empty"
-    );
+    let status = emulator
+        .data_source_status(&knowledge_base_id, &external)
+        .await;
+    let answered = emulator.start(&knowledge_base_id, &external).await;
+    if status == READY_FOR_INGESTION {
+        assert_eq!(
+            answered.status, 202,
+            "case {case}: a data source the clock had settled ready serves the start, got \
+             {answered:?}"
+        );
+        // An accepted start is in the listing, by the id it answered with — what the
+        // listing enumerates is exactly what the service accepted either way.
+        assert_eq!(
+            emulator
+                .listed_job_ids(case, &knowledge_base_id, &external)
+                .await,
+            vec![answered.string(&["ingestionJob", "ingestionJobId"])],
+            "case {case}: the accepted start is the one job the listing enumerates"
+        );
+    } else {
+        assert_blocked_by_status(case, &status, &answered);
+        assert_eq!(
+            emulator
+                .listed_job_ids(case, &knowledge_base_id, &external)
+                .await,
+            Vec::<String>::new(),
+            "case {case}: the refused start persisted no job, so the listing is still empty"
+        );
+    }
 
     // Row 2 — one accepted start already in the listing: the job that
     // acceptance minted is what the listing reports, by the id it answered

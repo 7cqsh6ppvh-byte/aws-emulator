@@ -545,8 +545,10 @@ async fn updated_managed_connector_configurations_are_stored_completed_too() {
 /// A data source whose connector has a source outside the service to reach is
 /// not ready when the create answers: it reports the modelled transient
 /// `CREATING`, and the CLOCK — not a read — carries it to the outcome of
-/// bringing that connection up. A data source the service has nothing to
-/// connect out for is stored ready, `AVAILABLE`.
+/// bringing that connection up, which is the one status the model documents as
+/// ready for ingestion: a create tests no connection, so nothing about the
+/// configuration it stored has failed. A data source the service has nothing to
+/// connect out for is stored ready, `AVAILABLE`, straight away.
 #[tokio::test]
 async fn data_source_status_follows_whether_its_connector_has_a_source_to_reach() {
     let emulator = Emulator::new();
@@ -571,7 +573,7 @@ async fn data_source_status_follows_whether_its_connector_has_a_source_to_reach(
                 }),
             ),
             "CREATING",
-            "FAILED",
+            "AVAILABLE",
         ),
         (
             "a managed CONFLUENCE connector, which reads from a site of its own",
@@ -583,7 +585,7 @@ async fn data_source_status_follows_whether_its_connector_has_a_source_to_reach(
                 }),
             ),
             "CREATING",
-            "FAILED",
+            "AVAILABLE",
         ),
         (
             "a managed CUSTOM connector, whose documents are pushed in",

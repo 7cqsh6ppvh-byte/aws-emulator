@@ -312,7 +312,7 @@ async fn update_data_source_reports_updating_until_the_clock_settles_it() {
                 }),
             ),
             "AVAILABLE",
-            "FAILED",
+            "AVAILABLE",
         ),
         (
             "a connector with a source to reach updated to the push-only CUSTOM one",
@@ -325,7 +325,7 @@ async fn update_data_source_reports_updating_until_the_clock_settles_it() {
                 "transitional-from-confluence-source",
                 json!({ "type": "CUSTOM", "version": "1" }),
             ),
-            "FAILED",
+            "AVAILABLE",
             "AVAILABLE",
         ),
         (

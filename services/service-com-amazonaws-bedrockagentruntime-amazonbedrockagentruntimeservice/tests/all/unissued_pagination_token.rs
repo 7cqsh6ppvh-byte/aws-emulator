@@ -137,9 +137,12 @@ async fn rerank_answers_an_unissued_token_as_the_untokened_request() {
 async fn the_retrieval_routes_answer_an_unissued_token_as_the_untokened_request() {
     let knowledge = Knowledge::new("unissued-token-retrieval").await;
     let held = knowledge.knowledge_base_id.clone();
+    // `AgenticRetrieveStream` serves the knowledge bases whose vector store the SERVICE
+    // manages, so its rows name that one while `Retrieve` reads the self-managed base.
+    let agentic_held = knowledge.agentic_knowledge_base_id.clone();
     let retrieve_path = format!("/knowledgebases/{held}/retrieve");
     let retrieve_body = || json!({ "retrievalQuery": { "text": QUERY } });
-    let agentic_body = || agentic_request(QUERY, json!([retriever(&held, None)]), json!({}));
+    let agentic_body = || agentic_request(QUERY, json!([retriever(&agentic_held, None)]), json!({}));
 
     let (status, baseline) = call(
         knowledge.router(),
@@ -185,7 +188,7 @@ async fn the_retrieval_routes_answer_an_unissued_token_as_the_untokened_request(
         let streamed = knowledge
             .agentic(agentic_request(
                 QUERY,
-                json!([retriever(&held, None)]),
+                json!([retriever(&agentic_held, None)]),
                 json!({ "nextToken": token }),
             ))
             .await;
@@ -214,6 +217,7 @@ async fn the_retrieval_routes_answer_an_unissued_token_as_the_untokened_request(
 async fn a_token_outside_its_published_class_is_refused_at_the_boundary() {
     let knowledge = Knowledge::new("unissued-token-bounds").await;
     let held = knowledge.knowledge_base_id.clone();
+    let agentic_held = knowledge.agentic_knowledge_base_id.clone();
     let sources = [text_source("Hydraulic pump P-12 in bay 2.")];
 
     for (case, token, requirement) in malformed_tokens() {
@@ -248,7 +252,7 @@ async fn a_token_outside_its_published_class_is_refused_at_the_boundary() {
         let streamed = knowledge
             .agentic(agentic_request(
                 QUERY,
-                json!([retriever(&held, None)]),
+                json!([retriever(&agentic_held, None)]),
                 json!({ "nextToken": token }),
             ))
             .await;

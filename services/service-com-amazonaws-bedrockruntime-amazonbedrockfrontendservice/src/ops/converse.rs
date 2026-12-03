@@ -323,10 +323,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         if !model.supports_converse {
-            return Err(validation(format!(
-                "The model {} does not support the Converse API.",
-                model.model_id
-            )));
+            return Err(validation(
+                crate::state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
+            ));
         }
 
         // A conversation is answered only when it OPENS on a `user` turn, and

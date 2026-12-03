@@ -301,6 +301,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             retrieval_results: retrieved
                 .into_iter()
                 .map(|chunk| KnowledgeBaseRetrievalResult {
+                    // The identity of the DOCUMENT this chunk came from, as the knowledge
+                    // base that took it in addresses one — which is what `GetDocumentContent`
+                    // reads the whole document back by
+                    // (`smithy_query(query="doc",shape="KnowledgeBaseRetrievalResult",member="documentId")`).
+                    document_id: retrieval::document_identity(&chunk),
                     content: RetrievalResultContent {
                         r#type: Some(retrieval::CONTENT_TYPE_TEXT.to_string()),
                         text: Some(chunk.text),
@@ -311,9 +316,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     location: Some(chunk.location),
                     score: Some(chunk.score),
                     metadata: Some(chunk.metadata.into_iter().collect()),
-                    // `documentId` is optional and nothing in this emulator's state gives
-                    // a chunk one beside the location that addresses its source.
-                    document_id: None,
                 })
                 .collect(),
             // No guardrail is evaluated on this path — a request naming one is refused
