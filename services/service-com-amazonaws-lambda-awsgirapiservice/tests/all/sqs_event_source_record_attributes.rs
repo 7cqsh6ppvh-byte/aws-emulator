@@ -9,8 +9,9 @@
 //! message as the QUEUE holds it — its `messageId`, `body` and `md5OfBody`, the queue's own
 //! ARN as `eventSourceARN`, `aws:sqs` as `eventSource`, the queue's Region, and one
 //! `messageAttributes` entry per attribute the message carries with that attribute's
-//! `dataType` and its value in the carrier the type names (`stringValue` for a `String` or a
-//! `Number`, base64 `binaryValue` for a `Binary`) — where a `String`'s and a `Binary`'s value
+//! `dataType`, its value in the carrier the type names (`stringValue` for a `String` or a
+//! `Number`, base64 `binaryValue` for a `Binary`) and both list members empty — where a
+//! `String`'s and a `Binary`'s value
 //! travels byte for byte, while a `Number` attribute carries a NUMBER rather than the text of
 //! one and so is delivered as that number's canonical plain decimal (no exponent, no
 //! redundant sign, none of the leading zeros of the integer part and none of the
@@ -116,15 +117,24 @@ impl Carried<'_> {
         }
     }
 
-    /// The `messageAttributes` entry a RECORD must report this value as.
+    /// The `messageAttributes` entry a RECORD must report this value as: the attribute's
+    /// `dataType`, the value under the member its carrier names, and both list members, which
+    /// every entry carries and no send populates (`StringListValues` and `BinaryListValues`
+    /// are each documented "Not implemented. Reserved for future use.").
     fn record_entry(&self, data_type: &str) -> Value {
+        let mut entry = json!({
+            "dataType": data_type,
+            "stringListValues": [],
+            "binaryListValues": [],
+        });
         match self {
-            Self::Text(text) => json!({ "dataType": data_type, "stringValue": text }),
-            Self::Bytes(bytes) => json!({
-                "dataType": data_type,
-                "binaryValue": base64::engine::general_purpose::STANDARD.encode(bytes),
-            }),
+            Self::Text(text) => entry["stringValue"] = json!(text),
+            Self::Bytes(bytes) => {
+                entry["binaryValue"] =
+                    json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+            }
         }
+        entry
     }
 
     /// The transport-type byte the digest encoding stands this value behind: `1` for a value

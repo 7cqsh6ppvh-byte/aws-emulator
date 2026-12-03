@@ -1591,6 +1591,40 @@ fn upstream_traces(invoking: &[String], polled: &[PolledMessage]) -> Vec<String>
     traces
 }
 
+/// The two LIST members of a message attribute, which every attribute of an event record
+/// carries and no message ever populates.
+///
+/// `MessageAttributeValue` declares four value members — `StringValue`, `BinaryValue`,
+/// `StringListValues` and `BinaryListValues` — and documents each of the last two as "Not
+/// implemented. Reserved for future use."
+/// (`smithy_query(query = "shape", shape = "MessageAttributeValue")`), so no send can put a
+/// value in either one. The record renders the whole attribute shape all the same, both
+/// lists EMPTY rather than absent, so a consumer deserializing the documented record shape
+/// — or reading those members directly — finds them on every attribute of every record.
+const RECORD_ATTRIBUTE_LIST_MEMBERS: [&str; 2] = ["stringListValues", "binaryListValues"];
+
+/// One stored message attribute as a record reports it: the attribute's own `dataType`, its
+/// value under the member its type names, and the two list members
+/// ([`RECORD_ATTRIBUTE_LIST_MEMBERS`]), each an empty list.
+fn record_message_attribute(attribute: &sqs::ops::types::MessageAttributeValue) -> Value {
+    let mut rendered = json!({ "dataType": attribute.data_type.clone() });
+    for member in RECORD_ATTRIBUTE_LIST_MEMBERS {
+        rendered[member] = Value::Array(Vec::new());
+    }
+    if let Some(text) = attribute.string_value.clone() {
+        rendered["stringValue"] = Value::String(text);
+    }
+    if let Some(bytes) = attribute.binary_value.as_ref() {
+        // A binary attribute travels as base64 in a JSON event, the way the record
+        // Lambda hands a function reports one.
+        rendered["binaryValue"] = Value::String(::base64::Engine::encode(
+            &::base64::engine::general_purpose::STANDARD,
+            bytes,
+        ));
+    }
+    rendered
+}
+
 /// One stored message as the record of the event Lambda hands a function for a queue
 /// source: the message's own id, receipt handle, body and MD5 digests, the system attributes
 /// the queue records for it, its message attributes, and which source it came from.
@@ -1642,19 +1676,7 @@ fn queue_record(
     }
     let mut message_attributes: BTreeMap<String, Value> = BTreeMap::new();
     for (name, attribute) in &message.message_attributes {
-        let mut rendered = json!({ "dataType": attribute.data_type.clone() });
-        if let Some(text) = attribute.string_value.clone() {
-            rendered["stringValue"] = Value::String(text);
-        }
-        if let Some(bytes) = attribute.binary_value.as_ref() {
-            // A binary attribute travels as base64 in a JSON event, the way the record
-            // Lambda hands a function reports one.
-            rendered["binaryValue"] = Value::String(::base64::Engine::encode(
-                &::base64::engine::general_purpose::STANDARD,
-                bytes,
-            ));
-        }
-        message_attributes.insert(name.clone(), rendered);
+        message_attributes.insert(name.clone(), record_message_attribute(attribute));
     }
     let mut record = json!({
         "messageId": message.message_id.clone(),
@@ -2333,37 +2355,63 @@ mod tests {
         // The rows differ along the data type of the attribute and the form its value takes:
         // the three types `SendMessage` documents ("String, Number, and Binary"), a custom
         // type ("You can also append custom labels"), and the bytes of a binary one, which
-        // travel as base64 in a JSON event.
+        // travel as base64 in a JSON event. Every row carries both list members as the empty
+        // list, whatever the type and the carrier: no message populates either one.
         let rows: [(&str, &str, MessageAttributeValue, ::serde_json::Value); 5] = [
             (
                 "a String attribute",
                 "kind",
                 string_attribute("String", "order"),
-                json!({ "dataType": "String", "stringValue": "order" }),
+                json!({
+                    "dataType": "String",
+                    "stringValue": "order",
+                    "stringListValues": [],
+                    "binaryListValues": [],
+                }),
             ),
             (
                 "a Number attribute",
                 "count",
                 string_attribute("Number", "17"),
-                json!({ "dataType": "Number", "stringValue": "17" }),
+                json!({
+                    "dataType": "Number",
+                    "stringValue": "17",
+                    "stringListValues": [],
+                    "binaryListValues": [],
+                }),
             ),
             (
                 "a custom data type",
                 "shade",
                 string_attribute("String.colour", "crimson"),
-                json!({ "dataType": "String.colour", "stringValue": "crimson" }),
+                json!({
+                    "dataType": "String.colour",
+                    "stringValue": "crimson",
+                    "stringListValues": [],
+                    "binaryListValues": [],
+                }),
             ),
             (
                 "a Binary attribute",
                 "payload",
                 binary_attribute(&[0x00, 0x01, 0xfe, 0xff]),
-                json!({ "dataType": "Binary", "binaryValue": "AAH+/w==" }),
+                json!({
+                    "dataType": "Binary",
+                    "binaryValue": "AAH+/w==",
+                    "stringListValues": [],
+                    "binaryListValues": [],
+                }),
             ),
             (
                 "a Binary attribute carrying no bytes",
                 "payload",
                 binary_attribute(&[]),
-                json!({ "dataType": "Binary", "binaryValue": "" }),
+                json!({
+                    "dataType": "Binary",
+                    "binaryValue": "",
+                    "stringListValues": [],
+                    "binaryListValues": [],
+                }),
             ),
         ];
         for (case, name, attribute, expected) in rows {

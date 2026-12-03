@@ -8,7 +8,8 @@
 //!
 //! The rule asserted over a TABLE: the envelope a pipe hands its target for a polled
 //! Amazon SQS message reports that message as the queue reports it — the message's id,
-//! receipt handle, body, system attributes, message attributes and the DIGESTS Amazon SQS
+//! receipt handle, body, system attributes, message attributes (each as the whole
+//! `MessageAttributeValue` shape, both list members included) and the DIGESTS Amazon SQS
 //! publishes for it, beside which source the record came from. A digest the queue
 //! publishes for a message is on the envelope with the value the queue published, and a
 //! digest the queue publishes for no message (the attribute digest of a message carrying
@@ -231,7 +232,10 @@ fn assert_envelope(case: &str, payload: &str, published: &Published, row: &Row) 
     );
 
     // The digest is a digest OF the attributes, so the attributes it covers are on the
-    // envelope too, each as the type and value it was sent with.
+    // envelope too, each as the type and value it was sent with — and each as the WHOLE
+    // `MessageAttributeValue` shape: both list members are there, empty, because the model
+    // documents `StringListValues` and `BinaryListValues` as "Not implemented. Reserved for
+    // future use." and no send can put a value in either one.
     for attribute in row.attributes {
         let reported = &envelope["messageAttributes"][attribute.name];
         assert_eq!(
@@ -241,6 +245,15 @@ fn assert_envelope(case: &str, payload: &str, published: &Published, row: &Row) 
             attribute.name,
             attribute.data_type
         );
+        for member in ["stringListValues", "binaryListValues"] {
+            assert_eq!(
+                reported.get(member),
+                Some(&json!([])),
+                "case {case:?}: expected attribute {:?} to carry {member} as an empty list, \
+                 got {envelope}",
+                attribute.name
+            );
+        }
         if let Some(text) = attribute.string {
             assert_eq!(
                 reported["stringValue"].as_str(),

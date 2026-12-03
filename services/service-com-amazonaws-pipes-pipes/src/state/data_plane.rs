@@ -3159,6 +3159,40 @@ fn path_view(event: &Value) -> Cow<'_, Value> {
 /// the record it was built from has one.
 const RECORD_MD5_OF_MESSAGE_ATTRIBUTES: &str = "md5OfMessageAttributes";
 
+/// The two LIST members of a message attribute, which every attribute of a record envelope
+/// carries and no message ever populates.
+///
+/// `MessageAttributeValue` declares four value members — `StringValue`, `BinaryValue`,
+/// `StringListValues` and `BinaryListValues` — and documents each of the last two as "Not
+/// implemented. Reserved for future use."
+/// (`smithy_query(query = "shape", shape = "MessageAttributeValue")`), so no send can put a
+/// value in either one. The envelope renders the whole attribute shape all the same, both
+/// lists EMPTY rather than absent, so a consumer deserializing the documented record shape
+/// — or reading those members directly — finds them on every attribute of every record.
+const ENVELOPE_ATTRIBUTE_LIST_MEMBERS: [&str; 2] = ["stringListValues", "binaryListValues"];
+
+/// One polled message attribute as the record envelope reports it: the attribute's own
+/// `dataType`, its value under the member its type names, and the two list members
+/// ([`ENVELOPE_ATTRIBUTE_LIST_MEMBERS`]), each an empty list.
+fn envelope_message_attribute(attribute: &::aws_sdk_sqs::types::MessageAttributeValue) -> Value {
+    let mut rendered = json!({ "dataType": attribute.data_type.clone() });
+    for member in ENVELOPE_ATTRIBUTE_LIST_MEMBERS {
+        rendered[member] = Value::Array(Vec::new());
+    }
+    if let Some(text) = attribute.string_value.clone() {
+        rendered["stringValue"] = Value::String(text);
+    }
+    if let Some(bytes) = attribute.binary_value.as_ref() {
+        // A binary attribute travels as base64 in a JSON envelope, the way the
+        // record envelope reports one.
+        rendered["binaryValue"] = Value::String(::base64::Engine::encode(
+            &::base64::engine::general_purpose::STANDARD,
+            bytes.as_ref(),
+        ));
+    }
+    rendered
+}
+
 /// One polled Amazon SQS message as the record envelope a pipe hands to its enrichment
 /// and its target: the message's own id, receipt handle, body and MD5s, its system and
 /// message attributes, and which source it came from.
@@ -3173,18 +3207,7 @@ fn queue_record_envelope(
     }
     let mut message_attributes: BTreeMap<String, Value> = BTreeMap::new();
     for (name, attribute) in message.message_attributes.iter().flatten() {
-        let mut rendered = json!({ "dataType": attribute.data_type.clone() });
-        if let Some(text) = attribute.string_value.clone() {
-            rendered["stringValue"] = Value::String(text);
-        }
-        if let Some(bytes) = attribute.binary_value.as_ref() {
-            // A binary attribute travels as base64 in a JSON envelope, the way the
-            // record envelope reports one.
-            rendered["binaryValue"] = Value::String(
-                ::base64::Engine::encode(&::base64::engine::general_purpose::STANDARD, bytes.as_ref()),
-            );
-        }
-        message_attributes.insert(name.clone(), rendered);
+        message_attributes.insert(name.clone(), envelope_message_attribute(attribute));
     }
     let mut envelope = json!({
         "messageId": message.message_id.clone().unwrap_or_default(),

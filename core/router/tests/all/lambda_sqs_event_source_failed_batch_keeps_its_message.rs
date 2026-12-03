@@ -593,6 +593,10 @@ struct Row {
 /// third, and the rest of that catalog, is tabled in the owning crate's own suite named in this
 /// module's header, so the rows here span the one dimension this suite adds to it — a message
 /// carrying attributes against one carrying none.
+///
+/// Each expected entry is the WHOLE attribute shape: the `dataType`, the value, and the two list
+/// members every record carries empty (`StringListValues` and `BinaryListValues` are each
+/// documented "Not implemented. Reserved for future use.", so no send populates either).
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -604,8 +608,18 @@ fn rows() -> Vec<Row> {
                 "attempts": { "DataType": "Number", "StringValue": "7" },
             }),
             expected: json!({
-                "orderId": { "dataType": "String", "stringValue": "A-1" },
-                "attempts": { "dataType": "Number", "stringValue": "7" },
+                "orderId": {
+                    "dataType": "String",
+                    "stringValue": "A-1",
+                    "stringListValues": [],
+                    "binaryListValues": [],
+                },
+                "attempts": {
+                    "dataType": "Number",
+                    "stringValue": "7",
+                    "stringListValues": [],
+                    "binaryListValues": [],
+                },
             }),
         },
         Row {
