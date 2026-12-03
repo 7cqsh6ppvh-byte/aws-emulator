@@ -162,20 +162,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // treated there as matching every value — and it reads the `.` of
         // `emailAddress`'s `^(.+)@(.+)$` as excluding a line feed alone, where the
         // modelled ECMA-262 expression's `.` excludes every line terminator. So this
-        // handler applies all three (see `crate::state::check_email_contact_name`,
-        // `crate::state::check_email_contact_address` and
+        // handler applies all three (see `crate::state::email_contact_name_violations`,
+        // `crate::state::email_contact_address_violations` and
         // `crate::state::satisfies_tag_key_pattern`) before it touches the store,
-        // because a create the shape refuses persists nothing. They are judged in the
-        // order the walk visits the input's members in.
+        // because a create the shape refuses persists nothing. All three are JUDGED
+        // before any of them is refused, in the order the walk visits the input's
+        // members in, and the refusal states every violation they found — the way the
+        // walk answers a request that breaks several constraints it can apply itself,
+        // collecting them into one envelope instead of making the caller discover them
+        // one round trip at a time.
         let _ = ctx;
-        crate::state::check_email_contact_name("name", &input.name)
-            .map_err(CreateEmailContactErrorModeled::ValidationException)?;
-        crate::state::check_email_contact_address("emailAddress", &input.email_address)
-            .map_err(CreateEmailContactErrorModeled::ValidationException)?;
+        let mut offences = crate::state::email_contact_name_violations("name", &input.name);
+        offences.extend(crate::state::email_contact_address_violations(
+            "emailAddress",
+            &input.email_address,
+        ));
         if let Some(tags) = input.tags.as_ref() {
-            crate::state::check_tag_map_keys("tags", tags.keys().map(String::as_str))
-                .map_err(CreateEmailContactErrorModeled::ValidationException)?;
+            offences.extend(crate::state::tag_map_key_violations(
+                "tags",
+                tags.keys().map(String::as_str),
+            ));
         }
+        crate::state::refuse_pattern_violations(&offences)
+            .map_err(CreateEmailContactErrorModeled::ValidationException)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateEmailContactErrorModeled::InternalServerException(InternalServerException {

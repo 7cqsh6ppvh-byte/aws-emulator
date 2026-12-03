@@ -15,6 +15,13 @@
 //! submitted value, with `fieldList` blaming that same path with the requirement half of
 //! that clause — whichever member and whichever expression it is.
 //!
+//! `N` is the number of violations the REQUEST carries, not the number the answer happens
+//! to mention: one request breaking several of these patterns is refused ONCE, with a
+//! clause and a blamed field for each — which is what
+//! [`a_request_breaking_several_hand_applied_patterns_states_every_one`] below drives, the
+//! rows of the table above each carrying exactly ONE offending value so that each
+//! transcribes one clause.
+//!
 //! THREE modelled patterns reach this service by hand, for reasons that are the
 //! framework's rather than the model's: `EmailContactName`'s `[\w-.~]+`, whose character
 //! class the walk's regex engine refuses; `TagKey`'s `^(?!aws:).{1,128}$`, a map-key
@@ -41,8 +48,11 @@ use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::type
 use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
     EMAIL_CONTACT_ADDRESS_PATTERN, EMAIL_CONTACT_NAME_PATTERN, MAX_TAG_KEY_LEN, TAG_KEY_PATTERN,
 };
+// The ceiling the framework's own constraint walk collects violations under, which is the
+// one a refusal this service words itself is bounded by too.
+use service_common::validation::MAX_VIOLATIONS;
 
-use crate::email_contacts::{create, emulator, error_code, Emulator};
+use crate::email_contacts::{create, emulator, error_code, list, Emulator};
 use crate::resource_tag_writes::{tag, untag, TAG_MUTATION_SUCCESS_STATUS};
 use crate::resource_tags::{create_tagged, pair, tag_map, tags_ok};
 
@@ -244,12 +254,17 @@ fn refusal_table() -> Vec<Case> {
             path: "tagKeys.3.member".to_string(),
             pattern: PUBLISHED_TAG_KEY_PATTERN,
         },
+        // One offending element among legal ones. A list carrying SEVERAL offending
+        // elements is a request with several violations, which
+        // [`a_request_breaking_several_hand_applied_patterns_states_every_one`] owns:
+        // each is stated in the one envelope, so such a request cannot be a row of this
+        // table, whose rows transcribe one clause each.
         Case {
-            what: "two refused elements on UntagResource, the first one blamed",
+            what: "an element carrying a line feed after a legal one on UntagResource",
             site: "UntagResource$tagKeys",
-            request: Request::UntagTagKeys(keys(&["aws:owner", "line\nbreak"])),
-            value: "aws:owner".to_string(),
-            path: "tagKeys.1.member".to_string(),
+            request: Request::UntagTagKeys(keys(&["team", "line\nbreak"])),
+            value: "line\nbreak".to_string(),
+            path: "tagKeys.2.member".to_string(),
             pattern: PUBLISHED_TAG_KEY_PATTERN,
         },
         // `EmailContactName` through a plain string member: the member names itself.
@@ -708,5 +723,310 @@ fn the_applied_tag_key_expression_is_the_models_own() {
         Some(TAG_KEY_PATTERN),
         "the expression these refusals state must be the one the model declares for the \
          element of UntagResourceRequest$tagKeys, got {declared:?}"
+    );
+}
+
+/// How a request that breaks SEVERAL of this service's hand-applied patterns reaches it.
+enum Several {
+    /// `CreateEmailContact` carrying this `name`, this `emailAddress` and a tag map with
+    /// these keys — the three members of one request a pattern is applied to by hand.
+    Create {
+        name: &'static str,
+        address: &'static str,
+        /// The keys of the tag map, or nothing for a request carrying no `tags`.
+        tag_keys: &'static [&'static str],
+    },
+    /// `UntagResource` naming these keys, in this order: one member whose ELEMENTS each
+    /// carry the pattern.
+    Untag(&'static [&'static str]),
+}
+
+/// One request carrying several refused values, and the clauses its ONE answer states, in
+/// order: each as the member path blamed and the expression advertised for it.
+struct Aggregated {
+    /// What this row varies, named in every assertion.
+    what: &'static str,
+    request: Several,
+    clauses: Vec<(&'static str, &'static str)>,
+}
+
+/// Every row is one request breaking SEVERAL hand-applied patterns, the rows differing
+/// along what the rule generalises over: HOW MANY constraints one request breaks, WHICH
+/// of the three patterns they are, which members they travel through (two plain strings
+/// and a map in one request, or several elements of one list), and WHERE the offending
+/// values sit among legal ones — which is what decides the positions the list paths name.
+/// The last row carries ONE violation, so the singular envelope is pinned by the same
+/// rule.
+fn aggregated_table() -> Vec<Aggregated> {
+    vec![
+        Aggregated {
+            what: "a name outside its class and a reserved tag key, in one create",
+            request: Several::Create {
+                name: "on call",
+                address: "oncall@example.com",
+                tag_keys: &["aws:owner"],
+            },
+            clauses: vec![
+                ("name", PUBLISHED_NAME_PATTERN),
+                ("tags", PUBLISHED_TAG_KEY_PATTERN),
+            ],
+        },
+        Aggregated {
+            what: "an address carrying a line separator and a reserved tag key",
+            request: Several::Create {
+                name: "oncall",
+                address: "on\u{2028}call@example.com",
+                tag_keys: &["team", "aws:cost"],
+            },
+            clauses: vec![
+                ("emailAddress", PUBLISHED_ADDRESS_PATTERN),
+                ("tags", PUBLISHED_TAG_KEY_PATTERN),
+            ],
+        },
+        Aggregated {
+            what: "a name and an address both outside their patterns",
+            request: Several::Create {
+                name: "a/b",
+                address: "on\rcall@example.com",
+                tag_keys: &[],
+            },
+            clauses: vec![
+                ("name", PUBLISHED_NAME_PATTERN),
+                ("emailAddress", PUBLISHED_ADDRESS_PATTERN),
+            ],
+        },
+        Aggregated {
+            what: "all three members of one create outside their patterns",
+            request: Several::Create {
+                name: "équipe",
+                address: "oncall@exa\u{2028}mple.com",
+                tag_keys: &["aws:owner", "team"],
+            },
+            clauses: vec![
+                ("name", PUBLISHED_NAME_PATTERN),
+                ("emailAddress", PUBLISHED_ADDRESS_PATTERN),
+                ("tags", PUBLISHED_TAG_KEY_PATTERN),
+            ],
+        },
+        Aggregated {
+            what: "two refused elements of one tagKeys list",
+            request: Several::Untag(&["aws:owner", "line\nbreak"]),
+            clauses: vec![
+                ("tagKeys.1.member", PUBLISHED_TAG_KEY_PATTERN),
+                ("tagKeys.2.member", PUBLISHED_TAG_KEY_PATTERN),
+            ],
+        },
+        Aggregated {
+            what: "two refused elements among legal ones, each at its own position",
+            request: Several::Untag(&["team", "aws:owner", "env", "line\u{2029}break"]),
+            clauses: vec![
+                ("tagKeys.2.member", PUBLISHED_TAG_KEY_PATTERN),
+                ("tagKeys.4.member", PUBLISHED_TAG_KEY_PATTERN),
+            ],
+        },
+        Aggregated {
+            what: "one refused value in a request that could have carried three",
+            request: Several::Create {
+                name: "on call",
+                address: "oncall@example.com",
+                tag_keys: &["team"],
+            },
+            clauses: vec![("name", PUBLISHED_NAME_PATTERN)],
+        },
+    ]
+}
+
+/// Drive one such request and return its status and body.
+async fn refused_several(em: &Emulator, index: usize, request: &Several) -> (u16, Value) {
+    match request {
+        Several::Create {
+            name,
+            address,
+            tag_keys,
+        } => {
+            let mut body = Map::new();
+            body.insert("name".to_string(), json!(name));
+            body.insert("emailAddress".to_string(), json!(address));
+            if !tag_keys.is_empty() {
+                body.insert("tags".to_string(), tag_object(&keys(tag_keys)));
+            }
+            create(em, &Value::Object(body)).await
+        }
+        Several::Untag(names) => {
+            let arn = create_tagged(em, &format!("contact-{index}"), Some(&starting_tags())).await;
+            untag(em, &arn, &keys(names)).await
+        }
+    }
+}
+
+/// The whole sentence a refusal stating `clauses` carries, and the requirement half of
+/// each: AWS's envelope, whose count word is the number of violations the request carried,
+/// around one constraint clause per violation.
+///
+/// TRANSCRIBED, like [`transcribed`]: the PLURAL form of that envelope is part of the rule
+/// under test, so it is written out here rather than produced by the code that renders it.
+fn transcribed_envelope(clauses: &[(&str, &str)]) -> (String, Vec<String>) {
+    let requirements: Vec<String> = clauses
+        .iter()
+        .map(|(_, pattern)| format!("Member must satisfy regular expression pattern: {pattern}"))
+        .collect();
+    let stated: Vec<String> = clauses
+        .iter()
+        .zip(&requirements)
+        .map(|((path, _), requirement)| {
+            format!("Value at '{path}'{CONSTRAINT_SEPARATOR}{requirement}")
+        })
+        .collect();
+    let envelope = match stated.len() {
+        1 => format!("1 validation error detected: {}", stated[0]),
+        count => format!(
+            "{count} validation errors detected: {}",
+            stated.join("; ")
+        ),
+    };
+    (envelope, requirements)
+}
+
+/// A request breaking several of the patterns this service applies by hand is answered
+/// ONCE, stating every violation it carries: the envelope counts them all, a clause names
+/// each member path and the expression it broke, and `fieldList` blames one field per
+/// clause — the same answer the centralized walk gives a request that breaks several
+/// constraints IT can apply, rather than the first violation alone with the rest left for
+/// another round trip.
+#[tokio::test]
+async fn a_request_breaking_several_hand_applied_patterns_states_every_one() {
+    for (index, case) in aggregated_table().into_iter().enumerate() {
+        let em = emulator();
+        let (status, body) = refused_several(&em, index, &case.request).await;
+
+        assert_eq!(
+            status, 400,
+            "case {:?}: a request outside these patterns must be refused, got {status} / \
+             {body:?}",
+            case.what
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {:?}: expected ValidationException, got {body:?}",
+            case.what
+        );
+
+        let stated = message(&body);
+        let (expected, requirements) = transcribed_envelope(&case.clauses);
+        assert_eq!(
+            stated, expected,
+            "case {:?}: expected {expected:?}, got {stated:?}",
+            case.what
+        );
+
+        let fields = body
+            .get("fieldList")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {:?}: expected a fieldList, got {body:?}", case.what));
+        assert_eq!(
+            fields.len(),
+            case.clauses.len(),
+            "case {:?}: every clause blames a field, got {fields:?}",
+            case.what
+        );
+        for (position, ((path, _), requirement)) in
+            case.clauses.iter().zip(&requirements).enumerate()
+        {
+            let field = &fields[position];
+            assert_eq!(
+                field.get("name").and_then(Value::as_str),
+                Some(*path),
+                "case {:?}: field {position} must blame {path:?}, got {field:?}",
+                case.what
+            );
+            assert_eq!(
+                field.get("message").and_then(Value::as_str),
+                Some(requirement.as_str()),
+                "case {:?}: field {position} must carry the requirement half of its clause, got \
+                 {field:?}",
+                case.what
+            );
+        }
+
+        // A refused create persists nothing, however many of its members were refused.
+        if matches!(case.request, Several::Create { .. }) {
+            let (status, listed) = list(&em, "").await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: the listing must answer, got {status} / {listed:?}",
+                case.what
+            );
+            assert_eq!(
+                listed["emailContacts"].as_array().map(Vec::len),
+                Some(0),
+                "case {:?}: a refused create must store no contact, got {listed:?}",
+                case.what
+            );
+        }
+    }
+}
+
+/// A list that breaks the pattern at every position is still answered in bounded words:
+/// the clauses stop at the ceiling the framework's own walk collects violations under
+/// (`service_common::validation::MAX_VIOLATIONS`), so one request cannot choose the size of
+/// its own error response by writing a longer list — and the refused write still persists
+/// nothing.
+#[tokio::test]
+async fn an_aggregated_refusal_states_no_more_clauses_than_the_walk_collects() {
+    let em = emulator();
+    let arn = create_tagged(&em, "bounded", Some(&starting_tags())).await;
+    let submitted: Vec<String> = (0..MAX_VIOLATIONS * 2)
+        .map(|position| format!("{RESERVED_PREFIX}key-{position}"))
+        .collect();
+
+    let (status, body) = untag(&em, &arn, &submitted).await;
+    assert_eq!(
+        status, 400,
+        "case \"a tagKeys list refused at every position\": expected 400, got {status} / {body:?}"
+    );
+    let stated = message(&body);
+    let opening = format!("{MAX_VIOLATIONS} validation errors detected: ");
+    assert!(
+        stated.starts_with(&opening),
+        "case \"a tagKeys list refused at every position\": expected the envelope to open \
+         {opening:?}, got {stated:?}"
+    );
+    assert_eq!(
+        stated.matches(CONSTRAINT_SEPARATOR).count(),
+        MAX_VIOLATIONS,
+        "case \"a tagKeys list refused at every position\": expected {MAX_VIOLATIONS} clauses, \
+         got {stated:?}"
+    );
+
+    let fields = body
+        .get("fieldList")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("expected a fieldList, got {body:?}"));
+    assert_eq!(
+        fields.len(),
+        MAX_VIOLATIONS,
+        "case \"a tagKeys list refused at every position\": expected {MAX_VIOLATIONS} blamed \
+         fields, got {} of them",
+        fields.len()
+    );
+    // The clauses are the first positions the caller wrote, each named by its own.
+    for position in [1, MAX_VIOLATIONS] {
+        let expected = format!("tagKeys.{position}.member");
+        let field = &fields[position - 1];
+        assert_eq!(
+            field.get("name").and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case \"a tagKeys list refused at every position\": expected {expected:?}, got \
+             {field:?}"
+        );
+    }
+
+    let reported = tags_ok(&em, &arn).await;
+    assert_eq!(
+        reported,
+        starting_tags(),
+        "case \"a tagKeys list refused at every position\": a refused write persists nothing, \
+         got {reported:?}"
     );
 }

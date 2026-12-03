@@ -22,8 +22,9 @@
 //!
 //! Nothing here is keyed to an operation or to a submitted value, so one rule covers every
 //! constrained member of every operation of this service; the `@pattern`s this service has
-//! to apply ITSELF (`crate::state::pattern_validation_failure`) are worded through the
-//! same renderings, so a constraint the walk applies and one a handler applies read alike.
+//! to apply ITSELF (`crate::state::refuse_pattern_violations`) are worded through the
+//! same renderings, over the same envelope around EVERY violation of the request, so a
+//! constraint the walk applies and one a handler applies read alike.
 
 use smithy_server_runtime::{Refusal, Refused};
 

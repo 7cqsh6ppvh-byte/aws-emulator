@@ -185,12 +185,27 @@ pub fn satisfies_tag_key_pattern(key: &str) -> bool {
 /// `Ok` when every KEY of a `TagMap` member in `keys` satisfies [`TAG_KEY_PATTERN`],
 /// else the modelled 400 blaming that member.
 ///
-/// `member` is the map member the keys arrived through (`tags`), and that member is the
-/// path the refusal blames: the centralized walk visits no map key at all, so there is
-/// no element position of its spelling to name. A request carrying several bad keys is
-/// refused for the lexicographically first of them, so one request always reads the same
-/// way however the map happened to hand its keys over.
+/// For a handler whose tag map is the only member it applies a pattern to by hand. One
+/// that applies several hands [`refuse_pattern_violations`] what
+/// [`tag_map_key_violations`] and its siblings found together, so one request is refused
+/// once whichever of them it broke.
 pub fn check_tag_map_keys<'a, I>(member: &str, keys: I) -> Result<(), ValidationException>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    refuse_pattern_violations(&tag_map_key_violations(member, keys))
+}
+
+/// Every violation of [`TAG_KEY_PATTERN`] a `TagMap` member carrying `keys` has — at most
+/// one, for the reason below.
+///
+/// `member` is the map member the keys arrived through (`tags`), and that member is the
+/// path a clause blames: the centralized walk visits no map key at all, so there is no
+/// element position of its spelling to name, and several refused keys of ONE map are
+/// therefore one violation of that member rather than a clause each. It is stated for the
+/// lexicographically first of them, so one request always reads the same way however the
+/// map happened to hand its keys over.
+pub fn tag_map_key_violations<'a, I>(member: &str, keys: I) -> Vec<PatternViolation>
 where
     I: IntoIterator<Item = &'a str>,
 {
@@ -198,27 +213,37 @@ where
         .into_iter()
         .filter(|key| !satisfies_tag_key_pattern(key))
         .min();
-    refuse_outside_pattern(TAG_KEY_PATTERN, refused.map(|_| member.to_string()))
+    pattern_violations(TAG_KEY_PATTERN, refused.map(|_| member.to_string()))
 }
 
 /// `Ok` when every ELEMENT of a `TagKeys` member in `keys` satisfies
-/// [`TAG_KEY_PATTERN`], else the modelled 400 for the first offending one.
-///
-/// A list arrives in the order the caller wrote it, and the centralized walk names a list
-/// element by the member, its 1-based position and the step into the collection
-/// (`names.2.member`), so the refusal blames the position the request wrote the key at —
-/// the same position the walk would have named had it been able to apply this pattern.
+/// [`TAG_KEY_PATTERN`], else the modelled 400 stating every offending one.
 pub fn check_tag_key_list<'a, I>(member: &str, keys: I) -> Result<(), ValidationException>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let refused = keys
-        .into_iter()
-        .enumerate()
-        .find(|(_, key)| !satisfies_tag_key_pattern(key));
-    refuse_outside_pattern(
+    refuse_pattern_violations(&tag_key_list_violations(member, keys))
+}
+
+/// Every violation of [`TAG_KEY_PATTERN`] a `TagKeys` member carrying `keys` has: one per
+/// offending ELEMENT.
+///
+/// A list arrives in the order the caller wrote it, and the centralized walk names a list
+/// element by the member, its 1-based position and the step into the collection
+/// (`names.2.member`), so each violation blames the position the request wrote the key at
+/// — the same position the walk would have named had it been able to apply this pattern.
+/// The walk collects a violation for EVERY element it refuses, so a list carrying several
+/// refused keys carries one violation each rather than only its first.
+pub fn tag_key_list_violations<'a, I>(member: &str, keys: I) -> Vec<PatternViolation>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    pattern_violations(
         TAG_KEY_PATTERN,
-        refused.map(|(index, _)| element_path(member, index + 1)),
+        keys.into_iter()
+            .enumerate()
+            .filter(|(_, key)| !satisfies_tag_key_pattern(key))
+            .map(|(index, _)| element_path(member, index + 1)),
     )
 }
 
@@ -231,20 +256,51 @@ fn element_path(member: &str, position: usize) -> String {
     ])
 }
 
-/// `Ok` when `offender` is `None`, else the modelled 400 that
-/// [`pattern_validation_failure`] words for the member path it carries.
+/// One value a `@pattern` this service applies by hand does not admit: the member path a
+/// clause blames, and the modelled expression the value broke.
 ///
-/// The ONE refusal path for a `@pattern` this service has to apply by hand, so no caller
-/// of it can word such a refusal its own way. It carries the path and not the offending
-/// value, because the refusal states the member and the constraint and never the value.
-fn refuse_outside_pattern(
-    pattern: &str,
-    offender: Option<String>,
-) -> Result<(), ValidationException> {
-    match offender {
-        Some(path) => Err(pattern_validation_failure(&path, pattern)),
-        None => Ok(()),
+/// A check hands these BACK rather than refusing on its own, so a caller applying several
+/// of this service's hand-applied patterns to one request answers it with ONE refusal
+/// stating each violation — which is what the centralized walk does with the violations of
+/// a request that breaks several constraints IT can apply: it collects them all and states
+/// them in one envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternViolation {
+    /// The member path a clause blames, spelled the way the framework spells one: a
+    /// member names itself, and a collection element names its position too (see
+    /// [`element_path`]).
+    path: String,
+    /// The modelled expression the value broke, as the model writes it.
+    pattern: &'static str,
+}
+
+/// One [`PatternViolation`] of `pattern` per member path in `paths`.
+///
+/// The one constructor, so a check states WHICH paths broke the expression and nothing
+/// about how the refusal reads.
+fn pattern_violations<I>(pattern: &'static str, paths: I) -> Vec<PatternViolation>
+where
+    I: IntoIterator<Item = String>,
+{
+    paths
+        .into_iter()
+        .map(|path| PatternViolation { path, pattern })
+        .collect()
+}
+
+/// `Ok` when `offences` is empty, else the ONE modelled 400 that
+/// [`pattern_validation_failure`] words for every violation they carry.
+///
+/// The ONE refusal path for the `@pattern`s this service has to apply by hand, so no
+/// caller of it can word such a refusal its own way — and a caller that applies several
+/// of them judges them all and refuses once, rather than answering for the first and
+/// leaving the rest for a second round trip. It carries the paths and not the offending
+/// values, because a clause states the member and the constraint and never the value.
+pub fn refuse_pattern_violations(offences: &[PatternViolation]) -> Result<(), ValidationException> {
+    if offences.is_empty() {
+        return Ok(());
     }
+    Err(pattern_validation_failure(offences))
 }
 
 /// The modelled `EmailContactName` pattern, verbatim
@@ -292,13 +348,14 @@ pub fn satisfies_email_contact_name_pattern(name: &str) -> bool {
     !name.is_empty() && name.chars().all(is_email_contact_name_char)
 }
 
-/// `Ok` when `name` satisfies the modelled `EmailContactName` `@pattern`, else the
-/// modelled 400 for the input member it arrived through.
+/// Every violation of the modelled `EmailContactName` `@pattern` a `name` arriving
+/// through `member` has — one when the value is outside
+/// [`EMAIL_CONTACT_NAME_PATTERN`], none otherwise.
 ///
-/// `member` is the member the caller named, so the refusal blames what the request wrote
+/// `member` is the member the caller named, so a clause blames what the request wrote
 /// rather than the shape behind it.
-pub fn check_email_contact_name(member: &str, name: &str) -> Result<(), ValidationException> {
-    refuse_outside_pattern(
+pub fn email_contact_name_violations(member: &str, name: &str) -> Vec<PatternViolation> {
+    pattern_violations(
         EMAIL_CONTACT_NAME_PATTERN,
         (!satisfies_email_contact_name_pattern(name)).then(|| member.to_string()),
     )
@@ -347,16 +404,14 @@ pub fn satisfies_email_contact_address_pattern(address: &str) -> bool {
         })
 }
 
-/// `Ok` when `address` satisfies the modelled `EmailContactAddress` `@pattern`, else the
-/// modelled 400 for the input member it arrived through.
+/// Every violation of the modelled `EmailContactAddress` `@pattern` an `address` arriving
+/// through `member` has — one when the value is outside
+/// [`EMAIL_CONTACT_ADDRESS_PATTERN`], none otherwise.
 ///
-/// `member` is the member the caller named, so the refusal blames what the request wrote
+/// `member` is the member the caller named, so a clause blames what the request wrote
 /// rather than the shape behind it.
-pub fn check_email_contact_address(
-    member: &str,
-    address: &str,
-) -> Result<(), ValidationException> {
-    refuse_outside_pattern(
+pub fn email_contact_address_violations(member: &str, address: &str) -> Vec<PatternViolation> {
+    pattern_violations(
         EMAIL_CONTACT_ADDRESS_PATTERN,
         (!satisfies_email_contact_address_pattern(address)).then(|| member.to_string()),
     )
@@ -798,43 +853,65 @@ pub fn activation_token_mismatch(arn: &str) -> ValidationException {
     }
 }
 
-/// The modelled 400 for a value outside the `@pattern` its member declares.
+/// The modelled 400 for values outside the `@pattern`s their members declare: EVERY
+/// violation `offences` carries, stated in one answer.
 ///
 /// The sentence is NOT written here: the expression a clause advertises, the clause, the
 /// envelope and the requirement half are the framework's and the cross-service
 /// validation-message renderings', so a `@pattern` this service has to apply itself is
-/// refused in exactly the words a `@pattern` the centralized walk could apply is. No
-/// clause of this service states the value that broke the constraint, so none is passed
-/// here.
+/// refused in exactly the words a `@pattern` the centralized walk could apply is. That
+/// holds of how MANY constraints one answer states as much as of each clause: the
+/// envelope is rendered over every violation of the request — with the count word and the
+/// separator the framework's own envelope carries — exactly as the walk's is over the
+/// violations one walk collected. No clause of this service states the value that broke
+/// the constraint, so none is passed here.
 ///
-/// `path` is that member path, spelled the way the framework spells one: a member names
-/// itself, and a collection element names its position too (see [`element_path`]).
-pub fn pattern_validation_failure(path: &str, pattern: &str) -> ValidationException {
-    // The expression a clause advertises, the clause itself, the envelope around it and
-    // the requirement half `fieldList` blames the member with are every one of them the
+/// The clause count is BOUNDED by the ceiling the framework's own walk collects under, so
+/// the size of a refusal stays a constant of this crate rather than something one request
+/// chooses by writing a longer collection.
+fn pattern_validation_failure(offences: &[PatternViolation]) -> ValidationException {
+    // The expression a clause advertises, the clause itself, the envelope around them and
+    // the requirement half `fieldList` blames a member with are every one of them the
     // framework's or the cross-service renderings' — nothing about this sentence is
     // written here, so a `@pattern` applied by hand cannot be worded differently from one
     // the centralized walk applied.
-    let kind = ::aws_smithy_schema_server::ViolationKind::Pattern(
-        ::service_common::validation::unanchored(pattern),
-    );
-    let violation = ::aws_smithy_schema_server::Violation {
-        path: path.to_string(),
-        kind: kind.clone(),
-        // The request DID carry a value — it is simply not stated, which is what this
-        // marks: a clause that reported it as absent would state a different fact.
-        value: None,
-        sensitive: true,
-    };
-    let clause = violation.message();
+    let stated: Vec<::aws_smithy_schema_server::Violation> = offences
+        .iter()
+        .take(::service_common::validation::MAX_VIOLATIONS)
+        .map(|offence| ::aws_smithy_schema_server::Violation {
+            path: offence.path.clone(),
+            kind: ::aws_smithy_schema_server::ViolationKind::Pattern(
+                ::service_common::validation::unanchored(offence.pattern),
+            ),
+            // The request DID carry a value — it is simply not stated, which is what this
+            // marks: a clause that reported it as absent would state a different fact.
+            value: None,
+            sensitive: true,
+        })
+        .collect();
+    let clauses: Vec<String> = stated
+        .iter()
+        .map(::aws_smithy_schema_server::Violation::message)
+        .collect();
     ValidationException {
-        message: ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
-            .unwrap_or(clause),
+        message: ::service_common::validation_message::envelope_over(&clauses)
+            // Unreachable for the non-empty slice every caller passes, and still the
+            // framework's own envelope over the same violations rather than a sentence
+            // spelled here.
+            .or_else(|| ::aws_smithy_schema_server::envelope(&stated))
+            .unwrap_or_default(),
         reason: VALIDATION_REASON_FIELD.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: path.to_string(),
-            message: ::service_common::validation_message::requirement(kind),
-        }]),
+        // One blamed field per clause, in the clauses' own order: the members a caller has
+        // to fix are the members the sentence named, all of them.
+        field_list: Some(
+            stated
+                .into_iter()
+                .map(|violation| ValidationExceptionField {
+                    name: violation.path,
+                    message: ::service_common::validation_message::requirement(violation.kind),
+                })
+                .collect(),
+        ),
     }
 }
 
