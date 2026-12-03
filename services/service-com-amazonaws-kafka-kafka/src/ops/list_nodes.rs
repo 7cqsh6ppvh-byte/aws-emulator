@@ -243,80 +243,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(MAX_RESULTS_LIMIT as usize)
             .clamp(1, MAX_RESULTS_LIMIT as usize);
 
-        let mut state = state.lock();
-        // Reporting only: the one write this makes materialises the transitions
-        // the clock already owed THIS cluster (`CREATING` -> `ACTIVE`, and an
-        // update whose completion is due), which were owed at the same instant
-        // whether or not anybody called. An applied `UpdateBrokerType` is what
-        // moves the instance type every node reports.
-        let Some(cluster) = state.settled_cluster_in(
+        // Everything read off the cluster record is read under ONE guard, in a scope of its
+        // own: the hand-over below awaits, and a lock held across an await would make this
+        // future non-`Send`.
+        let (page, next_token) = {
+            let mut state = state.lock();
+            // Reporting only: the one write this makes materialises the transitions
+            // the clock already owed THIS cluster (`CREATING` -> `ACTIVE`, and an
+            // update whose completion is due), which were owed at the same instant
+            // whether or not anybody called. An applied `UpdateBrokerType` is what
+            // moves the instance type every node reports.
+            let Some(cluster) = state.settled_cluster_in(
+                &region,
+                &input.cluster_arn,
+                std::time::SystemTime::now(),
+            ) else {
+                return Err(
+                    ListNodesErrorModeled::NotFoundException(crate::state::resource_not_found(
+                        crate::state::CLUSTER_ARN_MEMBER,
+                    ))
+                    .into(),
+                );
+            };
+
+            // `NodeInfo` describes a broker node the customer's cluster holds, so a
+            // cluster that has none cannot be listed: a serverless cluster's brokers
+            // belong to the service, which is why it has no node list rather than an
+            // empty one.
+            if cluster.is_serverless() {
+                return Err(
+                    ListNodesErrorModeled::BadRequestException(BadRequestException {
+                        invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
+                        message: Some(crate::state::PROVISIONED_ONLY_MESSAGE.to_string()),
+                    })
+                    .into(),
+                );
+            }
+
+            // Nor can a cluster whose brokers the service is still provisioning: it
+            // has no node records yet, so the listing is refused rather than
+            // answering an empty list that would read as "this cluster has no
+            // brokers".
+            if !crate::state::cluster_has_broker_nodes(&cluster.state) {
+                let state = cluster.state.clone();
+                return Err(
+                    ListNodesErrorModeled::BadRequestException(BadRequestException {
+                        invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
+                        message: Some(crate::state::nodes_unavailable_message(&state)),
+                    })
+                    .into(),
+                );
+            }
+
+            // The brokers are stored in broker-id order, so the page walks them from
+            // its resume point and stops as soon as it is full.
+            let mut page: Vec<NodeInfo> = Vec::with_capacity(page_size);
+            let mut last_broker_id: Option<i32> = None;
+            let mut more_remain = false;
+            for broker in cluster
+                .brokers
+                .iter()
+                .filter(|broker| resume_after.is_none_or(|last| broker.id > last))
+            {
+                if page.len() == page_size {
+                    more_remain = true;
+                    break;
+                }
+                page.push(cluster.to_node_info(broker));
+                last_broker_id = Some(broker.id);
+            }
+
+            // The token is minted from the BROKER ID the resume comparison uses, so
+            // the two can never disagree and a full page that exhausted the cluster's
+            // nodes closes the list rather than promising another page.
+            let next_token = if more_remain {
+                last_broker_id.map(|last| encode_next_token(&input.cluster_arn, last))
+            } else {
+                None
+            };
+            (page, next_token)
+        };
+
+        // And the broker log lines this cluster is holding go to the destinations its own
+        // `LoggingInfo` names: the lookup above materialised the `CREATING` -> `ACTIVE`
+        // transition the clock owed it, which is when its brokers came up and wrote them
+        // ([`crate::state::broker_logs`]). A client learns its brokers are there from a read
+        // like this one and then reads those destinations, so every operation that reports a
+        // cluster hands over what that cluster holds rather than leaving the lines waiting
+        // for whichever call the client happens to make next.
+        crate::state::broker_logs::deliver_broker_logs(
+            &*self.engine,
+            ctx,
             &region,
             &input.cluster_arn,
-            std::time::SystemTime::now(),
-        ) else {
-            return Err(
-                ListNodesErrorModeled::NotFoundException(crate::state::resource_not_found(
-                    crate::state::CLUSTER_ARN_MEMBER,
-                ))
-                .into(),
-            );
-        };
-
-        // `NodeInfo` describes a broker node the customer's cluster holds, so a
-        // cluster that has none cannot be listed: a serverless cluster's brokers
-        // belong to the service, which is why it has no node list rather than an
-        // empty one.
-        if cluster.is_serverless() {
-            return Err(
-                ListNodesErrorModeled::BadRequestException(BadRequestException {
-                    invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::PROVISIONED_ONLY_MESSAGE.to_string()),
-                })
-                .into(),
-            );
-        }
-
-        // Nor can a cluster whose brokers the service is still provisioning: it
-        // has no node records yet, so the listing is refused rather than
-        // answering an empty list that would read as "this cluster has no
-        // brokers".
-        if !crate::state::cluster_has_broker_nodes(&cluster.state) {
-            let state = cluster.state.clone();
-            return Err(
-                ListNodesErrorModeled::BadRequestException(BadRequestException {
-                    invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::nodes_unavailable_message(&state)),
-                })
-                .into(),
-            );
-        }
-
-        // The brokers are stored in broker-id order, so the page walks them from
-        // its resume point and stops as soon as it is full.
-        let mut page: Vec<NodeInfo> = Vec::with_capacity(page_size);
-        let mut last_broker_id: Option<i32> = None;
-        let mut more_remain = false;
-        for broker in cluster
-            .brokers
-            .iter()
-            .filter(|broker| resume_after.is_none_or(|last| broker.id > last))
-        {
-            if page.len() == page_size {
-                more_remain = true;
-                break;
-            }
-            page.push(cluster.to_node_info(broker));
-            last_broker_id = Some(broker.id);
-        }
-
-        // The token is minted from the BROKER ID the resume comparison uses, so
-        // the two can never disagree and a full page that exhausted the cluster's
-        // nodes closes the list rather than promising another page.
-        let next_token = if more_remain {
-            last_broker_id.map(|last| encode_next_token(&input.cluster_arn, last))
-        } else {
-            None
-        };
+        )
+        .await;
 
         Ok(ListNodesOutput {
             node_info_list: Some(page),

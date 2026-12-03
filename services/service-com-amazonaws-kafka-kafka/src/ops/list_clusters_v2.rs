@@ -204,56 +204,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
 
-        let mut state = state.lock();
-
         // Absent `MaxResults` pages at the largest size the model allows, and no
         // request may ask for a longer page than that range permits.
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_RESULTS_LIMIT))
             .unwrap_or(MAX_RESULTS_LIMIT as usize)
             .clamp(1, MAX_RESULTS_LIMIT as usize);
 
-        // PASS 1 — choose this page's registry keys. The registry does the seek,
-        // the region test and both filters, so this listing pages the same order
-        // `ListClusters` does and the two can never disagree about which clusters
-        // this endpoint holds.
-        let ClusterPage { keys, next_token } = state.cluster_page(
-            &region,
-            ClusterFilter {
-                name_prefix: input.cluster_name_filter.as_deref(),
-                cluster_type: input.cluster_type_filter.as_deref(),
-            },
-            resume_after.as_deref(),
-            page_size,
-        );
+        // Everything read off the registry is read under ONE guard, in a scope of its own:
+        // the hand-over below awaits, and a lock held across an await would make this
+        // future non-`Send`.
+        let (keys, next_token, page) = {
+            let mut state = state.lock();
 
-        // PASS 2 — settle and render exactly the clusters this page reports. The
-        // only write is the CREATING -> ACTIVE transition the clock already owed
-        // each of them, and the work is bounded by the page size rather than by
-        // the size of the registry.
-        let now = std::time::SystemTime::now();
-        let mut page: Vec<Cluster> = Vec::with_capacity(keys.len());
+            // PASS 1 — choose this page's registry keys. The registry does the seek,
+            // the region test and both filters, so this listing pages the same order
+            // `ListClusters` does and the two can never disagree about which clusters
+            // this endpoint holds.
+            let ClusterPage { keys, next_token } = state.cluster_page(
+                &region,
+                ClusterFilter {
+                    name_prefix: input.cluster_name_filter.as_deref(),
+                    cluster_type: input.cluster_type_filter.as_deref(),
+                },
+                resume_after.as_deref(),
+                page_size,
+            );
+
+            // PASS 2 — settle and render exactly the clusters this page reports. The
+            // only write is the CREATING -> ACTIVE transition the clock already owed
+            // each of them, and the work is bounded by the page size rather than by
+            // the size of the registry.
+            let now = std::time::SystemTime::now();
+            let mut page: Vec<Cluster> = Vec::with_capacity(keys.len());
+            for key in &keys {
+                // Every key came from pass 1 under THIS lock, so each one still
+                // resolves. Reported as a server fault rather than skipped: a page
+                // shorter than the keys the token was minted from would hide a
+                // cluster instead of failing, so a refactor that ever let the two
+                // passes see different registries fails loudly here.
+                let Some(cluster) = state.settled_cluster_in(&region, key, now) else {
+                    debug_assert!(
+                        false,
+                        "cluster {key} was chosen for this page but no longer resolves"
+                    );
+                    return Err(ListClustersV2ErrorModeled::InternalServerErrorException(
+                        InternalServerErrorException {
+                            invalid_parameter: None,
+                            message: Some(
+                                "a cluster selected for this page is no longer registered"
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                };
+                page.push(cluster.to_cluster_v2());
+            }
+            (keys, next_token, page)
+        };
+
+        // And the broker log lines each REPORTED cluster is holding go to the destinations
+        // its own `LoggingInfo` names: pass 2 materialised the `CREATING` -> `ACTIVE`
+        // transition the clock owed it, which is when its brokers came up and wrote them
+        // ([`crate::state::broker_logs`]). A client learns a cluster is ACTIVE from a read
+        // like this one and then reads those destinations, so every operation that reports a
+        // cluster hands over what that cluster holds rather than leaving the lines waiting
+        // for whichever call the client happens to make next.
         for key in &keys {
-            // Every key came from pass 1 under THIS lock, so each one still
-            // resolves. Reported as a server fault rather than skipped: a page
-            // shorter than the keys the token was minted from would hide a
-            // cluster instead of failing, so a refactor that ever let the two
-            // passes see different registries fails loudly here.
-            let Some(cluster) = state.settled_cluster_in(&region, key, now) else {
-                debug_assert!(
-                    false,
-                    "cluster {key} was chosen for this page but no longer resolves"
-                );
-                return Err(ListClustersV2ErrorModeled::InternalServerErrorException(
-                    InternalServerErrorException {
-                        invalid_parameter: None,
-                        message: Some(
-                            "a cluster selected for this page is no longer registered".to_string(),
-                        ),
-                    },
-                )
-                .into());
-            };
-            page.push(cluster.to_cluster_v2());
+            crate::state::broker_logs::deliver_broker_logs(&*self.engine, ctx, &region, key).await;
         }
 
         Ok(ListClustersV2Output {

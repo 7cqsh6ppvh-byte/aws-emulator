@@ -23,10 +23,13 @@
 //! WHEN a line is written is the broker's business and WHEN it is delivered is a call's:
 //! the write happens under this service's state guard (a cluster settling, a topic being
 //! registered) and delivery AWAITS, so the lines are held on the cluster record until a
-//! caller can hand them over ([`deliver_broker_logs`]). Every operation that reads or drives
-//! a cluster delivers what is held once it has released that guard, and so does the broker
-//! endpoint itself after each frame it answers — which is what gets a line written by the
-//! data plane to its destination without a control-plane call. The records are taken out of
+//! caller can hand them over ([`deliver_broker_logs`]). Every operation that REPORTS a
+//! cluster — each read a client polls for the cluster's state, its nodes or its endpoints,
+//! and the create that registers a topic on it — delivers what is held once it has released
+//! that guard, and so does the broker endpoint itself after each frame it answers — which is
+//! what gets a line written by the data plane to its destination without a control-plane
+//! call. So a client that reads a cluster and then reads the destinations finds the lines
+//! there, whichever of those reads it polled with. The records are taken out of
 //! the store before the first hand-over, so no line is delivered twice.
 //!
 //! Each destination kind is written through the ONE shared path for it: the log group
