@@ -188,6 +188,12 @@ fn record(
             .map_or(&held.custom_metadata, |revision| &revision.custom_metadata)
             .clone(),
         custom_metadata_schema_configured,
+        // The package is content of the revision this projection serves, so the one it
+        // carries is the one that revision was published with; a record with no published
+        // revision reports the package it holds now, like every other member beside it.
+        artifact_sha256: published
+            .map_or(&held.artifact_sha256, |revision| &revision.artifact_sha256)
+            .clone(),
         created_at: held.created_at,
         updated_at: published.map_or(held.updated_at, |revision| revision.updated_at),
     }

@@ -606,6 +606,11 @@ pub struct ApprovedRevision {
     pub descriptors: Option<Descriptors>,
     pub record_version: String,
     pub custom_metadata: Option<::aws_smithy_types::Document>,
+    /// The checksum of the skill package the record carried when this revision was
+    /// published, or `None` for a revision published with no package: the package is
+    /// content of the revision like the descriptors beside it, so an edit that uploads
+    /// another one publishes nothing until it is approved in turn. See [`artifact`].
+    pub artifact_sha256: Option<String>,
     /// When this revision was published — the instant the approval that published it
     /// stamped on the record.
     pub updated_at: DateTime,
@@ -709,6 +714,7 @@ impl RegistryRecord {
             descriptors: self.descriptors.clone(),
             record_version: self.record_version.clone(),
             custom_metadata: self.custom_metadata.clone(),
+            artifact_sha256: self.artifact_sha256.clone(),
             updated_at: self.updated_at,
         }
     }

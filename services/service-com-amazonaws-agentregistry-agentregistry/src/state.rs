@@ -37,9 +37,9 @@ use crate::ops::types::{
     A2aAgentCardDescriptor, AgUiDescriptor, AgentSkillsAdditionalData,
     AgentSkillsDefinitionDescriptor, AgentSkillsMdDescriptor, CustomDescriptor, DescriptorSource,
     DescriptorSourceFromUrl, Descriptors, DiscoverableRegistryRecordSummary, HttpDescriptor,
-    McpServerAdditionalData, McpServerDescriptor, McpToolsDescriptor, RegistryRecordSummary,
-    ResourceNotFoundException, SignatureAgentCardAdditionalData, SignatureAgentCardDescriptor,
-    ValidationException, ValidationExceptionField,
+    McpServerAdditionalData, McpServerDescriptor, McpToolsDescriptor, RegistryRecordArtifactDownload,
+    RegistryRecordSummary, ResourceNotFoundException, SignatureAgentCardAdditionalData,
+    SignatureAgentCardDescriptor, ValidationException, ValidationExceptionField,
 };
 use ::aws_smithy_types::{DateTime, Document};
 
@@ -427,6 +427,10 @@ pub struct RegistryRecord {
     /// decided from the owning registry when the record is projected ([`owner`]), because
     /// it is a property of the registry rather than of the record.
     pub custom_metadata_schema_configured: bool,
+    /// The SHA-256 checksum of the skill package of the revision this projection carries,
+    /// or `None` where that revision has no package: what the owning plane stored for the
+    /// record's uploaded archive, projected like every other published member ([`owner`]).
+    pub artifact_sha256: Option<String>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
@@ -463,19 +467,50 @@ impl RegistryRecord {
             .filter(|_| self.custom_metadata_schema_configured)
     }
 
-    /// The full `RegistryRecordSummary` — what `BatchGetDiscoverableRegistryRecord`
-    /// and `SearchDiscoverableRegistryRecords` return. Both go through this one
-    /// conversion, so the same record renders identically in either response.
+    /// The skill package of the revision this projection carries, as the discovery surface
+    /// reports one, or `None` for a revision that has none — `RegistryRecordSummary$artifact`
+    /// is "[a]bsent when the record has no skill package".
     ///
-    /// `artifact` — the skill package of the record's latest approved revision — is
-    /// absent on every record: its own doc says the member is "[a]bsent when the record
-    /// has no skill package", and no record ever has one, because the plane that owns
-    /// registry records binds no operation that attaches a package to a record (its
-    /// model declares no package member and no upload at all,
-    /// `services/service-com-amazonaws-agentregistrycontrol-agentregistrycontrol/OPERATIONS.md`).
-    /// Reporting a checksum and a download URL for bytes nothing holds would be a
-    /// success this emulator cannot back, so the member is left absent.
-    pub fn summary(&self) -> RegistryRecordSummary {
+    /// `sha256` is the checksum the owning plane stored for the uploaded archive, so a record
+    /// reports the same checksum to both planes. `downloadUrl` is left absent: it is "a
+    /// presigned Amazon S3 URL that downloads the package", and nothing in this emulator
+    /// serves a location the archive's bytes can be fetched from, so a read claims no download
+    /// it cannot honour. The member is optional, which is what makes a checksum-only answer a
+    /// well-formed one.
+    pub fn artifact(&self) -> Option<RegistryRecordArtifactDownload> {
+        self.artifact_sha256
+            .as_ref()
+            .map(|sha256| RegistryRecordArtifactDownload {
+                sha256: Some(sha256.clone()),
+                download_url: None,
+            })
+    }
+
+    /// The `RegistryRecordSummary` `BatchGetDiscoverableRegistryRecord` answers with: the
+    /// members every reader of this shape publishes, plus the record's skill package —
+    /// `artifact` is the one member "[o]nly `BatchGetDiscoverableRegistryRecord` returns",
+    /// so it is written here and nowhere else.
+    pub fn batch_get_summary(&self) -> RegistryRecordSummary {
+        RegistryRecordSummary {
+            artifact: self.artifact(),
+            ..self.published_summary()
+        }
+    }
+
+    /// The `RegistryRecordSummary` `SearchDiscoverableRegistryRecords` answers with: the
+    /// shared members alone. `artifact` is "[o]nly `BatchGetDiscoverableRegistryRecord`
+    /// returns this member, not `SearchDiscoverableRegistryRecords`", so a search carries
+    /// none however the record was packaged.
+    pub fn search_summary(&self) -> RegistryRecordSummary {
+        self.published_summary()
+    }
+
+    /// The members of `RegistryRecordSummary` BOTH reads of this shape publish, so the same
+    /// record renders identically in either response as far as the model publishes it in
+    /// both. `artifact` is decided by the read ([`Self::batch_get_summary`],
+    /// [`Self::search_summary`]) rather than here, because the model returns it from one
+    /// operation only.
+    fn published_summary(&self) -> RegistryRecordSummary {
         RegistryRecordSummary {
             registry_arn: self.registry_arn.clone(),
             record_arn: self.record_arn.clone(),

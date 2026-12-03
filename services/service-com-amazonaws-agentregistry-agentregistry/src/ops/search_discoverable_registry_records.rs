@@ -430,12 +430,13 @@ impl SearchMode {
         Some(Ranked {
             rank,
             similarity,
-            record: record.summary(),
+            record: record.search_summary(),
         })
     }
 }
 
-/// One record in a search's ranking, with the summary the answer carries it as.
+/// One record in a search's ranking, with the summary the answer carries it as: a
+/// search's own ([`RegistryRecord::search_summary`]), which carries no `artifact`.
 #[derive(Debug)]
 struct Ranked {
     /// Which keyword ranking band the record is in, lower being more relevant.

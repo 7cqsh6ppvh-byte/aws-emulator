@@ -195,7 +195,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .then(|| registry.discoverable_record(record_id))
                     .flatten();
                 match record {
-                    Some(record) => registry_records.push(record.summary()),
+                    // `RegistryRecordSummary$artifact` is the one member this read
+                    // publishes and a search does not, so the summary it pushes is this
+                    // read's own.
+                    Some(record) => registry_records.push(record.batch_get_summary()),
                     None => errors.push(record_not_found(&entry.registry_id, requested)),
                 }
             }

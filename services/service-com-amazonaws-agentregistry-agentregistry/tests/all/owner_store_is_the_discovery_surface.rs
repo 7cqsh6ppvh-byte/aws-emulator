@@ -34,6 +34,12 @@
 //! what the store holds cannot turn that refusal into a 404; and a batch-get entry that
 //! only partly resolves answers 200 with the records it can return beside one
 //! `RESOURCE_NOT_FOUND` error per requested id it cannot, each echoing the entry's ids.
+//!
+//! The last two suites follow the one member of `RegistryRecordSummary` the model returns
+//! from a batch-get alone: a record's skill package, uploaded through the control plane and
+//! reported by a batch-get as the checksum of the archive stored for the revision the
+//! discovery surface serves — absent where that revision has no package, and absent from
+//! every search answer.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1281,6 +1287,303 @@ async fn a_batch_get_answers_both_members_for_an_entry_that_only_partly_resolves
                 "case {row:?}: the summary carries the descriptor the control plane holds, \
                  got {carried:?} against {:?}",
                 held.body["descriptors"]
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The skill package of the record revision the discovery surface serves: uploaded through
+// the control plane, reported by a batch-get as the package's checksum, and reported by no
+// search.
+// ---------------------------------------------------------------------------------------
+
+/// The `recordType` the packaged records below are created as, with the descriptor entry a
+/// record of that type carries (`Descriptors`' own member names,
+/// `smithy_query(query="shape", shape="Descriptors")`).
+const PACKAGED_RECORD_TYPE: &str = "SKILL";
+
+/// The SHA-256 checksum of `content`, "as 64 lowercase hexadecimal characters" — the form
+/// `Sha256Hash` declares (`smithy_query(query="shape", shape="Sha256Hash")`). Computed here
+/// from the bytes the test uploaded, so the expectation is the documented rule rather than
+/// anything the emulator stored.
+fn artifact_checksum(content: &[u8]) -> String {
+    use sha2::Digest;
+
+    hex::encode(sha2::Sha256::digest(content))
+}
+
+/// A skill package as a JSON request carries it: `content` is a blob, so it travels
+/// base64-encoded — "In a JSON request, the content is base64-encoded. The Amazon Web
+/// Services SDKs encode it for you" (`RegistryRecordArtifactUpload$content`).
+fn artifact_upload(content: &[u8]) -> Value {
+    json!({ "content": aws_smithy_types::base64::encode(content) })
+}
+
+/// Create a record through the control plane, uploading `content` as its skill package where
+/// the row has one.
+async fn create_packaged_record(
+    router: &MultiServiceRouter,
+    registry_id: &str,
+    name: &str,
+    content: Option<&[u8]>,
+) -> Reply {
+    let mut body = json!({
+        "name": name,
+        "description": format!("{name} skill"),
+        "recordType": PACKAGED_RECORD_TYPE,
+        "recordVersion": "1.0.0",
+        "descriptors": { "agentSkillsDefinition": { "data": "{\"skills\":[]}" } },
+    });
+    if let Some(content) = content {
+        body["artifact"] = artifact_upload(content);
+    }
+    call(
+        router,
+        "POST",
+        &format!("/registries/{}/records", encode_label(registry_id)),
+        Some(body),
+    )
+    .await
+}
+
+/// Edit a record through the control plane with `body`.
+async fn patch_record(
+    router: &MultiServiceRouter,
+    registry_id: &str,
+    record_id: &str,
+    body: Value,
+) -> Reply {
+    call(
+        router,
+        "PATCH",
+        &format!(
+            "/registries/{}/records/{}",
+            encode_label(registry_id),
+            encode_label(record_id)
+        ),
+        Some(body),
+    )
+    .await
+}
+
+/// The `artifact` member a batch-get reports for `record_id`, or `Value::Null` where the
+/// answer carries none.
+fn reported_artifact(reply: &Reply, record_id: &str) -> Value {
+    reply.body["registryRecords"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|summary| summary["recordId"].as_str() == Some(record_id))
+        .map(|summary| summary["artifact"].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// THE RULE: `RegistryRecordSummary$artifact` is "[t]he skill package of the record's latest
+/// approved revision, as the package's SHA-256 checksum and a download URL", "[a]bsent when
+/// the record has no skill package" — so a batch-get reports the checksum of the package the
+/// owning plane stored for the revision it serves, and nothing for a revision that carries
+/// none.
+///
+/// The rows differ along the package's bytes — none at all, text, every byte value, a single
+/// byte — because what the member reports is a checksum of whatever archive was uploaded. The
+/// same answer is read back through the control plane's own `GetRegistryRecord`, so neither
+/// plane is asserted against a copy of the other's state.
+#[tokio::test]
+async fn a_batch_get_reports_the_stored_skill_package_of_the_record_it_serves() {
+    let router = both_planes();
+    let case = "approved-records-with-and-without-a-package";
+    let (registry_id, _) = registry_with_records(&router, case, true, &[]).await;
+
+    // (row, the bytes uploaded with the record, or None for a record created with no package)
+    let rows: [(&str, Option<Vec<u8>>); 4] = [
+        ("no package at all", None),
+        (
+            "a short archive",
+            Some(b"PK\x03\x04 a tiny skill".to_vec()),
+        ),
+        ("every byte value", Some((0_u8..=255).collect())),
+        ("a single byte", Some(vec![7])),
+    ];
+
+    for (index, (row, content)) in rows.into_iter().enumerate() {
+        let name = format!("packaged-skill-{index}");
+        let created =
+            create_packaged_record(&router, &registry_id, &name, content.as_deref()).await;
+        assert_eq!(
+            created.status, 202,
+            "case {row:?}: CreateRegistryRecord answers 202, got {} {:?}",
+            created.status, created.body
+        );
+        let record_id = id_of(created.str_field("recordArn")).to_string();
+        record_reaching(&router, row, &registry_id, &record_id, "DRAFT").await;
+        submit_record(&router, &registry_id, &record_id).await;
+        record_reaching(&router, row, &registry_id, &record_id, "APPROVED").await;
+
+        let expected = content.as_deref().map(artifact_checksum);
+
+        // The control plane holds the package for the record, which is what the discovery
+        // surface reports it from.
+        let held = get_record(&router, &registry_id, &record_id).await;
+        assert_eq!(
+            held.body["artifact"]["sha256"].as_str(),
+            expected.as_deref(),
+            "case {row:?}: the owning plane reports the checksum of the package it stored, \
+             got {:?}",
+            held.body["artifact"]
+        );
+
+        let fetched = batch_get_discoverable(&router, &registry_id, &[record_id.as_str()]).await;
+        assert_eq!(
+            fetched.status, 200,
+            "case {row:?}: the batch-get answers 200, got {} {:?}",
+            fetched.status, fetched.body
+        );
+        let artifact = reported_artifact(&fetched, &record_id);
+        assert_eq!(
+            artifact["sha256"].as_str(),
+            expected.as_deref(),
+            "case {row:?}: expected sha256 {expected:?}, got {artifact:?}"
+        );
+        match expected.as_deref() {
+            // "Absent when the record has no skill package": the member itself is absent,
+            // not an empty structure.
+            None => assert_eq!(
+                artifact,
+                Value::Null,
+                "case {row:?}: a record with no package carries no artifact member, got \
+                 {artifact:?}"
+            ),
+            // "Responses never include the package bytes", and this emulator serves no
+            // location the archive can be fetched from, so it claims no download URL.
+            Some(_) => assert_eq!(
+                (
+                    artifact["downloadUrl"].clone(),
+                    artifact["content"].clone(),
+                ),
+                (Value::Null, Value::Null),
+                "case {row:?}: the answer carries neither the bytes nor a download location, \
+                 got {artifact:?}"
+            ),
+        }
+
+        // "Only BatchGetDiscoverableRegistryRecord returns this member, not
+        // SearchDiscoverableRegistryRecords": the same record in a search answer carries no
+        // artifact, whatever it was packaged with.
+        let searched = search_discoverable(&router, &registry_id, &name).await;
+        assert_eq!(
+            (searched.status, searched.record_ids()),
+            (200, Some(vec![record_id.clone()])),
+            "case {row:?}: the search reports the approved record, got {} {:?}",
+            searched.status,
+            searched.body
+        );
+        let searched_artifact = reported_artifact(&searched, &record_id);
+        assert_eq!(
+            searched_artifact,
+            Value::Null,
+            "case {row:?}: a search answers no artifact member, got {searched_artifact:?}"
+        );
+    }
+}
+
+/// THE RULE again, on the REVISION it names: the package a batch-get reports is the one the
+/// revision it serves was approved with, so an edit that uploads another package publishes
+/// nothing until it is approved in turn — while the control plane's own read reports the
+/// record as it stands.
+///
+/// The rows walk one record through the edits the package patch wrapper declares (omitted,
+/// a new upload, an empty wrapper that removes it — `UpdatedRegistryRecordArtifact`), each
+/// read both before and after the edit is approved.
+#[tokio::test]
+async fn a_batch_get_reports_the_package_of_the_revision_it_serves() {
+    let router = both_planes();
+    let case = "packaged-record-edited-after-approval";
+    let (registry_id, _) = registry_with_records(&router, case, true, &[]).await;
+
+    let first = b"PK\x03\x04 the approved package".to_vec();
+    let created = create_packaged_record(&router, &registry_id, "edited-skill", Some(&first)).await;
+    assert_eq!(
+        created.status, 202,
+        "CreateRegistryRecord answers 202, got {} {:?}",
+        created.status, created.body
+    );
+    let record_id = id_of(created.str_field("recordArn")).to_string();
+    record_reaching(&router, case, &registry_id, &record_id, "DRAFT").await;
+    submit_record(&router, &registry_id, &record_id).await;
+    record_reaching(&router, case, &registry_id, &record_id, "APPROVED").await;
+
+    let replacement = b"PK\x03\x04 the replacement package".to_vec();
+    // (row, the edit's body, the package the record holds after it, the package the
+    // published revision still carries while that edit waits for approval)
+    let rows: Vec<(&str, Value, Option<String>, Option<String>)> = vec![
+        (
+            "an edit that names no package",
+            json!({ "displayName": { "optionalValue": "Edited skill" } }),
+            Some(artifact_checksum(&first)),
+            Some(artifact_checksum(&first)),
+        ),
+        (
+            "an edit that uploads another package",
+            json!({ "artifact": { "optionalValue": artifact_upload(&replacement) } }),
+            Some(artifact_checksum(&replacement)),
+            Some(artifact_checksum(&first)),
+        ),
+        (
+            "an edit that removes the package",
+            json!({ "artifact": {} }),
+            None,
+            Some(artifact_checksum(&replacement)),
+        ),
+    ];
+
+    for (row, body, after_edit, published) in rows {
+        let edited = patch_record(&router, &registry_id, &record_id, body).await;
+        assert_eq!(
+            edited.status, 202,
+            "case {row:?}: UpdateRegistryRecord answers 202, got {} {:?}",
+            edited.status, edited.body
+        );
+        // An edit of an approved record takes it back out of the approval workflow, so it
+        // settles at DRAFT; the revision the workflow published stays as it was.
+        record_reaching(&router, row, &registry_id, &record_id, "DRAFT").await;
+
+        let held = get_record(&router, &registry_id, &record_id).await;
+        assert_eq!(
+            held.body["artifact"]["sha256"].as_str(),
+            after_edit.as_deref(),
+            "case {row:?}: the owning plane reports the package the edit left on the record, \
+             got {:?}",
+            held.body["artifact"]
+        );
+
+        let fetched = batch_get_discoverable(&router, &registry_id, &[record_id.as_str()]).await;
+        let artifact = reported_artifact(&fetched, &record_id);
+        assert_eq!(
+            artifact["sha256"].as_str(),
+            published.as_deref(),
+            "case {row:?}: the discovery surface reports the package of the revision it \
+             serves ({published:?}), got {artifact:?}"
+        );
+
+        // Approving the edit publishes it, and the discovery surface moves to the package
+        // that revision carries.
+        submit_record(&router, &registry_id, &record_id).await;
+        record_reaching(&router, row, &registry_id, &record_id, "APPROVED").await;
+        let fetched = batch_get_discoverable(&router, &registry_id, &[record_id.as_str()]).await;
+        let artifact = reported_artifact(&fetched, &record_id);
+        assert_eq!(
+            artifact["sha256"].as_str(),
+            after_edit.as_deref(),
+            "case {row:?}: once the edit is approved the surface reports its package \
+             ({after_edit:?}), got {artifact:?}"
+        );
+        if after_edit.is_none() {
+            assert_eq!(
+                artifact,
+                Value::Null,
+                "case {row:?}: an approved revision with no package carries no artifact \
+                 member, got {artifact:?}"
             );
         }
     }

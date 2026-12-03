@@ -129,8 +129,9 @@ impl Seeded {
             updated_at: created_at,
             tags: BTreeMap::new(),
             pending: None,
-            // A seeded record carries no uploaded skill package: the discovery surface
-            // reports no member of one, so no row of these tests varies over it.
+            // A seeded record of this suite carries no uploaded skill package: a sibling
+            // suite varies over one end to end (`tests/all/record_skill_package.rs`), so no
+            // row of these tests does.
             artifact_sha256: None,
             // A seeded record publishes no revision of its own: a row states the status it
             // is in, and a discovery read projects the record as it stands.
@@ -2868,10 +2869,10 @@ async fn a_metadata_filter_container_carries_between_one_operand_and_the_stated_
 }
 
 /// A member the discovery surface publishes for content no store holds is ABSENT, not
-/// empty: a record's skill package (`artifact`, which only a batch-get would carry) and its
-/// signature agent card (the seventh descriptor entry key) are content the control plane is
-/// given for a record, and its model declares neither — so no answer of either read carries
-/// them, under any search type.
+/// empty: a record seeded with no skill package reports no `artifact` (the member only a
+/// batch-get carries at all), and a signature agent card — the seventh descriptor entry key,
+/// which the control plane's own model declares no member for — is reported by neither read,
+/// under any search type.
 #[tokio::test]
 async fn no_discovery_answer_carries_a_package_or_a_signature_card_no_store_holds() {
     let router = seeded_router();
@@ -2934,6 +2935,9 @@ fn discovered_record(record_id: &str) -> DiscoveredRecord {
         descriptors: DiscoveredDescriptors::default(),
         custom_metadata: None,
         custom_metadata_schema_configured: false,
+        // No package: what the pagination rule orders records by is their ids, and a
+        // record's skill package is no part of that.
+        artifact_sha256: None,
         created_at: DateTime::from_secs(CREATED_AT_SECS),
         updated_at: DateTime::from_secs(CREATED_AT_SECS),
     }
