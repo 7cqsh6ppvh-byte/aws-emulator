@@ -2986,7 +2986,76 @@ pub(crate) async fn create_codebuild_project(
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
-    let mut request = match camel_cased(&resource.properties, 0)? {
+    let request = codebuild_project_settings(
+        &resource.properties,
+        &resource.physical_resource_id,
+        propagated,
+    )?;
+    let answered = call_codebuild(ctx, region, "CreateProject", &request).await?;
+    Ok(Created::attributes(codebuild_project_arn_attribute(
+        &answered,
+    )))
+}
+
+/// Apply a CHANGED declaration to the build project the stack already has, through
+/// `UpdateProject` — the one call CodeBuild publishes for "changes the settings of a build
+/// project".
+///
+/// Every setting that call takes a member for is the REPLACEMENT for the setting it names
+/// ("A new or replacement description of the build project", "Information to be changed
+/// about the build environment for the build project"), and `UpdateProject`'s members ARE
+/// `CreateProject`'s — so the whole declared configuration travels in exactly the request the
+/// create builds ([`codebuild_project_settings`]), under the name the project was created
+/// with. The project therefore keeps that name and the ARN built around it: a stack output
+/// publishing either, and every declaration that reads one, stays valid across the change,
+/// and a client's `batch-get-projects` reads the new settings back.
+///
+/// `Name` is the one property this arm cannot carry — "You cannot change a build project's
+/// name" — which is why a declaration restating it replaces the project instead of reaching
+/// here ([`crate::state::template::name_is_create_only`]). The three properties that are
+/// another call's business ([`CODEBUILD_PROJECT_PROPERTIES_NOT_SENT`]) travel in neither
+/// direction: nothing is asked of CodeBuild about a project's webhook, its visibility or the
+/// role that call takes here, exactly as the create asks nothing about them.
+///
+/// The tags travel IN the update rather than through [`super::super::Provisioner::retag`]:
+/// `UpdateProject$tags` is "an updated list of tag key and value pairs associated with this
+/// build project" and CodeBuild publishes no tagging call of its own, so that member is the
+/// only way a project's tags change at all — and it is the same set the create applied
+/// ([`tags_of`]).
+pub(crate) async fn update_codebuild_project(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<Created, Refusal> {
+    let request =
+        codebuild_project_settings(declared, &resource.physical_resource_id, propagated)?;
+    let answered = call_codebuild(ctx, region, "UpdateProject", &request).await?;
+    Ok(Created::attributes(codebuild_project_arn_attribute(
+        &answered,
+    )))
+}
+
+/// The `CreateProject`/`UpdateProject` request body one declaration of an
+/// `AWS::CodeBuild::Project` states: the evaluated property document carried through with
+/// the one transformation that turns its property names into that service's member names
+/// ([`camel_cased`]), the members of neither call removed
+/// ([`CODEBUILD_PROJECT_PROPERTIES_NOT_SENT`]), the one member spelled differently on the
+/// two sides respelled ([`respell_buildspec`]), and the two members CloudFormation itself
+/// decides — the project's name, which is this resource's physical id, and the tag list the
+/// resource is to carry ([`tags_of`]) — written last.
+///
+/// One function for both calls because the two take the same project settings under the same
+/// member names: `UpdateProject`'s members are `CreateProject`'s, each one the replacement
+/// for the setting it names, so a create and an in-place update of the same declaration
+/// cannot carry it to CodeBuild differently.
+fn codebuild_project_settings(
+    properties: &Value,
+    physical_resource_id: &str,
+    propagated: &[(String, String)],
+) -> Result<Value, Refusal> {
+    let mut request = match camel_cased(properties, 0)? {
         Value::Object(object) => object,
         _ => Map::new(),
     };
@@ -3009,22 +3078,30 @@ pub(crate) async fn create_codebuild_project(
     // The one member CloudFormation itself decides.
     request.insert(
         "name".to_string(),
-        Value::String(resource.physical_resource_id.clone()),
+        Value::String(physical_resource_id.to_string()),
     );
-    let tags = tags_of(&resource.properties, propagated);
+    let tags = tags_of(properties, propagated);
     if !tags.is_empty() {
         request.insert("tags".to_string(), tags_as_list(&tags, LOWER_CASED_TAG));
     }
+    Ok(Value::Object(request))
+}
 
-    let answered = call_codebuild(ctx, region, "CreateProject", &Value::Object(request)).await?;
+/// The `Arn` attribute an `AWS::CodeBuild::Project` publishes, read from the project
+/// CodeBuild answered the call with — so `Fn::GetAtt` reads the ARN that service really keyed
+/// the project by rather than one computed here.
+///
+/// An answer carrying none leaves the attribute out: the ARN the resource already publishes
+/// then stays in force, which is what an in-place update leaves it as.
+fn codebuild_project_arn_attribute(answered: &Value) -> BTreeMap<String, String> {
     let mut attributes = BTreeMap::new();
-    if let Some(arn) = reported_member(&answered, "project")
+    if let Some(arn) = reported_member(answered, "project")
         .get("arn")
         .and_then(scalar_text)
     {
         attributes.insert("Arn".to_string(), arn);
     }
-    Ok(Created::attributes(attributes))
+    attributes
 }
 
 /// Move a source's `buildSpec` member — what [`camel_cased`] makes of the declared

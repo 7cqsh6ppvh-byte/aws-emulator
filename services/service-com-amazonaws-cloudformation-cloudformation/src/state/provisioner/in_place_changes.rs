@@ -1111,6 +1111,26 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `UpdateProject` "changes the settings of a build project": every property of an
+            // `AWS::CodeBuild::Project` that the create carries is a member of it too, each
+            // one the replacement for the setting it names, so a changed declaration reaches
+            // the project CodeBuild already holds — under the name it was created with, which
+            // is this resource's physical id and what its `Ref` publishes — rather than
+            // replacing it. The project's NAME is the one property that call cannot change
+            // ("You cannot change a build project's name"), so a declaration restating it
+            // replaces the project instead ([`super::super::template::name_is_create_only`]).
+            // Its tags travel in that same call, CodeBuild publishing no tagging call of its
+            // own, which is why there is no `retag` arm for this type
+            // ([`update_codebuild_project`]).
+            Self::CodeBuildProject => update_codebuild_project(
+                ctx,
+                region,
+                resource,
+                declared,
+                propagated,
+            )
+            .await
+            .map(Some),
             // Every property of an `AWS::Batch::JobQueue` that `UpdateJobQueue` takes a
             // member for — its priority, its state, its scheduling policy and the three
             // ordered lists — is applied to the queue AWS Batch already holds, addressed by
