@@ -1,0 +1,51 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudformation__kafka.deploy-cfn-msk-serverless-cluster-provisions-and-tears-down
+Issue-Key: cloudformation__kafka.deploy-cfn-msk-serverless-cluster-provisions-and-tears-down|run#14|AssertionError|assert got == want, f"DescribeClusterV2 reads {got!r}, expected {want!r}"
+Issue-Commit: fda28f3dd3639e3dff21cc0d82d353c2b43db885
+
+# cloudformation__kafka: an AWS::MSK::ServerlessCluster stack reports CREATE_COMPLETE while DescribeClusterV2 still reports State CREATING for the cluster it created
+
+> _Note: this issue was identified against the code base at commit `fda28f3dd3639e3dff21cc0d82d353c2b43db885`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeClusterV2
+
+## Description
+ONE net-new root cause, grounded in the single failing check of this replay under the '### cloudformation__kafka' heading that the suite report marked neither ALREADY FILED nor OWNED by an open issue (the other two cloudformation__kafka failures are reported OWNED by 20261117T184012Z-cloudformation-kafka-cloudformation-refuses-aws-msk-topic-as-an-unrecognized.md and were skipped).
+
+=== Cause 1 of 1: a CloudFormation stack containing AWS::MSK::ServerlessCluster reaches CREATE_COMPLETE while DescribeClusterV2 on the cluster the stack created still answers State 'CREATING'. (Failing check: cloudformation__kafka.deploy-cfn-msk-serverless-cluster-provisions-and-tears-down.)
+AWS: Smithy com.amazonaws.kafka#Kafka — CreateClusterV2 POST /api/v2/clusters 200 (output clusterArn/clusterName/state: ClusterState/clusterType: ClusterType) accepts a Serverless request; DescribeClusterV2 GET /api/v2/clusters/{ClusterArn} 200 returns clusterInfo: Cluster with State: ClusterState and ClusterType 'SERVERLESS'. ClusterState = [ACTIVE, CREATING, DELETING, FAILED, HEALING, MAINTENANCE, REBOOTING_BROKER, UPDATING]. AWS's CloudFormation resource provider for AWS::MSK::ServerlessCluster is not complete until the cluster has finished provisioning: the resource (and so the stack) stays CREATE_IN_PROGRESS for the whole CREATING window and only reports CREATE_COMPLETE once DescribeClusterV2 reads 'ACTIVE'. A DescribeClusterV2 issued right after the stack's CREATE_COMPLETE therefore always reads 'ACTIVE'. That CREATE_COMPLETE implies ACTIVE is the contract this check asserts; it is recorded behavior together with the modeled state enum, not a per-run value.
+Emulator: the stack is accepted, DescribeStacks reaches CREATE_COMPLETE within the check's 1200 s poll, ListClustersV2 lists exactly one cluster under the requested name and its ClusterArn matches BOTH stack outputs (!Ref and !GetAtt Arn), and DescribeClusterV2 reports the correct ClusterType 'SERVERLESS', the correct ClusterName, Serverless.ClientAuthentication.Sasl.Iam.Enabled true and the two requested SubnetIds with the requested SecurityGroupIds — every other projected property matches. Only State diverges: it reads 'CREATING' where 'ACTIVE' is required. The check fails with 'AssertionError: DescribeClusterV2 reads {... \'State\': \'CREATING\' ...}, expected {... \'State\': \'ACTIVE\' ...}'. Nothing is refused — every call succeeds. Hypothesis (the replay shows only the two observations): either the AWS::MSK::ServerlessCluster resource provider does not gate CREATE_COMPLETE on the cluster's lifecycle state (it creates and returns at once), or the kafka state layer never advances a serverless cluster out of CREATING on the DescribeClusterV2 read path, or both.
+Why: a client that deploys a serverless MSK cluster through infrastructure-as-code is told the deploy succeeded and then issues the calls AWS only permits on an ACTIVE cluster — GetBootstrapBrokers, topic creation, IAM-authenticated produce/consume — and gets refusals or empty endpoints. A stack that reports success while leaving its resource unusable breaks every deploy-then-use pipeline, and the failure surfaces far from its cause. The check's later steps (delete the stack, assert ListClustersV2 no longer lists the cluster and DescribeClusterV2 answers NotFoundException 'The requested resource doesn\u2019t exist.') are never reached, so stack-delete cleanup of the cluster is left unverified too.
+Fix: the AWS::MSK::ServerlessCluster resource provider in the cloudformation service's resource layer — it must hold the resource IN_PROGRESS and poll the cluster's state until ACTIVE before signalling CREATE_COMPLETE, and fail the resource if the cluster reaches FAILED — together with the kafka service's cluster state layer / DescribeClusterV2 read path, which must actually advance a serverless cluster CREATING -> ACTIVE within an AWS-sized provisioning window so that gate can be satisfied. Related OPEN issues that the suite did NOT report as owning this failure: 20261104T171616Z-kafka-cloudformation-does-not-materialise-aws-msk-clusterpolicy-or.md covers other MSK resource types not being materialised at all, and 20261129T202548Z-kafka-msk-two-more-contracts-reach-no-verdict-inside.md covers a serverless bring-up reaching no verdict through the direct API; neither covers this check id, so it is filed here. A fixer closing it alongside those must re-replay this check id explicitly.
+Traces: cloudformation__kafka.deploy-cfn-msk-serverless-cluster-provisions-and-tears-down.
+
+Per-run values in this replay — the generated cluster/stack names, the ARN, account id, region, and the subnet/security-group ids — are not requirements. The requirement is that the AWS::MSK::ServerlessCluster resource is only CREATE_COMPLETE once DescribeClusterV2 reads State 'ACTIVE', and that it then deletes with its stack.
+
+## Evidence
+Behavioral suite simparity-behavioral-aws-v1 replayed against the emulator built from this checkout (branch issues/finder-wi-7d99bf3abdac4fae835f90f8543a57c2-1796334237822): 195/239 passed (81.6%), 31 mismatched, 13 errored, 0 skipped, 0 unloadable; bootstrap_signal false (the emulator served). cloudformation__kafka: 3/6 (50%), 3 failed; two of those are reported OWNED and were skipped.
+
+cloudformation__kafka.deploy-cfn-msk-serverless-cluster-provisions-and-tears-down [mismatch], exactly as replayed:
+  File "run.py", line 461, in <lambda>
+    body = calls.in_phase(calls.BODY, lambda: fn(ctx))
+  File "check_cloudformation__kafka_deploy_cfn_msk_serverless_cluster_provisions_and_tears_down.py", line 246, in run
+    assert got == want, f"DescribeClusterV2 reads {got!r}, expected {want!r}"
+  AssertionError: DescribeClusterV2 reads {'ClusterName': '<generated>', 'State': 'CREATING', 'ClusterType': 'SERVERLESS', 'Iam': True, 'VpcConfigs': [(['<subnet-a>', '<subnet-b>'], ['<sg>'])]}, expected {'ClusterName': '<generated>', 'State': 'ACTIVE', 'ClusterType': 'SERVERLESS', 'Iam': True, 'VpcConfigs': [(['<subnet-a>', '<subnet-b>'], ['<sg>'])]}
+
+The assertions BEFORE it all passed, which pins the divergence to State alone: CreateStack (a VPC, two subnets in distinct AZs, a security group and an AWS::MSK::ServerlessCluster with ClientAuthentication.Sasl.Iam.Enabled true and one VpcConfigs entry) was accepted; wait_stack polling DescribeStacks by StackId every 2 s returned 'CREATE_COMPLETE' inside 1200 s; ListClustersV2(ClusterNameFilter=<name>) across all pages listed exactly one cluster whose ClusterArn equals both the ClusterArnRef (!Ref) and ClusterArnGetAtt (!GetAtt Arn) stack outputs; and DescribeClusterV2 projected the right ClusterName, ClusterType 'SERVERLESS', Serverless.ClientAuthentication.Sasl.Iam.Enabled true and Serverless.VpcConfigs matching the stack's SubnetAId/SubnetBId and ClusterSGId outputs.
+  Expected: State 'ACTIVE' on a DescribeClusterV2 issued immediately after the stack reports CREATE_COMPLETE; then, after delete_stack, ListClustersV2 lists nothing under that name and DescribeClusterV2 raises NotFoundException with Message 'The requested resource doesn\u2019t exist.' (never reached).
+  Actual: State 'CREATING' — the stack reported success before the serverless cluster was provisioned.
+
+Smithy cited (services/service-com-amazonaws-kafka-kafka/smithy-model/com-amazonaws-kafka-kafka.json): CreateClusterV2 POST /api/v2/clusters 200 with input members clusterName/provisioned/serverless and output clusterArn/clusterName/state/clusterType; DescribeClusterV2 GET /api/v2/clusters/{ClusterArn} 200 with output clusterInfo: Cluster and errors BadRequestException 400 / ForbiddenException 403 / InternalServerErrorException 500 / NotFoundException 404 / UnauthorizedException 401. Enum ClusterState [ACTIVE, CREATING, DELETING, FAILED, HEALING, MAINTENANCE, REBOOTING_BROKER, UPDATING].
+
+## Steps to Reproduce
+Boot the emulator built from this checkout and exercise the cloudformation and kafka endpoints; re-replay the named check to confirm.
+1. CreateStack from a template containing: an AWS::EC2::VPC (10.91.0.0/16, DNS support and hostnames on), two AWS::EC2::Subnet in the first two AZs, an AWS::EC2::SecurityGroup, and an AWS::MSK::ServerlessCluster with ClusterName=<a parameter>, ClientAuthentication.Sasl.Iam.Enabled=true and VpcConfigs=[{SubnetIds:[both subnets], SecurityGroups:[the sg]}]; Outputs export !Ref and !GetAtt Arn of the cluster plus the two subnet ids and the sg id.
+2. Poll DescribeStacks by StackId every 2 s until a terminal status; assert CREATE_COMPLETE (holds today).
+3. Paginate ListClustersV2(ClusterNameFilter=<name>) and assert exactly one cluster whose ClusterArn equals both the !Ref and !GetAtt Arn outputs (holds today).
+4. Call DescribeClusterV2(ClusterArn=<that arn>) and assert ClusterInfo.State == 'ACTIVE' alongside ClusterType 'SERVERLESS', Serverless.ClientAuthentication.Sasl.Iam.Enabled true and Serverless.VpcConfigs matching the stack's subnet/sg outputs — the emulator answers State 'CREATING'.
+5. Also assert the stack remained CREATE_IN_PROGRESS for as long as DescribeClusterV2 read 'CREATING'.
+6. DeleteStack and wait for DELETE_COMPLETE; assert ListClustersV2 lists nothing under that name and DescribeClusterV2 on the old ARN raises NotFoundException with Message 'The requested resource doesn\u2019t exist.'
+7. Replay cloudformation__kafka.deploy-cfn-msk-serverless-cluster-provisions-and-tears-down.
