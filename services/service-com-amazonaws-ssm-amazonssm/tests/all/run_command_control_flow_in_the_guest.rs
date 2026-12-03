@@ -118,7 +118,10 @@ async fn the_control_flow_a_script_is_written_with_runs_in_the_guest() {
             ],
             status: "Success",
             response_code: 0,
-            output: "from-the-subshell\n",
+            // The subshell wrote the file with no final newline and `cat` writes those bytes
+            // back as they are, so the stream the invocation reports ends where the file does
+            // (`tests/all/run_command_output_bytes.rs` is the suite about that rule).
+            output: "from-the-subshell",
         },
         // ... and its two streams are the script's, so a redirection of the whole group
         // collects what every command inside it wrote to standard output, while a diagnostic

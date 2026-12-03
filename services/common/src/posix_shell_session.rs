@@ -1257,18 +1257,24 @@ pub fn script_interpreter(text: &str) -> Option<String> {
 
 /// One stream of a finished session as the BYTES it wrote: the session keeps what a command
 /// wrote as the LINES of it ([`ShellSession::output`], [`ShellSession::errors`]), so the stream
-/// is those lines, each ended the way a line is ended. A session that wrote nothing wrote no
-/// bytes at all.
+/// is those lines separated by the newlines between them, closed by one only when the program's
+/// own last write was — `ends_with_newline`, which the session answers for each of its two
+/// streams ([`ShellSession::output_ends_with_newline`],
+/// [`ShellSession::errors_end_with_newline`]). A session that wrote nothing wrote no bytes at
+/// all.
 ///
 /// The ONE reading of that for every caller whose API reports a stream's bytes rather than its
-/// lines, so two of them cannot differ about it.
+/// lines, so two of them cannot differ about it: what such a member carries is what the program
+/// wrote, and nothing terminates its last line for it.
 #[must_use]
-pub fn stream_text(lines: &[String]) -> String {
+pub fn stream_text(lines: &[String], ends_with_newline: bool) -> String {
     if lines.is_empty() {
         return String::new();
     }
     let mut written = lines.join("\n");
-    written.push('\n');
+    if ends_with_newline {
+        written.push('\n');
+    }
     written
 }
 

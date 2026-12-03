@@ -127,6 +127,8 @@ pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
             plugin_name: owed.plugin_name,
             output: run.output,
             errors: run.errors,
+            output_ends_with_newline: run.output_ends_with_newline,
+            errors_end_with_newline: run.errors_end_with_newline,
             response_code: run.status,
             // The instant the SEND fixed, or now for a run whose instant has already passed:
             // a delivery that was owed does not report the invocation finished before the

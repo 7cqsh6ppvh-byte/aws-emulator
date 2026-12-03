@@ -729,8 +729,14 @@ fn performed_script(
         answer: BootstrapActionAnswer::Exited(status),
         log: Some(
             StepRunLog {
-                stdout: ::service_common::posix_shell_session::stream_text(session.output()),
-                stderr: ::service_common::posix_shell_session::stream_text(session.errors()),
+                stdout: ::service_common::posix_shell_session::stream_text(
+                    session.output(),
+                    session.output_ends_with_newline(),
+                ),
+                stderr: ::service_common::posix_shell_session::stream_text(
+                    session.errors(),
+                    session.errors_end_with_newline(),
+                ),
                 exit_status: Some(status),
             }
             .bounded(),

@@ -388,8 +388,8 @@ fn performed(
         }
         // The two streams of a child are the lines the session kept, as the bytes they are
         // ([`::service_common::posix_shell_session::stream_text`]).
-        let stdout = stream_text(session.output());
-        let stderr = stream_text(session.errors());
+        let stdout = stream_text(session.output(), session.output_ends_with_newline());
+        let stderr = stream_text(session.errors(), session.errors_end_with_newline());
         let files = match session.into_volume() {
             Some(volume) => volume
                 .stored_files()

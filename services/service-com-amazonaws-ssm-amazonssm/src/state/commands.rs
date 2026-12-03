@@ -230,6 +230,15 @@ pub struct InvocationOutcome {
     /// script reported it could not do, which is what `StandardErrorContent` carries beside
     /// the exit code below.
     pub errors: Vec<String>,
+    /// Whether the bytes the guest wrote to its standard output ended with a NEWLINE.
+    ///
+    /// The lines above cannot say: a script whose last write was `value\n` and one whose last
+    /// write was `value` keep the same one line, and the member reporting those bytes carries
+    /// what the plugin wrote and nothing it did not. False for a stream the script wrote
+    /// nothing on.
+    pub output_ends_with_newline: bool,
+    /// [`Self::output_ends_with_newline`] for standard ERROR.
+    pub errors_end_with_newline: bool,
     /// "The exit code of the plugin script" (`GetCommandInvocationResult$ResponseCode`):
     /// the status the guest's own shell answered with.
     pub response_code: i32,
@@ -268,31 +277,37 @@ impl InvocationOutcome {
         }
     }
 
-    /// The whole of what the guest wrote, as `StandardOutputContent` carries it: the lines
-    /// in order, each ended by a newline the way a terminal writes them.
+    /// The whole of what the guest wrote, as `StandardOutputContent` carries it: the BYTES the
+    /// plugin wrote to standard output — its lines separated by the newlines between them, and
+    /// closed by one only where the plugin's own last write was
+    /// ([`Self::output_ends_with_newline`]).
     ///
     /// "The first 24,000 characters written by the plugin to `stdout`"
     /// (`GetCommandInvocationResult$StandardOutputContent`, whose modelled length is
-    /// `0..24000`), so a script that wrote more is reported by its first characters.
+    /// `0..24000`), so what is reported is the plugin's own characters, cut to the first 24,000
+    /// of them for a script that wrote more and terminated by nothing this service added.
     pub fn standard_output(&self) -> String {
-        cut_to(&self.lines(&self.output), MAX_STANDARD_OUTPUT_BYTES)
+        cut_to(
+            &::service_common::posix_shell_session::stream_text(
+                &self.output,
+                self.output_ends_with_newline,
+            ),
+            MAX_STANDARD_OUTPUT_BYTES,
+        )
     }
 
     /// The whole of what the guest reported it could not do, as `StandardErrorContent`
     /// carries it: "the first 8,000 characters written by the plugin to `stderr`"
     /// (`GetCommandInvocationResult$StandardErrorContent`, whose modelled length is
-    /// `0..8000`).
+    /// `0..8000`), read the same way.
     pub fn standard_error(&self) -> String {
-        cut_to(&self.lines(&self.errors), MAX_STANDARD_ERROR_BYTES)
-    }
-
-    /// One of the two streams as the member carrying it reads: the lines in order, each ended
-    /// by a newline the way a terminal writes them.
-    fn lines(&self, stream: &[String]) -> String {
-        stream
-            .iter()
-            .map(|line| format!("{line}\n"))
-            .collect()
+        cut_to(
+            &::service_common::posix_shell_session::stream_text(
+                &self.errors,
+                self.errors_end_with_newline,
+            ),
+            MAX_STANDARD_ERROR_BYTES,
+        )
     }
 }
 

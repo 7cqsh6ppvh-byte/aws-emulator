@@ -156,8 +156,8 @@ pub fn run_command(command: &str, sandbox: &mut SandboxFilesystem) -> CommandRun
     }
 
     CommandRun {
-        stdout: stream_text(session.output()),
-        stderr: stream_text(session.errors()),
+        stdout: stream_text(session.output(), session.output_ends_with_newline()),
+        stderr: stream_text(session.errors(), session.errors_end_with_newline()),
         exit_code,
         elapsed,
         slept: session.slept(),

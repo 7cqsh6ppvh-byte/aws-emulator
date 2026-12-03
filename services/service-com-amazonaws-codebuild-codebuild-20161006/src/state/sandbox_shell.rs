@@ -148,31 +148,31 @@ impl SandboxShell {
         self.free_at_millis = ended_millis;
         CommandOutcome {
             exit_code,
-            standard_output: written_text(&self.session.output()[kept_output..]),
-            standard_err: written_text(&self.session.errors()[kept_errors..]),
+            standard_output: written_text(
+                &self.session.output()[kept_output..],
+                self.session.output_ends_with_newline(),
+            ),
+            standard_err: written_text(
+                &self.session.errors()[kept_errors..],
+                self.session.errors_end_with_newline(),
+            ),
             started_millis,
             ended_millis,
         }
     }
 }
 
-/// The text `lines` come to on a stream: each line as the command wrote it, each ending in
-/// the newline that separated it.
+/// The text `lines` come to on a stream: the BYTES the command wrote — its lines separated by
+/// the newlines between them, closed by one only where the command's own last write was
+/// (`ends_with_newline`), which is the one reading of a kept stream's bytes
+/// ([`::service_common::posix_shell_session::stream_text`]).
 ///
 /// `None` for a command that wrote nothing on that stream, because the members reporting
 /// them are non-empty strings (`SensitiveNonEmptyString`, `@length(min: 1)`), so a stream
 /// with no text is one the execution states nothing for.
-///
-/// The session keeps what a command wrote BY THE LINE (a console and a log are read that
-/// way), so a command whose last write carried no line ending of its own is reported with
-/// one. That is the one difference between this text and the bytes the command wrote.
-fn written_text(lines: &[String]) -> Option<String> {
-    (!lines.is_empty()).then(|| {
-        lines
-            .iter()
-            .map(|line| format!("{line}\n"))
-            .collect::<String>()
-    })
+fn written_text(lines: &[String], ends_with_newline: bool) -> Option<String> {
+    (!lines.is_empty())
+        .then(|| ::service_common::posix_shell_session::stream_text(lines, ends_with_newline))
 }
 
 /// The variables ONE sandbox's session starts with.

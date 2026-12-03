@@ -159,6 +159,16 @@ pub struct GuestRun {
     /// success, and the status a shell answers for a utility it could not find for a command
     /// this guest has no program for.
     pub status: i32,
+    /// Whether the last bytes the program wrote to standard output ended with a NEWLINE.
+    ///
+    /// The lines above cannot say: a program that wrote `value\n` and one that wrote `value`
+    /// (`printf '%s' value`) keep the same one line, and a caller whose API reports those
+    /// bytes — the stdout of a delivered command, read as data — answers the two differently
+    /// ([`::service_common::posix_shell_session::ShellSession::output_ends_with_newline`]).
+    /// False for a stream the program wrote nothing on, which holds no bytes at all.
+    pub output_ends_with_newline: bool,
+    /// [`Self::output_ends_with_newline`] for standard ERROR.
+    pub errors_end_with_newline: bool,
     /// How long the program STATED it took.
     ///
     /// The session performs the commands in process and spends none of this host's clock on
@@ -271,6 +281,11 @@ fn performed(mut session: ShellSession, script: &str) -> Option<Performed> {
         }
         let output = session.output().to_vec();
         let errors = session.errors().to_vec();
+        // Whether either stream's bytes ended with a newline, which its lines alone cannot
+        // say: a caller that reports those bytes reports what the program wrote and nothing
+        // it did not ([`GuestRun::output_ends_with_newline`]).
+        let output_ends_with_newline = session.output_ends_with_newline();
+        let errors_end_with_newline = session.errors_end_with_newline();
         // What the script SAID it took, read before the session is consumed.
         let took = session.slept();
         Performed {
@@ -278,6 +293,8 @@ fn performed(mut session: ShellSession, script: &str) -> Option<Performed> {
                 output,
                 errors,
                 status,
+                output_ends_with_newline,
+                errors_end_with_newline,
                 took,
             },
             volume: session.into_volume().unwrap_or_default(),
