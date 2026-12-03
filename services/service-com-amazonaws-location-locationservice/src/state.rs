@@ -312,8 +312,10 @@ pub struct GeofenceCollection {
     /// for, keyed by `DeviceId`: the geofences that enclosed it and when. A crossing
     /// is the difference from this membership, so it is what makes an evaluation
     /// report an `ENTER` once rather than on every position inside the geofence.
-    /// Written only by [`GeofenceCollection::evaluate_device_position`], which
-    /// applies the retention window and the memory bound.
+    /// Written by [`GeofenceCollection::evaluate_device_position`], which applies the
+    /// retention window and the memory bound, and by
+    /// [`GeofenceCollection::delete_geofence`], which drops a removed geofence's id
+    /// from every membership that held it.
     pub device_geofences: BTreeMap<String, DeviceGeofenceState>,
 }
 
@@ -476,6 +478,16 @@ pub const MAX_GEOFENCES_PER_COLLECTION: usize = 1_000;
 /// enforces it itself as well as relying on the request boundary, so the amount of
 /// work one request can ask for is never chosen by the caller.
 pub const MAX_BATCH_PUT_GEOFENCE_ENTRIES: usize = 10;
+
+/// Largest `GeofenceIds` batch `BatchDeleteGeofence` accepts, which is the API's own
+/// maximum: the request's `GeofenceIds` member is `len 1..10`. Enforced for the same
+/// reason as [`MAX_BATCH_PUT_GEOFENCE_ENTRIES`].
+pub const MAX_BATCH_DELETE_GEOFENCE_IDS: usize = 10;
+
+/// Smallest `GeofenceIds` batch `BatchDeleteGeofence` accepts, which is the API's own
+/// minimum: the member is `len 1..10` and required, so a batch naming nothing is not a
+/// request this operation serves.
+pub const MIN_BATCH_DELETE_GEOFENCE_IDS: usize = 1;
 
 /// The `Status` a stored geofence reports: the `GetGeofenceResponse$Status` member's
 /// "`ACTIVE` — The geofence has been indexed by the system".
@@ -658,6 +670,22 @@ impl GeofenceCollection {
             .insert(geofence.geofence_id.clone(), geofence);
     }
 
+    /// Drop the geofence `geofence_id` names from this collection, answering whether
+    /// the collection held one under that id at all.
+    ///
+    /// "This operation deletes the resource permanently" (the `BatchDeleteGeofence`
+    /// doc), so the id is also forgotten by the memberships this collection observed
+    /// for its devices: nothing is left pointing at a geofence that no longer exists,
+    /// and a geofence later stored under the same id is entered again rather than read
+    /// as one a device was already inside.
+    pub fn delete_geofence(&mut self, geofence_id: &str) -> bool {
+        let held = self.geofences.remove(geofence_id).is_some();
+        for state in self.device_geofences.values_mut() {
+            state.inside.remove(geofence_id);
+        }
+        held
+    }
+
     /// Drop the geofence whose `UpdateTime` is the oldest, to make room under
     /// [`MAX_GEOFENCES_PER_COLLECTION`].
     fn evict_least_recently_updated_geofence(&mut self) {
@@ -677,7 +705,9 @@ impl GeofenceCollection {
                 max_geofences_per_collection = MAX_GEOFENCES_PER_COLLECTION,
                 "evicting the least recently updated geofence to stay within the emulator's per-collection geofence bound"
             );
-            self.geofences.remove(&geofence_id);
+            // Through the one removal contract, so a discarded geofence leaves no id
+            // behind in the memberships this collection observed for its devices.
+            self.delete_geofence(&geofence_id);
         }
     }
 }
@@ -1005,6 +1035,11 @@ fn outside_wgs84_domain(axis: &str, bound: f64) -> String {
 /// `BatchItemErrorCode` enum's "Input fails to satisfy the constraints specified by
 /// the service" member.
 pub const BATCH_VALIDATION_ERROR: &str = "ValidationError";
+
+/// The `BatchItemError$Code` a per-entry failure about a resource the service cannot
+/// resolve carries: the `BatchItemErrorCode` enum's "The target resource does not
+/// exist" member.
+pub const BATCH_RESOURCE_NOT_FOUND_ERROR: &str = "ResourceNotFoundError";
 
 /// The `ResourceNotFoundException` sentence a position read states when it resolved
 /// its tracker but the device has no stored position under it.

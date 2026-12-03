@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchDeleteGeofence
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchDeleteGeofence`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchDeleteGeofence::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: deletes each named geofence from the named collection's
+//! [`crate::state::GeofenceCollection::geofences`], so a deleted geofence is gone
+//! from every later read of the collection. A `GeofenceId` the collection does not
+//! hold deletes nothing and is reported per entry in `Errors` with `Code`
+//! `ResourceNotFoundError`, while the request as a whole still answers 200 and the
+//! geofences named beside it are still deleted; an unknown collection is a
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +148,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchDeleteGeofence` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchDeleteGeofenceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchDeleteGeofence"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchDeleteGeofenceErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The batch size caps the work one request can ask for. The model bounds
+        // `GeofenceIds` at `len 1..10` and the request boundary refuses a violation,
+        // but BOTH ends of that bound are re-checked here so the iteration below is
+        // never caller-sized, and a batch naming nothing is never read as a request
+        // that asked for nothing, even if the boundary check changes.
+        let named = input.geofence_ids.len();
+        if !(crate::state::MIN_BATCH_DELETE_GEOFENCE_IDS
+            ..=crate::state::MAX_BATCH_DELETE_GEOFENCE_IDS)
+            .contains(&named)
+        {
+            return Err(BatchDeleteGeofenceErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "GeofenceIds must hold between {} and {} entries; got {named}",
+                        crate::state::MIN_BATCH_DELETE_GEOFENCE_IDS,
+                        crate::state::MAX_BATCH_DELETE_GEOFENCE_IDS,
+                    ),
+                    reason: "FieldValidationFailed".to_string(),
+                    field_list: vec![ValidationExceptionField {
+                        name: "GeofenceIds".to_string(),
+                        message: format!(
+                            "between {} and {} entries are accepted in one batch",
+                            crate::state::MIN_BATCH_DELETE_GEOFENCE_IDS,
+                            crate::state::MAX_BATCH_DELETE_GEOFENCE_IDS
+                        ),
+                    }],
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        // The COLLECTION is addressed by name in the URI, so a name no collection is
+        // stored under refuses the whole request, in the same form as every other
+        // name-addressed read of this service.
+        let collection = store
+            .geofence_collections
+            .get_mut(&input.collection_name)
+            .ok_or_else(|| {
+                BatchDeleteGeofenceErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::resource_not_found(
+                            crate::state::GEOFENCE_COLLECTION_RESOURCE,
+                            &input.collection_name,
+                        ),
+                    },
+                )
+            })?;
+
+        // Each named geofence stands on its own: one the collection does not hold is
+        // reported in `Errors` as the entry that failed to delete, and the geofences
+        // named beside it in the same batch are still deleted. An id named twice in
+        // one batch names ONE geofence, so the second mention earns no outcome of its
+        // own, whichever outcome the first mention earned: what an entry is judged
+        // against is the state the REQUEST found, not the state an earlier entry of
+        // the same batch left behind.
+        let mut errors = Vec::new();
+        let mut judged = ::std::collections::BTreeSet::new();
+        for geofence_id in input.geofence_ids {
+            if !judged.insert(geofence_id.clone()) {
+                continue;
+            }
+            if collection.delete_geofence(&geofence_id) {
+                continue;
+            }
+            errors.push(BatchDeleteGeofenceError2 {
+                error: BatchItemError {
+                    code: Some(crate::state::BATCH_RESOURCE_NOT_FOUND_ERROR.to_string()),
+                    // The sentence a geofence this collection cannot resolve by name
+                    // is reported with — the same one `GetGeofence` states for the
+                    // same condition. A per-entry error carries the sentence only:
+                    // the id it concerns is the entry's own `GeofenceId`.
+                    message: Some(crate::state::resource_not_found(
+                        crate::state::GEOFENCE_RESOURCE,
+                        &geofence_id,
+                    )),
+                },
+                geofence_id,
+            });
+        }
+
+        // `UpdateTime` on the collection RESOURCE tracks when the collection itself
+        // was last updated (the `DescribeGeofenceCollectionResponse$UpdateTime`
+        // doc), which deleting a geofence held under it is not, so it is left alone.
+        Ok(BatchDeleteGeofenceOutput { errors })
     }
 }
