@@ -366,7 +366,7 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
             !arn.is_empty(),
             "case {case:?}: the start answers the export's ARN, got {accepted:?}"
         );
-        let export_id = arn.rsplit('/').next().unwrap_or_default().to_string();
+        let export_id = crate::simpledb_export_artifacts_are_located_by_listing::export_id_of(&arn);
         let prefix = row.prefix.unwrap_or("");
 
         let settled = poll_until_terminal(&router, case, &arn).await;
@@ -425,17 +425,20 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
              {PUBLISHED_ITEMS_COUNT}, got {settled:?}"
         );
 
-        // What the client does next: list the prefix it named, and read the export's data
-        // out of the objects it finds there.
+        // What the client does next: list the export's own key space, and read the
+        // export's data out of the objects the manifest file there names.
         let keys = listed_keys(&router, case, prefix).await;
         // The key space one export's objects sit in: the prefix the start named (verbatim,
         // joined to the fixed segment with one separator), the service's own fixed
-        // segment, the export's own id and the exported domain.
-        let domain = row.domain;
-        let export_space = match row.prefix {
-            Some(prefix) => format!("{prefix}/AWSSimpleDB/{export_id}/{domain}/"),
-            None => format!("AWSSimpleDB/{export_id}/{domain}/"),
-        };
+        // segment, the export's own id and the exported domain — composed in the ONE place
+        // the suites of this layout compose it
+        // (`all/simpledb_export_artifacts_are_located_by_listing.rs`).
+        let export_space =
+            crate::simpledb_export_artifacts_are_located_by_listing::key_space(
+                row.prefix,
+                &export_id,
+                row.domain,
+            );
         let summary_key = format!("{export_space}manifest-summary.json");
         let manifest_file_key = format!("{export_space}manifest-file.json");
         assert!(
@@ -469,6 +472,13 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
             "case {case:?}: the manifest file names the export's data objects under \
              {export_space:?}, got {listing:?} against {keys:?}"
         );
+        for key in &data_keys {
+            assert!(
+                key.starts_with(&export_space) && keys.contains(key),
+                "case {case:?}: the data object {key:?} must be an object of the export's \
+                 key space {export_space:?}, got {keys:?}"
+            );
+        }
 
         let mut exported: Vec<Value> = Vec::new();
         for key in &data_keys {
@@ -515,12 +525,13 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
         let (status, summary) = s3(&router, "GET", &format!("/{BUCKET}/{summary_key}"), &[]).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: the manifest object must be readable, got {status} with {summary:?}"
+            "case {case:?}: the manifest summary must be readable, got {status} with {summary:?}"
         );
         let summary: Value = serde_json::from_str(&summary)
             .unwrap_or_else(|error| panic!("case {case:?}: the manifest is not JSON: {error}"));
         assert_eq!(
-            summary["domainName"], json!(row.domain),
+            summary["domainName"],
+            json!(row.domain),
             "case {case:?}: the manifest names the domain it is an export of, got {summary}"
         );
         // The authoritative per-export total: the manifest the export wrote counts the

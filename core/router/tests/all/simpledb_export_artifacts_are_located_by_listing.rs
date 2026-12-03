@@ -15,8 +15,14 @@
 //! asked to write under.
 //!
 //! The rows span what the rule generalises over: the form of the key prefix (a trailing
-//! separator, no separator, a nested prefix, none at all) and how many items the exported
-//! domain holds, including a domain holding one and a domain holding several.
+//! separator, no separator, a nested prefix, none at all, one carrying dots), how many items
+//! the exported domain holds — from none at all, because the export of an empty domain is
+//! still an export that ran, upwards — and the form of the exported domain name, including
+//! one carrying dots, hyphens and underscores and the shortest name the 2009-04-15 API
+//! admits. Two cases of their own follow the table: a prefix carrying a space, which is
+//! still reproduced verbatim, and TWO exports sharing one bucket and one prefix, where the
+//! only thing telling their key spaces apart is the export id and the domain name the
+//! layout carries.
 //!
 //! The write goes through the in-process callback into this emulator's own object store, so
 //! these assertions need the assembled emulator: that is why this suite lives here rather
@@ -35,16 +41,19 @@ use crate::simpledb_domain_export_writes_its_items_to_s3::{
 /// constants, so a change to any of them is a failing assertion rather than a silently
 /// agreeing one.
 const WRITE_SERVICE_SEGMENT: &str = "AWSSimpleDB";
-const MANIFEST_SUMMARY: &str = "manifest-summary.json";
-const MANIFEST_FILE: &str = "manifest-file.json";
+pub(crate) const MANIFEST_SUMMARY: &str = "manifest-summary.json";
+pub(crate) const MANIFEST_FILE: &str = "manifest-file.json";
 
 /// One row: the case, the domain to populate and export, the items it holds and the
 /// `s3KeyPrefix` the start names (`None` names none at all).
-struct Row {
-    case: &'static str,
-    domain: &'static str,
-    items: &'static [(&'static str, &'static str, &'static str)],
-    prefix: Option<&'static str>,
+///
+/// The cases of `all/simpledb_domain_export_key_layout.rs` are driven from this same row
+/// and the helpers below, so the two suites share one harness.
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
+    pub(crate) domain: &'static str,
+    pub(crate) items: &'static [(&'static str, &'static str, &'static str)],
+    pub(crate) prefix: Option<&'static str>,
 }
 
 fn rows() -> Vec<Row> {
@@ -76,6 +85,25 @@ fn rows() -> Vec<Row> {
             domain: "listed-unprefixed-domain",
             items: &[("row-1", "owner", "a")],
             prefix: None,
+        },
+        Row {
+            case: "a domain nothing was ever written to",
+            domain: "listed-empty-domain",
+            items: &[],
+            prefix: Some("tokens"),
+        },
+        Row {
+            case: "a domain name carrying dots, hyphens and underscores, under a prefix \
+                   carrying dots",
+            domain: "listed.export-domain_9",
+            items: &[("row-1", "owner", "a"), ("row-2", "owner", "b")],
+            prefix: Some("exports/v1.2"),
+        },
+        Row {
+            case: "the shortest domain name the 2009-04-15 API admits",
+            domain: "lay",
+            items: &[("row-1", "owner", "a")],
+            prefix: Some("tokens"),
         },
     ]
 }
@@ -120,21 +148,8 @@ async fn a_finished_exports_artifacts_sit_at_the_service_layout_the_published_ke
         let case = row.case;
         given_domain(&router, &row).await;
 
-        let mut start = json!({"domainName": row.domain, "s3Bucket": BUCKET});
-        if let Some(prefix) = row.prefix {
-            start["s3KeyPrefix"] = json!(prefix);
-        }
-        let (status, accepted) = simpledbv2(&router, "StartDomainExport", &start).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: the export must be accepted, got {status} with {accepted:?}"
-        );
-        let arn = accepted
-            .get("exportArn")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let export_id = arn.rsplit('/').next().unwrap_or_default().to_string();
+        let arn = started_export(&router, &row, &format!("token-{}", row.domain)).await;
+        let export_id = export_id_of(&arn);
 
         let settled = poll_until_terminal(&router, case, &arn).await;
         assert_eq!(
@@ -168,13 +183,27 @@ async fn a_finished_exports_artifacts_sit_at_the_service_layout_the_published_ke
         // the artifacts it finds there.
         let prefix = row.prefix.unwrap_or("");
         let keys = listed_keys(&router, case, prefix).await;
-        let space = match row.prefix {
-            Some(prefix) => format!("{prefix}/{WRITE_SERVICE_SEGMENT}/{export_id}/{}/", row.domain),
-            None => format!("{WRITE_SERVICE_SEGMENT}/{export_id}/{}/", row.domain),
-        };
+        let space = key_space(row.prefix, &export_id, row.domain);
         let held: Vec<&String> = keys.iter().filter(|key| key.starts_with(&space)).collect();
         let summary_key = format!("{space}{MANIFEST_SUMMARY}");
         let manifest_file_key = format!("{space}{MANIFEST_FILE}");
+        // The caller's prefix is reproduced VERBATIM and joined to the fixed segment with one
+        // separator of the layout's own: a prefix that already ends in a separator keeps it,
+        // so both separators appear. Read off the keys the LISTING of the caller's own prefix
+        // answered, so what is pinned is the text the export really wrote.
+        if let Some(named) = row.prefix {
+            let joined = format!("{named}/{WRITE_SERVICE_SEGMENT}/");
+            let of_this_export: Vec<&String> = keys
+                .iter()
+                .filter(|key| key.contains(&export_id))
+                .collect();
+            assert!(
+                !of_this_export.is_empty()
+                    && of_this_export.iter().all(|key| key.starts_with(&joined)),
+                "case {case:?}: every key of this export must begin with the caller's prefix \
+                 verbatim and one separator, {joined:?}, got {of_this_export:?}"
+            );
+        }
         assert_eq!(
             held.iter()
                 .filter(|key| key.ends_with(&format!("/{MANIFEST_SUMMARY}")))
@@ -289,3 +318,62 @@ async fn a_finished_exports_artifacts_sit_at_the_service_layout_the_published_ke
         }
     }
 }
+
+/// Start an export of `row`'s domain into [`BUCKET`] under its prefix with `client_token`,
+/// and hand back the `exportArn` the service minted.
+async fn started_export(router: &MultiServiceRouter, row: &Row, client_token: &str) -> String {
+    let case = row.case;
+    let mut request = json!({
+        "domainName": row.domain,
+        "s3Bucket": BUCKET,
+        "clientToken": client_token,
+    });
+    if let Some(prefix) = row.prefix {
+        request["s3KeyPrefix"] = json!(prefix);
+    }
+    let (status, accepted) = simpledbv2(router, "StartDomainExport", &request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the export must be accepted, got {status} with {accepted:?}"
+    );
+    accepted
+        .get("exportArn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: the start answers an exportArn, got {accepted:?}"))
+        .to_string()
+}
+
+/// The key space an export of `domain` under `prefix` writes its artifacts under, as the
+/// rule composes it: the caller's prefix verbatim, the service-fixed segment, the export's
+/// own id, the exported domain. The ONE composition of the layout the suites assert against.
+pub(crate) fn key_space(prefix: Option<&str>, export_id: &str, domain: &str) -> String {
+    match prefix {
+        Some(prefix) => format!("{prefix}/{WRITE_SERVICE_SEGMENT}/{export_id}/{domain}/"),
+        None => format!("{WRITE_SERVICE_SEGMENT}/{export_id}/{domain}/"),
+    }
+}
+
+/// The export id of a minted ARN: its last segment, which is the part of the key space
+/// neither the request nor the domain supplies.
+pub(crate) fn export_id_of(arn: &str) -> String {
+    arn.rsplit('/').next().unwrap_or_default().to_string()
+}
+
+/// Drive `row` to a finished export and hand back the key space it wrote under.
+pub(crate) async fn exported_key_space(
+    router: &MultiServiceRouter,
+    row: &Row,
+    client_token: &str,
+) -> String {
+    given_domain(router, row).await;
+    let arn = started_export(router, row, client_token).await;
+    let settled = poll_until_terminal(router, row.case, &arn).await;
+    assert_eq!(
+        settled.get("exportStatus").and_then(Value::as_str),
+        Some("SUCCEEDED"),
+        "case {:?}: an export whose data was written reaches SUCCEEDED, got {settled:?}",
+        row.case
+    );
+    key_space(row.prefix, &export_id_of(&arn), row.domain)
+}
+

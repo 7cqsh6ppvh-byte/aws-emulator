@@ -29,7 +29,9 @@
 //! OWN vocabulary and nothing invented beside it: one document carrying the exported items,
 //! each naming the item and carrying one entry per attribute NAME with the values stored
 //! under it — an attribute is multi-valued, so a name holds a set of values
-//! ([`super::simpledb_domains`]).
+//! ([`super::simpledb_domains`]). Beside it the export writes the two manifests of the
+//! layout: the summary describing the export as a whole, and the manifest naming the data
+//! objects it wrote.
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use smithy_server_runtime::OperationContext;
@@ -414,14 +416,14 @@ mod tests {
                     );
                 }
             }
-            let manifest = keyed(&export.manifest_key()).unwrap_or_else(|| {
+            let summary_object = keyed(&export.manifest_key()).unwrap_or_else(|| {
                 panic!(
-                    "case {case:?}: the manifest {:?} must be written, got {objects:?}",
+                    "case {case:?}: the manifest summary {:?} must be written, got {objects:?}",
                     export.manifest_key()
                 )
             });
-            let summary: ::serde_json::Value = ::serde_json::from_str(&manifest.body)
-                .unwrap_or_else(|error| panic!("case {case:?}: {:?}: {error}", manifest.body));
+            let summary: ::serde_json::Value = ::serde_json::from_str(&summary_object.body)
+                .unwrap_or_else(|error| panic!("case {case:?}: {:?}: {error}", summary_object.body));
             assert_eq!(
                 summary["itemsCount"],
                 ::serde_json::json!(items.len()),
