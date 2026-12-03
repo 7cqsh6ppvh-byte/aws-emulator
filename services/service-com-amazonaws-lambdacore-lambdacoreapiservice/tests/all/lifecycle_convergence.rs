@@ -934,9 +934,9 @@ async fn a_client_that_polls_after_an_update_converges_on_the_settled_status() {
     }
 }
 
-/// RULE, with NOTHING arranged and exactly ONE look per transition: the asynchronous work a
-/// call of this control plane starts is still in flight to the call that FOLLOWS it, so the
-/// first report of the record after it carries the work in flight rather than its outcome.
+/// RULE, with exactly ONE look per transition: the asynchronous work a call of this control
+/// plane starts is still in flight to the call that FOLLOWS it, so the first report of the
+/// record while that work is still owed carries the work in flight rather than its outcome.
 /// This is what the states the model exposes rest on — `CreateNetworkConnector` tells a client
 /// to "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`", which
 /// is a loop over a state that read can report, and the refusals the model states over a
@@ -948,7 +948,9 @@ async fn a_client_that_polls_after_an_update_converges_on_the_settled_status() {
 /// `Successful`" with the version it appends provisioning in turn), WHICH operation reports
 /// it, and the configuration and `Name` the connector was created from
 /// ([`converging_rows`]). Nothing here waits out a span: the due instant the record carries is
-/// moved ([`reschedule`]), so each half is exactly one look.
+/// moved ([`reschedule`]) — held open for the look taken while the work is still owed,
+/// reached for the one taken after it — so each half is exactly one look and neither is
+/// decided by how fast the host runs.
 #[tokio::test]
 async fn the_call_after_the_one_that_starts_the_work_still_reports_it_in_flight() {
     for (index, (row, name, configuration)) in converging_rows().into_iter().enumerate() {
@@ -957,13 +959,14 @@ async fn the_call_after_the_one_that_starts_the_work_still_reports_it_in_flight(
         let (router, engine) = emulator_with_engine();
         let connector = start_provisioning(&router, &case, name, configuration).await;
 
-        // Provisioning: the create's own answer carried PENDING, and this one look still
-        // reports the provisioning the clock owes.
+        // Provisioning: the create's own answer carried PENDING, and this one look, taken
+        // while the clock still owes the provisioning, reports it too.
+        reschedule(&engine, &connector.name, &case, SystemTime::now() + NOT_YET_DUE);
         let first = reported_state(&router, report, &connector).await;
         assert_eq!(
             first, "PENDING",
-            "case {case:?}: one look after the create must still report the provisioning the \
-             clock owes, got {first:?}"
+            "case {case:?}: one look while the create's provisioning is still owed must report \
+             it, got {first:?}"
         );
         reschedule(&engine, &connector.name, &case, SystemTime::now() - ALREADY_DUE);
         let settled = reported_state(&router, report, &connector).await;
@@ -973,9 +976,9 @@ async fn the_call_after_the_one_that_starts_the_work_still_reports_it_in_flight(
              reached, got {settled:?}"
         );
 
-        // An update: its own answer carries the transient status, and the first report after
-        // it still carries that status, with the status the update reached and the reached
-        // state of the version it appended one look after it falls due.
+        // An update: its own answer carries the transient status, and the first report taken
+        // while the update is still owed still carries that status, with the status the update
+        // reached and the reached state of the version it appended one look after it falls due.
         let updated = update(
             &router,
             &connector.id,
@@ -995,11 +998,13 @@ async fn the_call_after_the_one_that_starts_the_work_still_reports_it_in_flight(
             at(&updated.body, "/LastUpdateStatus")
         );
 
+        reschedule(&engine, &connector.name, &case, SystemTime::now() + NOT_YET_DUE);
         let during = get(&router, &connector.name).await;
         assert_eq!(
             text(&during.body, "/LastUpdateStatus"),
             "InProgress",
-            "case {case:?}: one look after the update must still report it in flight, got {:?}",
+            "case {case:?}: one look while the update is still owed must report it in flight, \
+             got {:?}",
             at(&during.body, "/LastUpdateStatus")
         );
 

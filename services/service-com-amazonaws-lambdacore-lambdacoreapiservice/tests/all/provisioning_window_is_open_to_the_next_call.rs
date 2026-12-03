@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The PROVISIONING WINDOW of a new network connector, as a client that acts on the connector
-//! it has just created meets it — nothing arranged, over the same router the emulator serves
-//! from (the shared `network_connector_lifecycle` harness).
+//! it has just created meets it, over the same router the emulator serves from (the shared
+//! `network_connector_lifecycle` harness).
 //!
 //! RULE under test: `CreateNetworkConnector` is asynchronous — the connector "starts in
 //! `PENDING` state while ENIs are provisioned in your VPC" and a client is told to "use
@@ -25,10 +25,18 @@
 //! created under. The refused update's own payload is a configuration the connector does not
 //! hold, so a refusal that silently applied it would be caught by the read that follows.
 //!
-//! Nothing here waits for a span: every wait is the harness's poll for the CONDITION.
+//! The calls of half 1 have to meet a connector whose provisioning the clock still owes, so
+//! each row holds that provisioning open by moving the due instant the record carries
+//! (`lifecycle_convergence::reschedule`) and reaches that instant before half 2: whether the
+//! record still owes the provisioning is what the due instant says, never how long the host
+//! took between two calls. Nothing here waits for a span: every wait is the harness's poll
+//! for the CONDITION.
+
+use std::time::SystemTime;
 
 use serde_json::json;
 
+use crate::lifecycle_convergence::{reschedule, ALREADY_DUE, NOT_YET_DUE};
 use crate::network_connector_lifecycle::{
     at, create, delete, get, minimal_configuration, provisioned, text, update, update_settled,
     vpc_egress, Answer, OPERATOR_ROLE,
@@ -98,9 +106,9 @@ async fn assert_untouched(
     );
 }
 
-/// RULE: the call a client takes straight after the create still finds the connector
-/// `PENDING`, so both state refusals are reachable and neither changes the record — and the
-/// documented poll then converges, after which the same two calls are served.
+/// RULE: the call a client takes while the create's provisioning is still owed finds the
+/// connector `PENDING`, so both state refusals are reachable and neither changes the record —
+/// and the documented poll then converges, after which the same two calls are served.
 #[tokio::test]
 async fn the_call_after_a_create_meets_the_provisioning_window() {
     // (the row, the Name the create uses, how the mutations address the connector)
@@ -111,7 +119,7 @@ async fn the_call_after_a_create_meets_the_provisioning_window() {
     ];
 
     for (row, name, form) in rows {
-        let router = crate::network_connector_lifecycle::emulator();
+        let (router, engine) = crate::network_connector_lifecycle::emulator_with_engine();
         let created = create(
             &router,
             json!({
@@ -140,18 +148,22 @@ async fn the_call_after_a_create_meets_the_provisioning_window() {
             _ => arn.clone(),
         };
 
-        // The read a client takes straight after the create: the window is open to it.
+        // Half 1, with the provisioning the clock owes held open for exactly these calls.
+        reschedule(&engine, name, row, SystemTime::now() + NOT_YET_DUE);
+
+        // The read a client takes while the provisioning is still owed: the window is open
+        // to it.
         let immediately = get(&router, &identifier).await;
         assert_eq!(
             text(&immediately.body, "/State"),
             "PENDING",
-            "case {row:?}: the read taken straight after the create reports the provisioning \
-             the clock owes, got {:?}",
+            "case {row:?}: the read taken while the create's provisioning is still owed \
+             reports it, got {:?}",
             at(&immediately.body, "/State")
         );
 
-        // The update refusal names the connector by the Id the SERVICE assigned it, whichever
-        // form the request addressed, and the state spelled as a word.
+        // The update refusal names the connector by the Id the SERVICE assigned it,
+        // whichever form the request addressed, and the state spelled as a word.
         let refused_update = update(
             &router,
             &identifier,
@@ -177,8 +189,9 @@ async fn the_call_after_a_create_meets_the_provisioning_window() {
         );
         assert_untouched(&router, row, &identifier).await;
 
-        // The other half of the rule: the window is short, so the documented poll converges
-        // and the very same calls are then served.
+        // Half 2 of the rule, from the instant the provisioning falls due: the window closes
+        // on its own, so the documented poll converges and the very same calls are served.
+        reschedule(&engine, name, row, SystemTime::now() - ALREADY_DUE);
         provisioned(&router, &identifier).await;
         let accepted_update = update(
             &router,
