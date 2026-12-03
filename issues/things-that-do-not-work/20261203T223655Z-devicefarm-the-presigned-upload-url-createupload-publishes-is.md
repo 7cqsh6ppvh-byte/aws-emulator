@@ -1,0 +1,68 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: devicefarm.deleted-project-refuses-new-uploads-but-keeps-existing-ones devicefarm.upload-processing-accepts-arbitrary-data-but-rejects-invalid-app-package
+Issue-Shape-Id: com.amazonaws.devicefarm#DeviceFarm_20150623
+Issue-Key: devicefarm.deleted-project-refuses-new-uploads-but-keeps-existing-ones|_send_bytes#8|AssertionError|assert resp.status_code == 200, f"PUT to the upload URL answered {resp.status_code}: {resp.text[:300]!r}"
+Issue-Key: devicefarm.upload-processing-accepts-arbitrary-data-but-rejects-invalid-app-package|_put#8|AssertionError|assert r.status_code == 200, f"upload PUT returned {r.status_code}: {r.text[:200]!r}"
+Issue-Commit: 1123aa58a7b0e326150a249e29856f18e5e0edf2
+
+# devicefarm: the presigned upload URL CreateUpload publishes is refused by the emulator's own signature check — PUT answers 403 SignatureDoesNotMatch instead of 200, so no upload can ever hold content
+
+> _Note: this issue was identified against the code base at commit `1123aa58a7b0e326150a249e29856f18e5e0edf2`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateUpload
+
+## Description
+This bundle has 1 cause.
+
+Cause 1 of 1: a plain HTTP PUT of content to the locator CreateUpload publishes on `Upload$url` is refused by the emulator's own SigV4 verification with HTTP 403 `SignatureDoesNotMatch`, although the URL being followed is the one the emulator itself query-signed moments earlier and no credential of the caller's own is involved. Failing checks: devicefarm.deleted-project-refuses-new-uploads-but-keeps-existing-ones, devicefarm.upload-processing-accepts-arbitrary-data-but-rejects-invalid-app-package.
+
+AWS: Smithy (services/service-com-amazonaws-devicefarm-devicefarm-20150623/smithy-model/com-amazonaws-devicefarm-devicefarm-20150623.json) models CreateUpload (input projectArn/name/type required, contentType optional; output `upload` of shape Upload; errors ArgumentException, LimitExceededException, NotFoundException, ServiceAccountException, all client/HTTP 400) and documents Upload$url as "The presigned Amazon S3 URL that was used to store a file using a PUT request" (smithy_query doc shape=Upload member=url). The content store itself is NOT a modelled operation, so what the PUT answers is recorded behavior only: the recorded service answers a PUT of the body bytes to that presigned URL with HTTP 200 and an empty body, and the upload then leaves INITIALIZED and settles on a terminal status that GetUpload reports (SUCCEEDED for content the type admits, FAILED with an `errorCode` on `Upload$metadata` otherwise). The requirement here is only that the presigned URL the service just handed out is honoured on the first PUT that follows it: a URL the service signed is accepted with 200, whatever Content-Type and body the caller sends with it, for the validity window the signature declares. Nothing about a presigned PUT's success is per-run — the host, port, expiry stamp, credential scope and resource id inside the URL all differ per environment and are not part of the requirement.
+
+Emulator: the PUT is refused before the content plane ever runs, with HTTP 403 and the body `{"__type":"SignatureDoesNotMatch","message":"The request signature does not match"}`. That envelope is the framework auth layer's, not the content plane's own (the plane words its refusals as `{"code":...,"message":...}` with `x-amzn-errortype`, see services/service-com-amazonaws-devicefarm-devicefarm-20150623/src/service/upload_plane.rs refusal()), which locates the failure in the router's verification of the query signature rather than in the plane. So the emulator mints a URL through its signer and then rejects that same URL on arrival: the signature it computes while verifying is not the signature it wrote into the URL. The two diverging inputs available to the verifier and not to the signer are the request's extra headers (both checks send `Content-Type: application/octet-stream` in addition to the Host the published URL was signed for) and the request's BODY (a query-signed URL cannot commit to a payload hash, so the verifier must use the same unsigned-payload/empty-payload convention the signer used). Hypothesis: the verifier recomputes the canonical request over headers or a payload hash the signer did not include, so any PUT carrying a body or a Content-Type fails. Note this path demonstrably worked in an earlier replay of the very same corpus (the open issue 20261130T212100Z-devicefarm-createupload-naming-a-project-that-no-longer-exists.md records the PUT returning 200 and the upload settling SUCCEEDED before reaching its own assertion), so this is a regression in the shared presigned-URL path, plausibly alongside the recently fixed cognito-idp presigned-upload work (20261201T101526Z-cognito-idp-iam-logs-the-user-import-job.md, 20261201T103337Z-cognito-idp-s3-the-user-import-presigned-upload.md) — those issues are a different service and operation and do not cover this one.
+
+Why: the Device Farm upload data plane is completely unusable. A client that does exactly what the API documents — CreateUpload, then PUT the app package or data to `upload.url` — can never store content, so no upload ever leaves INITIALIZED, GetUpload never reports SUCCEEDED or FAILED, no app package is ever parsed, and nothing that consumes an upload (a test run, a device-pool/upload reference) can be driven at all. The caller is additionally told its *signature* is wrong for a URL it never signed and cannot re-sign, which sends it looking for a credential defect that does not exist. Both failing checks abort on their first PUT, so every later assertion in them (upload processing outcomes, ANDROID_APP_AAPT_DEBUG_BADGING_FAILED, upload survival across DeleteProject, the CreateUpload-on-deleted-project refusal already filed separately) is unreachable and unverified.
+
+Fix: the presigned-URL round trip between the signer that mints the locator and the router's SigV4 query-signature verification that guards it — i.e. the shared smithy-server-runtime presigned-URL signer/verifier used by `SignedUrlRequest`/`ctx.url_signer().sign(..)` and by the auth step the router applies to the operation named from `Service::override_operation`. The signer and the verifier must agree on exactly one canonicalisation: the same SignedHeaders set (so a header the caller adds, such as Content-Type, is not folded into the verified canonical request) and the same payload convention for a query-signed request (so a PUT body does not change the computed signature). The devicefarm crate's two ends of this — CreateUpload's `content_url` and the content plane's declared auth scheme — are the call sites to re-check once the shared path agrees; no Device Farm business logic is implicated.
+
+Traces: failing checks devicefarm.deleted-project-refuses-new-uploads-but-keeps-existing-ones (assertion at check_devicefarm_deleted_project_refuses_new_uploads_but_keeps_existing_ones.py line 50, reached from line 87) and devicefarm.upload-processing-accepts-arbitrary-data-but-rejects-invalid-app-package (assertion at check_devicefarm_upload_processing_accepts_arbitrary_data_but_rejects_invalid_app_package.py line 38, reached from line 67). Code: services/service-com-amazonaws-devicefarm-devicefarm-20150623/src/ops/create_upload.rs lines 285-304 (`content_url`, which signs the published locator with `SignedUrlRequest::new(PUT, signing_name, path).region(region)` through `ctx.url_signer().sign(..)`) and line 221 (the minted record's `url`); services/service-com-amazonaws-devicefarm-devicefarm-20150623/src/service/upload_plane.rs lines 90-116 (the plane as an `ErasedOperation`) and lines 93-95 (`auth_schemes` naming `aws.auth#sigv4`, which is what makes the router verify the URL's signature before the plane runs), plus lines 418-429 (the plane's own refusal envelope, which is NOT the envelope observed — confirming the refusal came from the auth layer); services/service-com-amazonaws-devicefarm-devicefarm-20150623/src/service.rs lines 114-150 (`can_handle` / `override_operation`, the seams that put the locator behind that verification).
+
+## Evidence
+Behavioral replay of simparity-behavioral-aws-v1 against the emulator built from this checkout: 3/9 checks passed (33.3%); devicefarm 3/5 (60%), 2 failed; cloudformation__devicefarm 0/4, all four marked OWNED by 20261109T130344Z-cloudformation-devicefarm-no-aws-devicefarm-resource-type-is.md and skipped. bootstrap_signal false — the emulator served the Device Farm control-plane calls (CreateProject and CreateUpload both answered 200 and returned an `upload.url`), so only the content-plane PUT is refused.
+
+Failing check 1: [mismatch] devicefarm.deleted-project-refuses-new-uploads-but-keeps-existing-ones
+  File "check_devicefarm_deleted_project_refuses_new_uploads_but_keeps_existing_ones.py", line 87, in run
+    _send_bytes(ctx, created["url"], _PAYLOAD)
+  File "...", line 50, in _send_bytes
+    assert resp.status_code == 200, f"PUT to the upload URL answered {resp.status_code}: {resp.text[:300]!r}"
+  AssertionError: PUT to the upload URL answered 403: '{"__type":"SignatureDoesNotMatch","message":"The request signature does not match"}'
+
+Failing check 2: [mismatch] devicefarm.upload-processing-accepts-arbitrary-data-but-rejects-invalid-app-package
+  File "check_devicefarm_upload_processing_accepts_arbitrary_data_but_rejects_invalid_app_package.py", line 67, in run
+    _put(ctx, good["url"], b"sim2real arbitrary payload, any bytes are valid EXTERNAL_DATA")
+  File "...", line 38, in _put
+    assert r.status_code == 200, f"upload PUT returned {r.status_code}: {r.text[:200]!r}"
+  AssertionError: upload PUT returned 403: '{"__type":"SignatureDoesNotMatch","message":"The request signature does not match"}'
+
+expected: HTTP 200, empty body, from the PUT to the URL CreateUpload returned (type EXTERNAL_DATA in both checks' first PUT; the second check's later PUT is an ANDROID_APP zip).
+actual:   HTTP 403, error code SignatureDoesNotMatch, message "The request signature does not match".
+
+Message anatomy: the 403 itself is the divergence — AWS answers no error at all here. The refusal text the emulator serves carries nothing from the request (no member name, no ARN, no value), so there is no variable part to match; it is a fixed sentence from the framework auth layer. Not part of the finding: the host/port the locator points at, the X-Amz-Date/X-Amz-Expires/X-Amz-Credential values in the URL, and the generated upload resource id — all per-environment or per-run.
+
+Both checks sent the request identically: ctx.endpoint_route(url) for the host routing, plus a single extra header `Content-Type: application/octet-stream`, and a non-empty body (232 bytes of repeated text in check 1; a short ASCII payload and then a small zip in check 2). Both PUTs were the FIRST use of a freshly issued URL, well inside the one-hour validity CreateUpload declares (create_upload.rs UPLOAD_URL_VALIDITY), so neither expiry nor replay explains the refusal.
+
+That the same path previously answered 200 is recorded in the open issue 20261130T212100Z-devicefarm-createupload-naming-a-project-that-no-longer-exists.md (its Evidence states "CreateUpload + PUT of EXTERNAL_DATA content settled SUCCEEDED" for check 1 and its repro step (b) says "PUT the payload bytes to upload.url (expect HTTP 200)"). That issue is about CreateUpload's error CLASS for a deleted project and does not cover this refusal; it is in fact now blocked by it, because its own assertion is downstream of the PUT.
+
+The refusal body shape distinguishes the layer: the content plane's refusals are `{"code":...,"message":...}` with `x-amzn-errortype` (upload_plane.rs:418-429), while the observed body is `{"__type":...,"message":...}` — the framework auth envelope. The plane therefore never ran.
+
+## Steps to Reproduce
+1. git clone the repo and build/boot the emulator from this checkout.
+2. Replay the behavioral suite (run_behavioral_suite) and look at devicefarm.upload-processing-accepts-arbitrary-data-but-rejects-invalid-app-package and devicefarm.deleted-project-refuses-new-uploads-but-keeps-existing-ones, or reproduce directly:
+   a. With a devicefarm client pointed at the emulator, CreateProject(name=<unique name>) -> note project.arn.
+   b. CreateUpload(projectArn=<project arn>, name="<unique>.dat", type="EXTERNAL_DATA") -> note upload.arn and the presigned upload.url. The call answers 200 and the upload is INITIALIZED.
+   c. Immediately PUT a few bytes of any content to upload.url, with header Content-Type: application/octet-stream and no credentials of your own (that is what a presigned URL means), routing the request to the emulator's endpoint while keeping the Host the URL names.
+3. Observe the divergence: the emulator answers HTTP 403 with body {"__type":"SignatureDoesNotMatch","message":"The request signature does not match"}. AWS answers HTTP 200 with an empty body.
+4. Confirm the content plane never ran: GetUpload(arn=<upload arn>) still reports status INITIALIZED and no metadata/message, instead of leaving INITIALIZED and settling on SUCCEEDED.
+5. Expected after the fix (and what the two checks then go on to assert): the PUT answers 200; GetUpload settles SUCCEEDED for EXTERNAL_DATA content of arbitrary bytes; a PUT of a zip that is not a real APK to an ANDROID_APP upload settles FAILED with metadata carrying errorCode ANDROID_APP_AAPT_DEBUG_BADGING_FAILED; and an upload already processed under a project stays readable and listed after DeleteProject.
