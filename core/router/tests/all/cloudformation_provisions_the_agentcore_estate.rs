@@ -657,7 +657,8 @@ async fn a_policy_is_created_on_the_engine_the_template_names() {
                     "PolicyEngineId": {"Ref": "Engine"},
                     "Name": "EstatePolicy",
                     "Definition": {"Cedar": {
-                        "Statement": "permit(principal, action == Action::\"invokeTool\", resource);"
+                        "Statement": "permit(principal, action == Action::\"invokeTool\", \
+                                      resource is AgentCore::Gateway);"
                     }}
                 }
             }

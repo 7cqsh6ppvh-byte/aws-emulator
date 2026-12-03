@@ -191,10 +191,13 @@ pub async fn poll_policy_engine_until(
 }
 
 /// A Cedar definition: `CedarPolicy$statement` is 35..10000 characters
-/// (`smithy_query(query="shape",shape="CedarPolicy")`).
+/// (`smithy_query(query="shape",shape="CedarPolicy")`), and its resource position is
+/// CONSTRAINED to a resource type, which a policy of this plane has to constrain.
 pub fn cedar_definition(action: &str) -> Value {
     json!({"cedar": {
-        "statement": format!("permit(principal, action == Action::\"{action}\", resource);"),
+        "statement": format!(
+            "permit(principal, action == Action::\"{action}\", resource is AgentCore::Gateway);"
+        ),
     }})
 }
 

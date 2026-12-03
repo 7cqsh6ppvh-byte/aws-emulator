@@ -1851,6 +1851,21 @@ impl Provisioner {
                 // own `GetCanary` and `GetGroup` answer for the handles the stack publishes.
                 | Self::SyntheticsCanary
                 | Self::SyntheticsGroup
+                // `AWS::BedrockAgentCore::ConfigurationBundle` is in that position as well: the
+                // tags a bundle a stack created carries are exactly the ones that were ASKED
+                // for — the declaration's own `Tags` and the stack-level tags CloudFormation
+                // propagates — with no `aws:cloudformation:*` record among them, which is what
+                // the Amazon Bedrock AgentCore control plane's own `ListTagsForResource`
+                // answers for the bundle ARN the stack publishes (recorded behaviour, in the
+                // behavioral corpus `simparity-behavioral-aws-v1`, check
+                // `bedrock-agentcore-control__cloudformation.deploy-configuration-bundle-\
+                // round-trip-then-stack-delete`). That control plane takes a reserved key from
+                // this in-process path, so the three are not refused but simply never
+                // recorded, and the other types of that estate are not named here: whether
+                // CloudFormation records them is per type, as this whole set is.
+                | Self::BedrockAgentCoreEstate(
+                    bedrock_agentcore_estate::Resource::ConfigurationBundle
+                )
         );
         // ...and a type whose PROVIDER applies only the tag set the declaration's own tag
         // property states takes none of the propagated tags at all, rather than all but the

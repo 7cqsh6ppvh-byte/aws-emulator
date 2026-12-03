@@ -12168,6 +12168,7 @@ dependencies = [
  "aws-smithy-types",
  "base64 0.22.1",
  "bytes",
+ "cedar-policy",
  "hex",
  "html-escape",
  "http",

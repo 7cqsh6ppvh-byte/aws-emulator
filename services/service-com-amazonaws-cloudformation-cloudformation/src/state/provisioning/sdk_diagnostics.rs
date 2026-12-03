@@ -1353,6 +1353,21 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         "DeleteResourcePolicy",
         SdkDiagnostic::Operation,
     ),
+    // The `AWS::BedrockAgentCore::Policy` provider — the one that creates a policy IN a policy
+    // engine of that control plane — is written against a client of that same generation: it
+    // words the semicolon-separated shape that NAMES the refused operation and the error code,
+    // and names the service by that model's `sdkId` as written, where its service's entry above
+    // carries the comma-separated attempt-counting shape and the closed-up name
+    // ([`SDK_PROVIDER_SERVICE_NAMES`]). Read from the recorded `ResourceStatusReason` of such a
+    // resource whose Cedar statement leaves the resource unconstrained (in the behavioral
+    // corpus `simparity-behavioral-aws-v1`, check `bedrock-agentcore-control__cloudformation.\
+    // deploy-policy-wildcard-resource-statement-rejected`, whose reason reads `<the service's
+    // sentence> (Service: Bedrock AgentCore Control; Operation: CreatePolicy; Status Code: 400;
+    // Error Code: ValidationException; Request ID: …)`). The read and the delete beside it are
+    // the same provider's other calls on the policy, which word the shape it words.
+    ("bedrock-agentcore", "CreatePolicy", SdkDiagnostic::Operation),
+    ("bedrock-agentcore", "GetPolicy", SdkDiagnostic::Operation),
+    ("bedrock-agentcore", "DeletePolicy", SdkDiagnostic::Operation),
     // The AWS Client VPN types of Amazon EC2 — the endpoint and an ingress authorization rule
     // of one ([`crate::state::provisioner::client_vpn`]) — are provisioned by a provider that
     // words the ATTEMPT-counting shape, where that service's entry above carries the
@@ -1579,6 +1594,16 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
     (
         "bedrock-agentcore",
         "DeleteResourcePolicy",
+        AGENTCORE_CONTROL_SDK_ID,
+    ),
+    // The POLICY provider's client names the control plane by that model's `sdkId` as written
+    // too — read from the same recorded reason the rows for its three calls in
+    // [`SDK_PROVIDER_SHAPES`] cite.
+    ("bedrock-agentcore", "CreatePolicy", AGENTCORE_CONTROL_SDK_ID),
+    ("bedrock-agentcore", "GetPolicy", AGENTCORE_CONTROL_SDK_ID),
+    (
+        "bedrock-agentcore",
+        "DeletePolicy",
         AGENTCORE_CONTROL_SDK_ID,
     ),
     // The certificate-list calls name the client of the generation that words the proxied shape

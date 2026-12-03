@@ -119,12 +119,19 @@ fn text(body: &Value, member: &str) -> String {
 
 /// A Cedar definition naming `action`, and — when `resource` is given — scoping the statement
 /// to that resource ARN, which is where a policy states the resources it governs.
+///
+/// Every statement here CONSTRAINS its resource position: a policy of this plane has to name
+/// a resource or restrict the position to a resource type, so a statement that named no
+/// resource at all states the type instead — which still names no resource ARN, and so still
+/// applies to no `targetResourceScope`.
 fn cedar_definition(action: &str, resource: Option<&str>) -> Value {
     let statement = match resource {
         Some(resource) => format!(
             "permit(principal, action == Action::\"{action}\", resource == Resource::\"{resource}\");"
         ),
-        None => format!("permit(principal, action == Action::\"{action}\", resource);"),
+        None => format!(
+            "permit(principal, action == Action::\"{action}\", resource is AgentCore::Gateway);"
+        ),
     };
     json!({"cedar": {"statement": statement}})
 }

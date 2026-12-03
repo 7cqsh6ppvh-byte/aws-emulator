@@ -270,6 +270,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         let policy_engine_id = engine.policy_engine_id.clone();
 
+        // "The policy is validated during creation against the Cedar schema
+        // generated from the Gateway's tools' input schemas": that schema is the
+        // resolved engine's, so the statement is read once the engine is, and a
+        // Cedar statement whose resource position is the bare variable — which
+        // decides about every resource the engine evaluates — is refused before
+        // anything is stored rather than enforced as written.
+        if let Some(refusal) = crate::state::policy_definition_defect(&input.definition) {
+            return Err(CreatePolicyErrorModeled::ValidationException(refusal).into());
+        }
+
         // The policies one engine holds are bounded, so a caller looping on
         // create meets the modelled quota instead of this process's memory limit.
         if engine.policies.len() >= crate::state::MAX_POLICIES_PER_POLICY_ENGINE {

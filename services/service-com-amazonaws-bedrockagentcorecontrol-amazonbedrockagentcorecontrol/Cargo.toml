@@ -75,6 +75,20 @@ base64 = "0.22"
 # call makes at an API Gateway stage (src/service/mcp/rest_api_stage.rs), and the ARN a
 # tag suite carries in an `@httpLabel`.
 percent-encoding = "2"
+# The Cedar policy language itself: a policy of the AgentCore policy plane carries a
+# Cedar statement, and the scope that statement constrains is read off the PARSED form
+# (src/state/policies.rs) rather than off its text. A hand-written reader of the
+# language would mis-read every statement it was not sized for.
+#
+# The same version this workspace already resolves for the service that IS Cedar
+# (services/service-com-amazonaws-verifiedpermissions-verifiedpermissions), whose own
+# manifest records the capability classes the acquisition brings in — build-time code
+# generation through `lalrpop`, and the native stack-growing `psm` under
+# `cedar-policy-core` — so this crate adds no component the lockfile did not already
+# pin. What this crate uses of it is the PARSER alone: no authorization request is
+# evaluated here, and the text parsed is one `CedarPolicy$statement`, which the model's
+# own length constraint (35..10000 characters) bounds before the handler runs.
+cedar-policy = "4"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

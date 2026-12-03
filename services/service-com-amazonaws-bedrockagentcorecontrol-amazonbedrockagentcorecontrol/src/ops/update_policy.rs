@@ -253,6 +253,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The change's definition is validated the way the create's is: a Cedar
+        // statement whose resource position is the bare variable decides about
+        // every resource the engine evaluates, so it is refused and the stored
+        // policy is left exactly as it was.
+        if let Some(refusal) = input
+            .definition
+            .as_ref()
+            .and_then(crate::state::policy_definition_defect)
+        {
+            return Err(UpdatePolicyErrorModeled::ValidationException(refusal).into());
+        }
+
         // Accepted: the definition, the description and the enforcement mode each
         // take the PATCH rule the model states for them, and the policy reports
         // `UPDATING` until the clock owes it `ACTIVE` — "This is an asynchronous

@@ -12,16 +12,17 @@
 //! engine is — the same reason a gateway target lives inside its gateway.
 
 use std::collections::BTreeMap;
+use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     ConflictException, CreatePolicyEngineInput, CreatePolicyEngineOutput, CreatePolicyInput,
     CreatePolicyOutput, DeletePolicyEngineOutput, DeletePolicyOutput, GetPolicyEngineOutput,
-    GetPolicyOutput, Policy, PolicyDefinition, ResourceNotFoundException, UpdatePolicyEngineOutput,
-    UpdatePolicyOutput, UpdatedDescription,
+    GetPolicyOutput, Policy, PolicyDefinition, PolicyEngine, ResourceNotFoundException,
+    UpdatePolicyEngineOutput, UpdatePolicyOutput, UpdatedDescription, ValidationException,
 };
 
-use super::{sorted_map, timestamp};
+use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
 
 /// The ARN resource type a policy engine carries (`PolicyEngineArn`'s
 /// `…:policy-engine/{policyEngineId}`), and the one a policy nests under it
@@ -205,6 +206,89 @@ fn definition_statement(definition: &PolicyDefinition) -> Option<&str> {
         PolicyDefinition::Policy(statement) => Some(statement.statement.as_str()),
         PolicyDefinition::policyGeneration(_) => None,
     }
+}
+
+/// The entity type an AgentCore policy's resource scope is constrained TO, as the
+/// refusal below names it.
+///
+/// A policy of this plane governs "agentic interactions with AgentCore Gateway"
+/// and is "validated during creation against the Cedar schema generated from the
+/// Gateway's tools' input schemas"
+/// (`smithy_query doc shape=CreatePolicy`): the resources such a policy decides
+/// about are the gateways of this control plane, so that schema declares the one
+/// entity type a statement's resource position can be constrained to, and it is
+/// the type the refusal tells a caller to constrain the resource to.
+pub const POLICY_RESOURCE_ENTITY_TYPE: &str = "AgentCore::Gateway";
+
+/// The modelled validation error for a policy statement whose RESOURCE position
+/// is left unconstrained, in the words AWS answers it with ("When parsing the
+/// policy statement, a wildcard resource was detected. To avoid unexpected
+/// behavior changes, please constrain the resource either to a specific
+/// <type> resource or to the <type> resource type.").
+///
+/// The sentence pair is fixed and the entity type is the one a statement of this
+/// plane can be constrained to ([`POLICY_RESOURCE_ENTITY_TYPE`]); nothing of the
+/// caller's statement is quoted, because the remedy — constrain the resource —
+/// does not depend on what the statement said about the principal or the action.
+/// `reason` says a field failed validation (the `definition` the request carried
+/// is what has to change) and there is no `fieldList`: no value broke a MODELLED
+/// constraint, which is what that list reports.
+pub fn policy_wildcard_resource(resource_type: &str) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "When parsing the policy statement, a wildcard resource was detected. To avoid \
+             unexpected behavior changes, please constrain the resource either to a specific \
+             {resource_type} resource or to the {resource_type} resource type."
+        ),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// The refusal a policy `definition` owes when the Cedar statement it carries
+/// leaves the RESOURCE position unconstrained, or `None` when every statement in
+/// it constrains that position.
+///
+/// A Cedar statement's scope states what the policy decides about in three
+/// positions, and a position written as the bare variable matches every entity
+/// there is. A policy of this plane whose resource position is that bare variable
+/// therefore decides about every resource the engine evaluates, which this
+/// service does not accept: the statement has to name a resource
+/// (`resource == …`, `resource in …`) or restrict the position to a type
+/// (`resource is …`, `resource is … in …`), and the caller is told so
+/// ([`policy_wildcard_resource`]). The guard is on the PARSE of the statement
+/// rather than on an analyzer finding, so it holds whichever
+/// `PolicyValidationMode` the request asked for.
+///
+/// The scope is read off the PARSED form by the Cedar language's own
+/// implementation (`cedar_policy`), the same parser this project's Cedar service
+/// reads a statement's scope with, so the positions are those of the language
+/// rather than of a reading of the text: a `resource` mentioned in a `when`
+/// condition, inside a string or in a comment constrains nothing and is not
+/// mistaken for a constraint. The statement reaches here already bounded by the
+/// model's own length constraint on it (`CedarPolicy$statement` is 35..10000
+/// characters, `smithy_query shape=CedarPolicy`), so no text larger than that is
+/// ever parsed.
+///
+/// Only the CEDAR member of the union is read. The Dogwood member carries a
+/// language of its own — "temporal conditions and information providers such as
+/// guardrails" (`smithy_query doc shape=PolicyDefinition member=policy`) — whose
+/// statements are not Cedar policies, and the generated-asset member carries no
+/// statement at all ([`definition_statement`]). A Cedar text this parser cannot
+/// parse is left to the service's own analyzer: this guard refuses the one thing
+/// it can see, a parsed statement with a wildcard resource.
+pub fn policy_definition_defect(definition: &PolicyDefinition) -> Option<ValidationException> {
+    let PolicyDefinition::Cedar(cedar) = definition else {
+        return None;
+    };
+    let parsed = cedar_policy::PolicySet::from_str(&cedar.statement).ok()?;
+    let wildcard_resource = parsed.policies().any(|policy| {
+        matches!(
+            policy.resource_constraint(),
+            cedar_policy::ResourceConstraint::Any
+        )
+    });
+    wildcard_resource.then(|| policy_wildcard_resource(POLICY_RESOURCE_ENTITY_TYPE))
 }
 
 /// Whether `policy` applies to the resource scope `scope` names — the question
@@ -394,6 +478,27 @@ impl PolicyEngineRecord {
     pub fn get_output(&self, now: SystemTime) -> GetPolicyEngineOutput {
         let created = self.create_output(now);
         GetPolicyEngineOutput {
+            policy_engine_id: created.policy_engine_id,
+            name: created.name,
+            created_at: created.created_at,
+            updated_at: created.updated_at,
+            policy_engine_arn: created.policy_engine_arn,
+            status: created.status,
+            encryption_key_arn: created.encryption_key_arn,
+            description: created.description,
+            status_reasons: created.status_reasons,
+        }
+    }
+
+    /// This engine as a `ListPolicyEngines` entry — `PolicyEngine` declares the
+    /// same members as `CreatePolicyEngineResponse`
+    /// (`smithy_query shape=PolicyEngine`), so a listing's entries are rendered
+    /// from the one stored record here as well: an entry that reported a member
+    /// differently from the read of the same engine would be a difference no
+    /// stored state justifies.
+    pub fn list_entry(&self, now: SystemTime) -> PolicyEngine {
+        let created = self.create_output(now);
+        PolicyEngine {
             policy_engine_id: created.policy_engine_id,
             name: created.name,
             created_at: created.created_at,
