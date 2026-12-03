@@ -2787,6 +2787,11 @@ impl Table {
             // derived when the backup is read, by the same rule the table's own TTL reader
             // follows, so a change the clock had not settled yet is not frozen half-done.
             time_to_live: self.time_to_live.clone(),
+            // The encryption in force at this instant, recorded the same way and for the
+            // same reason ([`SourceTableSnapshot::encryption`]): a table encrypted with a
+            // KMS key records that key, and one encrypted with the Amazon Web Services
+            // owned key records nothing, which is what its own description reports.
+            encryption: self.encryption.clone(),
         }
     }
 }

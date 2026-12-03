@@ -329,6 +329,16 @@ pub struct SourceTableSnapshot {
     pub vector_indexes: Vec<VectorIndexInfo>,
     /// The table's stream configuration, for a table that had a stream.
     pub stream_specification: Option<StreamSpecification>,
+    /// The server-side encryption the source table was encrypted WITH as it stood then,
+    /// and `None` for a table encrypted with the Amazon Web Services owned key, which
+    /// carries no description of its own ([`TableEncryption`]) — the record
+    /// `SourceTableFeatureDetails$SSEDescription`, "the description of the server-side
+    /// encryption status on the table when the backup was created", is projected from.
+    ///
+    /// The SETTING is copied rather than the description it projected then, exactly as the
+    /// TTL setting below is: the status is derived at every read by the same rule the
+    /// table's own description derives it with.
+    pub encryption: Option<TableEncryption>,
     /// The table's Time to Live SETTING as it stood then — what the last accepted
     /// `UpdateTimeToLive` had asked for, and when the clock owes that change its move out
     /// of the transient status — which is what
@@ -478,7 +488,18 @@ impl Backup {
                 // projects it, so a status the clock has settled is reported settled here
                 // too.
                 time_to_live_description: Some(self.source.time_to_live.describe(now)),
-                ..SourceTableFeatureDetails::default()
+                // "The description of the server-side encryption status on the table when
+                // the backup was created" (`SourceTableFeatureDetails$SSEDescription`):
+                // the recorded encryption, projected exactly as the source table's own
+                // description projects it — so a backup of a table encrypted with a KMS
+                // key reports that key and the status the clock has settled, and a backup
+                // of a table encrypted with the Amazon Web Services owned key carries no
+                // such member, which is what that table's own description carries.
+                sse_description: self
+                    .source
+                    .encryption
+                    .as_ref()
+                    .map(|encryption| encryption.describe(now)),
             }),
         }
     }

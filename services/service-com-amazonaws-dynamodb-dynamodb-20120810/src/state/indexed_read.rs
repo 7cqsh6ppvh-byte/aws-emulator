@@ -19,9 +19,9 @@ use std::collections::{BTreeSet, HashMap};
 use super::projection::{project_paths, projected_paths, projection_expression_paths};
 use crate::ops::types::{ConsumedCapacity, KeySchemaElement};
 use crate::state::{
-    consumed_capacity, consumed_index_capacity, enum_value_requirement, expression_conflict,
-    invalid_member, unknown_index_named, AttributeValueKey, DocumentPath, IndexItemKey, Item,
-    ItemKey, KindReport, RequestError, SecondaryIndex, Substitutions, Table,
+    attribute_name_refusal, consumed_capacity, consumed_index_capacity, enum_value_requirement,
+    expression_conflict, invalid_member, unknown_index_named, AttributeValueKey, DocumentPath,
+    IndexItemKey, Item, ItemKey, KindReport, RequestError, SecondaryIndex, Substitutions, Table,
 };
 
 /// How a strongly consistent read of a GLOBAL secondary index is refused: "The
@@ -294,6 +294,14 @@ pub fn requested_projection(
             // location ([`duplicate_attribute_name`]).
             let mut stated: BTreeSet<&str> = BTreeSet::new();
             for name in names {
+                // Each element IS an attribute name, so it is held to the rule every
+                // attribute name is held to wherever a request carries one
+                // ([`attribute_name_refusal`]): a name of no bytes names no attribute
+                // for the read to report, so the list naming one is refused rather
+                // than narrowed to nothing. A read states that sentence bare.
+                if let Some(sentence) = attribute_name_refusal(name) {
+                    return Err(RequestError::Validation(sentence));
+                }
                 if !stated.insert(name.as_str()) {
                     return Err(duplicate_attribute_name(name));
                 }

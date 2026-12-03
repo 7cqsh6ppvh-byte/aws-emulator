@@ -132,6 +132,24 @@ impl RuleKind {
     }
 }
 
+/// The longest a NAME SEGMENT of a rule name is spelled at: the first 40 characters of the
+/// table or index name it stands for.
+///
+/// A rule name is a `ContributorInsightsRule`, whose modelled pattern
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ContributorInsightsRule")`
+/// gives `^[A-Za-z0-9][A-Za-z0-9\-\_\.]{0,126}[A-Za-z0-9]$`) admits at most 128 characters,
+/// while a table name and an index name are each up to 255 on their own — so the name a
+/// resource is spelled under inside a rule name is SHORTENED to this many characters, and
+/// the composed name stays inside the bound the member it is reported through declares,
+/// whatever the resource is called.
+pub const MAX_RULE_NAME_SEGMENT_CHARS: usize = 40;
+
+/// The first [`MAX_RULE_NAME_SEGMENT_CHARS`] characters of `name`, which is how a rule name
+/// spells the table or index it collects for.
+pub fn rule_name_segment(name: &str) -> String {
+    name.chars().take(MAX_RULE_NAME_SEGMENT_CHARS).collect()
+}
+
 /// The name a rule of `kind` minted for `resource` at `minted_at` takes:
 /// `DynamoDBContributorInsights-<kind>-<resource>-<epoch millis>`.
 ///
@@ -151,16 +169,22 @@ fn rule_name(kind: &str, resource: &str, minted_at: SystemTime) -> String {
 /// The resource part of those names for the table `table_name`, or for the index `index_name`
 /// inside it.
 ///
+/// Each name is spelled at the length a rule name spells one at
+/// ([`MAX_RULE_NAME_SEGMENT_CHARS`]), so the composed rule name satisfies the pattern the
+/// member reporting it declares however long the resource's own name is.
+///
 /// A table name and an index name are both `[a-zA-Z0-9_.-]` (their modelled patterns), so no
 /// separator can be one neither may carry: a table called `t-i` and the index `i` of a table
 /// `t` come to the same label, and therefore to the same name, as a client reading the name
-/// alone would also find. WHICH resource a rule collects for is never read off the name: the
-/// rule carries the resource's ARN, which is what attribution, listing and deletion resolve it
-/// by, and what its `Definition` reports beside the table and index names.
+/// alone would also find — and so do two tables whose names agree on their first characters.
+/// WHICH resource a rule collects for is never read off the name: the rule carries the
+/// resource's ARN, which is what attribution, listing and deletion resolve it by, and what its
+/// `Definition` reports beside the table and index names.
 fn rule_resource_label(table_name: &str, index_name: Option<&str>) -> String {
+    let table_name = rule_name_segment(table_name);
     match index_name {
-        Some(index_name) => format!("{table_name}-{index_name}"),
-        None => table_name.to_string(),
+        Some(index_name) => format!("{table_name}-{}", rule_name_segment(index_name)),
+        None => table_name,
     }
 }
 

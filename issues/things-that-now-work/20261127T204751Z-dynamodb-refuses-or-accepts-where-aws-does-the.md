@@ -102,3 +102,38 @@ Model citations (dynamodb-20120810): ExecuteStatement.Statement -> PartiQLStatem
 5. Cause 4: create a KMS-encrypted table, back it up, DescribeBackup (fixture describe-backup-source-table-feature-details-carries-sse-description, step task#5); assert BackupDescription.SourceTableFeatureDetails.SSEDescription is present with Status ENABLED and SSEType KMS.
 6. Cause 5: enable contributor insights on an index with a 255-character name and DescribeContributorInsights (fixture dynamodb-contributor-insights-index-name-length-limit, step task#4); assert every ContributorInsightsRuleList entry is at most 128 characters and matches ContributorInsightsRule's pattern.
 7. All five causes must pass before closing.
+
+## Resolution
+
+Causes 1, 2, 4 and 5 are fixed in this service crate and replay clean:
+
+1. `ORDER BY` now resolves against the key schema of the source the `FROM` clause names
+   (the named index's own for an index-qualified read), so an attribute that source is not
+   keyed by is refused with AWS's sentence
+   (`services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/partiql.rs`,
+   `orderable_attributes`).
+2. Each `AttributesToGet` element is held to the attribute-name rule every member carrying a
+   name is held to, so an empty name is refused on `GetItem`, `Query`, `Scan` and
+   `BatchGetItem` alike (`src/state/indexed_read.rs`, `requested_projection`).
+4. A backup records its source table's encryption and every backup reader projects it
+   (`src/state/table.rs` `backup_snapshot`, `src/state/backups.rs` `Backup::describe`).
+5. A rule name spells each of the table and index names at its first 40 characters, so the
+   composed name stays inside `ContributorInsightsRule`'s pattern
+   (`src/state/contributor_insights.rs`, `rule_resource_label`).
+
+Cause 3 is NOT fixed: it is blocked in the read-only framework and no part of it was
+attempted in this service crate. The request in that step IS signed; it carries an interior
+tab in a signed header value, which SigV4 canonicalisation folds to a single space before
+signing (every AWS SDK signer does this), while the emulator re-signs the request with the
+raw header value and therefore computes a different signature. The fold belongs to the
+framework's signature verification (`vendor/server/src/request_authentication.rs`,
+`header_values`, which hands the raw value to the signer; the `aws-sigv4` canonicaliser
+collapses only ASCII spaces), which runs ahead of every service and is handed immutable
+request parts.
+
+Nothing about request admission was changed to close this report: no signature verification
+was relaxed, no auth scheme, `can_handle`, routing or refusal override was touched, no
+operation was made to serve unsigned, and no listener was opened. Admission for that step
+remains exactly as it was — the request is still refused `InvalidSignatureException` — so
+cause 3 stays open for a framework change that folds whitespace runs in a signed header
+value before verifying.

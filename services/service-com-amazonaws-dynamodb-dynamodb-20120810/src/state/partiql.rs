@@ -4605,22 +4605,24 @@ pub fn index_holds(table: &Table, index: &str, item: &Item) -> bool {
         .is_some_and(|(key_schema, _)| super::index_covers(key_schema, item))
 }
 
-/// The key attributes a source orders by: the table's own, or the index's plus the
-/// table's.
+/// The key attributes a source orders by: the KEY SCHEMA of the source the statement
+/// reads, and nothing else.
+///
+/// An order is served over one partition of that source, where the entries stand in the
+/// order of ITS key — so what a read can be ordered by is the key schema of the source
+/// being read: the named index's own where the `FROM` clause qualifies the table with an
+/// index, and the table's own where it does not. A key attribute of the TABLE is no key of
+/// an index that does not declare it, so ordering an index read by it would have to be
+/// computed over the whole source, which is what the refusal naming the attribute states.
 pub fn orderable_attributes(table: &Table, index: Option<&str>) -> BTreeSet<String> {
-    let mut attributes: BTreeSet<String> = table
-        .key_schema
+    let key_schema = match index.and_then(|index| index_shape(table, index)) {
+        Some((key_schema, _)) => key_schema,
+        None => table.key_schema.as_slice(),
+    };
+    key_schema
         .iter()
         .map(|element| element.attribute_name.clone())
-        .collect();
-    if let Some((key_schema, _)) = index.and_then(|index| index_shape(table, index)) {
-        attributes.extend(
-            key_schema
-                .iter()
-                .map(|element| element.attribute_name.clone()),
-        );
-    }
-    attributes
+        .collect()
 }
 
 /// Order two items by one attribute, as `ORDER BY` asked: the values compare the way
