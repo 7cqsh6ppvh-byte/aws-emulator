@@ -44,6 +44,10 @@ use crate::ops::types::{Insight, Tag};
 /// filters that activity by.
 pub mod activity;
 
+/// The ANALYSIS of a report's window: the insights the recorded activity of that window
+/// holds, and the recommendations each insight carries.
+pub mod insights;
+
 /// `AnalysisStatus` while Performance Insights is still analysing the window.
 pub const STATUS_RUNNING: &str = "RUNNING";
 
@@ -118,8 +122,11 @@ pub struct AnalysisReportRecord {
     /// Creation sequence within this store, used as the stable tiebreak when two
     /// reports of one resource analyse windows with the same start time.
     pub sequence: u64,
-    /// The insights the analysis produced. The emulator has no DB session data
-    /// to analyse, so this stays empty rather than carrying invented findings.
+    /// The insights the analysis of this report's window produced, as
+    /// [`insights::analysed_insights`] found them in the activity the data source's
+    /// engine recorded inside that window. Analysed ONCE, when the report was
+    /// created, so two reads answer the same findings; empty for a window that held
+    /// no activity to find anything in.
     pub insights: Vec<Insight>,
 }
 
@@ -158,6 +165,20 @@ impl AnalysisReportRecord {
             }
         }
         Ok(())
+    }
+
+    /// The insights this report REPORTS, which is what both
+    /// `GetPerformanceAnalysisReport` and
+    /// `ListPerformanceAnalysisReportRecommendations` answer from.
+    ///
+    /// A report whose analysis has not finished has produced no finding yet, so an
+    /// analysis still [`STATUS_RUNNING`] reports none: the findings appear with the
+    /// status the clock owes the report, and never before it.
+    pub fn reported_insights(&self) -> &[Insight] {
+        match self.status == STATUS_SUCCEEDED {
+            true => &self.insights,
+            false => &[],
+        }
     }
 
     /// Remove every tag whose key is in `keys`. A key the report does not carry

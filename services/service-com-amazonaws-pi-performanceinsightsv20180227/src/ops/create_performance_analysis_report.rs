@@ -239,6 +239,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let tags = input.tags.unwrap_or_default();
 
+        // What the analysis analyses: the DB session activity the data source's
+        // engine RECORDED inside the window this request names
+        // ([`crate::state::activity`]). The window is in the past, so the recorded
+        // activity is the only place its load exists; an absent `EndTime` leaves the
+        // window open at the instant the analysis runs, which is the latest activity
+        // there is. Read (and released) before this service's own store is locked,
+        // the lock order every shared store this crate reads is taken in.
+        let window_end = input.end_time.unwrap_or(create_time);
+        let samples = crate::state::activity::sampled_activity(
+            &*self.engine,
+            &input.identifier,
+            input.start_time.as_secs_f64(),
+            window_end.as_secs_f64(),
+        );
+
         let mut store = state.lock();
         // Nothing is written until there is room for it: this store is in memory
         // and only Delete ever drops an entry, so the emulator's own ceiling is
@@ -275,7 +290,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status_due: ::std::time::Instant::now() + crate::state::REPORT_ANALYSIS_SPAN,
             tags,
             sequence,
-            insights: Vec::new(),
+            // The analysis of the window, performed once, here: its findings are what
+            // `GetPerformanceAnalysisReport` and
+            // `ListPerformanceAnalysisReportRecommendations` report once the clock
+            // owes this report `SUCCEEDED`.
+            insights: crate::state::insights::analysed_insights(
+                &analysis_report_id,
+                &samples,
+                input.start_time,
+                window_end,
+            ),
         });
 
         Ok(CreatePerformanceAnalysisReportOutput {

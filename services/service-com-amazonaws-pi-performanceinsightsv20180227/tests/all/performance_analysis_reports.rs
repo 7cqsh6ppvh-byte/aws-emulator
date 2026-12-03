@@ -9,10 +9,23 @@
 //! Create persisted, the clock-owed status transition, the per-resource filter,
 //! paging each report exactly once at several page sizes, and the refusal of a
 //! report id no resource holds.
+//!
+//! The last section is the report's ANALYSIS, which is what
+//! `ListPerformanceAnalysisReportRecommendations` answers from: the findings the DB
+//! session activity of the analysed window supports, paged, filtered and refused.
 
+use std::time::{Duration, Instant};
+
+use ::service_common::db_activity_samples::{ActivitySample, WaitEvent};
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
-use crate::pi_harness::{call, emulator, is_modelled_next_token, is_modelled_report_id};
+use crate::pi_harness::{
+    call, emulator, emulator_with_engine, is_modelled_next_token, is_modelled_report_id,
+    record_activity,
+};
+
+use service_com_amazonaws_pi_performanceinsightsv20180227::state;
 
 /// The whole sentence a `NextToken` this service never issued is refused with, written
 /// out here rather than read off the handler so a reworded refusal fails this suite.
@@ -1246,6 +1259,850 @@ async fn a_cursor_is_bound_to_the_resource_it_was_issued_for() {
             answer.member("AnalysisReports").is_null(),
             "case {label}: expected no listing in a refusal, got {:?}",
             answer.body
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The analysis a report carries, and the recommendations it reports
+// ---------------------------------------------------------------------------
+
+/// The window every analysis case below is run over: one hour from [`T0`].
+const ANALYSIS_START: f64 = T0;
+
+/// The window's end. `StartTime` is inclusive and `EndTime` exclusive, which the
+/// window-bound case below pins.
+const ANALYSIS_END: f64 = T0 + 3_600.0;
+
+/// How long a case waits for the analysis the clock owes a freshly created report.
+///
+/// GENEROUS: every case waits for the report's own status to say the analysis
+/// finished, so this is only the point at which it gives up rather than hanging —
+/// never a budget the behaviour has to fit in.
+const ANALYSIS_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a case leaves between two reads while it polls for that condition.
+const ANALYSIS_POLL: Duration = Duration::from_millis(20);
+
+/// One unit of recorded DB session activity: a session was active for
+/// `active_seconds` at `at`, running `statement`.
+///
+/// The activity is what the database data plane records as its engine runs the
+/// statement; a report analyses what was recorded, so this is the whole input of
+/// every case below.
+fn activity(at: f64, active_seconds: f64, statement: &str) -> ActivitySample {
+    ActivitySample {
+        at_epoch_seconds: at,
+        active_seconds,
+        wait_event: WaitEvent::on_cpu(),
+        session_id: 101,
+        user: "appuser".to_string(),
+        host: "127.0.0.1".to_string(),
+        database: "appdb".to_string(),
+        application: String::new(),
+        statement: statement.to_string(),
+        statement_digest: statement.to_string(),
+    }
+}
+
+/// One row of the analysis table: the activity the analysed window held, and what
+/// the analysis must therefore find in it.
+struct AnalysisCase {
+    case: &'static str,
+    identifier: &'static str,
+    /// The statements the window's sessions ran, each with the seconds it was
+    /// active for.
+    activity: &'static [(&'static str, f64)],
+    /// The share of the window's DB load each finding reports, in the order the
+    /// findings are reported — the statement that accounted for most of it first.
+    shares: &'static [&'static str],
+}
+
+/// The rows span what the rule generalises over: a window that held no activity at
+/// all, one statement that accounted for the whole load, several statements of the
+/// SAME load, and several of different loads (which fixes the order).
+const ANALYSIS_CASES: &[AnalysisCase] = &[
+    AnalysisCase {
+        case: "a window the engines recorded nothing in",
+        identifier: "db-IDLE0000000000001",
+        activity: &[],
+        shares: &[],
+    },
+    AnalysisCase {
+        case: "one statement accounting for the whole load",
+        identifier: "db-ONESTATEMENT00001",
+        activity: &[("SELECT c FROM t WHERE id = 1", 4.0)],
+        shares: &["100%"],
+    },
+    AnalysisCase {
+        case: "two statements of equal load",
+        identifier: "db-TWOSTATEMENTS0001",
+        activity: &[("SELECT a FROM t", 3.0), ("UPDATE t SET a = 1", 3.0)],
+        shares: &["50%", "50%"],
+    },
+    AnalysisCase {
+        case: "four statements of different load",
+        identifier: "db-FOURSTATEMENTS001",
+        activity: &[
+            ("SELECT * FROM heavy", 40.0),
+            ("SELECT * FROM medium", 30.0),
+            ("UPDATE light SET a = 1", 20.0),
+            ("DELETE FROM lightest", 10.0),
+        ],
+        shares: &["40%", "30%", "20%", "10%"],
+    },
+];
+
+/// Read the report until its analysis has finished, which the clock owes it one
+/// analysis span after Create.
+///
+/// The CONDITION is what is waited on — the status the report itself reports — and
+/// it is polled, never timed.
+async fn await_analysed(
+    emulator: &MultiServiceRouter,
+    identifier: &str,
+    report_id: &str,
+    case: &str,
+) {
+    let get = json!({
+        "ServiceType": "RDS",
+        "Identifier": identifier,
+        "AnalysisReportId": report_id,
+    });
+    let deadline = Instant::now() + ANALYSIS_DEADLINE;
+    loop {
+        let answer = call(emulator, "GetPerformanceAnalysisReport", get.clone()).await;
+        let status = answer
+            .member("AnalysisReport")
+            .get("Status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if status == "SUCCEEDED" {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: the report's analysis never finished, last status {status:?} in {:?}",
+            answer.body
+        );
+        tokio::time::sleep(ANALYSIS_POLL).await;
+    }
+}
+
+/// Record the case's activity, create the report that analyses the window, and
+/// answer its id once the analysis has finished.
+async fn analysed_report(
+    emulator: &MultiServiceRouter,
+    engine: &engine::InMemoryEngine,
+    case: &AnalysisCase,
+) -> String {
+    // Recorded BEFORE the report is created: a report analyses a window that has
+    // already passed, so what the engines recorded in it is the analysis's input.
+    for (index, (statement, active_seconds)) in case.activity.iter().enumerate() {
+        record_activity(
+            engine,
+            case.identifier,
+            activity(
+                ANALYSIS_START + 1.0 + index as f64,
+                *active_seconds,
+                statement,
+            ),
+        );
+    }
+    let created = call(
+        emulator,
+        "CreatePerformanceAnalysisReport",
+        json!({
+            "ServiceType": "RDS",
+            "Identifier": case.identifier,
+            "StartTime": ANALYSIS_START,
+            "EndTime": ANALYSIS_END,
+        }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case {}: expected 200 from Create, got {} {:?}",
+        case.case, created.status, created.body
+    );
+    let report_id = created
+        .member("AnalysisReportId")
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {}: Create answers with a minted id, got {:?}",
+                case.case, created.body
+            )
+        })
+        .to_string();
+    await_analysed(emulator, case.identifier, &report_id, case.case).await;
+    report_id
+}
+
+/// Every recommendation of one report, as the operation answers them, with no page
+/// size and no filter.
+async fn listed_recommendations(
+    emulator: &MultiServiceRouter,
+    identifier: &str,
+    report_id: &str,
+    case: &str,
+) -> Vec<Value> {
+    let answer = call(
+        emulator,
+        "ListPerformanceAnalysisReportRecommendations",
+        json!({
+            "ServiceType": "RDS",
+            "Identifier": identifier,
+            "AnalysisReportId": report_id,
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case}: expected 200, got {} {:?}",
+        answer.status, answer.body
+    );
+    assert!(
+        answer.member("NextToken").is_null(),
+        "case {case}: a listing that reported everything hands back no cursor, got {:?}",
+        answer.body
+    );
+    answer
+        .member("Recommendations")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The recommendation ids of a listed page.
+fn recommendation_ids(page: &[Value]) -> Vec<String> {
+    page.iter()
+        .filter_map(|recommendation| {
+            recommendation
+                .get("RecommendationId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
+        .collect()
+}
+
+/// RULE: the recommendations a report reports are the findings of its analysis of
+/// the window — one per statement the window's recorded session activity accounted
+/// for, ordered by the load each accounted for, each naming the statement and the
+/// share of the window's DB load it accounted for. A window that held no activity
+/// supports no finding, which is an empty listing and not a failure.
+#[tokio::test]
+async fn recommendations_report_the_statements_the_analysed_window_held() {
+    let (emulator, engine) = emulator_with_engine();
+
+    for case in ANALYSIS_CASES {
+        let report_id = analysed_report(&emulator, &engine, case).await;
+        let page =
+            listed_recommendations(&emulator, case.identifier, &report_id, case.case).await;
+
+        assert_eq!(
+            page.len(),
+            case.shares.len(),
+            "case {}: expected one recommendation per statement the window held, got {:?}",
+            case.case,
+            page
+        );
+        for (index, share) in case.shares.iter().enumerate() {
+            let description = page[index]
+                .get("RecommendationDescription")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(
+                description.contains(share),
+                "case {} / finding {index}: expected a share of {share}, got {description:?}",
+                case.case
+            );
+        }
+        // Each statement the window held is named by its own finding, by the id
+        // this service reports that statement under.
+        for (statement, _) in case.activity {
+            let statement_id = state::activity::stable_id(statement);
+            assert!(
+                page.iter().any(|recommendation| {
+                    recommendation
+                        .get("RecommendationDescription")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| text.contains(&statement_id))
+                }),
+                "case {}: expected a finding naming the statement {statement:?} ({statement_id}), \
+                 got {page:?}",
+                case.case
+            );
+        }
+        let ids = recommendation_ids(&page);
+        assert_eq!(
+            ids.len(),
+            page.len(),
+            "case {}: expected every recommendation to carry an id, got {page:?}",
+            case.case
+        );
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "case {}: expected distinct recommendation ids, got {ids:?}",
+            case.case
+        );
+
+        // The findings are the analysis's, not the reader's: a second listing of
+        // the same report answers exactly the same ones.
+        let again =
+            listed_recommendations(&emulator, case.identifier, &report_id, case.case).await;
+        assert_eq!(
+            recommendation_ids(&again),
+            ids,
+            "case {}: expected a repeated listing to answer the same findings, got {again:?}",
+            case.case
+        );
+    }
+}
+
+/// RULE: only the activity the analysed window HELD is analysed — the window's
+/// start is inclusive and its end exclusive, so activity outside it supports no
+/// finding of this report.
+#[tokio::test]
+async fn only_the_activity_inside_the_analysed_window_is_a_finding() {
+    let (emulator, engine) = emulator_with_engine();
+    let identifier = "db-WINDOWED000000001";
+
+    // Each row is when one statement's activity was observed, and whether the
+    // analysed window holds it.
+    let rows: &[(&str, f64, bool)] = &[
+        ("before the window", ANALYSIS_START - 1.0, false),
+        ("on the start bound", ANALYSIS_START, true),
+        ("inside the window", ANALYSIS_START + 10.0, true),
+        ("on the end bound", ANALYSIS_END, false),
+        ("after the window", ANALYSIS_END + 1.0, false),
+    ];
+    for (case, at, _) in rows {
+        record_activity(&engine, identifier, activity(*at, 1.0, &statement_of(case)));
+    }
+
+    let created = call(
+        &emulator,
+        "CreatePerformanceAnalysisReport",
+        json!({
+            "ServiceType": "RDS",
+            "Identifier": identifier,
+            "StartTime": ANALYSIS_START,
+            "EndTime": ANALYSIS_END,
+        }),
+    )
+    .await;
+    let report_id = created
+        .member("AnalysisReportId")
+        .as_str()
+        .expect("Create answers with a minted id")
+        .to_string();
+    await_analysed(&emulator, identifier, &report_id, "the windowed resource").await;
+
+    let page = listed_recommendations(&emulator, identifier, &report_id, "the windowed resource")
+        .await;
+    let descriptions: Vec<String> = page
+        .iter()
+        .map(|recommendation| {
+            recommendation
+                .get("RecommendationDescription")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    for (case, _, inside) in rows {
+        let statement_id = state::activity::stable_id(&statement_of(case));
+        let found = descriptions
+            .iter()
+            .any(|description| description.contains(&statement_id));
+        assert_eq!(
+            found, *inside,
+            "case activity {case}: expected the analysis to hold it = {inside}, got {found} in \
+             {descriptions:?}"
+        );
+    }
+}
+
+/// The statement a window-bound row's session ran, one per row.
+fn statement_of(case: &str) -> String {
+    format!("SELECT '{case}' FROM t")
+}
+
+/// RULE: the listing pages the report's recommendations, visiting each exactly once
+/// whatever the page size, handing back a modelled cursor while more remain and
+/// none on the last page; `MaxResults` of zero imposes no page size at all.
+#[tokio::test]
+async fn paging_visits_every_recommendation_exactly_once() {
+    let (emulator, engine) = emulator_with_engine();
+    let case = &ANALYSIS_CASES[3];
+    let report_id = analysed_report(&emulator, &engine, case).await;
+    let whole = recommendation_ids(
+        &listed_recommendations(&emulator, case.identifier, &report_id, case.case).await,
+    );
+    assert_eq!(
+        whole.len(),
+        case.shares.len(),
+        "case {}: expected the whole listing first, got {whole:?}",
+        case.case
+    );
+
+    for page_size in [1usize, 2, 3, 4, 25] {
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        // One page more than the findings there are: a cursor that failed to
+        // advance would be caught here rather than looping.
+        for page_number in 0..=whole.len() {
+            let mut input = json!({
+                "ServiceType": "RDS",
+                "Identifier": case.identifier,
+                "AnalysisReportId": report_id,
+                "MaxResults": page_size,
+            });
+            if let Some(cursor) = &token {
+                input["NextToken"] = json!(cursor);
+            }
+            let answer = call(
+                &emulator,
+                "ListPerformanceAnalysisReportRecommendations",
+                input,
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case page size {page_size} / page {page_number}: expected 200, got {} {:?}",
+                answer.status, answer.body
+            );
+            let page = answer
+                .member("Recommendations")
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                page.len() <= page_size,
+                "case page size {page_size} / page {page_number}: expected at most {page_size} \
+                 findings, got {}",
+                page.len()
+            );
+            seen.extend(recommendation_ids(&page));
+            match answer.member("NextToken").as_str() {
+                Some(cursor) => {
+                    assert!(
+                        is_modelled_next_token(cursor),
+                        "case page size {page_size} / page {page_number}: expected a modelled \
+                         NextToken, got {cursor:?}"
+                    );
+                    token = Some(cursor.to_string());
+                }
+                None => {
+                    token = None;
+                    break;
+                }
+            }
+        }
+        assert!(
+            token.is_none(),
+            "case page size {page_size}: expected the walk to reach the last page, got {seen:?}"
+        );
+        assert_eq!(
+            seen, whole,
+            "case page size {page_size}: expected every finding exactly once, in order, got \
+             {seen:?}"
+        );
+    }
+
+    // `MaxResults` of zero is the modelled minimum and can page nothing, so it
+    // reads as no caller-imposed page size — the same as omitting it.
+    let unpaged = call(
+        &emulator,
+        "ListPerformanceAnalysisReportRecommendations",
+        json!({
+            "ServiceType": "RDS",
+            "Identifier": case.identifier,
+            "AnalysisReportId": report_id,
+            "MaxResults": 0,
+        }),
+    )
+    .await;
+    assert_eq!(
+        recommendation_ids(
+            &unpaged
+                .member("Recommendations")
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        ),
+        whole,
+        "case MaxResults 0: expected the whole listing, got {:?}",
+        unpaged.body
+    );
+}
+
+/// RULE: `RecommendationIds` filters the listing to the recommendations it names —
+/// a list naming none filters nothing, and an id the report does not carry selects
+/// nothing rather than failing the request.
+#[tokio::test]
+async fn recommendation_ids_filter_the_listing() {
+    let (emulator, engine) = emulator_with_engine();
+    let case = &ANALYSIS_CASES[3];
+    let report_id = analysed_report(&emulator, &engine, case).await;
+    let whole = recommendation_ids(
+        &listed_recommendations(&emulator, case.identifier, &report_id, case.case).await,
+    );
+
+    // A pattern-valid identifier (`\S`) this report's analysis never minted.
+    let unheld = "recommendation-00000000000000000".to_string();
+
+    // Each row is a `RecommendationIds` value and the findings it selects.
+    let rows: Vec<(&str, Vec<String>, Vec<String>)> = vec![
+        ("an empty list", Vec::new(), whole.clone()),
+        ("one held id", vec![whole[1].clone()], vec![whole[1].clone()]),
+        (
+            "two held ids",
+            vec![whole[0].clone(), whole[3].clone()],
+            vec![whole[0].clone(), whole[3].clone()],
+        ),
+        ("every held id", whole.clone(), whole.clone()),
+        ("an id this report does not carry", vec![unheld.clone()], Vec::new()),
+        (
+            "a held id beside one it does not carry",
+            vec![whole[2].clone(), unheld.clone()],
+            vec![whole[2].clone()],
+        ),
+    ];
+
+    for (row, filter, expected) in rows {
+        let answer = call(
+            &emulator,
+            "ListPerformanceAnalysisReportRecommendations",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": case.identifier,
+                "AnalysisReportId": report_id,
+                "RecommendationIds": filter,
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {row}: expected 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        let selected = recommendation_ids(
+            &answer
+                .member("Recommendations")
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        assert_eq!(
+            selected, expected,
+            "case {row}: expected the named findings, got {selected:?}"
+        );
+    }
+}
+
+/// RULE: a cursor is only valid for the result set it was handed out for — the
+/// report whose findings it pages and the filter that decided them — so resuming
+/// another listing with it is refused rather than silently paging something else.
+#[tokio::test]
+async fn a_recommendations_cursor_is_bound_to_the_listing_it_was_issued_for() {
+    let (emulator, engine) = emulator_with_engine();
+    let owner = &ANALYSIS_CASES[3];
+    let other = &ANALYSIS_CASES[2];
+    let owner_report = analysed_report(&emulator, &engine, owner).await;
+    let other_report = analysed_report(&emulator, &engine, other).await;
+
+    let first_page = call(
+        &emulator,
+        "ListPerformanceAnalysisReportRecommendations",
+        json!({
+            "ServiceType": "RDS",
+            "Identifier": owner.identifier,
+            "AnalysisReportId": owner_report,
+            "MaxResults": 1,
+        }),
+    )
+    .await;
+    let cursor = first_page
+        .member("NextToken")
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "a truncated page hands back a cursor, got {:?}",
+                first_page.body
+            )
+        })
+        .to_string();
+    let held = recommendation_ids(
+        &listed_recommendations(&emulator, owner.identifier, &owner_report, owner.case).await,
+    );
+
+    // Each row is a listing the cursor was NOT issued for.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "another report of another resource",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": other.identifier,
+                "AnalysisReportId": other_report,
+                "MaxResults": 1,
+                "NextToken": cursor,
+            }),
+        ),
+        (
+            "the same report under a filter",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": owner.identifier,
+                "AnalysisReportId": owner_report,
+                "MaxResults": 1,
+                "RecommendationIds": [held[0].clone()],
+                "NextToken": cursor,
+            }),
+        ),
+        (
+            "a token this service never issued",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": owner.identifier,
+                "AnalysisReportId": owner_report,
+                "MaxResults": 1,
+                "NextToken": "notacursorthisserviceissued",
+            }),
+        ),
+    ];
+
+    for (row, input) in rows {
+        let answer = call(
+            &emulator,
+            "ListPerformanceAnalysisReportRecommendations",
+            input,
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, "InvalidArgumentException"),
+            "case {row}: expected InvalidArgumentException, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            state::INVALID_PAGE_TOKEN_MESSAGE,
+            "case {row}: expected this service's one invalid-cursor sentence, got {:?}",
+            answer.body
+        );
+    }
+
+    // And the cursor still pages the listing it WAS issued for.
+    let resumed = call(
+        &emulator,
+        "ListPerformanceAnalysisReportRecommendations",
+        json!({
+            "ServiceType": "RDS",
+            "Identifier": owner.identifier,
+            "AnalysisReportId": owner_report,
+            "MaxResults": 1,
+            "NextToken": cursor,
+        }),
+    )
+    .await;
+    assert_eq!(
+        recommendation_ids(
+            &resumed
+                .member("Recommendations")
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        ),
+        vec![held[1].clone()],
+        "case the listing it was issued for: expected the second finding, got {:?}",
+        resumed.body
+    );
+
+    // A cursor is bound to the result SET the filter selects, not to the order the
+    // request happened to name its ids in: the same two ids named the other way
+    // round are the same listing, and resume it.
+    let filtered = call(
+        &emulator,
+        "ListPerformanceAnalysisReportRecommendations",
+        json!({
+            "ServiceType": "RDS",
+            "Identifier": owner.identifier,
+            "AnalysisReportId": owner_report,
+            "RecommendationIds": [held[0].clone(), held[2].clone()],
+            "MaxResults": 1,
+        }),
+    )
+    .await;
+    let filtered_cursor = filtered
+        .member("NextToken")
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "a truncated filtered page hands back a cursor, got {:?}",
+                filtered.body
+            )
+        })
+        .to_string();
+    let reordered = call(
+        &emulator,
+        "ListPerformanceAnalysisReportRecommendations",
+        json!({
+            "ServiceType": "RDS",
+            "Identifier": owner.identifier,
+            "AnalysisReportId": owner_report,
+            "RecommendationIds": [held[2].clone(), held[0].clone()],
+            "MaxResults": 1,
+            "NextToken": filtered_cursor,
+        }),
+    )
+    .await;
+    assert_eq!(
+        recommendation_ids(
+            &reordered
+                .member("Recommendations")
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        ),
+        vec![held[2].clone()],
+        "case the same filter named in another order: expected the filtered listing resumed, \
+         got {} {:?}",
+        reordered.status,
+        reordered.body
+    );
+}
+
+/// RULE: a request that addresses no data source this account may see, or a report
+/// the addressed data source does not hold, is refused with the uniform
+/// `NotAuthorizedException` (HTTP 400) — the same answer a read of the report
+/// itself gives, so neither discloses the other.
+#[tokio::test]
+async fn a_report_the_resource_does_not_hold_is_the_uniform_refusal() {
+    let (emulator, engine) = emulator_with_engine();
+    let owner = &ANALYSIS_CASES[3];
+    let other = &ANALYSIS_CASES[1];
+    let owner_report = analysed_report(&emulator, &engine, owner).await;
+    let other_report = analysed_report(&emulator, &engine, other).await;
+
+    // Each row is a request that addresses no report this caller may read.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a pattern-valid id no Create minted",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": owner.identifier,
+                "AnalysisReportId": UNMINTED_REPORT_ID,
+            }),
+        ),
+        (
+            "another resource's report id",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": owner.identifier,
+                "AnalysisReportId": other_report,
+            }),
+        ),
+        (
+            "an identifier that addresses no data source",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": "my-production-database",
+                "AnalysisReportId": owner_report,
+            }),
+        ),
+    ];
+
+    for (row, input) in rows {
+        let answer = call(
+            &emulator,
+            "ListPerformanceAnalysisReportRecommendations",
+            input,
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, "NotAuthorizedException"),
+            "case {row}: expected the uniform refusal, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            state::NOT_AUTHORIZED_MESSAGE,
+            "case {row}: expected the uniform message, got {:?}",
+            answer.body
+        );
+        assert!(
+            answer.member("Recommendations").is_null(),
+            "case {row}: a refusal carries no findings, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// RULE: a report's recommendations are the ones its insights carry, so the listing
+/// and `GetPerformanceAnalysisReport` answer the same findings for one report.
+#[tokio::test]
+async fn the_listing_agrees_with_the_insights_the_report_reports() {
+    let (emulator, engine) = emulator_with_engine();
+
+    for case in ANALYSIS_CASES {
+        let report_id = analysed_report(&emulator, &engine, case).await;
+        let listed = recommendation_ids(
+            &listed_recommendations(&emulator, case.identifier, &report_id, case.case).await,
+        );
+
+        let read_back = call(
+            &emulator,
+            "GetPerformanceAnalysisReport",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": case.identifier,
+                "AnalysisReportId": report_id,
+            }),
+        )
+        .await;
+        let insights = read_back
+            .member("AnalysisReport")
+            .get("Insights")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let from_insights: Vec<String> = insights
+            .iter()
+            .flat_map(|insight| {
+                insight
+                    .get("Recommendations")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter_map(|recommendation| {
+                recommendation
+                    .get("RecommendationId")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            })
+            .collect();
+        assert_eq!(
+            from_insights, listed,
+            "case {}: expected the report's insights to carry the listed findings, got {:?}",
+            case.case, read_back.body
+        );
+        assert_eq!(
+            insights.len(),
+            usize::from(!case.shares.is_empty()),
+            "case {}: expected a finding only where the window's activity supports one, got {:?}",
+            case.case,
+            read_back.body
         );
     }
 }

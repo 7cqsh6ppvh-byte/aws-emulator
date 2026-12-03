@@ -231,9 +231,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `TextFormat` and `AcceptLanguage` choose the rendering of an insight's
-        // prose. The emulator analyses no DB session data, so a report carries no
-        // insights and there is no prose for them to re-render; both are accepted
-        // (the model's value sets are refused at the boundary) and change nothing.
+        // prose. The emulator's analysis writes no prose it could re-render in
+        // another format or language — a finding's text is the one sentence the
+        // analysed activity supports — so both are accepted (the model's value sets
+        // are refused at the boundary) and change nothing.
         Ok(GetPerformanceAnalysisReportOutput {
             analysis_report: Some(AnalysisReport {
                 analysis_report_id: report.analysis_report_id.clone(),
@@ -243,7 +244,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 start_time: Some(report.start_time),
                 end_time: report.end_time,
                 status: Some(report.status.clone()),
-                insights: Some(report.insights.clone()),
+                // The findings of the analysis, which a report reports once its
+                // analysis finished (see
+                // [`crate::state::AnalysisReportRecord::reported_insights`]).
+                insights: Some(report.reported_insights().to_vec()),
             }),
         })
     }

@@ -189,6 +189,14 @@ fn requests(service_type: &str, identifier: &str) -> Vec<(&'static str, Value)> 
                 "AnalysisReportId": UNMINTED_REPORT_ID,
             }),
         ),
+        (
+            "ListPerformanceAnalysisReportRecommendations",
+            json!({
+                "ServiceType": service_type,
+                "Identifier": identifier,
+                "AnalysisReportId": UNMINTED_REPORT_ID,
+            }),
+        ),
     ]
 }
 
@@ -271,10 +279,11 @@ async fn a_data_source_queried_under_its_owner_is_served() {
                 answer.status,
                 answer.body
             );
-            // The two report-by-id rows name a report no Create minted, which is the
+            // The report-by-id rows name a report no Create minted, which is the
             // service's uniform authorization refusal; every other request is served.
             let expects_report = operation == "GetPerformanceAnalysisReport"
-                || operation == "DeletePerformanceAnalysisReport";
+                || operation == "DeletePerformanceAnalysisReport"
+                || operation == "ListPerformanceAnalysisReportRecommendations";
             if expects_report {
                 assert_eq!(
                     answer.error_code(),

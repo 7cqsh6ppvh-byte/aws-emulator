@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPerformanceAnalysisReportRecommendations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPerformanceAnalysisReportRecommendations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: pages the recommendations the insights of one stored performance
+//! analysis report carry, filtered by `RecommendationIds` where the request names any.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPerformanceAnalysisReportRecommendations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The recommendations of a report are the findings of its ANALYSIS, which is performed
+//! over the DB session activity the analysed window held and persisted on the report
+//! ([`crate::state::insights`]) — so this operation and `GetPerformanceAnalysisReport`
+//! answer the same recommendations for one report, and a report whose window held no
+//! activity has none.
+//!
+//! A request that addresses no data source this account may see, or an
+//! `AnalysisReportId` the addressed data source does not hold, is refused with the
+//! modelled `NotAuthorizedException` (HTTP 400) carrying this service's uniform message,
+//! exactly as a read of the report itself is (see
+//! [`crate::state::is_data_source_identifier`] and
+//! [`crate::state::NOT_AUTHORIZED_MESSAGE`]).
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +168,178 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPerformanceAnalysisReportRecommendations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPerformanceAnalysisReportRecommendationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPerformanceAnalysisReportRecommendations"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListPerformanceAnalysisReportRecommendationsErrorModeled::InternalServiceError(
+                    InternalServiceError {
+                        message: Some(
+                            "the Performance Insights report store is unavailable".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // IAM evaluates the caller's identity-based policies in FRONT of the
+        // service, so this is the first question and its answer depends on
+        // nothing the request names existing. What this call reads is one report,
+        // so that report is the resource the decision is made against.
+        if let Some(denial) = crate::state::identity_based_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::report_resource(
+                ctx.parts(),
+                &input.service_type,
+                &input.identifier,
+                &input.analysis_report_id,
+            ),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+        }
+
+        // The gate comes before the store is even reached, so an unauthorized
+        // read performs no write at all — not even the clock-owed status
+        // transition below.
+        if let Some(message) = crate::state::service_type_refusal(
+            &*self.engine,
+            &input.service_type,
+            &input.identifier,
+        ) {
+            // The `ServiceType` does not own the data source this `Identifier`
+            // names, so the pair addresses no report at all: the modelled
+            // argument error (see [`crate::state::service_type_refusal`]).
+            return Err(
+                ListPerformanceAnalysisReportRecommendationsErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+        if !crate::state::is_data_source_identifier(&input.identifier) {
+            return Err(not_authorized());
+        }
+
+        // A cursor is only valid for the result set it was handed out for: the
+        // report whose recommendations are listed, and the `RecommendationIds`
+        // filter that decides which of them the listing walks. The filter is
+        // canonicalised, so the cursor is bound to the SET of ids the caller
+        // named and not to the order it happened to name them in.
+        let mut filter_ids: Vec<&str> = input
+            .recommendation_ids
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        filter_ids.sort_unstable();
+        filter_ids.dedup();
+        let mut scope_parts: Vec<&str> = vec![
+            &input.service_type,
+            &input.identifier,
+            &input.analysis_report_id,
+        ];
+        scope_parts.extend(filter_ids);
+        let scope = crate::state::page_scope(&scope_parts);
+        let offset = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => match crate::state::decode_page_token(token, &scope) {
+                Some(offset) => offset,
+                None => {
+                    // The one sentence this service words a cursor it never issued
+                    // for the request with ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]),
+                    // as every paginated operation of this crate does.
+                    return Err(invalid_argument(crate::state::INVALID_PAGE_TOKEN_MESSAGE));
+                }
+            },
+        };
+
+        let mut store = state.lock();
+        // The only write a reporting operation may make: the RUNNING ->
+        // SUCCEEDED move the clock already owed at this instant, whether or not
+        // anybody called. Materialised before the report is read, so what this
+        // answers with agrees with a Get of the same report.
+        store.materialize_due_statuses(&input.service_type, &input.identifier);
+
+        let Some(report) = store.report(
+            &input.service_type,
+            &input.identifier,
+            &input.analysis_report_id,
+        ) else {
+            // A report id is resolved WITHIN the data source it was created for,
+            // and an id that data source does not hold is answered with the same
+            // uniform refusal as a data source the caller may not see: the id is
+            // a well-formed `AnalysisReportId`, so this is an authorization
+            // outcome and not an argument-validity one.
+            return Err(not_authorized());
+        };
+
+        // "Retrieves recommendations for a performance analysis report": the
+        // recommendations a report has are the ones its insights carry, in the
+        // order the analysis found them.
+        let recommendations: Vec<Recommendation> = report
+            .reported_insights()
+            .iter()
+            .flat_map(|insight| insight.recommendations.iter().flatten())
+            // `RecommendationIds`: "A list of recommendation identifiers to
+            // filter the results." A list naming none filters nothing, and an id
+            // this report does not carry selects nothing rather than failing the
+            // request.
+            .filter(|recommendation| match input.recommendation_ids.as_deref() {
+                Some(ids) if !ids.is_empty() => recommendation
+                    .recommendation_id
+                    .as_ref()
+                    .is_some_and(|id| ids.contains(id)),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+
+        // `MaxResults` has a modelled minimum of 0, and a page size of zero could
+        // never advance a cursor, so 0 reads as "no caller-imposed page size" —
+        // the same as omitting it.
+        let page_size = match input.max_results {
+            Some(max) if max > 0 => max as usize,
+            _ => recommendations.len(),
+        };
+        let end = offset.saturating_add(page_size).min(recommendations.len());
+        let page = recommendations
+            .get(offset..end)
+            .unwrap_or_default()
+            .to_vec();
+
+        // A cursor resumes exactly where this page stopped, and is absent on the
+        // last page.
+        let next_token =
+            (end < recommendations.len()).then(|| crate::state::encode_page_token(&scope, end));
+
+        Ok(ListPerformanceAnalysisReportRecommendationsOutput {
+            recommendations: Some(page),
+            next_token,
+        })
     }
+}
+
+/// `NotAuthorizedException` (HTTP 400), the uniform refusal this service answers
+/// for a data source the caller may not see and for a report the addressed data
+/// source does not hold — one error for both, so neither discloses the other.
+fn not_authorized() -> ListPerformanceAnalysisReportRecommendationsError {
+    ListPerformanceAnalysisReportRecommendationsErrorModeled::NotAuthorizedException(
+        NotAuthorizedException {
+            message: Some(crate::state::NOT_AUTHORIZED_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// `InvalidArgumentException` (HTTP 400), the modelled refusal for a request whose
+/// arguments do not hold together — here, a cursor this result set never issued.
+fn invalid_argument(message: &str) -> ListPerformanceAnalysisReportRecommendationsError {
+    ListPerformanceAnalysisReportRecommendationsErrorModeled::InvalidArgumentException(
+        InvalidArgumentException {
+            message: Some(message.to_string()),
+        },
+    )
+    .into()
 }
