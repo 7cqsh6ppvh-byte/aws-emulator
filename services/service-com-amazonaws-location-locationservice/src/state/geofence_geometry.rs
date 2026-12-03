@@ -125,7 +125,7 @@ pub struct GeometryRefusal {
 
 impl GeometryRefusal {
     /// One refusal: the member path it concerns and the sentence about it.
-    fn new(member: impl Into<String>, message: String) -> Self {
+    pub(super) fn new(member: impl Into<String>, message: String) -> Self {
         Self {
             member: member.into(),
             message,
@@ -420,8 +420,10 @@ const INTERIOR_WINDING: WindingOrder = WindingOrder::Clockwise;
 /// `GeofenceGeometry$Polygon` doc's "A linear ring is an array of 4 or more
 /// vertices, where the first and last vertex are the same (to form a closed
 /// boundary)", and this service states the same sentence for every ring it reads,
-/// a `Polygon`'s and a `MultiPolygon` component's alike.
-fn open_ring(ring_path: &str) -> GeometryRefusal {
+/// a `Polygon`'s and a `MultiPolygon` component's alike — and for the ring a
+/// device-position LIST filters by ([`super::tracking_filter`]), which is read the
+/// same way.
+pub(super) fn open_ring(ring_path: &str) -> GeometryRefusal {
     GeometryRefusal::new(
         ring_path,
         format!(

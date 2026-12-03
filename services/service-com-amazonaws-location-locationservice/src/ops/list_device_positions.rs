@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDevicePositions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDevicePositions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports ONE entry per device the named tracker holds a position for
+//! — that device's LATEST sample (see [`crate::state::Tracker::latest_position`]) —
+//! in `DeviceId` order, at most `MaxResults` per page, with a `NextToken` that
+//! resumes at the next device when devices remain past the page. A `FilterGeometry`
+//! narrows the page to the devices whose latest position lies inside the polygon it
+//! names; a cursor this service did not mint and a polygon that names no region are
+//! `ValidationException`s.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDevicePositions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! REPORTING ONLY: this read writes nothing, so a page a client fetches leaves the
+//! stored positions exactly as the next caller finds them.
 //!
 //! ## Shape of an operation
 //!
@@ -119,6 +120,19 @@ impl From<ListDevicePositionsErrorModeled> for ListDevicePositionsError {
     }
 }
 
+/// The input member a rejected pagination cursor is reported under.
+const NEXT_TOKEN_MEMBER: &str = "NextToken";
+
+/// This operation's channel for a member the request got wrong: the shape comes from
+/// [`crate::state::field_validation_exception`], which every operation shares; only the
+/// lift into this operation's own error enum is local.
+fn field_validation_failed(member: &str, why: String) -> ListDevicePositionsError {
+    ListDevicePositionsErrorModeled::ValidationException(
+        crate::state::field_validation_exception(member, why),
+    )
+    .into()
+}
+
 /// The `ListDevicePositions` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -155,18 +169,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDevicePositions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDevicePositionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDevicePositions"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListDevicePositionsErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // A cursor this service did not mint is refused rather than read as a page
+        // key, so a client cannot be silently handed the wrong page.
+        let resume = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_next_token(crate::state::DEVICE_POSITIONS_LIST_CURSOR, token)
+                    .map_err(|why| field_validation_failed(NEXT_TOKEN_MEMBER, why))?,
+            ),
+            None => None,
+        };
+
+        // The filter's polygon is read once, before the store is reached: it is a
+        // property of the request, and a polygon that names no region at all is a
+        // bad request rather than an empty page.
+        let filter = match input.filter_geometry.as_ref() {
+            Some(geometry) => Some(
+                crate::state::tracking_filter(geometry)
+                    .map_err(|why| field_validation_failed(&why.member, why.message))?,
+            ),
+            None => None,
+        };
+        let limit = crate::state::page_size(input.max_results);
+
+        let store = state.lock();
+        // The positions are held on the tracker, so a name no tracker is stored
+        // under holds no device position to report. This read models no
+        // `ResourceNotFoundException` — the one tracking read of this service that
+        // does not (`smithy_query(query="operation",operation="ListDevicePositions")`
+        // lists AccessDenied, InternalServer, Throttling and Validation only) — so a
+        // tracker it cannot resolve is reported as the empty page a tracker holding
+        // no device reports rather than refused with an error it cannot answer.
+        let Some(tracker) = store.trackers.get(&input.tracker_name) else {
+            return Ok(ListDevicePositionsOutput {
+                entries: Vec::new(),
+                next_token: None,
+            });
+        };
+
+        let lower = match resume.as_deref() {
+            Some(device_id) => ::std::ops::Bound::Included(device_id),
+            None => ::std::ops::Bound::Unbounded,
+        };
+
+        let mut entries = Vec::new();
+        let mut next_token = None;
+        for (device_id, history) in tracker
+            .devices
+            .range::<str, _>((lower, ::std::ops::Bound::Unbounded))
+        {
+            // "Contains details about each device's last known position": one entry
+            // per DEVICE, carrying the newest sample the tracker holds for it, so a
+            // device with a long history is still reported once.
+            let Some(latest) = history.last() else {
+                continue;
+            };
+            // The filter selects by where the device IS, which is that latest
+            // position, so a device outside the region is not an entry of this page
+            // and takes no place in it.
+            if filter
+                .as_ref()
+                .is_some_and(|region| !region.holds(latest.position))
+            {
+                continue;
+            }
+            if entries.len() == limit {
+                // One device beyond the page: its id is the next page's inclusive
+                // start key, so each device is reported on exactly one page.
+                next_token = Some(crate::state::encode_next_token(
+                    crate::state::DEVICE_POSITIONS_LIST_CURSOR,
+                    device_id,
+                ));
+                break;
+            }
+            entries.push(latest.to_list_entry());
+        }
+
+        Ok(ListDevicePositionsOutput {
+            entries,
+            next_token,
+        })
     }
 }

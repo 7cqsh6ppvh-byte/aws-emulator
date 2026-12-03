@@ -92,6 +92,15 @@ pub use position_filtering::{
     POSITION_FILTERING_DISTANCE_BASED, POSITION_FILTERING_TIME_BASED, TIME_FILTER_MILLIS,
 };
 
+/// The region a device-position LIST narrows its page to, read from the polygon a
+/// request filters by. Kept beside this module because it asks the same planar
+/// questions a stored geofence is asked ([`ring_predicates`]) and states the same
+/// ring sentences a geometry write states ([`geofence_geometry`]).
+mod tracking_filter;
+pub use tracking_filter::{
+    tracking_filter, TrackingFilter, FILTER_GEOMETRY_PATH, MAX_FILTER_POLYGON_VERTICES,
+};
+
 /// The sentence a value outside a member's documented set is refused with, kept
 /// beside this module because every such check in the crate words it the same way.
 mod value_sets;
@@ -399,6 +408,26 @@ impl StoredPosition {
                         .collect(),
                 )
             },
+        }
+    }
+
+    /// The modelled `ListDevicePositionsResponseEntry` this sample is reported as.
+    ///
+    /// The same projection as [`Self::to_device_position`] without
+    /// `ReceivedTime`: `ListDevicePositionsResponseEntry` models `DeviceId`,
+    /// `SampleTime`, `Position`, `Accuracy` and `PositionProperties` and no
+    /// received instant at all
+    /// (`smithy_query(query="shape",shape="ListDevicePositionsResponseEntry")`), so
+    /// the one member the entry has no place for is dropped and every other member
+    /// is the one a position read of the same sample reports.
+    pub fn to_list_entry(&self) -> crate::ops::types::ListDevicePositionsResponseEntry {
+        let reported = self.to_device_position();
+        crate::ops::types::ListDevicePositionsResponseEntry {
+            device_id: self.device_id.clone(),
+            sample_time: reported.sample_time,
+            position: reported.position,
+            accuracy: reported.accuracy,
+            position_properties: reported.position_properties,
         }
     }
 }
@@ -947,6 +976,15 @@ pub fn decode_device_positions_token(token: &str) -> Result<EpochMillis, String>
     key.parse::<EpochMillis>()
         .map_err(|_| NEXT_TOKEN_NOT_VALID.to_string())
 }
+
+/// The cursor tag for `ListDevicePositions`, whose page key is the `DeviceId` of
+/// the next page's first entry: the read reports one entry per DEVICE, and a
+/// tracker holds its devices keyed by that id.
+///
+/// A tag of its own, so a cursor minted by the position-HISTORY read
+/// ([`DEVICE_POSITIONS_CURSOR`]) cannot be read as a page key here and neither can
+/// one minted here be read there: each page key names a different kind of thing.
+pub const DEVICE_POSITIONS_LIST_CURSOR: &str = "device-positions-list";
 
 /// How far back a position-history read looks when the request names no
 /// `StartTimeInclusive`.
