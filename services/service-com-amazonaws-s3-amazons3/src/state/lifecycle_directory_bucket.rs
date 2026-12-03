@@ -34,8 +34,8 @@ pub const UNSUPPORTED_BY_A_DIRECTORY_BUCKET_LIFECYCLE: [(&str, &str); 7] = [
     ("Transition", TRANSITION_RULES),
     ("NoncurrentVersionTransition", TRANSITION_RULES),
     (TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_MEMBER, TRANSITION_RULES),
-    ("NoncurrentVersionExpiration", NONCURRENT_VERSION_EXPIRATION),
-    ("ExpiredObjectDeleteMarker", EXPIRED_OBJECT_DELETE_MARKER),
+    ("NoncurrentVersionExpiration", VERSIONED_OBJECT_EXPIRATION_RULES),
+    ("ExpiredObjectDeleteMarker", VERSIONED_OBJECT_EXPIRATION_RULES),
     ("Tag", TAG_FILTERS),
     ("Date", DATE_BASED_EXPIRATION),
 ];
@@ -46,15 +46,15 @@ pub const UNSUPPORTED_BY_A_DIRECTORY_BUCKET_LIFECYCLE: [(&str, &str); 7] = [
 /// states it.
 pub const TRANSITION_RULES: &str = "Transition rules are";
 
-/// The expiry of a NONCURRENT version, from the same sentence ("expiring of versioned
-/// objects"): a directory bucket holds one version of an object, so there is no noncurrent one
-/// to expire.
-pub const NONCURRENT_VERSION_EXPIRATION: &str = "Noncurrent version expiration is";
-
-/// The delete-marker form of an expiration, from the same clause: a delete marker is a
-/// placeholder a versioned bucket keeps, which a directory bucket does not have either. Named
-/// by the member that states it (`LifecycleExpiration$ExpiredObjectDeleteMarker`).
-pub const EXPIRED_OBJECT_DELETE_MARKER: &str = "ExpiredObjectDeleteMarker is";
+/// The expiry of a VERSIONED object, from the same sentence ("expiring of versioned
+/// objects"): a directory bucket holds one version of an object, so there is neither a
+/// noncurrent version to expire (`LifecycleRule$NoncurrentVersionExpiration`) nor a delete
+/// marker left behind to clean up (`LifecycleExpiration$ExpiredObjectDeleteMarker`).
+///
+/// One subject for both, since they are the two spellings of the one behaviour a directory
+/// bucket does not have.
+pub const VERSIONED_OBJECT_EXPIRATION_RULES: &str =
+    "Noncurrent version and delete marker expiration rules are";
 
 /// The tag predicate of a rule's filter, from the same sentence ("tag filters") — which
 /// `LifecycleRule$Filter` states again on its own ("`Tag` filters are not supported for
@@ -65,8 +65,8 @@ pub const TAG_FILTERS: &str = "Tag filters are";
 /// than from each object's own age. "This parameter applies to general purpose buckets only. It
 /// is not supported for directory bucket lifecycle configurations"
 /// (`LifecycleExpiration$Date`), where the day-count form of the same action is what such a
-/// bucket does serve.
-pub const DATE_BASED_EXPIRATION: &str = "Date based expiration is";
+/// bucket does serve — so the subject names the ACTION and the member it is measured from.
+pub const DATE_BASED_EXPIRATION: &str = "Expiration based on Date is";
 
 /// The FEATURE a directory bucket's lifecycle surface does not have that `rules` ask for, with
 /// the member that asks for it — or `None` for a configuration it serves in full.

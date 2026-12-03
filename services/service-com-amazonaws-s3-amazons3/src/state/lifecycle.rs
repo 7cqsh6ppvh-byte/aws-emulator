@@ -64,10 +64,15 @@ pub fn lifecycle_v2_only_element_message(element: &str) -> String {
 /// S3's own sentence names the predicate class with, since a conjunction may carry several.
 pub const TAG_PREDICATE: &str = "Tags";
 
-/// The OBJECT-SIZE predicates of a filter, as the two members the API publishes them under
-/// (`LifecycleRuleFilter$ObjectSizeGreaterThan` and `$ObjectSizeLessThan`) — either of them
-/// scopes a rule by size, so the refusal names both.
-pub const OBJECT_SIZE_PREDICATE: &str = "ObjectSizeGreaterThan or ObjectSizeLessThan";
+/// The OBJECT-SIZE predicate of a filter, as S3's own sentence names the predicate CLASS in a
+/// refusal naming an action that cannot be scoped by one
+/// ([`LifecycleConfigurationRejection::UnscopableAction`]).
+///
+/// Either member the API publishes it under (`LifecycleRuleFilter$ObjectSizeGreaterThan` and
+/// `$ObjectSizeLessThan`) scopes a rule by the same thing — an object's size — so the refusal
+/// names that one thing, the way [`TAG_PREDICATE`] names the tag class once however many tag
+/// predicates a conjunction carries.
+pub const OBJECT_SIZE_PREDICATE: &str = "Object Size";
 
 /// The action a current-version transition is named by in a refusal, and the member of it
 /// that carries the day count — the two names S3's transition refusals are built from.

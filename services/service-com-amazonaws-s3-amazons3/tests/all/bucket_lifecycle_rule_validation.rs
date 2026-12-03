@@ -704,17 +704,17 @@ async fn neither_unscopable_action_can_be_scoped_by_a_tag_or_a_size() {
         (
             "a minimum object size",
             "<ObjectSizeGreaterThan>1024</ObjectSizeGreaterThan>",
-            Some("ObjectSizeGreaterThan or ObjectSizeLessThan"),
+            Some("Object Size"),
         ),
         (
             "a maximum object size",
             "<ObjectSizeLessThan>1024</ObjectSizeLessThan>",
-            Some("ObjectSizeGreaterThan or ObjectSizeLessThan"),
+            Some("Object Size"),
         ),
         (
             "an object size inside a conjunction",
             "<And><Prefix>p/</Prefix><ObjectSizeGreaterThan>1024</ObjectSizeGreaterThan></And>",
-            Some("ObjectSizeGreaterThan or ObjectSizeLessThan"),
+            Some("Object Size"),
         ),
         ("a prefix alone", "<Prefix>p/</Prefix>", None),
     ];
@@ -1068,16 +1068,16 @@ async fn a_directory_bucket_lifecycle_serves_expiry_and_upload_cancellation() {
             "<ID>r</ID><Filter><Prefix>p/</Prefix></Filter><Status>Enabled</Status>\
              <NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays>\
              </NoncurrentVersionExpiration>",
-            "Noncurrent version expiration is not supported in S3 Express lifecycle \
-             configurations.",
+            "Noncurrent version and delete marker expiration rules are not supported in \
+             S3 Express lifecycle configurations.",
         ),
         (
             "an expiry of delete markers",
             "<ID>r</ID><Filter><Prefix>p/</Prefix></Filter><Status>Enabled</Status>\
              <Expiration><ExpiredObjectDeleteMarker>true</ExpiredObjectDeleteMarker>\
              </Expiration>",
-            "ExpiredObjectDeleteMarker is not supported in S3 Express lifecycle \
-             configurations.",
+            "Noncurrent version and delete marker expiration rules are not supported in \
+             S3 Express lifecycle configurations.",
         ),
         (
             "a tag filter",
@@ -1089,7 +1089,7 @@ async fn a_directory_bucket_lifecycle_serves_expiry_and_upload_cancellation() {
             "an expiration measured from a date",
             "<ID>r</ID><Filter><Prefix>p/</Prefix></Filter><Status>Enabled</Status>\
              <Expiration><Date>2030-01-01T00:00:00Z</Date></Expiration>",
-            "Date based expiration is not supported in S3 Express lifecycle configurations.",
+            "Expiration based on Date is not supported in S3 Express lifecycle configurations.",
         ),
     ];
 
