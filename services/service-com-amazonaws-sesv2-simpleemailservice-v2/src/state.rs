@@ -3222,6 +3222,27 @@ pub fn invalid_next_token() -> String {
     "Invalid next token.".to_string()
 }
 
+/// How this service words the refusal of a `PageSize` outside the range the operation's
+/// own documentation publishes, for the listings that enforce that range (the model binds
+/// no `@range` on `MaxItems`, so each listing enforces its documented bounds itself).
+///
+/// AWS's sentence for that class states the REQUIREMENT the caller broke — the two bounds
+/// the listing publishes — and nothing of the request: the rejected page size is never
+/// echoed back, and the sentence carries no trailing period. So every out-of-range page
+/// size on one listing is refused in exactly the same words, which is what lets a client
+/// match the class rather than one call. The bounds come from the listing that refuses, so
+/// a listing documenting another range states its own
+/// (`ListCustomVerificationEmailTemplates` 1 and 50, `ListEmailTemplates` and
+/// `ListRecommendations` 1 and 100, `ListEmailIdentities` 0 and 1000); ONE wording for all
+/// of them, because it is one condition, and a second sentence for it would be exactly the
+/// drift this function exists to prevent.
+pub fn page_size_out_of_range(
+    minimum: impl ::std::fmt::Display,
+    maximum: impl ::std::fmt::Display,
+) -> String {
+    format!("The page size must be between {minimum} and {maximum}")
+}
+
 /// How this service words the refusal of a METRIC READ or an EXPORT JOB whose window runs
 /// backwards — an end bound that precedes the start bound, which describes no interval at all.
 ///

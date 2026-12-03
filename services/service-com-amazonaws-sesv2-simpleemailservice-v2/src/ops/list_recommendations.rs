@@ -172,10 +172,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(size) => match usize::try_from(size) {
                 Ok(size) if (MIN_PAGE_SIZE..=MAX_PAGE_SIZE).contains(&size) => Some(size),
+                // Outside the documented range: refused in the one sentence this service
+                // words that condition in, which states the bounds this listing publishes
+                // and nothing of the request
+                // (`crate::state::page_size_out_of_range`).
                 _ => {
-                    return Err(bad_request(format!(
-                        "PageSize {size} is outside the supported range of {MIN_PAGE_SIZE} to \
-                         {MAX_PAGE_SIZE}."
+                    return Err(bad_request(crate::state::page_size_out_of_range(
+                        MIN_PAGE_SIZE,
+                        MAX_PAGE_SIZE,
                     )))
                 }
             },

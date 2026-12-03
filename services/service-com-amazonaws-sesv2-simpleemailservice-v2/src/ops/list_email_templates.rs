@@ -175,11 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // store.
             None => DEFAULT_PAGE_SIZE,
             Some(size) if PAGE_SIZE_RANGE.contains(&size) => size as usize,
-            Some(size) => {
-                return Err(bad_request(format!(
-                    "PageSize {size} is outside the supported range of {} to {}.",
+            // Outside the documented range: refused in the one sentence this service words
+            // that condition in, which states the bounds this listing publishes and
+            // nothing of the request (`crate::state::page_size_out_of_range`).
+            Some(_) => {
+                return Err(bad_request(crate::state::page_size_out_of_range(
                     PAGE_SIZE_RANGE.start(),
-                    PAGE_SIZE_RANGE.end()
+                    PAGE_SIZE_RANGE.end(),
                 )))
             }
         };

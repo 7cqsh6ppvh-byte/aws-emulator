@@ -81,8 +81,11 @@
 use super::types::*;
 use crate::state::EmailIdentityRecord;
 
-/// The largest `PageSize` this operation accepts: "The value you specify has to be
+/// The smallest `PageSize` this operation accepts: "The value you specify has to be
 /// at least 0, and can be no more than 1000."
+const MIN_PAGE_SIZE: i32 = 0;
+
+/// The largest `PageSize` this operation accepts; see [`MIN_PAGE_SIZE`].
 const MAX_PAGE_SIZE: i32 = 1000;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -171,12 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // from being stuck on an empty page forever.
         let page_size = match input.page_size {
             None => None,
-            Some(size) if (0..=MAX_PAGE_SIZE).contains(&size) => {
+            Some(size) if (MIN_PAGE_SIZE..=MAX_PAGE_SIZE).contains(&size) => {
                 usize::try_from(size).ok().filter(|size| *size > 0)
             }
-            Some(size) => {
-                return Err(bad_request(format!(
-                    "PageSize {size} is outside the supported range of 0 to {MAX_PAGE_SIZE}."
+            // Outside the documented range: refused in the one sentence this service
+            // words that condition in, which states the bounds this listing publishes
+            // and nothing of the request (`crate::state::page_size_out_of_range`).
+            Some(_) => {
+                return Err(bad_request(crate::state::page_size_out_of_range(
+                    MIN_PAGE_SIZE,
+                    MAX_PAGE_SIZE,
                 )))
             }
         };

@@ -703,8 +703,9 @@ async fn a_page_size_outside_the_documented_range_is_refused() {
         );
         assert_eq!(
             refused.message(),
-            format!("PageSize {page_size} is outside the supported range of {floor} to {ceiling}."),
-            "case {case:?}: expected the refusal to state the value and the range, got {:?}",
+            format!("The page size must be between {floor} and {ceiling}"),
+            "case {case:?}: expected the refusal to state the published bounds and nothing \
+             of the request, got {:?}",
             refused.message()
         );
     }

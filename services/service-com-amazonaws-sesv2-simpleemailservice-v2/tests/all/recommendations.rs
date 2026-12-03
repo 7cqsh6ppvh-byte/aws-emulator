@@ -867,17 +867,17 @@ async fn a_request_this_operation_cannot_read_is_refused() {
         (
             "a page size below the documented range".to_string(),
             json!({"PageSize": 0}),
-            "PageSize 0 is outside the supported range of 1 to 100.".to_string(),
+            "The page size must be between 1 and 100".to_string(),
         ),
         (
             "a page size that is not a count of items at all".to_string(),
             json!({"PageSize": -1}),
-            "PageSize -1 is outside the supported range of 1 to 100.".to_string(),
+            "The page size must be between 1 and 100".to_string(),
         ),
         (
             "a page size above the documented range".to_string(),
             json!({"PageSize": 101}),
-            "PageSize 101 is outside the supported range of 1 to 100.".to_string(),
+            "The page size must be between 1 and 100".to_string(),
         ),
         (
             "a token this listing never handed out".to_string(),
