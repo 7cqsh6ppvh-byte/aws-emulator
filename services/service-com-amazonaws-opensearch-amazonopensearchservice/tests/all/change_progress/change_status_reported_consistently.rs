@@ -6,11 +6,11 @@
 //!
 //! ONE rule, over every call that initiates a configuration change on a domain:
 //!
-//! > a change's status is a property of the CHANGE, not of the call that reports it — so the
-//! > answer the call that INITIATED the change gives for it and every read taken after it
-//! > name the same change and report it on one progression, never behind the state an
-//! > earlier observation already saw the change in: the status moves only FORWARD, and never
-//! > back onto a state the service has already left.
+//! > the call that INITIATED the change and every read taken after it name ONE change and
+//! > report it on ONE progression: the reads never step back onto a state an earlier
+//! > observation already saw the change past, and the initiating call reports it in the state
+//! > the service has it in as that call answers — a state of the same progression, and never
+//! > past the state the change has landed in.
 //!
 //! The axis that is new here is the INITIATING call's own answer measured against the reads
 //! that follow it on every path that reports the change: `DescribeDomain`,
@@ -20,10 +20,15 @@
 //! that starts at the initiating call and may cross the instant the clock makes the change
 //! due, so the relation that holds all along it is "never behind the observation before it" —
 //! and the single span each call owes by [`crate::successive_domain_transitions`], which pins
-//! each transient value; neither asserts that the call which STARTED the change reports it the
-//! same way, which is what a client that reads the status off the create or update answer and
-//! then polls depends on: a status that differed between the two would make its first poll look
-//! like a step backwards.
+//! each transient value; neither asserts that the initiating call names the change the reads
+//! name, which is what a client that reads the change off the create or update answer and then
+//! polls for it depends on.
+//!
+//! The ONE member of that answer the initiating call decides for itself is the change's
+//! status, and it is NOT asserted equal to the first read's: the call that starts a domain's
+//! provisioning is where the service takes the change up, while a read of a cluster that is
+//! not up yet finds that change waiting for it — two states of the one progression, each
+//! reported by whoever is reporting. What every row holds is that both are states of it.
 //!
 //! The second rule is about the one value in that same projection the caller WROTE:
 //!
@@ -182,7 +187,7 @@ async fn change_as_every_read_reports_it(
 }
 
 /// RULE: the call that initiates a configuration change and every read taken after it name
-/// the same change and report it on one progression that only moves forward.
+/// one change, which the reads report on one progression that only moves forward.
 #[tokio::test]
 async fn every_path_reports_one_change_in_one_status() {
     let emulator = Emulator::new();
@@ -213,26 +218,38 @@ async fn every_path_reports_one_change_in_one_status() {
             }
         };
         // Every path that reports the change, read straight after that call, names the SAME
-        // change and reports it on the same progression, never behind where the observation
-        // before it left the change: a client that read the status off the initiating answer
-        // and polls sees its first poll continue from there rather than step backwards.
+        // change the initiating call named and reports it on the same progression, never
+        // behind where the read before it left the change: a client that reads the change off
+        // the initiating answer and polls for it keeps polling the one change.
         //
-        // Stated as "never behind" rather than "equal to" because the instant the clock makes
-        // the change due belongs to the clock: a sequence of observations may cross it, and a
-        // change that has landed between two of them has moved FORWARD, which is the rule —
-        // whereas any disagreement the rule forbids (two paths reporting different changes,
-        // or one reporting a state an earlier observation had already left) fails it, however
-        // fast or slow the host runs.
-        let mut walked: Vec<(&'static str, (String, String))> =
-            vec![("the initiating call", initiated.clone())];
-        walked.extend(change_as_every_read_reports_it(&emulator, domain, case).await);
-        for ((before, earlier), (reader, reported)) in walked.iter().zip(walked.iter().skip(1)) {
+        // The walk is over the READS, and the initiating call's own status is held only to
+        // being a state of that progression: the state the service has a change in as it
+        // ACCEPTS it is the accepting call's to report — the call that starts a domain's
+        // provisioning takes the change up there, while a read of a cluster that is not up
+        // yet finds the change waiting for it — whereas the reads' own order is the one the
+        // clock walks. Stated as "never behind" rather than "equal to" because the instant the
+        // clock makes the change due belongs to the clock: a sequence of reads may cross it,
+        // and a change that has landed between two of them has moved FORWARD, which is the
+        // rule — whereas any disagreement the rule forbids (two paths reporting different
+        // changes, or one reporting a state an earlier read had already left) fails it,
+        // however fast or slow the host runs.
+        assert!(
+            APPLYING_PROGRESSION.contains(&initiated.1.as_str()),
+            "case {case} (the initiating call): expected a state of the progression a change \
+             being applied walks ({APPLYING_PROGRESSION:?}), got {:?}",
+            initiated.1
+        );
+        let walked: Vec<(&'static str, (String, String))> =
+            change_as_every_read_reports_it(&emulator, domain, case).await;
+        for (reader, reported) in &walked {
             assert_eq!(
-                reported.0, earlier.0,
-                "case {case} ({reader} after {before}): expected the change {:?} the \
-                 initiating call named, got {:?}",
-                earlier.0, reported.0
+                reported.0, initiated.0,
+                "case {case} ({reader}): expected the change {:?} the initiating call named, \
+                 got {:?}",
+                initiated.0, reported.0
             );
+        }
+        for ((before, earlier), (reader, reported)) in walked.iter().zip(walked.iter().skip(1)) {
             assert!(
                 rank(&reported.1, case) >= rank(&earlier.1, case),
                 "case {case} ({reader} after {before}): a change's status only moves forward, \
@@ -257,10 +274,11 @@ async fn every_path_reports_one_change_in_one_status() {
             "case {case}: expected the landed change to be reported as completed, got \
              {settled_change:?}"
         );
-        // Forward of where the initiating call reported it, which is `>=` rather than `>`:
+        // Forward of where the initiating call reported it, which is `<=` rather than `<`:
         // the instant the clock makes the change due belongs to the clock, so a change the
         // initiating call itself already answered as landed has moved forward by nothing —
-        // the rule the suite holds the service to is that it never moves BACK.
+        // the rule the suite holds the service to is that the state that call reported is
+        // never PAST the one the change landed in.
         assert!(
             rank(&initiated.1, case) <= rank(&settled_change.1, case),
             "case {case}: the landed change is no earlier than where the initiating call \

@@ -17,6 +17,12 @@
 //!   `DescribeDomains`, `DeleteDomain`, `DescribeDomainConfig`, `UpdateDomainConfig`
 //!   and `DescribeDomainChangeProgress` cannot report one stored domain differently.
 //!
+//! The ONE member whose value depends on which call is reporting is the status of a
+//! configuration change that is waiting for the cluster it will be applied to: `CreateDomain`
+//! is the call that takes that change up as it answers ([`reported_status_on_create`]), and a
+//! read taken afterwards finds it accepted and waiting ([`reported_status`]). Both are
+//! derived here, from the one record.
+//!
 //! A DERIVED member is one no stored value can express, because it says where the
 //! domain is at the instant of the read: whether the configuration change in flight
 //! has begun being applied at all (a configuration cannot be applied to a cluster the
@@ -43,6 +49,16 @@ use ::serde_json::Value;
 /// `crate::ops::types::CONFIG_CHANGE_STATUS_VALUES`): the change has been accepted and
 /// the service has not begun applying it.
 pub const CONFIG_CHANGE_PENDING: &str = "Pending";
+
+/// `ConfigChangeStatus`'s `Initializing` (one of
+/// `crate::ops::types::CONFIG_CHANGE_STATUS_VALUES`): the service has TAKEN the change up
+/// — the work that applies it is being initialized — which is a different statement from
+/// [`CONFIG_CHANGE_PENDING`], where the change is accepted and nothing has begun.
+///
+/// The change that establishes a domain is taken up by the very call that starts it: the
+/// service begins initializing the cluster it is provisioning as part of answering, so
+/// that answer reports this status ([`reported_status_on_create`]).
+pub const CONFIG_CHANGE_INITIALIZING: &str = "Initializing";
 
 /// `OverallChangeStatus`'s `PENDING` (one of
 /// `crate::ops::types::OVERALL_CHANGE_STATUS_VALUES`): the same statement about the
@@ -458,21 +474,41 @@ pub fn ebs_performance_refusal(ebs: Option<&EBSOptions>) -> Option<ValidationExc
 // value, and all of them are derived HERE, so no two read paths can disagree.
 // ---------------------------------------------------------------------------
 
-/// This domain as `DomainStatus` — what `CreateDomain`, `DescribeDomain`,
-/// `DescribeDomains` and `DeleteDomain` answer with: the stored record's own
-/// projection, with the members only the instant of the read decides.
+/// This domain as `DomainStatus` — what `DescribeDomain`, `DescribeDomains` and
+/// `DeleteDomain` answer with: the stored record's own projection, with the members only the
+/// instant of the read decides.
 ///
-/// The call that STARTS a domain's provisioning answers this same projection, the status
-/// of the change establishing the domain included: a change's status is a property of the
-/// CHANGE, not of the call that happens to report it, so the create's own answer and every
-/// read taken after it report one status — the change accepted and waiting for the cluster
-/// it will be applied to ([`CONFIG_CHANGE_PENDING`], the status
-/// [`reported_change_progress_details`] derives for a change that [`awaits_provisioning`])
-/// — and a client that reads the status off the create answer and then polls never sees its
-/// first poll step backwards.
+/// A read of a domain whose cluster is not provisioned yet reports the change establishing
+/// it as accepted and waiting for that cluster ([`CONFIG_CHANGE_PENDING`], the status
+/// [`reported_change_progress_details`] derives for a change that [`awaits_provisioning`]);
+/// `CreateDomain`'s own answer is the one report the service makes while it is TAKING that
+/// change up, and is derived by [`reported_status_on_create`].
 pub fn reported_status(domain: &Domain) -> DomainStatus {
+    projected_status(domain, reported_change_progress_details(domain))
+}
+
+/// This domain as the `DomainStatus` `CreateDomain` answers with: the same projection every
+/// read is answered from, with the change establishing the domain reported as the service has
+/// it in the call that creates the domain.
+///
+/// The service takes that change up there — initializing the cluster it is provisioning
+/// begins with the create — so what the create reports is [`CONFIG_CHANGE_INITIALIZING`],
+/// while a read taken afterwards of a domain whose cluster is still not up reports the change
+/// waiting for that cluster. Every other member, and the status of a change that is not
+/// waiting for a cluster at all, is what a read reports.
+pub fn reported_status_on_create(domain: &Domain) -> DomainStatus {
+    projected_status(domain, taken_up_change_progress_details(domain))
+}
+
+/// The projection both of the above answer, over the `ChangeProgressDetails` the reporting
+/// call carries: the stored record, plus the members only the instant of the report
+/// decides.
+fn projected_status(
+    domain: &Domain,
+    change_progress_details: Option<ChangeProgressDetails>,
+) -> DomainStatus {
     let mut status = domain.to_status();
-    status.change_progress_details = reported_change_progress_details(domain);
+    status.change_progress_details = change_progress_details;
     status.modifying_properties = Some(reported_modifying_properties(domain));
     status.service_software_options = Some(reported_service_software(domain));
     status
@@ -626,6 +662,19 @@ fn reported_change_progress_details(domain: &Domain) -> Option<ChangeProgressDet
     let mut details = change.to_details();
     if awaits_provisioning(domain, change) {
         details.config_change_status = Some(CONFIG_CHANGE_PENDING.to_string());
+    }
+    Some(details)
+}
+
+/// The same `ChangeProgressDetails` as `CreateDomain`'s answer carries: a change waiting for
+/// the cluster it will be applied to is being TAKEN UP by the create that provisions that
+/// cluster ([`CONFIG_CHANGE_INITIALIZING`]) rather than merely accepted, and a change applied
+/// to a cluster that is already running reports what it reports to every reader.
+fn taken_up_change_progress_details(domain: &Domain) -> Option<ChangeProgressDetails> {
+    let change = domain.latest_change()?;
+    let mut details = change.to_details();
+    if awaits_provisioning(domain, change) {
+        details.config_change_status = Some(CONFIG_CHANGE_INITIALIZING.to_string());
     }
     Some(details)
 }

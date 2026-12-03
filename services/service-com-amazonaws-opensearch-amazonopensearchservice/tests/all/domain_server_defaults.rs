@@ -520,22 +520,24 @@ async fn a_change_waits_while_the_cluster_is_provisioned_and_then_applies() {
     )
     .await;
 
-    // A configuration cannot be applied to a cluster that does not exist yet, so the
-    // change the create starts WAITS, and says so through every descriptor of the
-    // domain — the create's own answer included: the status belongs to the change, not to
-    // the call reporting it.
+    // The call that STARTS the provisioning is taking the change up as it answers, so its
+    // own answer reports the change being initialized...
     assert_eq!(
         status["ChangeProgressDetails"]["ConfigChangeStatus"].as_str(),
-        Some("Pending"),
-        "case CreateDomain({name:?}): the change waits for the cluster it will be applied \
-         to, got {:?}",
+        Some("Initializing"),
+        "case CreateDomain({name:?}): the call that starts the provisioning is taking the \
+         change up, got {:?}",
         status["ChangeProgressDetails"]
     );
+
+    // ... while a configuration cannot be applied to a cluster that does not exist yet, so
+    // every read taken afterwards finds the change accepted and WAITING for that cluster.
     let config = configured(&emulator, name).await;
     assert_eq!(
         config["ChangeProgressDetails"]["ConfigChangeStatus"].as_str(),
         Some("Pending"),
-        "case DescribeDomainConfig({name:?}): expected the same change state, got {:?}",
+        "case DescribeDomainConfig({name:?}): expected the change waiting for the cluster, \
+         got {:?}",
         config["ChangeProgressDetails"]
     );
     let in_flight = progress(&emulator, name).await;
