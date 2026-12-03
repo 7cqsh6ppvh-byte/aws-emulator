@@ -69,6 +69,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             &["Pattern", "DomainName", "DomainOwner"]
         }
         IAM_ACCESS_KEY => &["Serial", "UserName"],
+        // An Amazon EventBridge PIPE keeps the SOURCE it reads: `CreatePipe$Source` is
+        // `create-and-read` in that service's own model and `UpdatePipe` takes no `Source`
+        // member at all — EventBridge Pipes publishes no call that re-points a pipe at another
+        // source (`smithy_query(query="operation",operation="CreatePipe,UpdatePipe")`) — so a
+        // declaration naming another source asks for a DIFFERENT pipe, which CloudFormation
+        // replaces rather than leaving the pipe reading the source it was created against.
+        // (Its `Name` is in that position through [`name_is_create_only`], and every other
+        // property of the type — the source's own parameters included — is a member of that
+        // update.)
+        PIPES_PIPE => &["Source"],
         // An Amazon SNS SUBSCRIPTION IS the delivery of one topic's notifications to one
         // endpoint over one protocol: `Subscribe` fixes the topic, the protocol, the endpoint
         // and the Region the topic resides in, and the one call that changes a subscription
