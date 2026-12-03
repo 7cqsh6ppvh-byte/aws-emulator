@@ -18,9 +18,15 @@
 //! ([`UNSUPPORTED_RESOURCE_TYPE_MESSAGE`]).
 //!
 //! The members that take a resource type to RECORD it — the resource types a
-//! configuration recorder is told to record — are not this: those name types Config
-//! itself observes, so they stay inside the modelled set and are refused outside it at
-//! the request boundary.
+//! configuration recorder is told to record — are a narrower question, but not the
+//! modelled set either: those name types Config's PUBLISHED CATALOGUE covers, and that
+//! catalogue grows between the snapshots a model carries, so a recorder may be told to
+//! record a type the enum here does not happen to list. What such a name has to be is a
+//! resource type of a SERVICE whose resources Config records ([`is_recordable_resource_type`]):
+//! the catalogue grows by types, so a type name under a service namespace the enum already
+//! carries is one Config supports or will, while a name under no such namespace names
+//! nothing Config records and earns the same fixed sentence. A type the recorder cannot
+//! OBSERVE is still storable in a recording group — it simply records nothing of it.
 
 /// How Config refuses a value that is no resource type it supports.
 ///
@@ -76,6 +82,103 @@ pub fn is_registry_resource_type_name(value: &str) -> bool {
         && REGISTRY_TYPE_NAME
             .as_ref()
             .is_none_or(|pattern| pattern.is_match(value))
+}
+
+/// The SERVICE NAMESPACE a resource type name carries: everything before its last `::`
+/// separator, which is the partition and the service a type belongs to (`AWS::SSM` for
+/// `AWS::SSM::Parameter`). `None` for a value carrying no separator at all.
+fn service_namespace(value: &str) -> Option<&str> {
+    value.rsplit_once("::").map(|(namespace, _)| namespace)
+}
+
+/// Every service namespace the modelled set carries, read off that set once for the
+/// process — the services whose resources Config records.
+static RECORDED_SERVICE_NAMESPACES: std::sync::LazyLock<
+    std::collections::HashSet<&'static str>,
+> = std::sync::LazyLock::new(|| {
+    crate::ops::types::RESOURCE_TYPE_VALUES
+        .iter()
+        .filter_map(|value| service_namespace(value))
+        .collect()
+});
+
+/// Whether `value` names a resource type a configuration recorder can be TOLD TO RECORD.
+///
+/// Either a type the model enumerates, or a well-formed resource type name under a service
+/// namespace that set carries: Config publishes the catalogue it records and that catalogue
+/// GROWS, so a snapshot of the enum is a lower bound on it rather than its edge, and a type
+/// of a service Config already records is one the account may name. A value under no
+/// namespace Config records, and one that is no resource type name at all, names nothing
+/// this can record.
+pub fn is_recordable_resource_type(value: &str) -> bool {
+    if is_recorded_resource_type(value) {
+        return true;
+    }
+    is_registry_resource_type_name(value)
+        && service_namespace(value)
+            .is_some_and(|namespace| RECORDED_SERVICE_NAMESPACES.contains(namespace))
+}
+
+/// The refusal a member naming a resource type to RECORD answers `value` with, or `None`
+/// when `value` names a type a recorder can be told to record
+/// ([`is_recordable_resource_type`]).
+///
+/// Config's own fixed sentence, the same one a listing answers a value that names no
+/// resource type with: the service states it for the shape rather than for one operation.
+pub fn unrecordable_resource_type_refusal(value: &str) -> Option<&'static str> {
+    (!is_recordable_resource_type(value)).then_some(UNSUPPORTED_RESOURCE_TYPE_MESSAGE)
+}
+
+/// The refusal a member naming SEVERAL resource types to record answers with: the one its
+/// first unrecordable value earns, or `None` when every value names a recordable type.
+pub fn unrecordable_resource_types_refusal<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    values
+        .into_iter()
+        .find_map(unrecordable_resource_type_refusal)
+}
+
+/// How many resource type names ONE list of a recording group may carry.
+///
+/// A recording group names types out of Config's published catalogue, so that catalogue's own
+/// size is the most one of its lists can name — this emulator's snapshot of the catalogue
+/// being the modelled value set ([`is_recorded_resource_type`] reads it off the same place) —
+/// and a group naming more than that is one the service refuses ("You have reached the limit
+/// of the number of resource types you can provide for the recording group", which
+/// `InvalidRecordingGroupException` documents). It is what keeps the recording group a
+/// recorder holds bounded however many names a sequence of calls offers it.
+pub const RECORDING_GROUP_RESOURCE_TYPES_LIMIT: usize = crate::ops::types::RESOURCE_TYPE_VALUES.len();
+
+/// How Config words `ValidationException` for a request naming more resource types for a
+/// recorder to record, or to stop recording, than a recording group may carry.
+///
+/// Neither the model nor a recording states a sentence for this refusal on those operations —
+/// the sentence `InvalidRecordingGroupException` documents belongs to the refusal of a
+/// recording GROUP, which is a different error class and is what
+/// `PutConfigurationRecorder` answers — so this is worded the way this service's other
+/// unmodelled input refusals are: about the member that broke the bound and the bound it
+/// broke, which is read from the catalogue rather than from the request.
+pub fn too_many_recorded_resource_types_message(limit: usize) -> String {
+    format!("ResourceTypes must not name more than {limit} resource types")
+}
+
+/// The refusal a request naming the resource types a recorder is to record, or to stop
+/// recording, earns — or `None` when the list is one such a request may name.
+///
+/// The LENGTH is judged first, so neither this reading nor the change behind it is sized by
+/// what the caller sent: more names than a recording group may carry
+/// ([`RECORDING_GROUP_RESOURCE_TYPES_LIMIT`]) earns
+/// [`too_many_recorded_resource_types_message`]; then each name is held to the catalogue
+/// ([`unrecordable_resource_types_refusal`]).
+pub fn recorded_resource_type_list_refusal(values: &[String]) -> Option<String> {
+    if values.len() > RECORDING_GROUP_RESOURCE_TYPES_LIMIT {
+        return Some(too_many_recorded_resource_types_message(
+            RECORDING_GROUP_RESOURCE_TYPES_LIMIT,
+        ));
+    }
+    unrecordable_resource_types_refusal(values.iter().map(String::as_str))
+        .map(str::to_string)
 }
 
 /// The refusal a discovered-resource listing answers `value` with, or `None` when `value`
@@ -144,6 +247,73 @@ mod tests {
                 Some(UNSUPPORTED_RESOURCE_TYPE_MESSAGE),
                 "case {value:?}: a value that names no resource type is refused with \
                  Config's own sentence"
+            );
+        }
+    }
+
+    /// A recorder is told to record the types Config's published catalogue covers, which
+    /// grows past the modelled snapshot: a type name under a service namespace that
+    /// snapshot carries is admitted whether the snapshot lists the type itself or not,
+    /// and everything else earns Config's own sentence.
+    #[test]
+    fn a_recording_member_admits_a_type_of_a_service_config_records() {
+        let enumerated = crate::ops::types::RESOURCE_TYPE_VALUES;
+        // Admitted rows differ along WHY the name is recordable: types the snapshot
+        // enumerates (`crate::ops::types::RESOURCE_TYPE_VALUES`, from
+        // `smithy_query(query="shape", shape="ResourceType")`), and types the snapshot does
+        // NOT list under service namespaces it does — the Systems Manager parameter, a
+        // second type of a service listed once, and a type of a service listed many times.
+        for value in [
+            "AWS::S3::Bucket",
+            enumerated[0],
+            enumerated[enumerated.len() - 1],
+            "AWS::SSM::Parameter",
+            "AWS::QLDB::Journal",
+            "AWS::EC2::ThingConfigDoesNotRecordYet",
+        ] {
+            let refusal = unrecordable_resource_type_refusal(value);
+            assert!(
+                refusal.is_none(),
+                "case {value:?}: a type of a service Config records is admitted, got \
+                 {refusal:?}"
+            );
+        }
+
+        // Refused rows differ along HOW the name is none Config records: a service
+        // namespace the catalogue does not carry, a namespace mis-cased, a registry type
+        // of another organisation, a module type, and the ways a value is no type name at
+        // all (characters no segment carries, too few segments, an empty segment, empty).
+        for value in [
+            "AWS::NotAReal::ResourceType",
+            "aws::s3::bucket",
+            "Sim2Real::FidelityProbe::Widget",
+            "My::Name::Space::MODULE",
+            "not-a-resource-type",
+            "AWS::S3",
+            "AWS::::Bucket",
+            "",
+        ] {
+            assert_eq!(
+                unrecordable_resource_type_refusal(value),
+                Some(UNSUPPORTED_RESOURCE_TYPE_MESSAGE),
+                "case {value:?}: a type Config records none of is refused with Config's own \
+                 sentence"
+            );
+        }
+
+        // A list is refused for its first unrecordable value, wherever it sits, and
+        // admitted when every value names a recordable type.
+        for (case, values, refused) in [
+            ("every value recordable", vec!["AWS::S3::Bucket", "AWS::SSM::Parameter"], false),
+            ("the first value unrecordable", vec!["AWS::Nope::Thing", "AWS::S3::Bucket"], true),
+            ("a later value unrecordable", vec!["AWS::S3::Bucket", "AWS::Nope::Thing"], true),
+            ("no values at all", Vec::new(), false),
+        ] {
+            let refusal = unrecordable_resource_types_refusal(values.iter().copied());
+            assert_eq!(
+                refusal.is_some(),
+                refused,
+                "case {case:?}: expected refused={refused}, got {refusal:?} for {values:?}"
             );
         }
     }

@@ -18,12 +18,14 @@
 //! which mounts Config alone, still puts delivery channels whose recorder role no IAM
 //! record backs.
 //!
-//! The second rule under test: **Config makes those S3 calls as its own SERVICE PRINCIPAL,
-//! which holds no identity-based policies, so the policy in force on the bucket is the only
-//! thing that can permit them: a call that document does not allow the Config principal is
-//! refused however much the recorder's role is allowed, a bucket carrying no policy at all
-//! withholds the first of them, and the same document decides the write a performed delivery
-//! makes, read at the moment of that write.**
+//! The second rule under test: **Config makes those S3 calls UNDER THE RECORDER'S ROLE, so
+//! two documents of the account can permit them — the policy in force on the bucket, which
+//! names the Config service principal, and the identity-based policies of that role. Within
+//! one account an explicit deny from either refuses the call and otherwise an allow from
+//! either permits it, so a bucket carrying no policy at all is delivered into while the role
+//! states the grant and a bucket policy alone is enough for a role that states nothing; a
+//! call NEITHER document allows is refused and named; and the same two documents decide the
+//! write a performed delivery makes, read at the moment of that write.**
 //!
 //! The rows differ along what the rules generalise over: what the role's trust document
 //! says (which principal, which action, which effect, how many statements, whether it is
@@ -672,8 +674,9 @@ const INLINE_POLICY_NAME: &str = "config-delivery";
 
 /// The managed policy AWS publishes for a configuration recorder's role, which a client
 /// ATTACHES instead of writing the bucket-level grants itself. Among its grants is
-/// `s3:GetBucketAcl` on every resource — which the rows attach to show that what the ROLE is
-/// allowed admits no channel the bucket's own policy withholds.
+/// `s3:GetBucketAcl` on every resource — which the rows attach to show that a call the ROLE
+/// is allowed is permitted however the bucket's own policy was written, while the write that
+/// policy does not grant is a call it says nothing about.
 const CONFIG_ROLE_MANAGED_POLICY: &str = "arn:aws:iam::aws:policy/service-role/AWS_ConfigRole";
 
 /// The canned ACL Config writes a delivered object with, which the delivery grant AWS
@@ -754,6 +757,21 @@ fn documented_role_policy(bucket: &str, prefix: Option<&str>) -> String {
             Some(DELIVERY_OBJECT_ACL),
         ),
     ])
+}
+
+/// The same inline policy less its ACL read: a role granted the delivery write alone, which
+/// is what a row names to show the ACL read still being judged on its own.
+fn object_write_only_role_policy(bucket: &str, prefix: Option<&str>) -> String {
+    document(vec![object_write(
+        format!("{}/{}/*", bucket_arn(bucket), delivery_path(prefix)),
+        Some(DELIVERY_OBJECT_ACL),
+    )])
+}
+
+/// The documented inline policy written for ANOTHER prefix' delivery path than the channel's,
+/// so the grant it states covers no key the channel's own delivery writes to.
+fn role_policy_for_another_prefix(bucket: &str, _prefix: Option<&str>) -> String {
+    documented_role_policy(bucket, Some("ledger"))
 }
 
 /// The bucket policy AWS documents for a delivery channel, as a client writes it on the
@@ -863,17 +881,17 @@ fn prefixed_channel_request(channel: &str, bucket: &str, prefix: Option<&str>) -
     body
 }
 
-/// The S3 calls a delivery channel needs are made as the Config SERVICE PRINCIPAL, so the
-/// policy in force on the bucket is the only source of that permission: a call that document
-/// does not allow Config is refused and named however much the configuration recorder's role
-/// is allowed, and a bucket carrying no policy withholds the first of them.
+/// The S3 calls a delivery channel needs are made UNDER THE RECORDER'S ROLE, so either the
+/// policy in force on the bucket or that role's own identity-based policies can permit them:
+/// a call one of them allows is taken, a call NEITHER allows is refused and named, and a call
+/// the bucket's policy DENIES outright is refused however much the role is allowed.
 ///
 /// The rows differ along which statements the bucket's policy carries (all three, each of
 /// them dropped in turn, a `Deny`, none at all), what the role is granted beside it (its own
 /// inline policy, the managed policy AWS publishes, both, neither), which of the two calls
 /// each grant covers, and whether the channel delivers under a key prefix.
 #[tokio::test]
-async fn only_the_buckets_own_policy_permits_the_calls_a_channel_needs() {
+async fn either_the_buckets_policy_or_the_recorders_role_permits_the_calls_a_channel_needs() {
     let rows: Vec<SourceRow> = vec![
         SourceRow {
             case: "the bucket's documented policy, the role granted nothing beside it",
@@ -889,15 +907,16 @@ async fn only_the_buckets_own_policy_permits_the_calls_a_channel_needs() {
             managed: false,
             bucket_policy: None,
             prefix: None,
-            denied: Some(Denied::BucketAcl),
+            denied: None,
         },
         SourceRow {
-            case: "the same, with the managed policy AWS publishes attached as well",
-            inline: Some(documented_role_policy),
+            case: "the managed policy AWS publishes alone, which grants the ACL read and \
+                   not the write, the bucket carrying no policy",
+            inline: None,
             managed: true,
             bucket_policy: None,
             prefix: None,
-            denied: Some(Denied::BucketAcl),
+            denied: Some(Denied::ObjectWrite),
         },
         SourceRow {
             case: "the bucket's policy without its permissions check, the role granted the \
@@ -906,7 +925,7 @@ async fn only_the_buckets_own_policy_permits_the_calls_a_channel_needs() {
             managed: true,
             bucket_policy: Some(bucket_policy_without_the_acl_read),
             prefix: None,
-            denied: Some(Denied::BucketAcl),
+            denied: None,
         },
         SourceRow {
             case: "the bucket's policy without its delivery statement, the role granted the \
@@ -915,7 +934,16 @@ async fn only_the_buckets_own_policy_permits_the_calls_a_channel_needs() {
             managed: false,
             bucket_policy: Some(bucket_policy_without_the_delivery),
             prefix: None,
-            denied: Some(Denied::ObjectWrite),
+            denied: None,
+        },
+        SourceRow {
+            case: "the bucket's policy without its permissions check, the role granted the \
+                   write alone",
+            inline: Some(object_write_only_role_policy),
+            managed: false,
+            bucket_policy: Some(bucket_policy_without_the_acl_read),
+            prefix: None,
+            denied: Some(Denied::BucketAcl),
         },
         SourceRow {
             case: "the bucket's policy without its existence check, which Config's own calls \
@@ -954,6 +982,14 @@ async fn only_the_buckets_own_policy_permits_the_calls_a_channel_needs() {
         SourceRow {
             case: "the same channel, the write granted by the role alone",
             inline: Some(documented_role_policy),
+            managed: false,
+            bucket_policy: Some(bucket_policy_without_the_delivery),
+            prefix: Some("audit"),
+            denied: None,
+        },
+        SourceRow {
+            case: "the same channel, the role's write grant covering another prefix' path",
+            inline: Some(role_policy_for_another_prefix),
             managed: false,
             bucket_policy: Some(bucket_policy_without_the_delivery),
             prefix: Some("audit"),
@@ -1025,11 +1061,11 @@ async fn only_the_buckets_own_policy_permits_the_calls_a_channel_needs() {
     }
 }
 
-/// The ONE statement of the bucket's policy decides, and nothing else: the identical request
-/// is taken while the bucket's policy carries the grant of `s3:GetBucketAcl` to the Config
-/// service principal, refused as soon as that statement alone is dropped — with nothing
-/// persisted, so the name does not resolve — and taken again the moment it is restored, the
-/// recorder's role carrying the managed policy that grants it that same read throughout.
+/// The ONE statement of the bucket's policy decides, with nothing else stating the grant: the
+/// identical request is taken while the bucket's policy carries the grant of `s3:GetBucketAcl`
+/// to the Config service principal, refused as soon as that statement alone is dropped — with
+/// nothing persisted, so the name does not resolve — and taken again the moment it is
+/// restored, the recorder's role stating no permission of its own throughout.
 ///
 /// The rows differ along which of the two named calls the dropped statement grants, since the
 /// rule holds for each call Config makes on the bucket and words the refusal after it.
@@ -1059,11 +1095,8 @@ async fn dropping_one_statement_refuses_the_identical_put_until_it_is_restored()
             .put_bucket_policy(&bucket, documented_bucket_policy(&bucket))
             .await;
         let role = emulator.create_config_role(&role_name).await;
-        // The role is granted what AWS publishes for a configuration recorder, so whatever it
-        // is allowed is in force for every leg below and cannot be what differs.
-        emulator
-            .attach_role_policy(&role_name, CONFIG_ROLE_MANAGED_POLICY)
-            .await;
+        // The role is granted NO permission of its own, so what the bucket's policy states
+        // is the only thing in force for every leg below and is what differs.
         with_recorder(&emulator, &role).await;
 
         // The control leg: the documented policy admits the channel, which reads back.
@@ -1136,15 +1169,15 @@ type RolePolicy = fn(&str, Option<&str>) -> String;
 type BucketPolicy = fn(&str) -> String;
 
 /// The same permission decides the write a PERFORMED delivery makes, read at the moment of
-/// the write: a snapshot delivery the bucket's policy still allows writes its object, and one
-/// whose delivery statement was taken away after the channel was taken writes nothing and is
-/// reported as the failed delivery it is — the recorder's role stating the write grant
-/// throughout either way, which permits none of it.
+/// the write: a snapshot delivery one of the two documents still allows writes its object,
+/// and one whose grant was taken away from both after the channel was taken writes nothing
+/// and is reported as the failed delivery it is — the recorder's role stating the ACL read
+/// alone throughout either way, which permits no write.
 ///
 /// The rows differ along whether the bucket's own write grant is still in force when the
 /// delivery runs, which is what the rule turns on.
 #[tokio::test]
-async fn a_performed_delivery_is_judged_by_the_bucket_policy_in_force_at_the_write() {
+async fn a_performed_delivery_is_judged_by_the_permission_in_force_at_the_write() {
     // (case, the policy left in force on the bucket when the delivery runs, whether written)
     let rows: [(&str, BucketPolicy, bool); 2] = [
         (
@@ -1169,10 +1202,10 @@ async fn a_performed_delivery_is_judged_by_the_bucket_policy_in_force_at_the_wri
             .put_bucket_policy(&bucket, documented_bucket_policy(&bucket))
             .await;
         let role = emulator.create_config_role(&role_name).await;
-        // The role states the whole delivery grant for every row, so what differs at the
-        // write is what the BUCKET's policy says and nothing else.
+        // The role states the ACL read for every row and no write grant at all, so what
+        // decides the write is what the BUCKET's policy says and nothing else.
         emulator
-            .put_role_policy(&role_name, documented_role_policy(&bucket, None))
+            .put_role_policy(&role_name, document(vec![acl_read(&bucket)]))
             .await;
         with_recorder(&emulator, &role).await;
         emulator
@@ -1261,4 +1294,155 @@ async fn a_performed_delivery_is_judged_by_the_bucket_policy_in_force_at_the_wri
             "case {case:?}: expected no delivered object, got {keys:?}"
         );
     }
+}
+
+/// The custom resource type the bring-up below records nothing under: a registry type name
+/// of an organization this emulator's CloudFormation registry holds no registration for.
+const UNREGISTERED_TYPE: &str = "Sim2RealTest::Widget::Resource";
+
+/// The documented SAME-ACCOUNT setup completes end to end: a bucket carrying NO policy at
+/// all, whose delivery is granted by the recorder role's own identity policy, takes the
+/// delivery channel, the channel then lets the recorder start, and the reads that need a
+/// running recorder answer about the resources this account holds.
+///
+/// One case rather than a table: the table over what each document states is
+/// [`either_the_buckets_policy_or_the_recorders_role_permits_the_calls_a_channel_needs`], and
+/// this is the SEQUENCE a client performs over the same rule — the bring-up every read behind
+/// a running recorder waits on.
+#[tokio::test]
+async fn the_documented_same_account_bring_up_starts_the_recorder() {
+    let emulator = Emulator::with_s3();
+    let bucket = "bring-up-bucket";
+    let role_name = "bring-up-role";
+    let channel = "bring-up-channel";
+    // The bucket is created and never given a policy: the delivery is granted on the role.
+    emulator.create_bucket(bucket).await;
+    let role = emulator.create_config_role(role_name).await;
+    emulator
+        .put_role_policy(role_name, documented_role_policy(bucket, None))
+        .await;
+    emulator
+        .attach_role_policy(role_name, CONFIG_ROLE_MANAGED_POLICY)
+        .await;
+    with_recorder(&emulator, &role).await;
+
+    emulator
+        .ok("PutDeliveryChannel", &channel_request(channel, bucket))
+        .await;
+    let read = emulator
+        .ok(
+            "DescribeDeliveryChannels",
+            &json!({ "DeliveryChannelNames": [channel] }),
+        )
+        .await;
+    assert_eq!(
+        read["DeliveryChannels"][0]["s3BucketName"].as_str(),
+        Some(bucket),
+        "expected the channel the role's grant admitted to name its bucket, got {read}"
+    );
+
+    emulator
+        .ok(
+            "StartConfigurationRecorder",
+            &json!({ "ConfigurationRecorderName": "the-recorder" }),
+        )
+        .await;
+    // Wait for the recorder to report itself recording rather than for any span of time.
+    let deadline = Instant::now() + DELIVERY_BUDGET;
+    let status = loop {
+        let reported = emulator
+            .ok(
+                "DescribeConfigurationRecorderStatus",
+                &json!({ "ConfigurationRecorderNames": ["the-recorder"] }),
+            )
+            .await;
+        let status = reported["ConfigurationRecordersStatus"][0].clone();
+        if status["recording"] == json!(true) {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected the recorder to report itself recording, got {status}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    assert_eq!(
+        status["recording"],
+        json!(true),
+        "expected the started recorder to be recording, got {status}"
+    );
+
+    // The legs behind the bring-up: a custom type the CloudFormation registry holds no
+    // registration for records nothing, quoting the type the request named.
+    let (put_status, put_body) = emulator
+        .call(
+            "PutResourceConfig",
+            &json!({
+                "ResourceType": UNREGISTERED_TYPE,
+                "SchemaVersionId": "1-0-0",
+                "ResourceId": "widget-1",
+                "Configuration": r#"{"state":"new"}"#,
+            }),
+        )
+        .await;
+    let unregistered = format!(
+        "Cannot find registered Resource Type with name {UNREGISTERED_TYPE}. Please register \
+         the Resource Type with Cloudformation and try again."
+    );
+    assert_eq!(
+        (
+            put_status,
+            error_code(&put_body),
+            error_message(&put_body)
+        ),
+        (
+            400,
+            "ValidationException".to_string(),
+            unregistered.clone()
+        ),
+        "expected the registration precondition {unregistered:?}, got {put_status} with \
+         {put_body}"
+    );
+
+    // A resource key Config has ingested nothing for is unknown to both reads, each
+    // answering about the key the request carried.
+    let never_ingested = "never-ingested-bucket";
+    let (history_status, history_body) = emulator
+        .call(
+            "GetResourceConfigHistory",
+            &json!({ "resourceType": "AWS::S3::Bucket", "resourceId": never_ingested }),
+        )
+        .await;
+    let undiscovered = format!(
+        "Resource {never_ingested} of resourceType:AWS::S3::Bucket is unknown or has not \
+         been discovered"
+    );
+    assert_eq!(
+        (
+            history_status,
+            error_code(&history_body),
+            error_message(&history_body)
+        ),
+        (
+            400,
+            "ResourceNotDiscoveredException".to_string(),
+            undiscovered.clone()
+        ),
+        "expected {undiscovered:?}, got {history_status} with {history_body}"
+    );
+    let batched = emulator
+        .ok(
+            "BatchGetResourceConfig",
+            &json!({
+                "resourceKeys": [
+                    { "resourceType": "AWS::S3::Bucket", "resourceId": never_ingested },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(
+        batched["baseConfigurationItems"],
+        json!([]),
+        "expected no configuration item for a key nothing was ingested under, got {batched}"
+    );
 }

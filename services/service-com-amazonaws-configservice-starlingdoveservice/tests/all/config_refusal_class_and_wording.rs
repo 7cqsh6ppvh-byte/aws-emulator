@@ -144,10 +144,11 @@ async fn a_resource_type_config_does_not_support_is_refused_with_its_own_sentenc
     }
 
     // A type-shaped name of nothing is a CloudFormation registry TYPE NAME, which is
-    // what a custom resource is recorded under: the members that RECORD resource types
-    // still refuse it (Config records only the types it supports), while a member that
-    // only ASKS about a type name takes it — covered end to end in
-    // `registry_resource_type_reads`.
+    // what a custom resource is recorded under: a member that only ASKS about a type name
+    // takes it — covered end to end in `registry_resource_type_reads` — while the members
+    // that RECORD resource types refuse these two, each naming a service whose resources
+    // Config records none of (the catalogue rule those members admit a type by is pinned in
+    // `recorded_resource_type_catalogue`).
     for value in ["AWS::NotAReal::ResourceType", "aws::s3::bucket"] {
         for (position, operation, body) in [
             (

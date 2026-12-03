@@ -3541,11 +3541,11 @@ pub const RECORDING_STRATEGY_FORBIDS_ASSOCIATION: &str =
 /// `group` is left UNTOUCHED when the change is refused — every type is checked before
 /// any is applied — so a refused call changes nothing about what the recorder records.
 ///
-/// The strategy's list is BOUNDED by the resource types there are: a type the recorder
-/// already treats the way the request asks for is refused, so the list holds at most one
-/// entry per distinct type a request can name, and `ResourceTypeList`'s member is the
-/// modelled `ResourceType` enum, which the request boundary holds a request to. No
-/// sequence of calls can grow a recorder's recording group further.
+/// The strategy's list grows by at most one entry per type a request names, and never by
+/// the same type twice: a type the recorder already treats the way the request asks for is
+/// refused, so a name already in the list is never added to it again. The list is BOUNDED
+/// by [`RECORDING_GROUP_RESOURCE_TYPES_LIMIT`], the most names a recording group may carry,
+/// so no sequence of calls can grow a recorder's recording group past it.
 pub fn change_recorded_resource_types(
     group: &mut RecordingGroup,
     change: ResourceTypeAssociation,
@@ -3556,17 +3556,45 @@ pub fn change_recorded_resource_types(
         return Err(RECORDING_STRATEGY_FORBIDS_ASSOCIATION.to_string());
     }
 
+    // A recording group names types out of Config's published catalogue, so a list of it
+    // can hold no more names than that catalogue has entries
+    // ([`RECORDING_GROUP_RESOURCE_TYPES_LIMIT`]): a request naming more than that, and a
+    // change that would take the group past that limit, are refused about the member and
+    // the bound ([`too_many_recorded_resource_types_message`] — both callers of this are
+    // the two operations whose member that sentence names). Both are decided BEFORE the
+    // request's own names are visited, so neither the work this does nor the group it
+    // leaves is sized by what the caller sent; and before anything is applied, so a refused
+    // call leaves the recorder recording exactly what it recorded.
+    let held = match strategy.as_str() {
+        RECORDING_STRATEGY_INCLUSION => group.resource_types.as_deref().unwrap_or_default().len(),
+        _ => group
+            .exclusion_by_resource_types
+            .as_ref()
+            .and_then(|exclusion| exclusion.resource_types.as_deref())
+            .unwrap_or_default()
+            .len(),
+    };
+    let belongs = (strategy == RECORDING_STRATEGY_INCLUSION) == change.records_after();
+    if resource_types.len() > RECORDING_GROUP_RESOURCE_TYPES_LIMIT
+        || (belongs && held + resource_types.len() > RECORDING_GROUP_RESOURCE_TYPES_LIMIT)
+    {
+        return Err(too_many_recorded_resource_types_message(
+            RECORDING_GROUP_RESOURCE_TYPES_LIMIT,
+        ));
+    }
+
     // Every named type is judged against what the recorder records NOW, so a request
     // naming the same type twice is refused for the same reason one naming an
     // already-recorded type is: the second mention asks for a change the first already
-    // made.
-    let mut named: Vec<&str> = Vec::with_capacity(resource_types.len());
+    // made. The names seen so far are held as a SET, so a request naming many types costs
+    // one membership test per name rather than one per pair of names.
+    let mut named: std::collections::HashSet<&str> =
+        std::collections::HashSet::with_capacity(resource_types.len());
     for resource_type in resource_types {
         let settled = group_records_resource_type(group, resource_type) == change.records_after();
-        if settled || named.contains(&resource_type.as_str()) {
+        if settled || !named.insert(resource_type.as_str()) {
             return Err(RESOURCE_TYPES_ALREADY_SETTLED.to_string());
         }
-        named.push(resource_type.as_str());
     }
 
     // The list the change is expressed in, and whether the named types belong to it
@@ -3581,7 +3609,6 @@ pub fn change_recorded_resource_types(
             .resource_types
             .get_or_insert_with(Vec::new)
     };
-    let belongs = (strategy == RECORDING_STRATEGY_INCLUSION) == change.records_after();
     for resource_type in resource_types {
         if belongs {
             listed_types.push(resource_type.clone());

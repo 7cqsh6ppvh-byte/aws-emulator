@@ -25,7 +25,16 @@ pub struct ConfigurationRecorder {
     pub scope_configuration: Option<ScopeConfiguration>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.configservice#RecordingGroup")]
+// `skip_validation = ["resourceTypes"]`: the resource types a configuration recorder is
+// told to record are Config's PUBLISHED catalogue, which grows past the snapshot of
+// `ResourceType` this model carries, so the name is judged by the handler
+// (`crate::state::unrecordable_resource_type_refusal`) rather than against that snapshot at
+// the boundary — a type of a service Config records is admitted, and a value naming no type
+// Config records earns the same fixed sentence the boundary answered.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.configservice#RecordingGroup",
+    skip_validation = ["resourceTypes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct RecordingGroup {
     pub all_supported: bool,
@@ -35,7 +44,13 @@ pub struct RecordingGroup {
     pub recording_strategy: Option<RecordingStrategy>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.configservice#ExclusionByResourceTypes")]
+// `skip_validation = ["resourceTypes"]`: the same member, the same reason as
+// `RecordingGroup` — a type EXCLUDED from recording is one the recorder would otherwise
+// record, so the two lists admit the same names.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.configservice#ExclusionByResourceTypes",
+    skip_validation = ["resourceTypes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ExclusionByResourceTypes {
     pub resource_types: Option<Vec<String>>,
@@ -54,7 +69,13 @@ pub struct RecordingMode {
     pub recording_mode_overrides: Option<Vec<RecordingModeOverride>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.configservice#RecordingModeOverride")]
+// `skip_validation = ["resourceTypes"]`: the same member, the same reason as
+// `RecordingGroup` — an override names the types recorded at another frequency, which are
+// types the recorder records.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.configservice#RecordingModeOverride",
+    skip_validation = ["resourceTypes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct RecordingModeOverride {
     pub description: Option<String>,

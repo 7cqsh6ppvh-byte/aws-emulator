@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-configservice-starlingdoveservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.configservice#DisassociateResourceTypesRequest")]
+// `skip_validation = ["ResourceTypes"]`: the same member, the same reason as
+// `AssociateResourceTypesRequest` — a type DISASSOCIATED from a recorder is one that
+// recorder could record.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.configservice#DisassociateResourceTypesRequest",
+    skip_validation = ["ResourceTypes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DisassociateResourceTypesInput {
     pub configuration_recorder_arn: String,

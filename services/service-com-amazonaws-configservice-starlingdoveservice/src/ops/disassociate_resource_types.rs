@@ -170,6 +170,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
+        // Every type named has to be one Config records — its published catalogue, which
+        // grows past the value set this model's snapshot carries — and the list may name no
+        // more types than a recording group can carry
+        // ([`crate::state::recorded_resource_type_list_refusal`]), both judged before the
+        // recorder is looked up, the way the request boundary judged the names.
+        if let Some(message) =
+            crate::state::recorded_resource_type_list_refusal(&input.resource_types)
+        {
+            return Err(
+                DisassociateResourceTypesErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         let mut store = state.lock();
 
         // `ConfigurationRecorderArn` names ONE recorder, so an ARN that matches none is

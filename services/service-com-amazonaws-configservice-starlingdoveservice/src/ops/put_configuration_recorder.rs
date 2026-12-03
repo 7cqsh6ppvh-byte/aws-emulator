@@ -291,6 +291,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Every resource type the request names a recorder to record — the types an
+        // inclusion group lists, the types an exclusion group withholds, and the types an
+        // override records at another frequency — has to name a type Config records: its
+        // published catalogue, which grows past the value set this model's snapshot carries
+        // ([`crate::state::unrecordable_resource_types_refusal`]).
+        if let Some(message) = crate::state::unrecordable_resource_types_refusal(
+            recorded_resource_type_names(requested),
+        ) {
+            return Err(PutConfigurationRecorderErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // Config stores the recorder as the COMPLETE recording group it will record
         // with, not as the subset the request carried: an absent group means "record
         // all supported resource types, excluding the global IAM resource types", and
@@ -392,14 +408,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// Every resource type NAME the request `requested` tells the recorder about, in the order
+/// the request carries them: the types an inclusion group enumerates, the types an exclusion
+/// group withholds, and the types each recording-mode override records at its own frequency.
+///
+/// One reading, so a type reaching the recorder through any of those lists is judged by the
+/// same rule — they all name types the recorder records.
+fn recorded_resource_type_names(requested: &ConfigurationRecorder) -> Vec<&str> {
+    let group = requested.recording_group.as_ref();
+    let included = group.and_then(|group| group.resource_types.as_deref());
+    let excluded = group
+        .and_then(|group| group.exclusion_by_resource_types.as_ref())
+        .and_then(|exclusion| exclusion.resource_types.as_deref());
+    let overridden = requested
+        .recording_mode
+        .as_ref()
+        .and_then(|mode| mode.recording_mode_overrides.as_deref())
+        .unwrap_or_default();
+    included
+        .unwrap_or_default()
+        .iter()
+        .chain(excluded.unwrap_or_default())
+        .chain(
+            overridden
+                .iter()
+                .flat_map(|entry| entry.resource_types.iter()),
+        )
+        .map(String::as_str)
+        .collect()
+}
+
 /// Whether `group` is a `RecordingGroup` this operation refuses.
 ///
 /// The combinations refused here are the ones `InvalidRecordingGroupException`
 /// documents: `allSupported` together with an explicit resource-type list,
-/// `allSupported` together with the exclusion recording strategy, and a group in
-/// which every parameter is null, false or empty. WHICH of them failed is not part of
-/// the answer, because it is not part of the refusal either: the exception carries one
-/// fixed sentence for every case
+/// `allSupported` together with the exclusion recording strategy, a group in
+/// which every parameter is null, false or empty, and a list naming more resource types
+/// than a recording group may carry
+/// ([`crate::state::RECORDING_GROUP_RESOURCE_TYPES_LIMIT`]). WHICH of them failed is not
+/// part of the answer, because it is not part of the refusal either: the exception carries
+/// one fixed sentence for every case
 /// ([`crate::state::INVALID_RECORDING_GROUP_MESSAGE`]).
 fn recording_group_is_invalid(group: Option<&RecordingGroup>) -> bool {
     let Some(group) = group else {
@@ -420,6 +468,10 @@ fn recording_group_is_invalid(group: Option<&RecordingGroup>) -> bool {
         return true;
     }
     if group.all_supported && strategy == Some(crate::state::RECORDING_STRATEGY_EXCLUSION) {
+        return true;
+    }
+    let limit = crate::state::RECORDING_GROUP_RESOURCE_TYPES_LIMIT;
+    if resource_types.len() > limit || excluded.len() > limit {
         return true;
     }
     !group.all_supported

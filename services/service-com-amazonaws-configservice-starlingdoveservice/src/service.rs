@@ -65,7 +65,9 @@
 //!    ([`UNSUPPORTED_RESOURCE_TYPE_MESSAGE`]) instead of a clause enumerating that
 //!    set, wherever a member targeting that shape carries it ([`resource_type_values`])
 //!    — except on a discovered-resource LISTING, whose member admits a CloudFormation
-//!    registry type name as well and so judges the name in its own handler;
+//!    registry type name as well, and on a member naming the types a recorder RECORDS,
+//!    which admits a type of a service Config records that this model's snapshot does not
+//!    list: each judges the name in its own handler;
 //! 6. a clause about any OTHER enumerated member lists the values that type admits in
 //!    the order this service lists them ([`enum_value_sets`]) rather than the order the
 //!    model declares them in.
@@ -500,10 +502,12 @@ const UNSUPPORTED_RESOURCE_TYPE_MESSAGE: &str = crate::state::UNSUPPORTED_RESOUR
 /// means a member renamed or retargeted upstream cannot silently take the rule with it
 /// — the others still name the set, and the unit test holds all of them to the same one.
 ///
-/// The two discovered-resource LISTINGS are not here, and neither is `ResourceKey`: those
-/// members admit a resource type name the modelled set does not carry, so each carries no
-/// enum constraint to read a set off and the name is judged by the handler that was sent
-/// it (`crate::state::unsupported_resource_type_refusal`).
+/// The two discovered-resource LISTINGS are not here, and neither is `ResourceKey` nor any
+/// member naming the resource types a configuration recorder RECORDS: those members admit a
+/// resource type name the modelled set does not carry, so each carries no enum constraint to
+/// read a set off and the name is judged by the handler that was sent it
+/// (`crate::state::unsupported_resource_type_refusal` for a name a resource may be held
+/// under, `crate::state::unrecordable_resource_type_refusal` for a type a recorder records).
 static RESOURCE_TYPE_MEMBERS: &[(&::aws_smithy_schema::Schema, &str)] = &[
     (
         crate::ops::types::GET_RESOURCE_CONFIG_HISTORY_INPUT_SCHEMA,

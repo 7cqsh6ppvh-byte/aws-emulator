@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-configservice-starlingdoveservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.configservice#AssociateResourceTypesRequest")]
+// `skip_validation = ["ResourceTypes"]`: the types a recorder is told to record are
+// Config's PUBLISHED catalogue, which grows past the snapshot of `ResourceType` this model
+// carries, so each name is judged by the handler
+// (`crate::state::unrecordable_resource_types_refusal`) rather than against that snapshot at
+// the boundary — the same member, the same reason as `RecordingGroup$resourceTypes`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.configservice#AssociateResourceTypesRequest",
+    skip_validation = ["ResourceTypes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct AssociateResourceTypesInput {
     pub configuration_recorder_arn: String,
