@@ -41,13 +41,18 @@ use crate::log_publishing_delivery::events;
 const AUDIT_GROUP: &str = "/aws/opensearch/domains/transport-audit";
 
 /// The index every row reads and writes.
-const INDEX: &str = "orders";
+///
+/// `pub(crate)` with the three below and the harness further down, because the sibling suite
+/// that reads the SUBJECT of the same records
+/// ([`crate::audit_record_addressed_document`]) drives the same audited domain: what an
+/// audited estate IS is stated here, once, so the two suites cannot disagree about it.
+pub(crate) const INDEX: &str = "orders";
 
 /// The document that index is seeded with.
-const DOCUMENT: &str = "first";
+pub(crate) const DOCUMENT: &str = "first";
 
 /// An id the index does not hold, which a read addresses to show the record is the same.
-const ABSENT: &str = "absent";
+pub(crate) const ABSENT: &str = "absent";
 
 /// The resource the audit configuration is enabled through, under the prefix the plugin's API
 /// carried in the Open Distro era — the spelling a client's own setup step uses.
@@ -62,7 +67,7 @@ fn master_user_arn() -> String {
 /// A domain with fine-grained access control switched on, publishing `AUDIT_LOGS` to a log
 /// group CloudWatch Logs itself holds, with auditing enabled through the plugin's own API and
 /// one index holding one document.
-async fn given_audited_domain(domain: &str) -> (Emulator, String) {
+pub(crate) async fn given_audited_domain(domain: &str) -> (Emulator, String) {
     let emulator = Emulator::with_log_groups();
     emulator.created_log_group(AUDIT_GROUP).await;
     let created = emulator
@@ -134,7 +139,7 @@ async fn given_audited_domain(domain: &str) -> (Emulator, String) {
 
 /// One request to the domain as the MASTER user, which every row below is taken by unless it
 /// says otherwise.
-async fn as_master(
+pub(crate) async fn as_master(
     emulator: &Emulator,
     host: &str,
     method: &str,
@@ -145,7 +150,7 @@ async fn as_master(
 }
 
 /// The audit records the group holds, each parsed back from the line it was delivered as.
-async fn audit_records(emulator: &Emulator) -> Vec<Value> {
+pub(crate) async fn audit_records(emulator: &Emulator) -> Vec<Value> {
     events(emulator, AUDIT_GROUP)
         .await
         .iter()
@@ -184,7 +189,7 @@ async fn filtered(emulator: &Emulator, pattern: &str) -> Vec<String> {
 
 /// The TRANSPORT record among `records`, which a decision of that layer leaves exactly one
 /// of.
-fn transport_record(records: &[Value], case: &str) -> Value {
+pub(crate) fn transport_record(records: &[Value], case: &str) -> Value {
     let transport: Vec<&Value> = records
         .iter()
         .filter(|record| record["audit_request_layer"] == json!("TRANSPORT"))

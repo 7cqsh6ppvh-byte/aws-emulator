@@ -1039,6 +1039,7 @@ fn answered<Eng: Send + Sync + 'static>(engine: &Eng, incoming: &Incoming<'_>) -
                     rest_method: &incoming.method,
                     privilege: None,
                     index: None,
+                    document: None,
                 })],
                 now,
             ),
@@ -1574,6 +1575,7 @@ impl Request<'_> {
                 rest_method: self.method,
                 privilege,
                 index: self.addressed_index(),
+                document: self.addressed_document(),
             })],
         );
     }
@@ -1600,6 +1602,23 @@ impl Request<'_> {
             .first()
             .copied()
             .filter(|first| !reserved(first))
+    }
+
+    /// The DOCUMENT this request's own path addresses, or `None` for a path that addresses
+    /// the index or the cluster rather than one document.
+    ///
+    /// Every route of this surface that is about ONE document carries it the same way — the
+    /// index, the document API the route is (`_doc`, `_create`, `_update`), then the id —
+    /// so this is the ONE reading of which document a request is about, beside
+    /// [`Self::addressed_index`]'s reading of which index it is about. A route carrying no
+    /// such id addresses no single document: a search selects its own, and a cluster call
+    /// addresses none at all.
+    fn addressed_document(&self) -> Option<&str> {
+        let segments = self.segments();
+        match segments.as_slice() {
+            [index, api, id] if !reserved(index) && DOCUMENT_APIS.contains(api) => Some(*id),
+            _ => None,
+        }
     }
 
     /// The value the query string gives `name`, PERCENT-DECODED, or `None`.
@@ -2059,6 +2078,15 @@ fn reserved(segment: &str) -> bool {
     // the cluster — so it is not an API name and the index-level routes take it.
     segment.starts_with(state::RESERVED_SEGMENT_PREFIX) && segment != state::ALL_INDEXES
 }
+
+/// The document APIs of this surface — the second segment of every route that addresses ONE
+/// document of an index by its own id, whichever method it is sent with: the document itself
+/// (`_doc`), the write that must not replace one (`_create`) and the partial update of one
+/// (`_update`), as the routes above serve them.
+///
+/// Read by [`Request::addressed_document`], so which id a request addresses is derived from
+/// the one list the routes themselves are written from.
+const DOCUMENT_APIS: [&str; 3] = ["_doc", "_create", "_update"];
 
 /// What a refusal of ONE write is, apart from how it is rendered: the status, the engine's
 /// error type and the reason.

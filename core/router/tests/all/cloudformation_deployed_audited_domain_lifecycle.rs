@@ -879,7 +879,7 @@ async fn a_deployed_audited_domain_serves_its_data_plane_and_audits_a_document_r
         // The record of the served read and the record of the missed one are the same record
         // outside the time they were taken and the id the request addressed: an audit record
         // reports the DECISION the cluster took, never the answer the caller got.
-        let volatile = ["@timestamp", "audit_rest_request_path"];
+        let volatile = ["@timestamp", "audit_rest_request_path", "audit_trace_doc_id"];
         let normalised = |record: &Value| {
             let mut copy = record.clone();
             let members = copy.as_object_mut().expect("a record is an object");
@@ -898,7 +898,7 @@ async fn a_deployed_audited_domain_serves_its_data_plane_and_audits_a_document_r
             normalised(&transport_records[0]),
             normalised(&transport_records[1]),
             "case {case:?}: expected the two reads' transport records to differ only in the \
-             time, got {transport_records:#?}"
+             time and the id addressed, got {transport_records:#?}"
         );
         for record in &reads {
             let leaking = fields_reporting_the_answer(record);

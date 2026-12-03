@@ -38,6 +38,12 @@
 //! cluster carries that action in ([`super::transport_requests`]), which the record names
 //! beside the privilege: the privilege alone does not say, since more than one route asks for
 //! one privilege.
+//!
+//! WHICH RESOURCES it was taken about are named beside both: the indexes the action resolved
+//! to and, where the request addresses exactly one document of one index, that document. A
+//! reader of the log can then tell which document was read, written or removed — which, for
+//! a request about one document, is the whole of what the decision was about — while the
+//! record still says nothing about how that request was answered.
 
 use ::std::time::SystemTime;
 
@@ -176,6 +182,9 @@ pub struct Event<'a> {
     pub privilege: Option<&'a str>,
     /// The index that action was about, where it was about one.
     pub index: Option<&'a str>,
+    /// The DOCUMENT that action was about, where the request addressed exactly one —
+    /// a read, a write, an update or a delete of one document under its own id.
+    pub document: Option<&'a str>,
 }
 
 /// The audit configuration one domain holds, as the plugin's API reads and writes it.
@@ -424,6 +433,14 @@ pub fn message(domain: &Domain, event: &Event<'_>, node: &str, at: SystemTime) -
             if let Some(index) = event.index {
                 record.insert("audit_trace_indices".to_string(), json!([index]));
                 record.insert("audit_trace_resolved_indices".to_string(), json!([index]));
+            }
+            // ...and the DOCUMENT the request addressed, where it addressed exactly one:
+            // which resources the cluster decided about is the whole of what a reader can
+            // act on, and for a request about one document the index alone does not say
+            // which document was read or written. Absent for a request that addresses no
+            // single document (a search, a cluster call), rather than named as empty.
+            if let Some(document) = event.document {
+                record.insert("audit_trace_doc_id".to_string(), json!(document));
             }
         }
     }

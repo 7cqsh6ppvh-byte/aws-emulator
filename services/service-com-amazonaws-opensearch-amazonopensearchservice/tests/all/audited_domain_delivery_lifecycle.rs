@@ -410,7 +410,7 @@ async fn an_audited_domain_a_client_created_delivers_a_record_of_every_decision(
         2,
         "case \"the two reads\": expected a record pair for each, got {records_of_the_reads:#?}"
     );
-    let volatile = ["@timestamp", "audit_rest_request_path"];
+    let volatile = ["@timestamp", "audit_rest_request_path", "audit_trace_doc_id"];
     let normalised = |record: &Value| {
         let mut copy = record.clone();
         if let Some(members) = copy.as_object_mut() {
@@ -432,6 +432,7 @@ async fn an_audited_domain_a_client_created_delivers_a_record_of_every_decision(
         normalised(&found_transport),
         normalised(&missed_transport),
         "case {found_case:?} against {missed_case:?}: expected the transport records to differ \
-         only in the time, got {found_transport:#?} and {missed_transport:#?}"
+         only in the time and the id addressed, got {found_transport:#?} and \
+         {missed_transport:#?}"
     );
 }
