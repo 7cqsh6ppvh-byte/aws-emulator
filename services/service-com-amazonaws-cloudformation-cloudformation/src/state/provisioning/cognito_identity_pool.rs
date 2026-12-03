@@ -30,7 +30,10 @@
 //!
 //! * `IdentityPoolName` is the name the pool is created UNDER rather than its identity: a
 //!   declaration that states none is created under the identifier CloudFormation computed for
-//!   the resource, which is the name a generated one takes;
+//!   the resource, which is the name a generated one takes — and a declaration that RENAMES
+//!   the pool is applied to the pool that exists with `UpdateIdentityPool`, which takes the
+//!   pool's own id beside the new name, so the pool keeps that id and everything registered
+//!   against it ([`super::super::template::name_is_create_only`] is the one reading of that);
 //! * `IdentityPoolTags` is a MAP in the template and a map in the API too, so it travels as
 //!   written — merged with the tags CloudFormation propagates to the resource
 //!   ([`super::super::provisioner::tags_of`], the one place that rule is written).
@@ -471,10 +474,15 @@ pub(super) async fn update(
             );
             // Both members `UpdateIdentityPool` requires are sent whether or not the
             // declaration changed them: the call REPLACES the pool's configuration, so a
-            // member left out would unset what the declaration still asks for.
+            // member left out would unset what the declaration still asks for. A declaration
+            // that renames the pool is applied here rather than replacing it, the pool being
+            // identified by the id this call is addressed by
+            // (`crate::state::template::name_is_create_only`).
             request.insert(
                 IDENTITY_POOL_NAME.to_string(),
-                Value::String(declared_pool_name(declared).unwrap_or_else(|| pool_name(resource))),
+                Value::String(
+                    declared_pool_name(declared).unwrap_or_else(|| name_in_force(resource)),
+                ),
             );
             request
                 .entry(POOL_MEMBERS[1].to_string())
@@ -765,6 +773,20 @@ fn declared_text(
 fn pool_name(resource: &StoredResource) -> String {
     declared_pool_name(&resource.properties)
         .unwrap_or_else(|| resource.physical_resource_id.clone())
+}
+
+/// The name the pool is in force UNDER, for a declaration that states none: the `Name` its
+/// own record carries — what `CreateIdentityPool`, or the last update, answered — and
+/// otherwise the name the declaration it was created from asked for. The pool's physical id is
+/// never that name: the minted `REGION:GUID` carries a `:`, which the modelled
+/// `IdentityPoolName` (`@pattern ^[\w\s+=,.@-]+$`) does not admit.
+fn name_in_force(resource: &StoredResource) -> String {
+    resource
+        .attributes
+        .get(NAME_ATTRIBUTE)
+        .filter(|name| !name.is_empty())
+        .cloned()
+        .unwrap_or_else(|| pool_name(resource))
 }
 
 /// The `IdentityPoolName` a declaration states, if it states one at all.

@@ -3007,6 +3007,22 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // `assetModelName`, the model being identified by that id rather than by what it is
             // called — so renaming one is a modification of it, not a recreation.
             | IOTSITEWISE_ASSET_MODEL
+            // The two Amazon Cognito POOLS are in that same position. An identity pool is
+            // identified by the `REGION:GUID` `CreateIdentityPool` minted — the modelled
+            // `@pattern ^[\w-]+:[0-9a-f-]+$` no declared name satisfies — and
+            // `UpdateIdentityPool` takes that `IdentityPoolId` together with a new required
+            // `IdentityPoolName`; a user pool is identified by the `<region>_<id>`
+            // `CreateUserPool` minted and `UpdateUserPool` takes that `UserPoolId` together
+            // with a new `PoolName`. So renaming either is a modification of the pool — the
+            // identities, logins and role attachments registered against an identity pool,
+            // and the users of a user pool, are held by that minted id and survive it — and
+            // never a recreation. (Both are types [`identity_is_service_assigned`] names, the
+            // name a declaration states being only what the pool is called, and each one's
+            // arm applies the rename with that update call:
+            // [`crate::state::provisioning::cognito_identity_pool`] and
+            // [`crate::state::provisioning::cognito_user_pool`].)
+            | COGNITO_IDENTITY_POOL
+            | COGNITO_USER_POOL
     )
 }
 

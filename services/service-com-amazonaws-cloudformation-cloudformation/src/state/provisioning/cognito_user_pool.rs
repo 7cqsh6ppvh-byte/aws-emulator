@@ -1146,10 +1146,12 @@ fn create_only_change(kind: Kind, existing: &Value, declared: &Value) -> bool {
 /// force only once the pool's own identity is decided, so it is judged here, where both
 /// documents name the pool by the id in force.
 ///
-/// (A provider's `ProviderName`, a resource server's `Identifier` and a pool's own name are
-/// the resources' identities, which that same reading covers. A pool's `Schema` is NOT one of
-/// them: an attribute ADDED to it reaches the pool that exists through `AddCustomAttributes`,
-/// which is [`schema_additions`].)
+/// (A provider's `ProviderName` and a resource server's `Identifier` are those resources'
+/// identities, which that same reading covers. A pool's own NAME is not one: `UpdateUserPool`
+/// takes the minted `UserPoolId` together with a new `PoolName`, so a renamed pool is the
+/// same pool renamed in place ([`crate::state::template::name_is_create_only`]). A pool's
+/// `Schema` is NOT one of them either: an attribute ADDED to it reaches the pool that exists
+/// through `AddCustomAttributes`, which is [`schema_additions`].)
 fn create_only_properties(kind: Kind) -> &'static [&'static str] {
     match kind {
         Kind::UserPool => &["AliasAttributes", "UsernameAttributes", "UsernameConfiguration"],
