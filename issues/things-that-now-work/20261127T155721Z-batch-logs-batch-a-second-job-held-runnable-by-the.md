@@ -33,3 +33,32 @@ Actual: Error: Check timed out after 60.0s — no transition out of RUNNABLE is 
 1. Create a Fargate compute environment with maxvCpus sized for exactly one job, plus a job queue and a job definition.
 2. SubmitJob twice.
 3. Poll DescribeJobs: the first job runs, the second stays RUNNABLE, and after the first reaches SUCCEEDED the second never leaves RUNNABLE.
+
+## Resolution note
+
+The hypothesis this issue names — "the scheduler releases capacity on job completion but does not
+re-evaluate the queue, so a job parked by the cap is never reconsidered" — does not hold in this
+code base. Every route into a terminal status re-arms the placement of the jobs resting in
+`RUNNABLE` from the instant the capacity was released, so the held job IS dispatched: driven end to
+end against the assembled emulator (Batch, Amazon ECS, Amazon VPC and CloudWatch Logs on one
+engine), the second job leaves `RUNNABLE` four tenths of a second after the holder's terminal status
+is written, reports `STARTING`, then `RUNNING`, and reaches `SUCCEEDED` with its own container's
+output in a stream of its own.
+
+What is still different is wall clock alone, and it is the recording's own: the two containers the
+check serialises each name a sleep of 150 seconds, which this emulator already compresses five-fold
+to the bound it puts on one named wait, and two of those bounds plus the check's own setup do not
+fit the harness's 60-second budget. The check also requires the FIRST of them to be reported
+`RUNNING` across a 20-second sampling window whose start it observes several seconds late, which
+puts a floor under the same bound — a floor above the ceiling the budget puts on twice it, so no
+bound on a container's stated wait satisfies both. That was confirmed by lowering the bound: the
+replay then fails earlier, on the window assertion recorded in
+`20261127T172359Z-batch-logs-a-container-job-s-running-window.md`, which owns that half.
+
+`core/router/tests/all/batch_capacity_frees_when_its_holder_goes_terminal.rs` pins what this issue
+is about over a table: the held job ARRIVES after the holder is already reported `RUNNING` (the
+shape `batch_queue_drains_as_its_capacity_frees.rs` does not cover, which submits every job up
+front), the holder is taken terminal both by its own program and by `TerminateJob`, and the
+reservation varies — in every row the held job waits unplaced with no attempt and no stream, never
+holds the capacity beside the holder, and is placed, runs and `SUCCEEDED`s with its container's
+first line no earlier than the instant the capacity came back.
