@@ -42,6 +42,17 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+/// The EMV offline PIN change script, which is this suite's own sub-module: it works
+/// over the same emulator, the same control-plane `CreateKey` and the same request
+/// helpers as the cases above, so the keys behind a `GenerateMacEmvPinChange` answer are
+/// minted the one way this suite mints keys.
+///
+/// The `#[path]` is what points the declaration at `tests/all/data_protection/`: this
+/// suite is itself loaded by a `#[path]`, so a child module of it resolves against the
+/// directory this file sits in rather than against a directory named for it.
+#[path = "data_protection/pin_change.rs"]
+mod pin_change;
+
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;

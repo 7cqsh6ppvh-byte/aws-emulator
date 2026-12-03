@@ -1,15 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GenerateMacEmvPinChange
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GenerateMacEmvPinChange`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GenerateMacEmvPinChange::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Generates the authenticated EMV issuer script that changes the offline PIN of a chip
+//! card: the new PIN arrives inside a PIN block encrypted under the PEK
+//! `NewPinPekIdentifier` names, and the script that leaves carries that PIN in an ISO
+//! format 2 block enciphered under a key derived from the issuer master key for secure
+//! messaging confidentiality (IMK-SMC), with a MAC computed under a key derived from the
+//! one for secure messaging integrity (IMK-SMI).
+//!
+//! "The operation uses two issuer master keys - secure messaging for confidentiality
+//! (IMK-SMC) and secure messaging for integrity (IMK-SMI). The SMC key is used to
+//! internally derive a key to secure the pin, while SMI key is used to internally derive
+//! a key to authenticate the script reponse as per the EMV 4.4 - Book 2 - Security and
+//! Key Management specification" (this operation's own documentation). Each derivation is
+//! the published two-step chain ([`crate::state::crypto::emv`]): the card's own master
+//! key, by the option `MajorKeyDerivationMode` names, then the session key, diversified
+//! by the one value the payment card scheme's attributes carry for the session — the
+//! transaction's application cryptogram where the method carries one, and its application
+//! transaction counter where it carries that.
+//!
+//! "This operation generates an authenticated issuer script response by appending the
+//! incoming message data (APDU command) with the target encrypted PIN block in ISO2
+//! format" (same documentation): the MAC is computed over exactly that script, so the
+//! `EncryptedPinBlock` the response carries is the block the MAC covers — the value a
+//! caller needs to assemble the script, which it cannot compute itself because the
+//! derived key never leaves this service.
+//!
+//! Every value is a function of the stored keys and the request alone, so the same
+//! request answers the same script twice, and a PIN presented under any PEK that carries
+//! it answers the same script: what is enciphered is the PIN, not the block it arrived
+//! in.
+//!
+//! The PIN never leaves in the clear and nothing of it is kept here: it is read out of
+//! the incoming block and written into the script's own inside this call.
 //!
 //! ## Shape of an operation
 //!
@@ -139,6 +163,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::crypto::{emv, pin};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -212,18 +237,504 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GenerateMacEmvPinChange` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GenerateMacEmvPinChangeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GenerateMacEmvPinChange"))
+        let derivation = derivation(&input.derivation_method_attributes);
+        // IAM decides ahead of the service, so this is asked before anything about the
+        // request is read, and for EVERY key the call uses: a caller whose policies do
+        // not allow this action on one of them learns nothing about any of them.
+        let mut identifiers = vec![
+            input.new_pin_pek_identifier.as_str(),
+            input.secure_messaging_integrity_key_identifier.as_str(),
+            input
+                .secure_messaging_confidentiality_key_identifier
+                .as_str(),
+        ];
+        identifiers.extend(derivation.authorization_request_key_identifier);
+        identifiers.extend(
+            derivation
+                .current_pin
+                .map(|set| set.current_pin_pek_identifier.as_str()),
+        );
+        for identifier in identifiers {
+            crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, identifier)
+                .map_err(denied)?;
+        }
+        // How the enciphered PIN block is laid out, which is the one thing the EMV common
+        // attribute set names and the other methods do not.
+        let layout = layout(&derivation)?;
+        // The format of the PIN block the new PIN ARRIVES in — "The PIN encoding format
+        // of the incoming new encrypted PIN block as specified in ISO 9564"
+        // (`PinBlockFormat`) — which is also the format of the current PIN's block, the
+        // one member the model gives no format of its own.
+        let format = pin::PinBlockFormat::parse(&input.pin_block_format).map_err(refused_pin)?;
+
+        // Every key the call names is resolved and judged BEFORE any PIN block is read:
+        // a request naming the wrong key has to fix that key, whatever else it carries.
+        // They are judged in the order the model lists them — the PEK the new PIN arrives
+        // under, then the integrity master key, then the confidentiality one, then the
+        // keys the derivation method's own attributes name — which is the order the
+        // response reports them in, so a request with more than one wrong key is told
+        // about the first of them.
+        let new_pin_pek = self.pin_encryption_key(&input.new_pin_pek_identifier)?;
+        let integrity = self.issuer_master_key(
+            &input.secure_messaging_integrity_key_identifier,
+            crate::state::KEY_USAGE_EMV_INTEGRITY,
+        )?;
+        let confidentiality = self.issuer_master_key(
+            &input.secure_messaging_confidentiality_key_identifier,
+            crate::state::KEY_USAGE_EMV_CONFIDENTIALITY,
+        )?;
+        // "The keyARN of the issuer master key for cryptogram (IMK-AC) for the payment
+        // card" (`VisaAttributes$AuthorizationRequestKeyIdentifier`): the Amex and Visa
+        // methods name one, and it is the key this operation reports back in
+        // `VisaAmexDerivationOutputs`.
+        let authorization_request_key = match derivation.authorization_request_key_identifier {
+            Some(identifier) => Some(
+                self.issuer_master_key(
+                    identifier,
+                    crate::state::KEY_USAGE_EMV_APP_CRYPTOGRAMS,
+                )?,
+            ),
+            None => None,
+        };
+        let current_pin_pek = match derivation.current_pin {
+            Some(set) => Some(self.pin_encryption_key(&set.current_pin_pek_identifier)?),
+            None => None,
+        };
+
+        // The new PIN travels in inside a block encrypted under the PEK, and is read out
+        // of it the way every other PIN block of this service is.
+        let pan = format
+            .binds_account_number()
+            .then_some(derivation.primary_account_number);
+        let new_pin = pin::decrypt_pin_block(
+            format,
+            &new_pin_pek.key_algorithm,
+            new_pin_pek.material(),
+            &input.new_encrypted_pin_block,
+            pan,
+        )
+        .map_err(refused_pin)?;
+
+        // The block the script carries: the new PIN in ISO format 2, the offline PIN
+        // block of an EMV card. "The parameter values of the current PIN to be changed on
+        // the EMV chip card" (`CurrentPinAttributes`): where the method names the current
+        // PIN, the card is sent the two blocks combined, so a card holding another PIN
+        // cannot read the new one out of the script.
+        let mut block = pin::pin_block_field(SCRIPT_PIN_BLOCK_FORMAT, &new_pin)
+            .map_err(refused_pin)?;
+        if let (Some(set), Some(key)) = (derivation.current_pin, &current_pin_pek) {
+            let current_pin = pin::decrypt_pin_block(
+                format,
+                &key.key_algorithm,
+                key.material(),
+                &set.current_encrypted_pin_block,
+                pan,
+            )
+            .map_err(refused_pin)?;
+            let current = pin::pin_block_field(SCRIPT_PIN_BLOCK_FORMAT, &current_pin)
+                .map_err(refused_pin)?;
+            for (byte, mask) in block.iter_mut().zip(current.iter()) {
+                *byte ^= mask;
+            }
+        }
+
+        // The PIN block of the script, enciphered under the session key the IMK-SMC
+        // derives for this card and session.
+        let encrypted = crate::state::crypto::symmetric_encrypt(
+            &crate::state::crypto::SymmetricRequest {
+                key_algorithm: emv::DERIVED_KEY_ALGORITHM,
+                material: &session_key(&derivation, &confidentiality)?,
+                mode: layout.mode,
+                initialization_vector: None,
+                data: &layout.laid_out(&block),
+            },
+        )
+        .map_err(invalid)?;
+
+        // The script itself — the APDU command with that block appended — authenticated
+        // under the session key the IMK-SMI derives for the same card and session.
+        let mut script = hex::decode(&input.message_data)
+            .map_err(|_| invalid("MessageData must be hexadecimal.".to_string()))?;
+        script.extend_from_slice(&encrypted);
+        let mac = emv::issuer_script_mac(&session_key(&derivation, &integrity)?, &script)
+            .map_err(cryptogram_refusal)?;
+
+        Ok(GenerateMacEmvPinChangeOutput {
+            new_pin_pek_arn: new_pin_pek.key_arn,
+            new_pin_pek_key_check_value: new_pin_pek.key_check_value,
+            secure_messaging_confidentiality_key_arn: confidentiality.key_arn,
+            secure_messaging_confidentiality_key_check_value: confidentiality.key_check_value,
+            secure_messaging_integrity_key_arn: integrity.key_arn,
+            secure_messaging_integrity_key_check_value: integrity.key_check_value,
+            encrypted_pin_block: hex::encode_upper(&encrypted),
+            mac: hex::encode_upper(&mac),
+            // "The attribute values used for Amex and Visa derivation methods"
+            // (`VisaAmexDerivationOutputs`): reported by exactly the methods that name
+            // an issuer master key for cryptograms, and carrying the current PIN's PEK
+            // only where the method named one.
+            visa_amex_derivation_outputs: authorization_request_key.map(|key| {
+                VisaAmexDerivationOutputs {
+                    authorization_request_key_arn: key.key_arn,
+                    authorization_request_key_check_value: key.key_check_value,
+                    current_pin_pek_arn: current_pin_pek
+                        .as_ref()
+                        .map(|key| key.key_arn.clone()),
+                    current_pin_pek_key_check_value: current_pin_pek
+                        .as_ref()
+                        .map(|key| key.key_check_value.clone()),
+                }
+            }),
+        })
+    }
+}
+
+/// The ISO 9564 format the PIN block of an issuer script is written in: "the target
+/// encrypted PIN block in ISO2 format" (this operation's own documentation).
+const SCRIPT_PIN_BLOCK_FORMAT: pin::PinBlockFormat = pin::PinBlockFormat::Iso2;
+
+/// How many bytes one block of the cipher the script's PIN block is enciphered under is:
+/// the Triple DES block of the double-length session key every EMV derivation produces.
+const CIPHER_BLOCK_BYTES: usize = 8;
+
+/// The ISO/IEC 7816-4 pad byte, which that standard's padding opens with.
+const PADDING_MARKER: u8 = 0x80;
+
+/// The modelled `EmvEncryptionMode` values
+/// (`smithy_query(query="shape",shape="EmvEncryptionMode")`).
+const MODE_ECB: &str = "ECB";
+const MODE_CBC: &str = "CBC";
+
+/// The modelled `PinBlockPaddingType` values
+/// (`smithy_query(query="shape",shape="PinBlockPaddingType")`).
+const NO_PADDING: &str = "NO_PADDING";
+const ISO_IEC_7816_4: &str = "ISO_IEC_7816_4";
+
+/// The modelled `PinBlockLengthPosition` values
+/// (`smithy_query(query="shape",shape="PinBlockLengthPosition")`).
+const LENGTH_POSITION_NONE: &str = "NONE";
+const LENGTH_POSITION_FRONT: &str = "FRONT_OF_PIN_BLOCK";
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GenerateMacEmvPinChange<Eng> {
+    /// The PIN encryption key `identifier` names, judged for what this operation does
+    /// with one: a PIN block travels under a PEK, and this operation READS one, which is
+    /// that key's Decrypt mode.
+    fn pin_encryption_key(
+        &self,
+        identifier: &str,
+    ) -> Result<crate::state::ResolvedKey, GenerateMacEmvPinChangeError> {
+        let key = crate::state::resolve_key(&*self.engine, identifier).map_err(refused)?;
+        if key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
+        }
+        if !key.modes.decrypt() {
+            return Err(invalid(crate::state::missing_mode(
+                &key.key_arn,
+                crate::state::MODE_DECRYPT,
+            )));
+        }
+        Ok(key)
+    }
+
+    /// The issuer master key `identifier` names, which has to be the key of `key_usage`
+    /// — the master key the request addressed by that member, not one of another usage
+    /// the caller happens to hold — and has to carry the mode this call puts it to:
+    /// deriving the card's key and then the session's.
+    ///
+    /// The usage is asked first: a key of another usage is the wrong KEY, which a caller
+    /// cannot fix by widening the modes of use of the one it named.
+    fn issuer_master_key(
+        &self,
+        identifier: &str,
+        key_usage: &str,
+    ) -> Result<crate::state::ResolvedKey, GenerateMacEmvPinChangeError> {
+        let key = crate::state::resolve_key(&*self.engine, identifier).map_err(refused)?;
+        if key.key_usage != key_usage {
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
+        }
+        if !key.modes.derive_key() {
+            return Err(invalid(crate::state::missing_mode(
+                &key.key_arn,
+                crate::state::MODE_DERIVE_KEY,
+            )));
+        }
+        Ok(key)
+    }
+}
+
+/// What one `DerivationMethodAttributes` member names: the card the script's keys are
+/// derived for, the value their session step is diversified by, and the keys and options
+/// that member alone carries.
+#[derive(Clone, Copy)]
+struct Derivation<'a> {
+    major_key_derivation_mode: &'a str,
+    primary_account_number: &'a str,
+    pan_sequence_number: &'a str,
+    session_derivation_data: emv::SessionDerivationData<'a>,
+    /// The issuer master key for cryptograms the Amex and Visa methods name.
+    authorization_request_key_identifier: Option<&'a str>,
+    /// The current PIN those two methods may name.
+    current_pin: Option<&'a CurrentPinAttributes>,
+    /// The EMV common attribute set, the one member that names how the enciphered PIN
+    /// block is laid out.
+    emv_common: Option<&'a EmvCommonAttributes>,
+}
+
+impl ::std::fmt::Debug for Derivation<'_> {
+    /// Names which derivation method the request asked for and never the card: the
+    /// account number every method carries is marked sensitive by the model, so no
+    /// formatter of this value can put it in a log or a test failure.
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.debug_struct("Derivation")
+            .field("major_key_derivation_mode", &self.major_key_derivation_mode)
+            .field("card", &format_args!("<redacted>"))
+            .field(
+                "names_an_authorization_request_key",
+                &self.authorization_request_key_identifier.is_some(),
+            )
+            .field("names_the_current_pin", &self.current_pin.is_some())
+            .field("names_the_pin_block_layout", &self.emv_common.is_some())
+            .finish()
+    }
+}
+
+/// What `attributes` names, read off the union member the request carried.
+///
+/// Which member carries what is the model's own statement
+/// (`smithy_query(query="shape",shape="DerivationMethodAttributes")`): every method
+/// carries the card and the major key derivation option; the EMV common and Mastercard
+/// methods carry the transaction's application cryptogram and the Amex, Visa and EMV2000
+/// methods its transaction counter, which is the value their session key is diversified
+/// by; the Amex and Visa methods alone name the issuer master key for cryptograms and may
+/// name the current PIN; and the EMV common method alone names how the enciphered PIN
+/// block is laid out.
+fn derivation(attributes: &DerivationMethodAttributes) -> Derivation<'_> {
+    match attributes {
+        DerivationMethodAttributes::EmvCommon(set) => Derivation {
+            major_key_derivation_mode: &set.major_key_derivation_mode,
+            primary_account_number: &set.primary_account_number,
+            pan_sequence_number: &set.pan_sequence_number,
+            session_derivation_data: emv::SessionDerivationData::ApplicationCryptogram(
+                &set.application_cryptogram,
+            ),
+            authorization_request_key_identifier: None,
+            current_pin: None,
+            emv_common: Some(set),
+        },
+        DerivationMethodAttributes::Mastercard(set) => Derivation {
+            major_key_derivation_mode: &set.major_key_derivation_mode,
+            primary_account_number: &set.primary_account_number,
+            pan_sequence_number: &set.pan_sequence_number,
+            session_derivation_data: emv::SessionDerivationData::ApplicationCryptogram(
+                &set.application_cryptogram,
+            ),
+            authorization_request_key_identifier: None,
+            current_pin: None,
+            emv_common: None,
+        },
+        DerivationMethodAttributes::Emv2000(set) => Derivation {
+            major_key_derivation_mode: &set.major_key_derivation_mode,
+            primary_account_number: &set.primary_account_number,
+            pan_sequence_number: &set.pan_sequence_number,
+            session_derivation_data: emv::SessionDerivationData::TransactionCounter(
+                &set.application_transaction_counter,
+            ),
+            authorization_request_key_identifier: None,
+            current_pin: None,
+            emv_common: None,
+        },
+        DerivationMethodAttributes::Amex(set) => Derivation {
+            major_key_derivation_mode: &set.major_key_derivation_mode,
+            primary_account_number: &set.primary_account_number,
+            pan_sequence_number: &set.pan_sequence_number,
+            session_derivation_data: emv::SessionDerivationData::TransactionCounter(
+                &set.application_transaction_counter,
+            ),
+            authorization_request_key_identifier: Some(&set.authorization_request_key_identifier),
+            current_pin: set.current_pin_attributes.as_ref(),
+            emv_common: None,
+        },
+        DerivationMethodAttributes::Visa(set) => Derivation {
+            major_key_derivation_mode: &set.major_key_derivation_mode,
+            primary_account_number: &set.primary_account_number,
+            pan_sequence_number: &set.pan_sequence_number,
+            session_derivation_data: emv::SessionDerivationData::TransactionCounter(
+                &set.application_transaction_counter,
+            ),
+            authorization_request_key_identifier: Some(&set.authorization_request_key_identifier),
+            current_pin: set.current_pin_attributes.as_ref(),
+            emv_common: None,
+        },
+    }
+}
+
+/// The secure messaging session key `key` derives for the card and session `derivation`
+/// names.
+fn session_key(
+    derivation: &Derivation<'_>,
+    key: &crate::state::ResolvedKey,
+) -> Result<Vec<u8>, GenerateMacEmvPinChangeError> {
+    emv::secure_messaging_session_key(
+        derivation.major_key_derivation_mode,
+        &key.key_algorithm,
+        key.material(),
+        derivation.primary_account_number,
+        derivation.pan_sequence_number,
+        derivation.session_derivation_data,
+    )
+    .map_err(cryptogram_refusal)
+}
+
+/// How the script's PIN block is laid out and enciphered.
+#[derive(Debug, Clone, Copy)]
+struct Layout {
+    /// The modelled `EmvEncryptionMode` the block is enciphered in.
+    mode: &'static str,
+    /// Whether the block is padded by ISO/IEC 7816-4 before it is enciphered.
+    padded: bool,
+    /// Whether the PIN block's own length is carried in front of it.
+    length_in_front: bool,
+}
+
+impl Layout {
+    /// `block` laid out for the cipher: its own length in front where the method asks for
+    /// it, then the block, then the ISO/IEC 7816-4 padding — a single `80` byte and zero
+    /// bytes to the next whole cipher block — where it asks for that.
+    fn laid_out(self, block: &[u8]) -> Vec<u8> {
+        let mut data = Vec::with_capacity(block.len() + CIPHER_BLOCK_BYTES);
+        if self.length_in_front {
+            data.push(u8::try_from(block.len()).unwrap_or_default());
+        }
+        data.extend_from_slice(block);
+        if self.padded {
+            data.push(PADDING_MARKER);
+            while !data.len().is_multiple_of(CIPHER_BLOCK_BYTES) {
+                data.push(0);
+            }
+        }
+        data
+    }
+}
+
+/// The layout `derivation` names, or the reason it names none.
+///
+/// The names are matched exactly against the modelled catalogs, so a value one of them
+/// gains later is refused rather than laid out as a neighbouring one.
+fn layout(derivation: &Derivation<'_>) -> Result<Layout, GenerateMacEmvPinChangeError> {
+    // A method whose attributes name no mode, padding or length position carries the one
+    // block the PIN field is, which ECB and CBC under a zero initialization vector
+    // transform alike.
+    let Some(set) = derivation.emv_common else {
+        return Ok(Layout {
+            mode: MODE_ECB,
+            padded: false,
+            length_in_front: false,
+        });
+    };
+    let mode = match set.mode.as_str() {
+        MODE_ECB => MODE_ECB,
+        MODE_CBC => MODE_CBC,
+        other => {
+            return Err(invalid(format!(
+                "Mode {other} is not valid for this operation."
+            )))
+        }
+    };
+    let padded = match set.pin_block_padding_type.as_str() {
+        NO_PADDING => false,
+        ISO_IEC_7816_4 => true,
+        other => {
+            return Err(invalid(format!(
+                "PinBlockPaddingType {other} is not valid for this operation."
+            )))
+        }
+    };
+    let length_in_front = match set.pin_block_length_position.as_str() {
+        LENGTH_POSITION_NONE => false,
+        LENGTH_POSITION_FRONT => true,
+        other => {
+            return Err(invalid(format!(
+                "PinBlockLengthPosition {other} is not valid for this operation."
+            )))
+        }
+    };
+    // "If value is set to FRONT_OF_PIN_BLOCK, then PIN block padding type should be
+    // ISO_IEC_7816_4" (`EmvCommonAttributes$PinBlockLengthPosition`): the length byte is
+    // what makes the padded block readable, so the two members cannot disagree.
+    if length_in_front && !padded {
+        return Err(invalid(format!(
+            "PinBlockPaddingType must be {ISO_IEC_7816_4} when PinBlockLengthPosition is \
+             {LENGTH_POSITION_FRONT}."
+        )));
+    }
+    Ok(Layout {
+        mode,
+        padded,
+        length_in_front,
+    })
+}
+
+/// A request the calling principal's IAM policies do not allow: the modelled
+/// `AccessDeniedException` (HTTP 403), worded by [`crate::service::authorization`].
+fn denied(exception: AccessDeniedException) -> GenerateMacEmvPinChangeError {
+    GenerateMacEmvPinChangeErrorModeled::AccessDeniedException(exception).into()
+}
+
+/// A request this operation cannot serve as asked: the modelled `ValidationException`.
+fn invalid(message: String) -> GenerateMacEmvPinChangeError {
+    GenerateMacEmvPinChangeErrorModeled::ValidationException(ValidationException {
+        message,
+        field_list: None,
+    })
+    .into()
+}
+
+/// The refusal a PIN computation answered, in this operation's own error channel.
+///
+/// A block that carries no PIN of the named format is an inadmissible REQUEST here — this
+/// operation verifies nothing, so there is no failed verification to report — and so is
+/// refused with the reason, as every other refusal of a request is.
+fn refused_pin(refusal: pin::PinRefusal) -> GenerateMacEmvPinChangeError {
+    match refusal {
+        pin::PinRefusal::Invalid(message) | pin::PinRefusal::Unreadable(message) => {
+            invalid(message)
+        }
+    }
+}
+
+/// The refusal an EMV derivation answered, in this operation's own error channel: an
+/// inadmissible request is the modelled `ValidationException`, and key material that
+/// cannot key a derivation its algorithm admits is this emulator's own invariant — the
+/// modelled `InternalServerException` rather than a refusal of the request.
+fn cryptogram_refusal(refusal: emv::CryptogramRefusal) -> GenerateMacEmvPinChangeError {
+    match refusal {
+        emv::CryptogramRefusal::Invalid(message) => invalid(message),
+        emv::CryptogramRefusal::Unusable(message) => {
+            GenerateMacEmvPinChangeErrorModeled::InternalServerException(InternalServerException {
+                message: Some(message),
+            })
+            .into()
+        }
+    }
+}
+
+/// The refusal [`crate::state::resolve_key`] answered, in this operation's own error
+/// channel.
+fn refused(refusal: crate::state::KeyRefusal) -> GenerateMacEmvPinChangeError {
+    match refusal {
+        crate::state::KeyRefusal::NotFound(identifier) => {
+            GenerateMacEmvPinChangeErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    resource_id: Some(identifier),
+                },
+            )
+            .into()
+        }
+        crate::state::KeyRefusal::NotUsable(message) => invalid(message),
+        crate::state::KeyRefusal::Unavailable(message) => {
+            GenerateMacEmvPinChangeErrorModeled::InternalServerException(InternalServerException {
+                message: Some(message),
+            })
+            .into()
+        }
     }
 }

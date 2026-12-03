@@ -63,8 +63,10 @@ const DIVERSIFICATION_DIGITS: usize = 16;
 /// key both the card master key and the session key are.
 const DERIVED_KEY_BYTES: usize = 16;
 
-/// The `KeyAlgorithm` a derived double-length Triple DES key is keyed as.
-const DERIVED_KEY_ALGORITHM: &str = "TDES_2KEY";
+/// The `KeyAlgorithm` a derived double-length Triple DES key is keyed as — the
+/// algorithm every key these derivations produce is keyed under, which is what a caller
+/// runs a cipher or a MAC under once it holds one.
+pub const DERIVED_KEY_ALGORITHM: &str = "TDES_2KEY";
 
 /// The byte of the diversification value the common session key derivation overwrites,
 /// which is what makes the two halves of the session key differ.
@@ -184,6 +186,70 @@ pub fn encryption_session_key(
     )?;
     let cipher = derived_cipher(&master)?;
     Ok(common_session_key(&cipher, &value))
+}
+
+/// What a SECURE MESSAGING session key is diversified by: the one value the payment card
+/// scheme's own attributes carry for the session.
+///
+/// Both forms are the model's own statement of what that value is — "the derivation value
+/// used to derive the ICC session key ... typically the application transaction counter
+/// value padded with zeros or previous ARQC value padded with zeros as per EMV version
+/// 4.3" (`EmvEncryptionAttributes$SessionDerivationData`) — so a scheme whose attributes
+/// carry the transaction's application cryptogram is diversified by that cryptogram, and
+/// one that carries its transaction counter by the counter.
+#[derive(Debug, Clone, Copy)]
+pub enum SessionDerivationData<'a> {
+    /// The `ApplicationCryptogram` of the transaction, which is one derivation block.
+    ApplicationCryptogram(&'a str),
+    /// The `ApplicationTransactionCounter`, padded with zeros to one derivation block.
+    TransactionCounter(&'a str),
+}
+
+/// The session key an EMV SECURE MESSAGING script runs under: an issuer master key for
+/// secure messaging — the confidentiality one (IMK-SMC) or the integrity one (IMK-SMI) —
+/// diversified for the card, then for the session.
+///
+/// The same two-step chain [`session_key`] walks for a cryptogram: the card's own master
+/// key by the option `major_key_derivation_mode` names, then the common session key
+/// derivation over the value `data` carries. The result is the double-length Triple DES
+/// key the script's PIN block is enciphered under, and the one its MAC is computed with,
+/// as the EMV 4.4 Book 2 secure messaging for confidentiality and for integrity define
+/// them.
+pub fn secure_messaging_session_key(
+    major_key_derivation_mode: &str,
+    key_algorithm: &str,
+    material: &[u8],
+    primary_account_number: &str,
+    pan_sequence_number: &str,
+    data: SessionDerivationData<'_>,
+) -> Result<Vec<u8>, CryptogramRefusal> {
+    let master = card_master_key(
+        major_key_derivation_mode,
+        key_algorithm,
+        material,
+        primary_account_number,
+        pan_sequence_number,
+    )?;
+    let value = match data {
+        SessionDerivationData::ApplicationCryptogram(cryptogram) => {
+            decoded_exact("ApplicationCryptogram", cryptogram, DERIVATION_BLOCK_BYTES)?
+        }
+        SessionDerivationData::TransactionCounter(counter) => {
+            diversification_value(counter, None)?
+        }
+    };
+    let cipher = derived_cipher(&master)?;
+    Ok(common_session_key(&cipher, &value))
+}
+
+/// The MAC of an EMV issuer script under the secure messaging integrity session key: the
+/// EMV MAC, eight bytes, over the script's own bytes — the APDU command message data
+/// with the enciphered PIN block appended.
+pub fn issuer_script_mac(
+    session_key: &[u8],
+    script: &[u8],
+) -> Result<Vec<u8>, CryptogramRefusal> {
+    emv_mac(session_key, script)
 }
 
 /// The Authorization Request Cryptogram of `transaction_data` under `session_key`: the

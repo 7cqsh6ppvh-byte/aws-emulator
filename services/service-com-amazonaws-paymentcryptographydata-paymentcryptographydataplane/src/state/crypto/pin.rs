@@ -67,6 +67,13 @@ pub enum PinBlockFormat {
     Iso3,
     /// ISO format 4, "the only one supporting AES encryption".
     Iso4,
+    /// ISO format 2, the offline PIN block of an EMV chip card: the PIN field alone,
+    /// padded with `F`, binding no account number and drawing no fill.
+    ///
+    /// No modelled request member names this format — it is the format this service
+    /// WRITES a PIN into for an EMV issuer script — so [`PinBlockFormat::parse`], which
+    /// maps the modelled names, never answers it.
+    Iso2,
 }
 
 /// How many nibbles the Triple DES formats' fields carry: that cipher's eight-byte
@@ -129,16 +136,18 @@ impl PinBlockFormat {
         match self {
             Self::Iso0 => 0,
             Self::Iso1 => 1,
+            Self::Iso2 => 2,
             Self::Iso3 => 3,
             Self::Iso4 => 4,
         }
     }
 
     /// Whether a block of this format binds the account number — every format but
-    /// format 1, whose PIN field stands alone.
+    /// format 1, whose PIN field stands alone, and format 2, whose PIN field is the
+    /// whole block.
     #[must_use]
     pub fn binds_account_number(self) -> bool {
-        self != Self::Iso1
+        !matches!(self, Self::Iso1 | Self::Iso2)
     }
 
     /// How many bytes one block of this format is.
@@ -174,6 +183,7 @@ impl PinBlockFormat {
         match self {
             Self::Iso0 => "ISO_FORMAT_0",
             Self::Iso1 => "ISO_FORMAT_1",
+            Self::Iso2 => "ISO_FORMAT_2",
             Self::Iso3 => "ISO_FORMAT_3",
             Self::Iso4 => "ISO_FORMAT_4",
         }
@@ -203,7 +213,7 @@ impl PinBlockFormat {
             // nibble, format 3's nibble drawn from 10 to 15, and format 4's `A` pad
             // followed by a drawn second half.
             let nibble = match self {
-                Self::Iso0 => ISO_0_FILL,
+                Self::Iso0 | Self::Iso2 => ISO_0_FILL,
                 Self::Iso1 => generator.random_range(0..=0x0F),
                 Self::Iso3 => generator.random_range(ISO_3_FILL_LOW..=0x0F),
                 Self::Iso4 if field.len() < TDES_BLOCK_NIBBLES => ISO_4_PAD,
@@ -311,7 +321,7 @@ pub fn encrypt_pin_block(
             cipher.encrypt_block(&mut state);
             state
         }
-        PinBlockFormat::Iso1 => {
+        PinBlockFormat::Iso1 | PinBlockFormat::Iso2 => {
             let mut state = bytes_of(&field);
             cipher.encrypt_block(&mut state);
             state
@@ -356,7 +366,7 @@ pub fn decrypt_pin_block(
             cipher.decrypt_block(&mut state);
             state
         }
-        PinBlockFormat::Iso1 => {
+        PinBlockFormat::Iso1 | PinBlockFormat::Iso2 => {
             cipher.decrypt_block(&mut state);
             state
         }
@@ -368,6 +378,17 @@ pub fn decrypt_pin_block(
         }
     };
     format.pin_of(&nibbles_of(&field))
+}
+
+/// The PIN field of `pin` in `format`, as the bytes of one PIN block before it is
+/// encrypted.
+///
+/// The PIN block an EMV issuer script carries is enciphered under a key DERIVED for the
+/// card and the session rather than under a PIN encryption key, and is laid out with the
+/// padding the payment card scheme names, so the field is handed back as bytes for the
+/// caller to lay out and encipher.
+pub fn pin_block_field(format: PinBlockFormat, pin: &str) -> Pin<Vec<u8>> {
+    Ok(bytes_of(&format.pin_field(pin)?))
 }
 
 /// The account number a format that binds one was handed, or the refusal of a request
@@ -800,5 +821,35 @@ mod tests {
                 "case {case:?}: expected a different verification value, got {other:?}"
             );
         }
+    }
+
+    /// RULE: an ISO format 2 PIN block is the PIN field alone — the format's own control
+    /// nibble, the PIN's digit count, its digits and `F` fill to the Triple DES block —
+    /// at every PIN length the model admits, and it binds no account number.
+    #[test]
+    fn an_iso_format_2_block_is_the_pin_field_padded_with_f() {
+        // (case, the PIN, the block its field is)
+        let rows: &[(&str, &str, &str)] = &[
+            ("the shortest PIN the model admits", "1234", "241234FFFFFFFFFF"),
+            ("a PIN of eight digits", "12345678", "2812345678FFFFFF"),
+            (
+                "the longest PIN the model admits",
+                "987654321098",
+                "2C987654321098FF",
+            ),
+        ];
+        for (case, pin, expected) in rows {
+            let field = pin_block_field(PinBlockFormat::Iso2, pin)
+                .unwrap_or_else(|refusal| panic!("case {case:?}: {refusal:?}"));
+            let reached = hex::encode_upper(&field);
+            assert_eq!(
+                reached, *expected,
+                "case {case:?}: expected the field {expected}, got {reached}"
+            );
+        }
+        assert!(
+            !PinBlockFormat::Iso2.binds_account_number(),
+            "case ISO_FORMAT_2: expected a format that binds no account number"
+        );
     }
 }

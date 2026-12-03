@@ -333,6 +333,17 @@ pub const KEY_USAGE_CARD_VERIFICATION: &str = "TR31_C0_CARD_VERIFICATION_KEY";
 /// own documentation requires.
 pub const KEY_USAGE_EMV_APP_CRYPTOGRAMS: &str = "TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS";
 
+/// The `KeyUsage` an EMV issuer master key for secure messaging CONFIDENTIALITY carries,
+/// from the same shape: the IMK-SMC "used to protect the PIN block data in the issuer
+/// script response"
+/// (`GenerateMacEmvPinChange$SecureMessagingConfidentialityKeyIdentifier`).
+pub const KEY_USAGE_EMV_CONFIDENTIALITY: &str = "TR31_E1_EMV_MKEY_CONFIDENTIALITY";
+
+/// The `KeyUsage` an EMV issuer master key for secure messaging INTEGRITY carries, from
+/// the same shape: the IMK-SMI "used to authenticate the issuer script response"
+/// (`GenerateMacEmvPinChange$SecureMessagingIntegrityKeyIdentifier`).
+pub const KEY_USAGE_EMV_INTEGRITY: &str = "TR31_E2_EMV_MKEY_INTEGRITY";
+
 /// The `KeyUsage` a PIN encryption key carries, from the same modelled `KeyUsage`: the
 /// TR-31 PIN encryption key, which is the PEK the PIN data operations encrypt and read
 /// a PIN block under.
