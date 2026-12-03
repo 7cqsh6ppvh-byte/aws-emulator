@@ -301,25 +301,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The version the workgroup SELECTED, which is the engine the session's calculations
+        // run on; resolved once here rather than read off the workgroup at every later read,
+        // and resolved BEFORE the id is minted because the FORM of a `SessionId` follows the
+        // engine line (`crate::state::new_session_id`).
+        let selected_engine_version = work_group
+            .configuration
+            .engine_version
+            .as_ref()
+            .and_then(|version| version.selected_engine_version.clone());
+
         // The session's resources are not acquired yet: the start stores WHEN they are due
         // and every read derives the state from that instant, so the session reaches IDLE
         // whether or not anybody polls it.
         let now = ::std::time::SystemTime::now();
         let mut record = crate::state::SessionRecord::started(
-            crate::state::new_session_id(),
+            crate::state::new_session_id(selected_engine_version.as_deref()),
             input.work_group.clone(),
             notebook_id,
             now,
         );
         record.description = input.description;
         record.notebook_version = input.notebook_version;
-        // The version the workgroup SELECTED, which is the engine the session's calculations
-        // run on; resolved once here rather than read off the workgroup at every later read.
-        record.engine_version = work_group
-            .configuration
-            .engine_version
-            .as_ref()
-            .and_then(|version| version.selected_engine_version.clone());
+        record.engine_version = selected_engine_version;
         record.engine_configuration = Some(input.engine_configuration);
         record.monitoring_configuration = input.monitoring_configuration;
         // What the request ASKED for is kept beside what the session RUNS under: the

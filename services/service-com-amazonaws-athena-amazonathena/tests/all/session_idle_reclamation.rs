@@ -75,7 +75,7 @@ fn given_session(
     let started_at = now
         .checked_sub(started_ago)
         .expect("an instant inside the clock's range");
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let mut record = SessionRecord::started(id.clone(), WORK_GROUP.to_string(), None, started_at);
     record.configuration.session_idle_timeout_in_minutes = configured;
     record.last_activity_at = worked_ago.map(|ago| {

@@ -110,7 +110,7 @@ async fn given_notebook(router: &MultiServiceRouter, name: &str) -> String {
 /// wire. What a session at another point of its lifecycle answers is
 /// `tests/all/session_bound_calculations.rs`.
 fn given_session(engine: &engine::InMemoryEngine, notebook_id: Option<&str>) -> String {
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let started_at = SystemTime::now()
         .checked_sub(WELL_PAST_ANY_RUN)
         .expect("an instant this far back exists");
@@ -422,7 +422,7 @@ async fn a_session_this_service_will_not_act_on_takes_no_calculation() {
     let notebook = given_notebook(&router, "unreachable").await;
 
     let rows: Vec<(&str, String)> = vec![
-        ("an id nothing was started under", state::new_session_id()),
+        ("an id nothing was started under", state::new_session_id(None)),
         ("an id in the short Athena form", "s-0123456789abcdef".to_string()),
         ("the notebook's own id", notebook.clone()),
         ("a single character", "a".to_string()),

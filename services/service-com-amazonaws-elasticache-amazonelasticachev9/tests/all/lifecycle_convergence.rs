@@ -7,10 +7,9 @@
 //! service documents for that phase, and a REPORT issued while the change the clock owes is
 //! still outstanding answers from the record as it stands — the same transient status, and
 //! for a resource on its way out the resource itself, still there and `deleting`. No call of
-//! this service advances a change it has scheduled, and no MUTATING call waits for one: a
-//! report waits an outstanding change out before it answers
-//! ([`state::settled_report_instant`]), which is why every row here holds that change out of
-//! reach, and materialises exactly what the clock had already made due. The clock then
+//! this service advances a change it has scheduled, and no call waits for one: every row
+//! here holds that change out of reach so the transient half cannot race the span, and a
+//! report materialises exactly what the clock had already made due. The clock then
 //! carries the record to its settled state — a status, or the resource's absence — which a
 //! client reads back.
 //!

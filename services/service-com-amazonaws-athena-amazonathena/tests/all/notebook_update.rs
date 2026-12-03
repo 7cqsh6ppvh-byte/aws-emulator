@@ -148,7 +148,7 @@ fn given_session(
     started_at: SystemTime,
     terminated: bool,
 ) -> String {
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let mut record = SessionRecord::started(
         id.clone(),
         WORK_GROUP.to_string(),
@@ -369,7 +369,7 @@ async fn a_notebook_an_active_session_serves_is_written_through_that_session() {
         ("a session serving another notebook", elsewhere.clone()),
         ("a session that was shut down", shut_down),
         ("a session bound to no notebook", unbound),
-        ("an id naming no session", state::new_session_id()),
+        ("an id naming no session", state::new_session_id(None)),
     ];
     for (case, session_id) in &not_a_session_of_this_notebook {
         let mut request = write_of(&served, "{\"cells\": [2]}");

@@ -5,15 +5,18 @@
 //! `StartSession` mints the id, and `GetResourceDashboard` is asked for that session's
 //! interface by an ARN that names it.
 //!
-//! THE RULE UNDER TEST: an identifier this service ISSUES is written in the form this
-//! service's own published contract states for that kind, so every identifier it issues can
-//! be addressed by its own operations. The contract for a session is the expression the
+//! THE RULE UNDER TEST: an identifier this service ISSUES for a session of Athena's APACHE
+//! SPARK line is written in the form this service's own published contract states for that
+//! kind, so every identifier it issues for that line can be addressed by its own operations.
+//! The contract for a session is the expression the
 //! service publishes for the member a dashboard read addresses a session by
 //! ([`state::RESOURCE_ARN_PATTERN`]), whose session segment is `s-` followed by lower-case
-//! alphanumerics — so an ARN naming a session this service has just minted is resolved to
-//! that session rather than refused as a value outside the expression, and the id is inside
-//! the charset the service measures a `SessionId` against ([`state::SESSION_ID_PATTERN`]) as
-//! well.
+//! alphanumerics — so an ARN naming a session this service has just minted on that line is
+//! resolved to that session rather than refused as a value outside the expression, and the id is
+//! inside the charset the service measures a `SessionId` against
+//! ([`state::SESSION_ID_PATTERN`]) as well. Which form each engine line mints, and what the
+//! PySpark line's own form makes of an assembled ARN, is
+//! `tests/all/session_id_form_by_engine_line.rs`.
 //!
 //! The rows differ along what the rule generalises over: which workgroup the session belongs
 //! to, which session of several in one workgroup is named, whether the session was started in
@@ -25,7 +28,7 @@
 
 use serde_json::json;
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, ERROR_CODE_INVALID_INPUT, NOTEBOOK_ID_CONFIG, PYSPARK_ENGINE_VERSION,
+    self, APACHE_SPARK_ENGINE_VERSION, ERROR_CODE_INVALID_INPUT, NOTEBOOK_ID_CONFIG,
     RESOURCE_ARN_NOT_FOUND, RESOURCE_ARN_PATTERN, SESSION_ID_PATTERN,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -49,8 +52,9 @@ const OTHER_WORK_GROUP: &str = "spark-minted-ids-other";
 /// of the test's own is involved — the generator is the service's own minting.
 const MINTS: usize = 256;
 
-/// Create a Spark enabled workgroup: a PySpark engine version, an execution role and an
-/// output location, which is the workgroup Athena documents sessions run in.
+/// Create a Spark enabled workgroup on Athena's Apache Spark line, with an execution role and
+/// an output location — the line whose session ids are written in the form an ARN's session
+/// segment admits, which is what this suite is about.
 async fn given_spark_work_group(router: &MultiServiceRouter, name: &str) {
     let (status, created) = call(
         router,
@@ -58,7 +62,7 @@ async fn given_spark_work_group(router: &MultiServiceRouter, name: &str) {
         &json!({
             "Name": name,
             "Configuration": {
-                "EngineVersion": { "SelectedEngineVersion": PYSPARK_ENGINE_VERSION },
+                "EngineVersion": { "SelectedEngineVersion": APACHE_SPARK_ENGINE_VERSION },
                 "ExecutionRole": "arn:aws:iam::000000000000:role/AthenaSparkExecution",
                 "ResultConfiguration": { "OutputLocation": "s3://athena-spark/minted/" }
             }
@@ -202,7 +206,8 @@ async fn an_arn_naming_a_minted_session_addresses_that_sessions_dashboard() {
 }
 
 /// RULE, over the whole minting rather than the few ids a test starts: EVERY `SessionId` this
-/// service issues is inside both expressions the service publishes about one — the session
+/// service issues for the Apache Spark line is inside both expressions the service publishes
+/// about one — the session
 /// segment of the ARN expression a dashboard read measures its member against, and the charset
 /// a `SessionId` itself is measured against.
 #[tokio::test]
@@ -213,7 +218,7 @@ async fn every_minted_session_id_is_inside_the_published_expressions() {
         ::regex::Regex::new(SESSION_ID_PATTERN).expect("the published id expression compiles");
 
     for mint in 1..=MINTS {
-        let session_id = state::new_session_id();
+        let session_id = state::new_session_id(Some(APACHE_SPARK_ENGINE_VERSION));
         let case = format!("mint {mint} of {MINTS}");
         assert!(
             id_expression.is_match(&session_id),

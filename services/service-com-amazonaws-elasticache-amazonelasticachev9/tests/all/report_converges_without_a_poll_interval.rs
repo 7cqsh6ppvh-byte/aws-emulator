@@ -1,37 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a client that waits for a lifecycle status PAYS for the wait.
+//! What a REPORT of this service answers while the clock still owes a change, and how a
+//! client reaches the settled state.
 //!
-//! The rule under test: a report of this service answers the state the clock owes the
-//! records at the instant it answers, waiting out a change the clock has ALREADY scheduled
-//! within the transition span — so the ONE read a client takes after the mutating call
-//! reports the settled state, and a client polling on an interval of its own never pays
-//! that interval for a transition. The other half of the rule is asserted here too: the
-//! mutating call itself still answers with the transient status that phase carries, and the
-//! state gate that phase closes still refuses the mutation issued straight after it, so the
-//! span is not zero — only a REPORT waits it out. A report does not wait for a change the
-//! clock has NOT scheduled within that span: a record held in its transient phase is
-//! reported as the status it carries, which is what bounds the wait.
+//! The rule under test: a report answers the state the records are in AS OF NOW and waits for
+//! nothing — so the ONE read a client takes straight after a mutating call still reports the
+//! TRANSIENT status that call answered with, because the transition span out-lasts the next
+//! request. The other half of the rule is asserted here too: the state gate that phase closes
+//! refuses the mutation issued straight after the starting call, so the span is not zero. A
+//! client reaches the settled state the way it does against the real service: by POLLING the
+//! matching report until the status it waits for is the one answered.
 //!
-//! Why this is a suite of its own: a client written against AWS waits for a status by
-//! polling the matching report on an AWS-sized interval (tens of seconds). A report that
-//! answered the transient status while the change it is waiting for was already scheduled
-//! would cost that client its whole interval per transition, so a flow chaining several of
-//! them — create a cache, back it up, copy the backup, delete both, tear the cache down —
-//! would take minutes and be indistinguishable from a resource that never settles. What
-//! this suite counts is READS, not seconds: one read per stage, which is a property of the
-//! emulator and not of how fast the host runs.
+//! Why this is a suite of its own: a read that slept until an outstanding change fell due
+//! would hide every transient phase from the caller — the status a create answers with would
+//! be unobservable through the reader that reports it, and the refusals that phase carries
+//! would be unreachable through a flow that reads before it acts. What this suite pins is that
+//! a report is a pure observation of the clock: it neither advances a change nor waits for
+//! one.
 //!
-//! Nothing here sleeps, polls or touches the store except where the bound on the wait is
-//! the subject ([`crate::harness::hold_pending_changes`]). Its companions are
+//! Nothing here sleeps for a span: the transient half holds the outstanding change out of
+//! reach ([`crate::harness::hold_pending_changes`]), and the settled half makes it due
+//! ([`crate::harness::release_pending_changes`]) and looks again under a generous deadline
+//! ([`crate::harness::poll_until`]). Its companions are
 //! [`crate::transient_phase_outlasts_the_next_call`] (the span out-lasts the next MUTATING
-//! call) and [`crate::snapshot_round_trip_convergence_bound`] (the same stages counted from
-//! the due instant the store is driven to).
+//! call) and [`crate::first_read_sees_the_settled_state`] (the first read past a DUE change
+//! reports the settled state).
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::harness::{
-    assert_refusal, hold_pending_changes, params, Emulator, Reply, TEST_NODE_TYPE,
+    assert_refusal, hold_pending_changes, params, poll_until, release_pending_changes, Emulator,
+    Reply, REGION, TEST_NODE_TYPE,
 };
 
 /// What the one read taken after a stage's mutating call must answer.
@@ -50,7 +49,7 @@ enum Settled {
 }
 
 /// One stage: the call that starts work on a resource, the transient status its own answer
-/// carries, and the single read that follows it.
+/// carries, and what the report answers inside the span and once the clock has carried it.
 struct Stage {
     case: &'static str,
     start: &'static str,
@@ -63,19 +62,22 @@ struct Stage {
     read: &'static str,
     read_request: Vec<(String, String)>,
     settled: Settled,
-    /// What that one read must also report, as (element suffix, value) pairs — what the
-    /// stage produced rather than which status it reached.
+    /// What the report must also carry once the stage has settled, as (element suffix, value)
+    /// pairs — what the stage produced rather than which status it reached.
     reports: Vec<(&'static str, &'static str)>,
-    /// How many `NodeSnapshot`s the read must carry, for a stage about a snapshot.
+    /// How many `NodeSnapshot`s the settled read must carry, for a stage about a snapshot.
     node_snapshots: Option<usize>,
 }
 
 /// Drive one stage: the mutating call, then ONE report.
 ///
-/// The mutating call's own answer must carry the transient status, and the single read that
-/// follows it must report the settled state — no second read, no sleep, nothing written to
-/// the store.
-async fn assert_one_read_settles(emulator: &Emulator, stage: &Stage) -> Reply {
+/// The mutating call's own answer must carry the transient status; the report taken while the
+/// change the clock owes is still outstanding must NOT answer the settled state, because a
+/// report waits for nothing; and once that change is made due, the report answers it.
+async fn assert_the_report_shows_the_phase_then_settles(
+    emulator: &Emulator,
+    stage: &Stage,
+) -> Reply {
     let started = emulator.call(stage.start, &stage.start_request).await;
     assert_eq!(
         started.status, 200,
@@ -93,49 +95,89 @@ async fn assert_one_read_settles(emulator: &Emulator, stage: &Stage) -> Reply {
         started.body
     );
 
-    let read = emulator.call(stage.read, &stage.read_request).await;
+    // The change is held out of reach, so what the report answers is about the rule and not
+    // about how fast the host runs: a report of a record the clock still owes a change does
+    // not answer the settled state.
+    hold_pending_changes(emulator);
+    let inside = emulator.call(stage.read, &stage.read_request).await;
     match stage.settled {
         Settled::Reports { path, value } => {
             assert_eq!(
-                (read.status, read.text(path)),
-                (200, Some(value)),
-                "case {:?}: the ONE {} taken after {} must report {value:?} at {path}, got {} \
-                 {}",
+                inside.status, 200,
+                "case {:?}: {} must answer 200 inside the span, got {} {}",
+                stage.case, stage.read, inside.status, inside.body
+            );
+            assert_ne!(
+                inside.text(path),
+                Some(value),
+                "case {:?}: the {} taken inside the span must not report the settled \
+                 {value:?} at {path}, got {}",
                 stage.case,
                 stage.read,
-                stage.start,
-                read.status,
-                read.body
+                inside.body
             );
         }
         Settled::GoneFromPage { path } => {
-            assert_eq!(
-                read.status, 200,
-                "case {:?}: {} must answer 200, got {} {}",
-                stage.case, stage.read, read.status, read.body
-            );
             assert!(
-                read.all(path).is_empty(),
-                "case {:?}: the ONE {} taken after {} must report no {path}, got {}",
+                !inside.all(path).is_empty(),
+                "case {:?}: the {} taken inside the span must still report the resource at \
+                 {path}, got {}",
                 stage.case,
                 stage.read,
-                stage.start,
-                read.body
+                inside.body
             );
         }
-        Settled::Gone { status, code } => {
+        Settled::Gone { .. } => {
             assert_eq!(
-                (read.status, read.error_code()),
-                (status, code),
-                "case {:?}: the ONE {} taken after {} must answer {status} {code}, got {} {}",
-                stage.case,
-                stage.read,
-                stage.start,
-                read.status,
-                read.body
+                inside.status, 200,
+                "case {:?}: the {} taken inside the span must still report the resource, got \
+                 {} {}",
+                stage.case, stage.read, inside.status, inside.body
             );
         }
     }
+
+    // And once the clock has made the change due, the report answers the settled state —
+    // looked for again until it holds, the way a client polls a status out.
+    release_pending_changes(emulator);
+    let read = match stage.settled {
+        Settled::Reports { path, value } => {
+            poll_until(
+                emulator,
+                REGION,
+                stage.case,
+                &format!("{} reporting {value:?} at {path}", stage.read),
+                stage.read,
+                &stage.read_request,
+                |reply| reply.status == 200 && reply.text(path) == Some(value),
+            )
+            .await
+        }
+        Settled::GoneFromPage { path } => {
+            poll_until(
+                emulator,
+                REGION,
+                stage.case,
+                &format!("{} reporting no {path}", stage.read),
+                stage.read,
+                &stage.read_request,
+                |reply| reply.status == 200 && reply.all(path).is_empty(),
+            )
+            .await
+        }
+        Settled::Gone { status, code } => {
+            poll_until(
+                emulator,
+                REGION,
+                stage.case,
+                &format!("{} answering {status} {code}", stage.read),
+                stage.read,
+                &stage.read_request,
+                |reply| (reply.status, reply.error_code()) == (status, code),
+            )
+            .await
+        }
+    };
     for (path, value) in &stage.reports {
         assert_eq!(
             read.text(path),
@@ -159,7 +201,7 @@ async fn assert_one_read_settles(emulator: &Emulator, stage: &Stage) -> Reply {
 }
 
 #[tokio::test]
-async fn one_read_after_a_create_reports_the_resource_ready() {
+async fn a_report_inside_the_span_shows_the_phase_and_the_clock_settles_it() {
     let emulator = Emulator::new();
 
     // The axis: WHICH resource was created, and so which reader a client waits on and which
@@ -247,12 +289,12 @@ async fn one_read_after_a_create_reports_the_resource_ready() {
     ];
 
     for stage in &stages {
-        assert_one_read_settles(&emulator, stage).await;
+        assert_the_report_shows_the_phase_then_settles(&emulator, stage).await;
     }
 }
 
 #[tokio::test]
-async fn the_whole_snapshot_round_trip_costs_one_read_per_stage() {
+async fn the_whole_snapshot_round_trip_is_driven_stage_by_stage() {
     let emulator = Emulator::new();
     let cluster = "round-trip-cache";
     let source = "round-trip-source";
@@ -369,7 +411,7 @@ async fn the_whole_snapshot_round_trip_costs_one_read_per_stage() {
     ];
 
     for stage in &stages[..3] {
-        assert_one_read_settles(&emulator, stage).await;
+        assert_the_report_shows_the_phase_then_settles(&emulator, stage).await;
     }
 
     // Both snapshots are there at once: a copy is a second snapshot, not a second view of
@@ -383,7 +425,7 @@ async fn the_whole_snapshot_round_trip_costs_one_read_per_stage() {
         );
     }
 
-    assert_one_read_settles(&emulator, &stages[3]).await;
+    assert_the_report_shows_the_phase_then_settles(&emulator, &stages[3]).await;
 
     // And the copy outlives its source: deleting the snapshot a copy was taken from takes
     // nothing away from the copy.
@@ -414,7 +456,7 @@ async fn the_whole_snapshot_round_trip_costs_one_read_per_stage() {
     );
 
     for stage in &stages[4..] {
-        assert_one_read_settles(&emulator, stage).await;
+        assert_the_report_shows_the_phase_then_settles(&emulator, stage).await;
     }
 }
 
@@ -431,7 +473,7 @@ struct Gate {
 }
 
 #[tokio::test]
-async fn the_span_a_report_waits_out_still_closes_the_gate_on_the_next_mutation() {
+async fn the_span_the_phase_holds_still_closes_the_gate_on_the_next_mutation() {
     let emulator = Emulator::new();
 
     // The axis: WHICH gate the transient phase closes, over the resources whose create
@@ -517,13 +559,12 @@ async fn the_span_a_report_waits_out_still_closes_the_gate_on_the_next_mutation(
 }
 
 #[tokio::test]
-async fn a_report_does_not_wait_for_a_change_the_clock_has_not_scheduled() {
+async fn a_report_answers_the_phase_a_record_is_in_rather_than_waiting_for_it() {
     let emulator = Emulator::new();
 
-    // The bound on the wait: a report waits out a change the clock has already made due
-    // within the transition span and nothing else, so a record whose due instant lies
-    // beyond it is reported as the status it carries. The axis: WHICH phase is held —
-    // a resource being created, and one on its way out.
+    // A report answers the record as it stands, so a record the clock still owes a change is
+    // reported with the status it carries. The axis: WHICH phase is held — a resource being
+    // created, and one on its way out.
     let created = emulator
         .call(
             "CreateCacheCluster",
@@ -550,7 +591,7 @@ async fn a_report_does_not_wait_for_a_change_the_clock_has_not_scheduled() {
     assert_eq!(
         (held.status, held.text("CacheClusterStatus")),
         (200, Some(state::STATUS_CREATING)),
-        "case a cluster whose change is held beyond the span: the read must report {:?} \
+        "case a cluster the clock still owes its transition: the read must report {:?} \
          rather than wait for it, got {} {}",
         state::STATUS_CREATING,
         held.status,
@@ -573,12 +614,19 @@ async fn a_report_does_not_wait_for_a_change_the_clock_has_not_scheduled() {
         "the serverless cache must be created, got {} {}",
         cache.status, cache.body
     );
-    let ready = emulator
-        .call(
-            "DescribeServerlessCaches",
-            &params(&[("ServerlessCacheName", "held-deleting")]),
-        )
-        .await;
+    // The cache has to be ready before it can be deleted, which it reaches by the clock: the
+    // read is taken again until the status it owes is the one answered, under a deadline far
+    // above the span.
+    let ready = poll_until(
+        &emulator,
+        REGION,
+        "the serverless cache settling at available",
+        "DescribeServerlessCaches reporting the cache ready",
+        "DescribeServerlessCaches",
+        &params(&[("ServerlessCacheName", "held-deleting")]),
+        |reply| reply.text("Status") == Some(state::SERVERLESS_STATUS_AVAILABLE),
+    )
+    .await;
     assert_eq!(
         ready.text("Status"),
         Some(state::SERVERLESS_STATUS_AVAILABLE),
@@ -607,8 +655,8 @@ async fn a_report_does_not_wait_for_a_change_the_clock_has_not_scheduled() {
     assert_eq!(
         (leaving.status, leaving.text("Status")),
         (200, Some(state::SERVERLESS_STATUS_DELETING)),
-        "case a removal held beyond the span: the read must report {:?} rather than wait for \
-         it, got {} {}",
+        "case a removal the clock has not carried yet: the read must report {:?} rather than \
+         wait for it, got {} {}",
         state::SERVERLESS_STATUS_DELETING,
         leaving.status,
         leaving.body

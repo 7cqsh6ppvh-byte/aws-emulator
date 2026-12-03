@@ -153,7 +153,7 @@ async fn given_notebook(router: &MultiServiceRouter, name: &str) -> String {
 /// resources are due after without waiting for it; every call under test is made over the
 /// wire.
 fn given_session(engine: &engine::InMemoryEngine, notebook_id: Option<&str>) -> String {
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let started_at = SystemTime::now()
         .checked_sub(WELL_PAST_ANY_RUN)
         .expect("an instant this far back exists");

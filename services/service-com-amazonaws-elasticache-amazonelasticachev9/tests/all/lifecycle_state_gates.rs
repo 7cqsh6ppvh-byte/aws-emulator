@@ -121,8 +121,8 @@ async fn a_delete_is_refused_in_every_state_it_is_not_accepted_in() {
             // `deleting` while it runs, and the removal is what the clock owes
             // — reached by looking again rather than by waiting a fixed time.
             // The removal is held out of reach for the read that observes the
-            // teardown, because a report waits an OUTSTANDING change out
-            // (`state::settled_report_instant`), and released again for the
+            // teardown, so that read is about the status the record carries, and
+            // released again for the
             // reads that wait the removal out.
             hold_pending_changes(&emulator);
             let tearing_down = describe_cluster(&emulator, &id).await;
@@ -282,9 +282,8 @@ async fn a_second_test_failover_on_the_same_shard_is_refused_while_the_first_is_
             accepted.status, accepted.body
         );
         // The change the clock owes the GROUP is held out of reach while this row is about
-        // what the service answers WHILE the replacement runs: a report waits an
-        // OUTSTANDING change out (`state::settled_report_instant`), so the read below
-        // would otherwise carry the group's own transition through.
+        // what the service answers WHILE the replacement runs, so the read below cannot
+        // race the span and carry the group's own transition through.
         hold_pending_changes(&emulator);
         let after_first = members(&emulator, case, id).await;
 

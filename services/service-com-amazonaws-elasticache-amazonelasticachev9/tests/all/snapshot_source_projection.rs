@@ -520,9 +520,8 @@ async fn a_snapshot_of_a_replication_group_is_refused_by_whether_the_group_can_b
     // Once the clock owes it `available`, the same call is accepted — and the
     // group answers `snapshotting` while the snapshot is being taken, which is
     // one of `ReplicationGroup$Status`'s own values. What the clock owes the
-    // group from that call is held out of reach for the read below, because a
-    // report answers once an outstanding change has fallen due
-    // (`state::settled_report_instant`).
+    // group from that call is held out of reach for the read below, so the read
+    // reports the status the record carries rather than racing the span.
     release_pending_changes(&emulator);
     let taken = emulator
         .call(

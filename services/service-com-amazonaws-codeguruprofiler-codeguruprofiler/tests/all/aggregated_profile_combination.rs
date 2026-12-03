@@ -760,7 +760,7 @@ async fn the_served_combination_records_the_counts_a_frame_metric_reports() {
             &format!(
                 "?startTime={}&endTime={}&targetResolution=PT1H",
                 iso(DAY_START - DAY_START.rem_euclid(HOUR)),
-                iso(DAY_START - DAY_START.rem_euclid(HOUR) + HOUR)
+                iso(DAY_START - DAY_START.rem_euclid(HOUR) + HOUR - 1)
             ),
             std::slice::from_ref(&requested),
         )

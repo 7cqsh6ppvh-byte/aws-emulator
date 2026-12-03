@@ -6,10 +6,9 @@
 //!
 //! The two rules every case here asserts:
 //!
-//! * A series holds one time step per WHOLE aggregation window the requested period's own
-//!   LENGTH holds — the period over the resolution, rounded down — beginning at the window
-//!   the period STARTS in, so a period whose length is not a whole number of steps reports
-//!   the whole ones and not the part step past them. The steps are the aggregation windows
+//! * A series holds one time step per aggregation window the requested period TOUCHES —
+//!   from the window the period STARTS in through the window its END sits in, so both boundary
+//!   instants are reported on. The steps are the aggregation windows
 //!   of the reported resolution aligned to UTC, each reported as the instant it begins, so a
 //!   period whose bounds are not themselves window-aligned still reports on whole windows,
 //!   and a period shorter than one step reports on the one window it sits in.
@@ -28,6 +27,7 @@
 
 use crate::frame_metric_data::{
     assert_value, datum, end_times, frame_metric, frame_metric_data, iso, profile_of,
+    touched_windows,
 };
 use crate::interval_validation::create_group;
 use crate::profile_times::place_receipts;
@@ -152,7 +152,7 @@ fn grid_cases() -> Vec<GridCase> {
             naming: Naming::Bounds,
         },
         GridCase {
-            label: "a period that is not a whole number of steps holds the whole ones",
+            label: "a period that is not a whole number of steps touches the part one too",
             requested: Some("PT1H"),
             step: HOUR,
             offset: 0,
@@ -226,7 +226,7 @@ async fn group_with_a_profile(harness: &Harness, name: &str, received_at: i64) {
 }
 
 #[tokio::test]
-async fn a_series_holds_the_whole_steps_the_period_holds() {
+async fn a_series_holds_every_window_the_period_touches() {
     let harness = Harness::new();
 
     for (index, case) in grid_cases().into_iter().enumerate() {
@@ -249,13 +249,11 @@ async fn a_series_holds_the_whole_steps_the_period_holds() {
             String::from_utf8_lossy(&answer.body)
         );
 
-        // The whole windows the period's own length holds, from the one its start falls in
-        // — which is the one beginning at `DAY_START`, every row's offset being shorter
-        // than its step — each reported as the instant it begins.
-        let windows = (case.length / case.step).max(1);
-        let expected: Vec<i64> = (0..windows)
-            .map(|step| DAY_START + step * case.step)
-            .collect();
+        // The windows the period TOUCHES, from the one its start falls in — which is the
+        // one beginning at `DAY_START`, every row's offset being shorter than its step —
+        // each reported as the instant it begins.
+        let start = DAY_START + case.offset;
+        let expected: Vec<i64> = touched_windows(start, start + case.length, case.step);
         let reported = end_times(&answer);
         assert_eq!(
             reported.len(),
@@ -346,10 +344,10 @@ fn alignment_cases() -> Vec<AlignmentCase> {
 async fn only_a_step_with_metric_data_carries_a_value() {
     let harness = Harness::new();
     // An hour at the finest resolution, starting part-way through a window: the twelve
-    // whole five-minute steps that hour holds, the first of them the window `DAY_START`
-    // begins.
+    // whole five-minute steps that hour holds plus the part window its end sits in, the
+    // first of them the window `DAY_START` begins.
     let start = DAY_START + 100;
-    let steps = usize::try_from(HOUR / FIVE_MINUTES).expect("twelve steps");
+    let steps = touched_windows(start, start + HOUR, FIVE_MINUTES).len();
 
     for (index, case) in alignment_cases().into_iter().enumerate() {
         let label = case.label;
@@ -409,4 +407,227 @@ async fn only_a_step_with_metric_data_carries_a_value() {
             assert_value(&values, step, expected, label);
         }
     }
+}
+
+/// One row of the touched-window table: how a failure names it, the resolution asked for and
+/// its length in seconds, where the period starts relative to the aligned window [`DAY_START`]
+/// opens, and how long the period is.
+struct TouchedCase {
+    label: &'static str,
+    resolution: &'static str,
+    step: i64,
+    offset: i64,
+    length: i64,
+}
+
+/// The touched-window rows. Each pairs a resolution with a period placed inside its windows,
+/// so the table spans where the period's start sits in its window (on the boundary, just past
+/// it, one second short of the next one), the period's length against the resolution (shorter
+/// than one window, exactly one window, several, the longest the operation reports over), and
+/// each of the three resolutions the model's `AggregationPeriod` declares.
+fn touched_cases() -> Vec<TouchedCase> {
+    vec![
+        TouchedCase {
+            label: "twenty minutes aligned to the five-minute windows",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            offset: 0,
+            length: 20 * 60,
+        },
+        TouchedCase {
+            label: "twenty minutes starting just past a five-minute boundary",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            offset: 90,
+            length: 20 * 60,
+        },
+        TouchedCase {
+            label: "twenty minutes starting one second short of a five-minute boundary",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            offset: FIVE_MINUTES - 1,
+            length: 20 * 60,
+        },
+        TouchedCase {
+            label: "a period shorter than one five-minute window",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            offset: 10,
+            length: 30,
+        },
+        TouchedCase {
+            label: "a window-long period straddling two five-minute windows",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            offset: 120,
+            length: FIVE_MINUTES,
+        },
+        TouchedCase {
+            label: "the longest period, aligned to the five-minute windows",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            offset: 0,
+            length: DAY,
+        },
+        TouchedCase {
+            label: "the longest period, one second past the boundary",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            offset: 1,
+            length: DAY,
+        },
+        TouchedCase {
+            label: "two hours aligned to the hourly windows",
+            resolution: "PT1H",
+            step: HOUR,
+            offset: 0,
+            length: 2 * HOUR,
+        },
+        TouchedCase {
+            label: "two hours starting just past an hourly boundary",
+            resolution: "PT1H",
+            step: HOUR,
+            offset: 1_234,
+            length: 2 * HOUR,
+        },
+        TouchedCase {
+            label: "a day aligned to the daily window",
+            resolution: "P1D",
+            step: DAY,
+            offset: 0,
+            length: DAY,
+        },
+        TouchedCase {
+            label: "a day starting just past the daily boundary",
+            resolution: "P1D",
+            step: DAY,
+            offset: HOUR + 1,
+            length: DAY,
+        },
+    ]
+}
+
+/// A series reports exactly the aligned windows of its resolution that the requested period
+/// touches: the first is the window the period's start sits in, the last is the window its end
+/// sits in, each is one window past the one before it, and the window past the last is
+/// untouched — so both boundary instants are reported on, whether or not the period's bounds
+/// are themselves aligned to the resolution.
+#[tokio::test]
+async fn a_series_reports_every_aligned_window_the_period_touches() {
+    let harness = Harness::new();
+
+    for (index, case) in touched_cases().into_iter().enumerate() {
+        let label = case.label;
+        let name = format!("touched-windows-{index}");
+        create_group(&harness, &name).await;
+
+        let start = DAY_START + case.offset;
+        let end = start + case.length;
+        let answer = frame_metric_data(
+            &harness,
+            &name,
+            &format!(
+                "?startTime={}&endTime={}&targetResolution={}",
+                iso(start),
+                iso(end),
+                case.resolution
+            ),
+            &[frame_metric("A", &["RUNNABLE"])],
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {label:?}: expected 200, got {} {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+
+        let expected = touched_windows(start, end, case.step);
+        let reported = end_times(&answer);
+        assert_eq!(
+            reported, expected,
+            "case {label:?}: expected the windows {expected:?}, got {reported:?}"
+        );
+        let gaps: Vec<i64> = reported.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(
+            gaps.iter().all(|gap| *gap == case.step),
+            "case {label:?}: every step must be {} seconds past the one before it, got \
+             {gaps:?}",
+            case.step
+        );
+        assert_eq!(
+            reported.first().copied(),
+            Some(start.div_euclid(case.step) * case.step),
+            "case {label:?}: the first step must be the window the start sits in, got \
+             {reported:?}"
+        );
+        let last = reported
+            .last()
+            .copied()
+            .unwrap_or_else(|| panic!("case {label:?}: a series reports at least one step"));
+        assert!(
+            last <= end,
+            "case {label:?}: the last step must be a window the period reaches, so it cannot \
+             begin after the period's end {end}, got {reported:?}"
+        );
+        assert!(
+            last + case.step > end,
+            "case {label:?}: the window past the last step must not be touched, got \
+             {reported:?} for a period ending at {end}"
+        );
+        let (_, values) = datum(&answer, 0);
+        assert_eq!(
+            values.len(),
+            reported.len(),
+            "case {label:?}: expected one value position per step, got {} for {}: {values:?}",
+            values.len(),
+            reported.len()
+        );
+    }
+}
+
+/// RULE, written out as literal instants rather than through the predictor above: a period of
+/// twenty minutes whose bounds are aligned to the five-minute resolution reports FIVE steps,
+/// each 300 seconds past the one before it — the window its start opens, the three between, and
+/// the window its end opens.
+#[tokio::test]
+async fn an_aligned_twenty_minute_period_reports_five_five_minute_steps() {
+    const WORK_GROUP: &str = "touched-windows-literal";
+    let harness = Harness::new();
+    create_group(&harness, WORK_GROUP).await;
+
+    let start = DAY_START;
+    let end = DAY_START + 20 * 60;
+    let answer = frame_metric_data(
+        &harness,
+        WORK_GROUP,
+        &format!(
+            "?startTime={}&endTime={}&targetResolution=PT5M",
+            iso(start),
+            iso(end)
+        ),
+        &[frame_metric("A", &["RUNNABLE"])],
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        200,
+        "expected 200, got {} {}",
+        answer.status,
+        String::from_utf8_lossy(&answer.body)
+    );
+    let reported = end_times(&answer);
+    assert_eq!(
+        reported,
+        vec![
+            DAY_START,
+            DAY_START + 300,
+            DAY_START + 600,
+            DAY_START + 900,
+            DAY_START + 1_200,
+        ],
+        "expected the five five-minute windows the twenty-minute period reaches into, got \
+         {reported:?}"
+    );
 }

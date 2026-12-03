@@ -677,7 +677,7 @@ async fn associate_ipam_resource_discovery_refuses_what_the_contract_does_not_ad
     .await;
     assert_eq!(
         error_message(&body),
-        format!("The IPAM resource discovery ({unknown_discovery}) does not exist."),
+        format!("The ipam-resource-discovery ID '{unknown_discovery}' does not exist"),
         "the refusal names the discovery the request asked for, got {body}"
     );
     let (_status, body) = invoke(

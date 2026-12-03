@@ -12,9 +12,9 @@
 //! record is settled again by the time the next request arrives, so a mutation AWS refuses
 //! is accepted, and a client's guard against that refusal is never exercised.
 //!
-//! The caller that does NOT meet that phase is a REPORT: it answers once the change the
-//! clock already owes has fallen due ([`state::settled_report_instant`]), so a client
-//! polling a status converges on the read that follows the mutating call. The rows below
+//! A REPORT meets that phase too: it answers from the record as it stands, materialising
+//! only the change the clock has ALREADY made due, and a client polls the matching report
+//! until the status it waits for is the one answered. The rows below
 //! therefore hold the outstanding change out of reach for the read that observes the phase,
 //! and the gate rows — where the next call is a MUTATION, which waits for nothing — are
 //! what assert the span itself.
@@ -139,10 +139,9 @@ async fn assert_phase_outlasts_the_next_call(emulator: &Emulator, phase: &Phase)
         started.text(phase.status_path)
     );
 
-    // The change the clock owes is held out of reach for the read that follows: a REPORT is
-    // the one caller that waits an outstanding change out
-    // ([`state::settled_report_instant`]), so what it answers inside the phase is asserted
-    // on a change the clock has not made due. The span itself is what the gate rows below
+    // The change the clock owes is held out of reach for the read that follows, so what the
+    // report answers inside the phase is asserted on a change the clock has not made due
+    // rather than raced against the span. The span itself is what the gate rows below
     // assert, where the next call is a mutation.
     hold_pending_changes(emulator);
     let read = emulator.call(phase.read, &phase.read_request).await;
@@ -646,8 +645,8 @@ async fn a_migration_in_flight_closes_the_gates_that_follow_it() {
         ),
     );
     // Nothing of the group went: it is still there, and still migrating. What the clock
-    // owes the group is held out of reach for that read, because a report answers once an
-    // outstanding change has fallen due ([`state::settled_report_instant`]).
+    // owes the group is held out of reach for that read, so the read is about the status the
+    // record carries rather than a race with the span.
     hold_pending_changes(&emulator);
     let described = emulator
         .call(

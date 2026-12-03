@@ -199,8 +199,8 @@ async fn a_description_change_is_applied_as_the_modify_answers() {
         // the work is still OUTSTANDING is the one the call answered: a change the service
         // applied as it answered leaves the datastore settled, so a client needs no second
         // read before its next call. What the clock still owes is held out of reach for that
-        // read, because a report answers once an outstanding change has fallen due
-        // (`state::settled_report_instant`).
+        // read, so the read reports the status the record carries rather than racing the
+        // span.
         hold_pending_changes(&emulator);
         let read = emulator
             .call("DescribeGlobalReplicationGroups", &datastore_report())

@@ -748,24 +748,43 @@ impl SessionRegistry {
     }
 }
 
-/// The label every `SessionId` this service mints opens with.
+/// The label a `SessionId` of Athena's APACHE SPARK line opens with.
 ///
-/// A session of this service is written `s-` and then the body: the form the expression this
+/// A session of that line is written `s-` and then the body: the form the expression this
 /// service publishes for an ARN naming a session states for its session segment
 /// ([`RESOURCE_ARN_PATTERN`], whose session segment is `s-` followed by lower-case
-/// alphanumerics), so an ARN naming a session this service minted is an ARN that service's own
+/// alphanumerics), so an ARN naming a session of that line is an ARN this service's own
 /// operations can read. Inside the charset a `SessionId` is measured against as well
 /// ([`SESSION_ID_PATTERN`]).
 pub const SESSION_ID_PREFIX: &str = "s-";
 
-/// A fresh `SessionId`: [`SESSION_ID_PREFIX`] and a version-4 UUID's lower-case hexadecimal
-/// body, well inside the modelled `SessionId` length (1..256), inside the charset this service
-/// measures a `SessionId` against ([`SESSION_ID_PATTERN`]) and inside the session segment of
-/// the ARN expression this service publishes ([`RESOURCE_ARN_PATTERN`]) — so every id this
-/// service issues can be addressed by an ARN of its own. The randomness comes from the
-/// maintained crate rather than being laid out here.
-pub fn new_session_id() -> String {
-    format!("{SESSION_ID_PREFIX}{}", ::uuid::Uuid::new_v4().simple())
+/// A fresh `SessionId` for a session of a workgroup that selected `engine_version`.
+///
+/// The FORM follows the engine line the session runs on — RECORDED behaviour on BOTH lines,
+/// and the reason the two are told apart in one place ([`is_apache_spark_line`]):
+///
+/// * Athena's Apache Spark line writes an id as [`SESSION_ID_PREFIX`] and a version-4 UUID's
+///   lower-case hexadecimal body, which is exactly what the session segment of the ARN
+///   expression this service publishes admits ([`RESOURCE_ARN_PATTERN`]) — so an ARN a client
+///   assembles from such an id is read, and the session's dashboard is served for it. That is
+///   what the recorded `GetResourceDashboard` of a LIVE session of an `Apache Spark version
+///   3.5` workgroup answers: HTTP 200 with a URL, for an ARN whose session segment is
+///   `s-<lower-case alphanumerics>`.
+/// * Every other line — the PySpark line Athena documents its notebooks on among them —
+///   writes an id as a HYPHENATED version-4 UUID, which that session segment does NOT admit:
+///   an ARN assembled from one is outside the published expression, and the recorded
+///   `GetResourceDashboard` of a live session of a `PySpark engine version 3` workgroup is
+///   refused as that constraint rather than resolved.
+///
+/// Both forms are well inside the modelled `SessionId` length (1..256) and inside the charset
+/// this service measures a `SessionId` against ([`SESSION_ID_PATTERN`], which admits the
+/// hyphen), so either id is one every session-addressed operation accepts and reads a session
+/// back by. The randomness comes from the maintained crate rather than being laid out here.
+pub fn new_session_id(engine_version: Option<&str>) -> String {
+    if is_apache_spark_line(engine_version) {
+        return format!("{SESSION_ID_PREFIX}{}", ::uuid::Uuid::new_v4().simple());
+    }
+    ::uuid::Uuid::new_v4().as_hyphenated().to_string()
 }
 
 /// A fresh `ExecutorId`: the UUID `ExecutorsSummary$ExecutorId` documents ("The UUID of the
@@ -1030,7 +1049,7 @@ mod tests {
     /// the clock over.
     fn session(work_group: &str, started_at: SystemTime) -> SessionRecord {
         SessionRecord::started(
-            new_session_id(),
+            new_session_id(Some(APACHE_SPARK_ENGINE_VERSION)),
             work_group.to_string(),
             None,
             started_at,

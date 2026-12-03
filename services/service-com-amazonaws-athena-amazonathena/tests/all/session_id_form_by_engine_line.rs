@@ -6,13 +6,16 @@
 //! `GetResourceDashboard` is the read that measures a session ARN — the id interpolated into it
 //! included — against the character constraint the service publishes for its `ResourceARN`.
 //!
-//! THE RULE UNDER TEST: every `SessionId` this service hands back is of the form that
-//! expression admits for a session ARN's session segment — `s-` followed by lower-case
-//! alphanumerics ([`state::RESOURCE_ARN_PATTERN`]) — so the ARN a client ASSEMBLES from the id
-//! the service just gave it is admitted and resolves to that session's dashboard. The form is
-//! the service's own and does not depend on which engine version the session runs on, and an id
-//! of that form is still inside the charset every session-addressed call measures a `SessionId`
-//! against.
+//! THE RULE UNDER TEST: the form of a minted `SessionId` follows the ENGINE LINE the session's
+//! workgroup selected. Athena's Apache Spark line writes an id as `s-` and lower-case
+//! alphanumerics, which is exactly what the session segment of the published ARN expression
+//! admits ([`state::RESOURCE_ARN_PATTERN`]) — so the ARN a client ASSEMBLES from such an id is
+//! read and resolves to that session's dashboard. Every other line, the PySpark line Athena
+//! documents its notebooks on included, writes an id as a hyphenated UUID, which that session
+//! segment does NOT admit — so an ARN assembled from one is outside the published expression and
+//! a dashboard read of it is refused as the constraint it broke. Either form is inside the
+//! charset every session-addressed call measures a `SessionId` against, so a session of either
+//! line reads back by its own id.
 //!
 //! The rows differ along what the rule generalises over: the engine version the workgroup
 //! selected (both Spark offers the service publishes) and how many sessions of one workgroup are
@@ -21,7 +24,8 @@
 
 use serde_json::json;
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, APACHE_SPARK_ENGINE_VERSION, PYSPARK_ENGINE_VERSION, SESSION_ID_PREFIX,
+    self, APACHE_SPARK_ENGINE_VERSION, ERROR_CODE_INVALID_INPUT, PYSPARK_ENGINE_VERSION,
+    RESOURCE_ARN_PATTERN, SESSION_ID_PREFIX,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -82,10 +86,10 @@ fn session_arn(work_group: &str, session_id: &str) -> String {
     )
 }
 
-/// Whether `session_id` is of the session-segment form a session ARN admits: the prefix this
-/// service mints every id under, followed by one or more lower-case alphanumerics — the class
-/// the published expression states, read off its own text rather than from a second expression
-/// written here.
+/// Whether `session_id` is of the session-segment form a session ARN admits: the prefix the
+/// Apache Spark line mints an id under, followed by one or more lower-case alphanumerics — the
+/// class the published expression states, read off its own text rather than from a second
+/// expression written here.
 fn is_arn_session_segment(session_id: &str) -> bool {
     session_id.strip_prefix(SESSION_ID_PREFIX).is_some_and(|rest| {
         !rest.is_empty()
@@ -95,109 +99,151 @@ fn is_arn_session_segment(session_id: &str) -> bool {
     })
 }
 
-/// RULE: every id a start hands back is of the form a session ARN admits — whichever engine
-/// version the session runs on — and it is still an id every session-addressed call admits.
+/// The sentence a value outside the character constraint the service applies to the member is
+/// refused with: AWS's validation envelope over one clause, naming the member and quoting the
+/// expression — written out here as the wire carries it, with the published expression as its
+/// one variable part.
+fn wire_resource_arn_pattern_refusal() -> String {
+    format!(
+        "1 validation error detected: Value at 'resourceARN' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: {RESOURCE_ARN_PATTERN}"
+    )
+}
+
+/// One row of the engine-line table: how a failure names it, the workgroup, the engine version
+/// it selects, and whether an ARN assembled from a session id of that line is one the published
+/// expression admits.
+struct LineCase {
+    label: &'static str,
+    work_group: &'static str,
+    engine_version: &'static str,
+    /// Whether the minted id is of the form the ARN's session segment admits.
+    arn_addressable: bool,
+}
+
+/// RULE: the minted form follows the engine line — the Apache Spark line mints the form a
+/// session ARN admits, the PySpark line does not — and an id of either form is one every
+/// session-addressed call admits and reads a session back by.
 #[tokio::test]
-async fn every_minted_session_id_is_of_the_form_a_session_arn_admits() {
+async fn the_minted_session_id_form_follows_the_engine_line() {
     let (_engine, router) = engine_and_router();
 
-    // (case, the workgroup, the engine version it selects) — both Spark offers of the catalog.
+    // Both Spark offers of the service's own published catalog.
     let rows = [
-        (
-            "the Apache Spark line",
-            "session-id-apache",
-            APACHE_SPARK_ENGINE_VERSION,
-        ),
-        (
-            "the PySpark line",
-            "session-id-pyspark",
-            PYSPARK_ENGINE_VERSION,
-        ),
+        LineCase {
+            label: "the Apache Spark line",
+            work_group: "session-id-apache",
+            engine_version: APACHE_SPARK_ENGINE_VERSION,
+            arn_addressable: true,
+        },
+        LineCase {
+            label: "the PySpark line",
+            work_group: "session-id-pyspark",
+            engine_version: PYSPARK_ENGINE_VERSION,
+            arn_addressable: false,
+        },
     ];
 
-    for (case, work_group, engine_version) in rows {
-        given_spark_work_group(&router, work_group, engine_version).await;
+    for case in rows {
+        let label = case.label;
+        given_spark_work_group(&router, case.work_group, case.engine_version).await;
         // Two sessions of the same workgroup, so the form is asserted of more than one minted
         // id and two sessions are never handed one id.
-        let first = given_session(&router, work_group).await;
-        let second = given_session(&router, work_group).await;
+        let first = given_session(&router, case.work_group).await;
+        let second = given_session(&router, case.work_group).await;
         assert_ne!(
             first, second,
-            "case {case:?}: two sessions must be minted two ids, got {first:?} twice"
+            "case {label:?}: two sessions must be minted two ids, got {first:?} twice"
         );
 
         for minted in [&first, &second] {
-            assert!(
+            assert_eq!(
                 is_arn_session_segment(minted),
-                "case {case:?}: expected an id of the form a session ARN admits \
-                 ({SESSION_ID_PREFIX} and lower-case alphanumerics), got {minted:?}"
+                case.arn_addressable,
+                "case {label:?}: expected an id the ARN session segment admits = {}, got \
+                 {minted:?}",
+                case.arn_addressable
             );
-            // Whichever id was minted, it is one every session-addressed call admits.
+            // Whichever form was minted, it is one every session-addressed call admits.
             assert!(
                 state::session_id_pattern_refusal::<()>(minted).is_none(),
-                "case {case:?}: the minted id {minted:?} must be inside the charset the \
+                "case {label:?}: the minted id {minted:?} must be inside the charset the \
                  service measures a SessionId against"
             );
             // And the session it names reads back by that id.
             let (status, read) = call(&router, "GetSession", &json!({ "SessionId": minted })).await;
             assert_eq!(
                 status, 200,
-                "case {case:?}: the session {minted:?} must read back, got {status} with {read:?}"
+                "case {label:?}: the session {minted:?} must read back, got {status} with {read:?}"
             );
             assert_eq!(
                 read["SessionId"].as_str(),
                 Some(minted.as_str()),
-                "case {case:?}: the read must report the id it was asked for, got {read:?}"
+                "case {label:?}: the read must report the id it was asked for, got {read:?}"
             );
         }
     }
 }
 
-/// RULE: because the minted form is the one a session ARN admits, the ARN a client assembles
-/// from the id the service just handed it RESOLVES — the dashboard of that session is served —
-/// on either engine line.
+/// RULE: because the Apache Spark line's minted form is the one a session ARN admits, the ARN a
+/// client assembles from the id the service just handed it RESOLVES — the dashboard of that
+/// session is served — while the PySpark line's hyphenated form leaves the assembled ARN outside
+/// the published expression, so the read is refused as that constraint rather than resolved.
 #[tokio::test]
-async fn the_arn_assembled_from_a_minted_id_resolves_to_that_sessions_dashboard() {
+async fn the_arn_assembled_from_a_minted_id_resolves_only_on_the_line_whose_form_it_admits() {
     let (_engine, router) = engine_and_router();
 
-    // (case, the workgroup, the engine version it selects)
     let rows = [
-        (
-            "the Apache Spark line",
-            "dashboard-id-apache",
-            APACHE_SPARK_ENGINE_VERSION,
-        ),
-        (
-            "the PySpark line",
-            "dashboard-id-pyspark",
-            PYSPARK_ENGINE_VERSION,
-        ),
+        LineCase {
+            label: "the Apache Spark line",
+            work_group: "dashboard-id-apache",
+            engine_version: APACHE_SPARK_ENGINE_VERSION,
+            arn_addressable: true,
+        },
+        LineCase {
+            label: "the PySpark line",
+            work_group: "dashboard-id-pyspark",
+            engine_version: PYSPARK_ENGINE_VERSION,
+            arn_addressable: false,
+        },
     ];
 
-    for (case, work_group, engine_version) in rows {
-        given_spark_work_group(&router, work_group, engine_version).await;
-        let session_id = given_session(&router, work_group).await;
-        let arn = session_arn(work_group, &session_id);
+    for case in rows {
+        let label = case.label;
+        given_spark_work_group(&router, case.work_group, case.engine_version).await;
+        let session_id = given_session(&router, case.work_group).await;
+        let arn = session_arn(case.work_group, &session_id);
         let (status, answered) = call(
             &router,
             "GetResourceDashboard",
             &json!({ "ResourceARN": arn }),
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: the dashboard of the session {session_id:?} must be served for the \
-             ARN {arn:?}, got {status} with {answered:?}"
-        );
-        let url = answered["Url"].as_str().unwrap_or_default();
-        assert!(
-            url.starts_with("https://"),
-            "case {case:?}: expected an https address, got {url:?}"
-        );
-        assert!(
-            url.contains(&session_id),
-            "case {case:?}: expected the address to name the session {session_id:?}, got {url:?}"
-        );
+        if case.arn_addressable {
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the dashboard of the session {session_id:?} must be served for \
+                 the ARN {arn:?}, got {status} with {answered:?}"
+            );
+            let url = answered["Url"].as_str().unwrap_or_default();
+            assert!(
+                url.starts_with("https://"),
+                "case {label:?}: expected an https address, got {url:?}"
+            );
+            assert!(
+                url.contains(&session_id),
+                "case {label:?}: expected the address to name the session {session_id:?}, got \
+                 {url:?}"
+            );
+        } else {
+            crate::harness::assert_refusal(
+                label,
+                status,
+                &answered,
+                ERROR_CODE_INVALID_INPUT,
+                &wire_resource_arn_pattern_refusal(),
+            );
+        }
     }
 }
 

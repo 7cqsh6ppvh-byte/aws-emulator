@@ -125,7 +125,7 @@ async fn given_spark_work_group(router: &MultiServiceRouter) {
 /// wire. The seed is checked against the record's own projection, so a mis-seeded row cannot
 /// pass by accident.
 fn given_session(engine: &engine::InMemoryEngine, state: &str) -> String {
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let now = SystemTime::now();
     let long_ago = now
         .checked_sub(WELL_PAST_ANY_RUN)
@@ -312,7 +312,7 @@ async fn a_session_that_cannot_accept_a_calculation_is_refused_naming_its_state(
     // The contrast: an id this account holds no session under names no state, so it takes the
     // sentence this service answers for a reference it will not act on.
     let unknown: Vec<(&str, String)> = vec![
-        ("an id nothing was started under", state::new_session_id()),
+        ("an id nothing was started under", state::new_session_id(None)),
         ("an id in the short Athena form", "s-0123456789abcdef".to_string()),
         ("a single character", "a".to_string()),
     ];

@@ -346,7 +346,7 @@ async fn reported_series(
         &format!(
             "?startTime={}&endTime={}&targetResolution=PT1H",
             iso(metric_window_start()),
-            iso(metric_window_start() + HOUR)
+            iso(metric_window_start() + HOUR - 1)
         ),
         std::slice::from_ref(&requested),
     )

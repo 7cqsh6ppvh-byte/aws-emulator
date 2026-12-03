@@ -133,7 +133,7 @@ async fn given_spark_work_group(router: &MultiServiceRouter) {
 /// Seeding is what lets the table address a running session without waiting for the span a
 /// start's resources are due after; every call below is made over the wire.
 fn given_session(engine: &Arc<engine::InMemoryEngine>) -> String {
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let started_at = SystemTime::now()
         .checked_sub(WELL_PAST_ANY_RUN)
         .expect("an instant this far back exists");

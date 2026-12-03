@@ -632,7 +632,7 @@ async fn a_session_whose_resources_are_not_up_is_refused_for_its_state() {
         let far_off = now
             .checked_add(WELL_PAST_ANY_RUN)
             .expect("an instant this far ahead exists");
-        let id = state::new_session_id();
+        let id = state::new_session_id(None);
         let mut record =
             SessionRecord::started(id.clone(), WORK_GROUP.to_string(), None, long_ago);
         match wanted {

@@ -106,7 +106,7 @@ async fn given_spark_work_group(router: &MultiServiceRouter) {
 /// Seed one running session into `engine`'s store and hand back its `SessionId`, so the suite
 /// does not wait out the span a start's resources are due after.
 fn given_session(engine: &engine::InMemoryEngine) -> String {
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let started_at = SystemTime::now()
         .checked_sub(WELL_PAST_ANY_RUN)
         .expect("an instant this far back exists");

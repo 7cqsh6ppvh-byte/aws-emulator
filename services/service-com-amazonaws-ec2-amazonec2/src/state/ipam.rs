@@ -2001,24 +2001,33 @@ pub fn invalid_ipam_resource_discovery_id_malformed<E>(id: &str) -> Scaffolded<E
     )
 }
 
+/// How an IPAM resource discovery is NAMED in the refusal of an id this account holds no
+/// discovery for: by its `ResourceType` ([`RESOURCE_TYPE_IPAM_RESOURCE_DISCOVERY`]) followed
+/// by `ID`, which is how EC2 words the sentence [`id_not_found_message`] builds — "The
+/// ipam-resource-discovery ID '…' does not exist", the sentence the wire corpus records for a
+/// discovery that does not exist.
+///
+/// The ONE spelling of that name, so every operation that resolves an
+/// `IpamResourceDiscoveryId` words an unknown one identically.
+pub const IPAM_RESOURCE_DISCOVERY_ID_KIND: &str = "ipam-resource-discovery ID";
+
 /// Refuse a well-formed IPAM resource discovery id this account holds no discovery for: HTTP
 /// 400 `InvalidIpamResourceDiscoveryId.NotFound`.
 ///
-/// The wording is this resource's own — "The IPAM resource discovery (…) does not exist.",
-/// the parenthesised sentence the IPAM family's refusals take
-/// ([`invalid_ipam_id_not_found`], [`invalid_ipam_scope_id_not_found`]), naming the resource
-/// in prose and the id the REQUEST sent. That is why it is built here rather than through
-/// [`id_not_found`], whose sentence names the resource by its type token and quotes the id
-/// instead. The id is named the way every refusal of this crate that quotes a caller's value
-/// names one ([`echoed_resource_id`]).
+/// The wording is the sentence [`id_not_found`] builds around
+/// [`IPAM_RESOURCE_DISCOVERY_ID_KIND`] — the resource named by its type token, and the id the
+/// REQUEST sent quoted after it — which is what the recorded refusals of every operation that
+/// resolves an `IpamResourceDiscoveryId` carry. NOT the parenthesised prose other members of
+/// the IPAM family take ([`invalid_ipam_id_not_found`], [`invalid_ipam_scope_id_not_found`]):
+/// which sentence a resource's refusal words is a fact of that resource, read off its own
+/// recorded refusal. The id is bounded the way every refusal of this crate that quotes a
+/// caller's value bounds one ([`echoed_resource_id`], applied inside
+/// [`id_not_found_message`]).
 pub fn invalid_ipam_resource_discovery_id_not_found<E>(id: &str) -> Scaffolded<E> {
-    Scaffolded::service_error(
+    id_not_found(
         INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND,
-        400,
-        format!(
-            "The IPAM resource discovery ({}) does not exist.",
-            echoed_resource_id(id)
-        ),
+        IPAM_RESOURCE_DISCOVERY_ID_KIND,
+        id,
     )
 }
 

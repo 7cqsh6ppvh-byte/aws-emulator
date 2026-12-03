@@ -18,8 +18,8 @@
 //!    class — `Specified rule does not exist or cannot be deleted` — which is invariant: it
 //!    names neither the network nor the endpoint, whatever the request asked to revoke.
 //! 3. A well-formed `IpamResourceDiscoveryId` the account holds no discovery for is refused
-//!    `InvalidIpamResourceDiscoveryId.NotFound` in that resource's own sentence — `The IPAM
-//!    resource discovery (<id>) does not exist.` — whichever operation resolved the id.
+//!    `InvalidIpamResourceDiscoveryId.NotFound` in that resource's own sentence — `The
+//!    ipam-resource-discovery ID '<id>' does not exist` — whichever operation resolved the id.
 //!
 //! The rows differ along what the rules generalise over: the state the endpoint was in before
 //! it was taken down and WHICH operation names the gone id (rule 1), how the grant is absent —
@@ -403,14 +403,16 @@ async fn an_absent_ipam_resource_discovery_is_refused_in_aws_words() {
         "the discovery the account holds must be reported, got {status} with body {body}"
     );
 
-    // Two ids of this resource's own form that the account holds nothing under: the all-zero
-    // one and a shorter run of hex digits — the id length is not part of what makes a value
-    // readable here, so both are looked up and both are absent.
+    // Three ids of this resource's own form that the account holds nothing under: the
+    // all-zero one, the 17-hex-digit length EC2 mints ids at, and a shorter run of hex
+    // digits — the id length is not part of what makes a value readable here, so each is
+    // looked up and each is absent.
     for absent in [
         "ipam-res-disco-0000000000000000",
+        "ipam-res-disco-0a1b2c3d4e5f60718",
         "ipam-res-disco-0a1b2c3d",
     ] {
-        let expected = format!("The IPAM resource discovery ({absent}) does not exist.");
+        let expected = format!("The ipam-resource-discovery ID '{absent}' does not exist");
         for (action, fields, id_field) in discovery_id_operations() {
             let case = format!("{absent} named by {action}");
             let mut params = vec![param(id_field, absent)];

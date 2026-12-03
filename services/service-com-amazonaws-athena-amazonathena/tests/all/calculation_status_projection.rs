@@ -98,7 +98,7 @@ fn given_seeded_calculation(engine: &engine::InMemoryEngine, row: &Row) -> Strin
 
     let mut record = CalculationRecord::submitted(
         state::new_calculation_execution_id(),
-        state::new_session_id(),
+        state::new_session_id(None),
         WORK_GROUP.to_string(),
         "print('seeded')".to_string(),
         long_ago,
@@ -394,7 +394,7 @@ async fn the_status_read_observes_the_step_the_clock_owes() {
     // step falls due and RUNNING from then on, and reaches no terminal state at all.
     let mut record = CalculationRecord::submitted(
         state::new_calculation_execution_id(),
-        state::new_session_id(),
+        state::new_session_id(None),
         WORK_GROUP.to_string(),
         "print('owed')".to_string(),
         SystemTime::now(),

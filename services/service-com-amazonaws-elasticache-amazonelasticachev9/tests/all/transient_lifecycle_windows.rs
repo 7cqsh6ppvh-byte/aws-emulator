@@ -239,8 +239,7 @@ async fn a_gated_mutation_is_refused_while_the_resource_is_still_being_created()
     for row in &rows {
         let created = accepted(&emulator, row.case, row.create, &row.create_request).await;
         // The change the create left the clock owing is held out of reach from here: this
-        // row is about the WINDOW that create opened, and a report answers once an
-        // OUTSTANDING change has fallen due (`state::settled_report_instant`), so what the
+        // row is about the WINDOW that create opened, so what the
         // reads below answer is asserted on a change the clock has not made due rather
         // than on how fast the host runs.
         hold_pending_changes(&emulator);
@@ -502,8 +501,7 @@ async fn an_immediate_scale_out_is_observable_while_it_runs_and_converges_on_the
     );
     // The change the clock owes is held out of reach from here, so what a read answers
     // inside the window the change opened is about the WINDOW and not about how fast the
-    // host runs: a report answers once an OUTSTANDING change has fallen due
-    // (`state::settled_report_instant`).
+    // host runs.
     hold_pending_changes(&emulator);
     let polled = emulator.call("DescribeCacheClusters", &read).await;
     assert_eq!(
@@ -701,8 +699,8 @@ async fn a_teardown_is_observable_before_the_name_answers_its_not_found_fault() 
         // status, and a read taken while the removal is still OUTSTANDING reports the record
         // as it stands rather than the resource's absence — which is what lets a client log
         // what it took away, and tell "the delete has begun" from "this name was never
-        // mine". The removal is held out of reach for that read, because a report answers
-        // once an outstanding change has fallen due (`state::settled_report_instant`).
+        // mine". The removal is held out of reach for that read, so what it reports is the
+        // record as it stands rather than a race with the span.
         let deleted = accepted(&emulator, row.case, row.delete, &row.delete_request).await;
         assert_eq!(
             deleted.text(row.delete_status_path),

@@ -1087,8 +1087,7 @@ async fn delete_reports_the_cluster_deleting_and_removes_it() {
     // The delete BEGINS the teardown: the cluster is reported `deleting` while
     // it runs, and the removal is what the clock owes — reached by looking
     // again rather than by waiting a fixed time. The removal is held out of
-    // reach first, because a report waits an OUTSTANDING change out
-    // (`state::settled_report_instant`): what the teardown reports while it is
+    // reach first, so what the teardown reports while it is
     // still owed is asserted on a change the clock has not made due.
     hold_pending_changes(&emulator);
     let tearing_down = describe_cluster(&emulator, "doomed").await;

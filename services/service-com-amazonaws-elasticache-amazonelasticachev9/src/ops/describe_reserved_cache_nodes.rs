@@ -245,15 +245,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             offering_type,
         };
 
-        // A report answers the state the clock owes the records at the instant it
-        // answers: a change the clock has ALREADY made due within the span is
-        // waited out first (`crate::state::settled_report_instant`), so a client
-        // polling this report observes the settled state on the read that FOLLOWS
-        // the mutating call rather than one polling interval later, and the one
-        // write this report makes is materialising what had fallen due by then. It
-        // advances nothing: a due instant held beyond that span is not waited for,
-        // and the record is reported as the transient status it carries.
-        let now = crate::state::settled_report_instant(&state).await;
+        // A report answers the state the clock owes the records AS OF NOW, and waits
+        // for nothing: a change the clock has not made due yet is still outstanding,
+        // so a caller acting straight after the call that started it meets the
+        // transient status that call answered with, and the state gates that phase
+        // carries. The one write this report makes is materialising what has ALREADY
+        // fallen due, which is what the next caller would have found anyway; it
+        // advances nothing.
+        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         store.settle_all(now);
 

@@ -147,7 +147,7 @@ async fn given_notebook(router: &MultiServiceRouter, name: &str) -> String {
 /// Seeding through this service's own [`SessionRecord`] is what puts the session past the span
 /// its resources are due after without waiting for it; every call below is made over the wire.
 fn given_session(engine: &engine::InMemoryEngine, notebook_id: &str) -> String {
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let started_at = SystemTime::now()
         .checked_sub(WELL_PAST_ANY_RUN)
         .expect("an instant this far back exists");
@@ -563,7 +563,7 @@ async fn a_session_this_account_holds_none_under_lists_nothing() {
 
     // The rows differ along the SHAPE of an id that names no session of this account.
     let rows: Vec<(&str, String)> = vec![
-        ("an id nothing was started under", state::new_session_id()),
+        ("an id nothing was started under", state::new_session_id(None)),
         (
             "an id in the short Athena form",
             "s-0123456789abcdef".to_string(),

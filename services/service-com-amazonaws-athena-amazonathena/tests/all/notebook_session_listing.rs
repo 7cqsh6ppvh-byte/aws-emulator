@@ -136,7 +136,7 @@ fn given_session(
     started_at: SystemTime,
     lifecycle: Lifecycle,
 ) -> String {
-    let id = state::new_session_id();
+    let id = state::new_session_id(None);
     let mut record = SessionRecord::started(
         id.clone(),
         WORK_GROUP.to_string(),
