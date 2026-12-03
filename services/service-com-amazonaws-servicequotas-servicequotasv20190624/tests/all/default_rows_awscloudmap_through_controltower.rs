@@ -142,7 +142,10 @@ const ROWS: &[Row] = &[
         2_000.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of service instances that you can register using the same \
+             namespace.",
+        ),
     ),
     row(
         "AWSCloudMap",
@@ -336,7 +339,10 @@ const ROWS: &[Row] = &[
         120.0,
         "None",
         false,
-        None,
+        Some(
+            "The number of days that the data in the home directory will be retained after a \
+             shell was last accessed.",
+        ),
     ),
     row(
         "cloudshell",
@@ -345,7 +351,10 @@ const ROWS: &[Row] = &[
         10.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of concurrent shells that you can run at the same time in this \
+             account in the current Region.",
+        ),
     ),
     // The ONE metered row of this table: the CloudWatch Omni credit plane, published over
     // an hourly window and metered by the credits-used series of its own plane.

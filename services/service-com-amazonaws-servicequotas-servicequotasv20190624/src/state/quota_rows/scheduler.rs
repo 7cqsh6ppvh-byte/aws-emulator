@@ -47,17 +47,45 @@ fn scheduler_adjustable_request_rate(api_name: &str, requests_per_second: f64) -
     scheduler_request_rate(api_name, requests_per_second).describe(&described)
 }
 
+/// One such rate quota that Scheduler publishes WITHOUT a window and WITHOUT a usage
+/// metric: the class's name and sentence, and no other member.
+///
+/// SOURCE: the recorded default-quota listing of `scheduler`, whose rows for the
+/// schedule-GROUP writes and the tagging operations carry the class's `<api> request rate`
+/// name and its throttle sentence but neither a `Period` nor a `UsageMetric`, unlike the
+/// rows [`scheduler_request_rate`] builds. The window and the `AWS/Usage` series are
+/// published per row, so a row the listing publishes without them publishes none rather
+/// than the class's.
+fn scheduler_unmetered_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
+    quota(format!("{api_name} request rate"), requests_per_second).describe(
+        &interval_rate_description(SCHEDULER_USAGE_SERVICE, api_name),
+    )
+}
+
 /// The `Description` Amazon EventBridge Scheduler publishes for the TAG-LISTING rate,
-/// which is the one rate row this service words as what the operation DOES rather than
+/// which is one of the rate rows this service words as what the operation DOES rather than
 /// with the class's throttle sentence.
 ///
 /// SOURCE: the recorded default-quota listing of `scheduler`, which carries exactly this
 /// sentence under the code that rate is published on. It is therefore an EXCEPTION to the
 /// rate class's wording ([`interval_rate_description`]) rather than a drift from it: this
-/// one row is published as the recording words it, and every other rate row of the service
-/// is built by the class's constructor.
+/// row is published as the recording words it, and every rate row of the service whose
+/// throttle sentence that listing carries is built by the class's constructor.
 const SCHEDULER_TAG_LISTING_DESCRIPTION: &str =
     "Lists the tags associated with the Scheduler resource.";
+
+/// The `Description` Amazon EventBridge Scheduler publishes for the TAG-WRITING rate,
+/// which is worded the way the tag-listing rate above is: by what the operation does to
+/// the Scheduler resource, as the recorded listing states it, rather than with the rate
+/// class's throttle sentence. The three tagging rates of this service are the rows worded
+/// this way.
+const SCHEDULER_TAG_WRITING_DESCRIPTION: &str =
+    "Assigns one or more tags (key-value pairs) to the specified Scheduler resource.";
+
+/// The `Description` of the TAG-REMOVING rate, the counterpart of
+/// [`SCHEDULER_TAG_WRITING_DESCRIPTION`].
+const SCHEDULER_TAG_REMOVING_DESCRIPTION: &str =
+    "Removes one or more tags from the specified Scheduler resource.";
 
 /// The `Description` Amazon EventBridge Scheduler publishes for its INVOCATION throttle:
 /// what an invocation is, what the service does with the invocations over the limit, and
@@ -80,7 +108,8 @@ const SCHEDULER_INVOCATION_DESCRIPTION: &str =
 /// names which quota, for the rate each is published at and for the sentence published
 /// under each: the account's schedule and schedule-group planes and the service's
 /// invocation rate beside a per-API request rate for each
-/// throttled operation. The rest of the service's published catalog names no quota this
+/// throttled operation, the schedule-group writes and the tagging operations among them.
+/// The rest of the service's published catalog names no quota this
 /// catalog can cite under the remaining codes that listing reports, so those rows are
 /// left to the default-quota-set gap rather than published under a guessed binding (see
 /// [`super::descriptive_quota_code`]).
@@ -89,6 +118,21 @@ pub(in crate::state) fn scheduler_quotas() -> Vec<QuotaRow> {
         // The SCHEDULE-GROUP rate of the account's groups, published at the rate the
         // recorded listing states for it.
         scheduler_request_rate("ListScheduleGroups", 10.0).code("L-03C881B9"),
+        // The schedule-GROUP WRITE rates, published at the rate the recorded listing
+        // states for the group plane and without the window or the usage metric the
+        // schedule rates beside them carry.
+        scheduler_unmetered_request_rate("CreateScheduleGroup", 10.0).code("L-21ED5C4A"),
+        scheduler_unmetered_request_rate("DeleteScheduleGroup", 10.0).code("L-4F80D7BE"),
+        // The TAGGING rates, which this service publishes far below every other rate it
+        // carries — one request per second each — and, like the group writes above,
+        // without a window or a usage metric of their own. Both are worded the way the
+        // tag-LISTING rate is: by what the operation does.
+        scheduler_unmetered_request_rate("TagResource", 1.0)
+            .code("L-E7A3E659")
+            .describe(SCHEDULER_TAG_WRITING_DESCRIPTION),
+        scheduler_unmetered_request_rate("UntagResource", 1.0)
+            .code("L-44A0C1A0")
+            .describe(SCHEDULER_TAG_REMOVING_DESCRIPTION),
         // The TAG-listing rate, which the service publishes far below every other rate
         // beside it and words as what the operation does rather than with the class's
         // throttle sentence.

@@ -40,12 +40,14 @@ fn secrets_manager_request_rate(api_name: &str, requests_per_second: f64) -> Quo
     .describe(&secrets_manager_rate_description(api_name, false))
 }
 
-/// One rate Secrets Manager publishes over SEVERAL operations at once: `Combined rate of
-/// <apis> API requests`.
+/// One rate Secrets Manager publishes under a COMBINED name: `Combined rate of <apis>
+/// API requests`.
 ///
 /// No single operation's call count meters such a rate, so the row carries the window and
 /// the sentence of the class ([`secrets_manager_rate_description`]) and no usage metric.
-/// `apis` is the operation list as the service publishes it, serial comma included.
+/// `apis` is the operation list as the service publishes it, serial comma included — and
+/// for the one row AWS publishes under this name over a SINGLE operation, that one
+/// operation's name.
 fn secrets_manager_combined_rate(apis: &str, requests_per_second: f64) -> QuotaRow {
     quota(format!("Combined rate of {apis} API requests"), requests_per_second)
         .period(1, "SECOND")
@@ -58,16 +60,29 @@ fn secrets_manager_combined_rate(apis: &str, requests_per_second: f64) -> QuotaR
 /// (the "Quotas for AWS Secrets Manager" page of the AWS Secrets Manager User Guide),
 /// and the recorded default-quota listing of that code for which `QuotaCode` names
 /// which quota, for the sentence published under each and for the adjustability of
-/// each: this service publishes its request rates, and the secret and secret-value
-/// planes beside them, as NOT adjustable, which is why every row below is fixed. Three of
-/// the rates are published as a COMBINED rate over several operations at once, so no
-/// single operation's call count meters them. The rest of the
+/// each: this service publishes its request rates, and the secret, secret-value,
+/// resource-policy, staging-label and version planes beside them, as NOT adjustable,
+/// which is why every row below is fixed. Five of
+/// the rates are published under a COMBINED name, four of them over several operations at
+/// once and one over a single operation, and none of the five is metered by one
+/// operation's call count; the rest are published one per operation, which between them
+/// is every operation this service throttles. The rest of the
 /// service's published catalog names no quota this catalog can cite under the remaining
 /// codes that listing reports, so those rows are left to the default-quota-set gap
 /// rather than published under a guessed binding (see
 /// [`super::descriptive_quota_code`]).
 pub(in crate::state) fn secretsmanager_quotas() -> Vec<QuotaRow> {
     vec![
+        // The STAGING-LABEL plane of one secret, counted across every version of it: a
+        // count rather than a rate, which the recorded listing publishes under this code
+        // as not adjustable at the figure it states, worded by what the figure counts.
+        quota("Staging labels attached across all versions of a secret", 20.0)
+            .code("L-06876EE2")
+            .fixed()
+            .describe(
+                "The maximum number of staging labels attached across all versions of a \
+                 secret.",
+            ),
         secrets_manager_request_rate("GetSecretValue", 10_000.0)
             .code("L-2D877201")
             .fixed(),
@@ -99,11 +114,56 @@ pub(in crate::state) fn secretsmanager_quotas() -> Vec<QuotaRow> {
         secrets_manager_request_rate("GetRandomPassword", 50.0)
             .code("L-6A9CA93A")
             .fixed(),
+        // The VERSION plane of one secret: a count of the versions it may hold, published
+        // under this code as not adjustable, over no window at all, and worded as the
+        // versions ONE secret may have rather than as a per-account plane.
+        quota("Versions per secret", 100.0)
+            .code("L-7823223D")
+            .fixed()
+            .describe("The maximum number of versions of a secret."),
+        // The RESOURCE-POLICY plane: the length of the permissions policy one secret may
+        // carry, which the recorded listing publishes under this code as not adjustable
+        // at the figure and with the sentence it states for it — a count of CHARACTERS,
+        // which is why the row stays unitless rather than measured in bytes the way the
+        // secret-value size is.
+        quota("Resource-based policy length", 20_480.0)
+            .code("L-7AA14F8F")
+            .fixed()
+            .describe(
+                "The maximum number of characters in a resource-based permissions policy \
+                 attached to a secret.",
+            ),
+        // The VERSION-LISTING rate, published under this code at the rate the recorded
+        // listing states for it.
+        secrets_manager_request_rate("ListSecretVersionIds", 50.0)
+            .code("L-7DA53705")
+            .fixed(),
+        // The RESTORE rate: the one rate of this service that AWS publishes under a
+        // COMBINED name over a SINGLE operation — `Combined rate of RestoreSecret API
+        // requests` — while wording it with the single-operation sentence of the rate
+        // class. The name and the sentence are published facts of this row rather than
+        // two forms of one rule, so the row takes the combined constructor for its name
+        // and window and states the sentence the listing carries under this code. Like the
+        // other combined rows it publishes no usage metric.
+        secrets_manager_combined_rate("RestoreSecret", 50.0)
+            .code("L-7E29BE3F")
+            .fixed()
+            .describe(&secrets_manager_rate_description("RestoreSecret", false)),
         // The ROTATION plane's combined rate, which the recorded listing publishes under
         // this code over the two operations that start and stop a rotation.
         secrets_manager_combined_rate("RotateSecret and CancelRotateSecret", 50.0)
             .code("L-8679C9D9")
             .fixed(),
+        // The WRITE plane's combined rate, which the recorded listing publishes under this
+        // code over the six operations that change a secret's value, its staging labels or
+        // its replication, at the rate it states for it.
+        secrets_manager_combined_rate(
+            "PutSecretValue, RemoveRegionsFromReplication, ReplicateSecretToRegion, \
+             StopReplicationToReplica, UpdateSecret, and UpdateSecretVersionStage",
+            50.0,
+        )
+        .code("L-8D63BBB6")
+        .fixed(),
         secrets_manager_combined_rate(
             "DeleteResourcePolicy, GetResourcePolicy, PutResourcePolicy, and \
              ValidateResourcePolicy",

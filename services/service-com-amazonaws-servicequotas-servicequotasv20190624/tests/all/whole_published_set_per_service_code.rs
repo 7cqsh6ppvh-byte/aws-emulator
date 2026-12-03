@@ -111,7 +111,10 @@ const ROWS: &[Row] = &[
         2_000.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of service instances that you can register using the same \
+             namespace.",
+        ),
     ),
     row(
         "AWSCloudMap",

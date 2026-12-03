@@ -26,9 +26,9 @@ use super::*;
 /// Each row publishes the sentence this service words that quota with: the three
 /// discovery rates are worded as the rate one account may call that operation at, so one
 /// constructor words them ([`discovery_rate_sentence`]), and the counted planes are
-/// worded per plane. The per-NAMESPACE instance plane is the one row whose sentence is
-/// not among the data available here, so it publishes none rather than wording of this
-/// catalog's own — a sentence invented here would be published as AWS's.
+/// worded per plane — the per-NAMESPACE plane by the SERVICE INSTANCES it may hold, the
+/// per-service plane by the instances registered under one service, each as the recorded
+/// listing words that plane.
 pub(in crate::state) fn aws_cloud_map_quotas() -> Vec<QuotaRow> {
     vec![
         // The revision-aware discovery call has a rate of its own, beside the two planes
@@ -71,11 +71,15 @@ pub(in crate::state) fn aws_cloud_map_quotas() -> Vec<QuotaRow> {
                 "The maximum number of custom attributes that you can specify when you \
                  register an instance.",
             ),
-        // The per-NAMESPACE instance plane, at the limit AWS publishes for it. Its
-        // sentence is not among the data available here — the per-service plane's names
-        // the service, not the namespace, so it is not this row's — so the row publishes
-        // none rather than one worded here.
-        quota("Instances per namespace", 2000.0).code("L-D95E8A57"),
+        // The per-NAMESPACE instance plane, at the limit AWS publishes for it, worded by
+        // the SERVICE INSTANCES one namespace may hold — its own sentence rather than the
+        // per-service plane's, which names the service instead of the namespace.
+        quota("Instances per namespace", 2000.0)
+            .code("L-D95E8A57")
+            .describe(
+                "The maximum number of service instances that you can register using the \
+                 same namespace.",
+            ),
     ]
 }
 
