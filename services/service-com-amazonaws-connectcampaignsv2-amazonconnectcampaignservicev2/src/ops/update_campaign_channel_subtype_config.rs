@@ -15,9 +15,15 @@
 //! exactly as the first call left it.
 //!
 //! Every member of `ChannelSubtypeConfig` is optional, so a config configuring no
-//! channel at all is a legal body: the campaign is then configured for no channel, which
-//! the record carries as no `channelSubtypeConfig` at all — the same state
-//! `DeleteCampaignChannelSubtypeConfig` leaves behind when the last channel block goes.
+//! channel at all is a body the wire takes — and a bad request: a campaign is
+//! configured for the channels its config holds a block for, so one holding none
+//! configures no channel, which is refused with HTTP 400 `ValidationException` and the
+//! fixed `crate::state::CHANNEL_SUBTYPE_REQUIRED_MESSAGE` before anything is written.
+//! That is the emptiness test `DeleteCampaignChannelSubtypeConfig` refuses the removal
+//! of a campaign's LAST channel block by, applied to the whole config this call
+//! replaces it with, so neither writer of the member leaves a campaign configured for
+//! no channel. Judged before the campaign is looked up: a request carrying such a
+//! config is a bad request whether or not the campaign exists.
 //!
 //! The campaign's lifecycle state is not consulted: unlike the sibling configuration
 //! updates (`UpdateCampaignCommunicationTime`, `UpdateCampaignCommunicationLimits`),
@@ -190,6 +196,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A campaign is configured for the channels its channel-subtype config holds a
+        // block for, so a config holding none configures no channel at all: that is a
+        // bad request, refused with the fixed sentence every refusal of this kind reads
+        // and with nothing written — the same emptiness test the removal of a campaign's
+        // last block is refused by. Answered before the campaign is looked up: such a
+        // request is a bad request whether or not the campaign exists.
+        if let Some(message) =
+            crate::state::channel_subtype_config_violation(Some(&input.channel_subtype_config))
+        {
+            return Err(
+                UpdateCampaignChannelSubtypeConfigErrorModeled::ValidationException(
+                    ValidationException {
+                        message: message.to_string(),
+                        x_amz_error_type: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 UpdateCampaignChannelSubtypeConfigErrorModeled::InternalServerException(
@@ -227,10 +253,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one structure, so this is a replacement and not a merge: a channel the new
         // config leaves out is a channel the campaign is no longer configured for,
         // which is what `DescribeCampaign` and `ListCampaigns`' derived
-        // `channelSubtypes` report from then on. Every member of the config is
-        // optional, so the request can carry one configuring no channel at all; the
-        // record's one representation of that belongs to the store, which is why the
-        // write goes through it rather than assigning the member here.
+        // `channelSubtypes` report from then on. The config configures at least one
+        // channel by here — the refusal above is what makes that so — so the write
+        // leaves the campaign reachable on a channel; the record's representation of a
+        // config belongs to the store, which is why the write goes through it rather
+        // than assigning the member here.
         campaign.set_channel_subtype_config(
             input.channel_subtype_config,
             ::std::time::SystemTime::now(),

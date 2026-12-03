@@ -412,6 +412,33 @@ pub fn communication_limits_violation(
     crate::service::validation::stated(std::slice::from_ref(&violation))
 }
 
+/// Why a `channelSubtypeConfig` a request CARRIED is a bad request, or `None` when it
+/// configures at least one channel subtype.
+///
+/// A campaign is configured for the channels its `ChannelSubtypeConfig` holds a block
+/// for ([`StoredCampaign::channel_subtypes`]), so a config holding none of them
+/// configures no channel at all and is not a value this service takes: the request is
+/// refused with the fixed [`CHANNEL_SUBTYPE_REQUIRED_MESSAGE`] and nothing is written.
+///
+/// The one place the WRITERS of the member decide that by, so `CreateCampaign` and
+/// `UpdateCampaignChannelSubtypeConfig` refuse such a config alike; the emptiness test
+/// itself ([`OptionalMembersOnly::holds_no_member`]) is the one
+/// [`StoredCampaign::clear_channel_subtype_config`] refuses the removal of a campaign's
+/// last configured block by, so no call leaves a campaign that was configured for a
+/// channel configured for none.
+///
+/// A request carrying NO config at all is nothing to weigh: `channelSubtypeConfig` is
+/// optional on `CreateCampaign` (`smithy_query(query="operation",
+/// operation="CreateCampaign")`), so a campaign born without one simply holds none —
+/// the absence the record represents that by.
+pub fn channel_subtype_config_violation(
+    config: Option<&ChannelSubtypeConfig>,
+) -> Option<&'static str> {
+    config
+        .is_some_and(|config| config.holds_no_member())
+        .then_some(CHANNEL_SUBTYPE_REQUIRED_MESSAGE)
+}
+
 /// Why the keys of the MAP at `member` are a bad request, or `None` when every one of
 /// them is a value the key shape's catalog (`allowed`) holds.
 ///
@@ -1239,6 +1266,11 @@ pub enum CampaignAction {
 /// member it would hold, so one such structure is never stored: every writer asks
 /// [`configured`] what to store, and no reader has to tell a structure holding no
 /// member from a missing one.
+///
+/// Whether a request may CARRY one is the member's own rule, not this one: a
+/// `channelSubtypeConfig` configuring no channel is refused
+/// ([`channel_subtype_config_violation`]), while an override overriding no
+/// communication limit is taken and leaves the record holding none.
 pub trait OptionalMembersOnly {
     /// Whether this structure holds none of its modelled members.
     fn holds_no_member(&self) -> bool;
@@ -1604,12 +1636,16 @@ impl StoredCampaign {
     /// Replace this campaign's channel subtype config with `config`.
     ///
     /// The config is ONE structure, so this is a replacement and not a merge: a channel
-    /// `config` leaves out is a channel the campaign is no longer configured for. A
-    /// config holding no channel block at all configures no channel, which the record
-    /// carries as no `channelSubtypeConfig` rather than as an empty one — the same
-    /// representation [`Self::clear_channel_subtype_config`] leaves behind when the last
-    /// block goes, so neither writer of the member can leave a state the other never
-    /// would.
+    /// `config` leaves out is a channel the campaign is no longer configured for.
+    ///
+    /// `config` configures at least one channel by the time it reaches here: a config
+    /// configuring none is a bad request every writer of the member refuses
+    /// ([`channel_subtype_config_violation`]), exactly as
+    /// [`Self::clear_channel_subtype_config`] refuses the removal of the last block, so
+    /// this write never leaves a campaign configured for no channel. [`configured`] is
+    /// what keeps the record's one representation of a campaign that holds no config at
+    /// all — the state a `CreateCampaign` that left the optional member out leaves, and
+    /// the one no reader has to tell from an empty structure.
     pub fn set_channel_subtype_config(&mut self, config: ChannelSubtypeConfig, now: SystemTime) {
         self.channel_subtype_config = configured(config);
         self.mark_modified(now);
@@ -1700,12 +1736,14 @@ impl StoredCampaign {
     /// subtype config at all, are left exactly as they were, which is what makes the
     /// operation idempotent, as the model declares.
     ///
-    /// A campaign always keeps at least ONE configured channel subtype, so a removal
-    /// that would leave it configured for no channel at all is refused
-    /// ([`Err`]) and NOTHING is written: the record cannot come to hold the empty
+    /// A campaign configured for a channel always keeps at least ONE configured channel
+    /// subtype, so a removal that would leave it configured for no channel at all is
+    /// refused ([`Err`]) and NOTHING is written: the record cannot come to hold the empty
     /// channel-subtype config that would leave every later read of it describing a
     /// campaign that can reach nobody. The emptiness test is the one every writer of the
-    /// member decides by ([`OptionalMembersOnly`]).
+    /// member decides by ([`OptionalMembersOnly`]), so the replacement a request carries
+    /// is refused for configuring no channel exactly as this removal is
+    /// ([`channel_subtype_config_violation`]).
     pub fn clear_channel_subtype_config(
         &mut self,
         channel_subtype: &str,
@@ -1731,12 +1769,10 @@ impl StoredCampaign {
             // this emulator cannot be configured for, so it holds nothing to remove.
             _ => false,
         };
-        // The guard above leaves a removal with a channel still configured, so this
-        // keeps the one representation of "configured for no channel" the writers of
-        // the member share rather than ever being reached.
-        if config.holds_no_member() {
-            self.channel_subtype_config = None;
-        }
+        // The guard above leaves a removal with a channel still configured, so the
+        // config this left behind still holds a block and the record never comes to
+        // carry the empty structure.
+        //
         // Only a removal writes anything, so a call that found no block for the named
         // channel leaves the record — the stamp included — exactly as it was.
         if removed {
@@ -2114,15 +2150,19 @@ impl CampaignDeletionPolicy {
     }
 }
 
-/// What `DeleteCampaignChannelSubtypeConfig` answers when the channel subtype it was
-/// asked to remove is the only one the campaign has configured, at HTTP 400 under the
-/// modelled `ValidationException`: a campaign always keeps at least one channel
-/// subtype, so the removal that would leave it with none is refused and nothing is
-/// written.
+/// What a request that would leave a campaign's channel-subtype config configuring no
+/// channel at all is answered with, at HTTP 400 under the modelled
+/// `ValidationException`: the `channelSubtypeConfig` a writer of the member carried
+/// holds no channel block ([`channel_subtype_config_violation`], which
+/// `CreateCampaign` and `UpdateCampaignChannelSubtypeConfig` ask), or the removal
+/// `DeleteCampaignChannelSubtypeConfig` was asked for is of the only block the campaign
+/// holds ([`StoredCampaign::clear_channel_subtype_config`]). Nothing is written either
+/// way.
 ///
 /// A FIXED service string: it names neither the campaign nor the channel, so every
-/// refusal of this kind reads the same.
-pub const LAST_CHANNEL_SUBTYPE_MESSAGE: &str = "At least one channel subtype needs to be configured.";
+/// refusal of this kind reads the same, whichever of the three calls answered it.
+pub const CHANNEL_SUBTYPE_REQUIRED_MESSAGE: &str =
+    "At least one channel subtype needs to be configured.";
 
 /// The shortest campaign id this service accepts.
 ///
@@ -2754,7 +2794,7 @@ pub enum RenameRejected {
 /// channel subtype. Nothing is written.
 ///
 /// The caller answers this with the modelled `ValidationException` (HTTP 400) carrying
-/// [`LAST_CHANNEL_SUBTYPE_MESSAGE`].
+/// [`CHANNEL_SUBTYPE_REQUIRED_MESSAGE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LastChannelSubtype;
 
@@ -3034,7 +3074,11 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         // given that holds no member at all configures nothing, so the record carries
         // no member rather than an empty structure. This is the one place that holds
         // for every create, so a campaign cannot be born carrying a config state the
-        // update and removal paths would never leave behind.
+        // update and removal paths would never leave behind. A channel-subtype config
+        // configuring no channel never reaches here at all: that is a bad request the
+        // create refuses before anything is stored
+        // ([`channel_subtype_config_violation`]), so a campaign is born either
+        // configured for a channel or — its optional member left out — for none.
         let mut campaign = campaign;
         // Normalising the config the create was given is part of that same create, so
         // it stamps the record at the create's own instant rather than moving the

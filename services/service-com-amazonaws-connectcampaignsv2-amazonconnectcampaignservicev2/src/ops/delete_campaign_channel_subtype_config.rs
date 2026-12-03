@@ -13,9 +13,12 @@
 //! Idempotent, as the model declares: a channel that holds no block, and a campaign
 //! carrying no channel subtype config at all, are a 200 that removes nothing.
 //!
-//! A campaign always keeps at least ONE configured channel subtype, so the one removal
-//! this operation refuses is the one that would leave it configured for no channel at
-//! all: the modelled `ValidationException` (HTTP 400), with nothing written.
+//! A campaign configured for a channel always keeps at least ONE configured channel
+//! subtype, so the one removal this operation refuses is the one that would leave it
+//! configured for no channel at all: the modelled `ValidationException` (HTTP 400),
+//! with nothing written. The writers of the member refuse a config configuring no
+//! channel on the same test and with the same sentence
+//! (`crate::state::channel_subtype_config_violation`).
 //!
 //! ## Shape of an operation
 //!
@@ -249,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteCampaignChannelSubtypeConfigErrorModeled::ValidationException(
                     ValidationException {
-                        message: crate::state::LAST_CHANNEL_SUBTYPE_MESSAGE.to_string(),
+                        message: crate::state::CHANNEL_SUBTYPE_REQUIRED_MESSAGE.to_string(),
                         x_amz_error_type: None,
                     },
                 )

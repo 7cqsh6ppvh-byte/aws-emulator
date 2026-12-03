@@ -285,12 +285,14 @@ async fn a_channel_subtype_deletion_drops_the_config_only_when_it_removed_a_bloc
         .find(|subtype| **subtype == "SMS")
         .expect("SMS is a ChannelSubtype value");
 
-    // (case, the config stored at create, the channel the request names, the expected
-    // status, what the record must hold afterwards)
+    // (case, the config stored at create — `Value::Null` for a campaign created with no
+    //  channel-subtype config at all, since a config configuring no channel is refused
+    //  by every writer of the member — the channel the request names, the expected
+    //  status, what the record must hold afterwards)
     let rows: Vec<(&str, Value, &str, u16, Value)> = vec![
         (
-            "a config with no channel block at all",
-            json!({}),
+            "a campaign holding no channel-subtype config at all",
+            Value::Null,
             telephony,
             200,
             Value::Null,

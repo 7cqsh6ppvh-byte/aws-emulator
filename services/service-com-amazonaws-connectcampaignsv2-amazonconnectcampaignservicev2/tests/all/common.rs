@@ -312,7 +312,9 @@ pub async fn create_campaign(
 /// The one place this crate's suites build a campaign fixture, so a suite that needs a
 /// member the fixture takes no argument for (a `source`, a flow ARN, an entry-limits
 /// config) adds that member rather than another copy of the fixture. A member `extra`
-/// carries replaces the fixture's own.
+/// carries replaces the fixture's own, and one it carries as `Value::Null` is LEFT OUT
+/// of the request altogether — which is how a case reaches a campaign born without an
+/// optional member the fixture fills in, its `channelSubtypeConfig` included.
 pub async fn create_campaign_with(
     router: &Harness,
     region: &str,
@@ -336,9 +338,12 @@ pub async fn create_campaign_with(
         .as_object()
         .expect("the extra create members are an object")
     {
-        body.as_object_mut()
-            .expect("an object request")
-            .insert(member.clone(), value.clone());
+        let members = body.as_object_mut().expect("an object request");
+        if value.is_null() {
+            members.remove(member);
+        } else {
+            members.insert(member.clone(), value.clone());
+        }
     }
     let (status, created) = call(router, region, "PUT", "/v2/campaigns", &body).await;
     assert_eq!(

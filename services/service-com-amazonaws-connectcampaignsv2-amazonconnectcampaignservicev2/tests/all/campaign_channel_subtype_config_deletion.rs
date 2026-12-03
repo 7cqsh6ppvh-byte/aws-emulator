@@ -11,9 +11,11 @@
 //!   channel's block stays as it was, and so does every other member of the campaign
 //!   — which is what every later read (`DescribeCampaign`, and `ListCampaigns`'
 //!   derived `channelSubtypes`) projects;
-//! * a campaign always keeps at least ONE configured channel subtype, so a removal
-//!   that would leave it configured for no channel at all is refused with HTTP 400
-//!   `ValidationException` and writes nothing;
+//! * a campaign configured for a channel always keeps at least ONE configured channel
+//!   subtype, so a removal that would leave it configured for no channel at all is
+//!   refused with HTTP 400 `ValidationException` and writes nothing — the fixed
+//!   sentence the writers of the member refuse a config configuring no channel with
+//!   too (`campaign_config_configuring_nothing` owns that side);
 //! * the operation is idempotent (`@idempotent` in the model, "This API is
 //!   idempotent" in its documentation): a channel that holds no block, and a campaign
 //!   carrying no channel subtype config at all, are a 200 that removes nothing;
@@ -28,7 +30,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::CHANNEL_SUBTYPE_VALUES;
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    CampaignState, CAMPAIGN_NOT_FOUND_MESSAGE, LAST_CHANNEL_SUBTYPE_MESSAGE,
+    CampaignState, CAMPAIGN_NOT_FOUND_MESSAGE, CHANNEL_SUBTYPE_REQUIRED_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -247,7 +249,7 @@ fn assert_last_subtype_refusal(status: u16, response: &Value, case: &str) {
     );
     assert_eq!(
         response["message"].as_str(),
-        Some(LAST_CHANNEL_SUBTYPE_MESSAGE),
+        Some(CHANNEL_SUBTYPE_REQUIRED_MESSAGE),
         "case {case:?}: expected the fixed last-subtype text, got {:?}",
         response["message"]
     );
@@ -282,13 +284,16 @@ async fn deleting_one_channel_subtype_leaves_every_other_part_of_the_campaign() 
     let instance = "channel-subtype-instance";
     onboard(&router, region, instance).await;
 
-    // (case, the channels the created config configures)
+    // (case, the channels the created config configures — an empty list meaning a
+    // campaign created with NO channel-subtype config at all, which is the record's own
+    // representation of a campaign configured for no channel: a config configuring none
+    // is a bad request every writer of the member refuses)
     let configurations: Vec<(&str, Vec<&str>)> = vec![
         ("every channel configured", CHANNEL_SUBTYPE_VALUES.to_vec()),
         ("two channels configured", vec!["TELEPHONY", "WHATSAPP"]),
         ("one channel configured", vec!["SMS"]),
         ("one channel configured, another form", vec!["TELEPHONY"]),
-        ("a config with no channel in it", Vec::new()),
+        ("no channel-subtype config at all", Vec::new()),
     ];
 
     for (shape, (configuration, channels)) in configurations.iter().enumerate() {
@@ -297,12 +302,16 @@ async fn deleting_one_channel_subtype_leaves_every_other_part_of_the_campaign() 
         for target in CHANNEL_SUBTYPE_VALUES {
             let case = format!("{configuration}, delete {target}");
             let created = subtype_config(channels);
+            // A config configuring no channel is not a config a request may carry, so
+            // the row about a campaign holding none creates one with the member LEFT
+            // OUT; `stored_config` reads that same absence back.
+            let sent = (!channels.is_empty()).then_some(&created);
             let id = create_campaign(
                 &router,
                 region,
                 instance,
                 &format!("campaign-{shape}-{target}"),
-                Some(&created),
+                sent,
             )
             .await;
             let before = describe(&router, region, &id, &case).await;

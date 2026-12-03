@@ -12,9 +12,12 @@
 //!   configured for — which is what every later read projects (`DescribeCampaign`, and
 //!   `ListCampaigns`' derived `channelSubtypes`), while every other member of the
 //!   campaign stays as it was;
-//! * every member of the config is optional, so a config configuring NO channel is a
-//!   legal body: the campaign then holds no `channelSubtypeConfig` at all, the one
-//!   representation of "configured for no channel" the removal path leaves behind too;
+//! * a config configuring NO channel is refused rather than stored: a campaign is
+//!   configured for the channels its config holds a block for, so a replacement holding
+//!   none would leave it configured for no channel at all, which is HTTP 400
+//!   `ValidationException` carrying the fixed
+//!   `state::CHANNEL_SUBTYPE_REQUIRED_MESSAGE` and writes nothing (the rule, over both
+//!   writers of the member, is `campaign_config_configuring_nothing`'s);
 //! * the operation is idempotent (`@idempotent` in the model, "This API is idempotent"
 //!   in its documentation): the same config sent twice leaves the campaign exactly as
 //!   the first call left it;
@@ -28,11 +31,13 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::CHANNEL_SUBTYPE_VALUES;
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    CampaignState, CAMPAIGN_NOT_FOUND_MESSAGE, ONBOARDING_JOB_DURATION,
+    CampaignState, CAMPAIGN_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::common::{call, campaign_without, error_code, router, stored_config, Harness};
+use super::common::{
+    call, campaign_without, error_code, onboard_instance, router, stored_config, Harness,
+};
 
 // The fixtures below are this suite's own, as every suite in this crate keeps its own
 // (`campaign_communication_time_update`, `campaign_communication_limits`,
@@ -173,27 +178,13 @@ fn subtype_config(channels: &[&str], shape: usize) -> Value {
     config
 }
 
-/// Onboard `instance` and wait out the span the clock owes its onboarding job, so the
-/// instance is a campaign target by the time this returns: `CreateCampaign` mints a
-/// campaign only for an instance whose job has SUCCEEDED. Nothing in the emulator
-/// sleeps for that span — only a caller that wants the settled state does.
+/// Onboard `instance` so it is a campaign target by the time this returns:
+/// `CreateCampaign` mints a campaign only for an instance whose onboarding job has
+/// SUCCEEDED, which the shared fixture waits for by POLLING the job's reported status.
+/// Nothing in the emulator sleeps for that span — only a caller that wants the settled
+/// state does.
 async fn onboard(router: &Harness, region: &str, instance: &str) {
-    // Onboarding resolves the `connectInstanceId` against the account's Connect
-    // instance registry, so the instance is registered there first.
-    router.register_connect_instance(region, instance);
-    let (status, body) = call(
-        router,
-        region,
-        "PUT",
-        &format!("/v2/connect-instance/{instance}/onboarding"),
-        &json!({"encryptionConfig": {"enabled": false}}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {instance:?}: expected onboarding to start, got {status} {body}"
-    );
-    tokio::time::sleep(ONBOARDING_JOB_DURATION + std::time::Duration::from_millis(150)).await;
+    onboard_instance(router, region, instance).await;
 }
 
 /// Create a campaign on an onboarded `instance`, optionally carrying
@@ -315,11 +306,12 @@ struct Row<'a> {
 /// other member of the campaign is untouched.
 ///
 /// The table's rows differ along what the rule generalises over: which channels the
-/// stored config configures, which the new one configures (more, fewer, the same, none
-/// at all), and the form of each block — the telephony outbound-mode union member, the
-/// optional `capacity` at each published bound, and the optional members of each
+/// stored config configures, which the new one configures (more, fewer, the same), and
+/// the form of each block — the telephony outbound-mode union member, the optional
+/// `capacity` at each published bound, and the optional members of each
 /// `defaultOutboundConfig` — including a campaign that started with no channel subtype
-/// config at all.
+/// config at all. A config configuring no channel is refused rather than stored, which
+/// `campaign_config_configuring_nothing` owns.
 #[tokio::test]
 async fn an_update_replaces_the_whole_channel_subtype_config() {
     let region = "us-west-2";
@@ -361,14 +353,8 @@ async fn an_update_replaces_the_whole_channel_subtype_config() {
             shape: 4,
         },
         Row {
-            name: "every channel, then a config configuring none",
-            created: Some(every_channel.clone()),
-            updated: Vec::new(),
-            shape: 5,
-        },
-        Row {
-            name: "a config configuring none, then one channel",
-            created: Some(Vec::new()),
+            name: "no config at all, then one channel",
+            created: None,
             updated: vec!["WHATSAPP"],
             shape: 6,
         },

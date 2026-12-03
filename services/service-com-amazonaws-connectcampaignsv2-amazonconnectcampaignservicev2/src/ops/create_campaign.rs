@@ -22,6 +22,14 @@
 //! `TagResource` would have refused. Either is the modelled `ValidationException`
 //! (HTTP 400), answered before anything is stored.
 //!
+//! The `channelSubtypeConfig` is held to the rule its own update is held to: a config
+//! holding no channel block configures no channel at all, which is the modelled
+//! `ValidationException` (HTTP 400) carrying
+//! `crate::state::CHANNEL_SUBTYPE_REQUIRED_MESSAGE` and mints nothing, so a campaign
+//! cannot be born carrying a config `UpdateCampaignChannelSubtypeConfig` would have
+//! refused. The member itself is optional (the model marks it so), and a create that
+//! carries none mints a campaign configured for no channel yet.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -180,6 +188,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A campaign is configured for the channels its `channelSubtypeConfig` holds a
+        // block for, and every member of that structure is optional, so a config
+        // holding none of them configures no channel at all: a bad request, refused
+        // with the fixed sentence every refusal of this kind reads and before anything
+        // is stored, exactly as `UpdateCampaignChannelSubtypeConfig` refuses the same
+        // config and as the removal of a campaign's last channel block is refused. The
+        // member itself is optional here, so a create that carries no config at all
+        // mints a campaign holding none — the record's own representation of that.
+        if let Some(message) =
+            crate::state::channel_subtype_config_violation(input.channel_subtype_config.as_ref())
+        {
+            return Err(CreateCampaignErrorModeled::ValidationException(ValidationException {
+                message: message.to_string(),
+                x_amz_error_type: None,
+            })
+            .into());
+        }
+
         // The modelled `@length` of `communicationLimitsList` sits on a union member,
         // which the centralized constraint walk does not reach, so an over-long list
         // is refused here — as a bad request, before anything is stored.
