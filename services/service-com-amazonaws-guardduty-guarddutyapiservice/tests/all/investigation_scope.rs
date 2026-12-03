@@ -14,12 +14,17 @@
 //!    "Only the identifier that matches `InvestigationType` is set"
 //!    (`smithy_query(query="doc",shape="InvestigationScope")`), and the window the pass
 //!    queried is set for exactly the two account-wide types.
-//! 2. `Scope` is "returned only when the investigation status is COMPLETED", so an
-//!    investigation still running reports none — and neither does `ListInvestigations`
-//!    report the members it sets.
+//! 2. `Scope` belongs to the STRUCTURED projection of a completed investigation's
+//!    results, which GuardDuty returns "only when you set `SummaryFormat` to
+//!    `STRUCTURED`" and the investigation has completed
+//!    (`smithy_query(query="doc",shape="Investigation",member="SummaryData")`): the
+//!    text-format read answers with the text summary alone and reports no `scope`, and
+//!    an investigation still running reports none under either format — "returned only
+//!    when the investigation status is COMPLETED" — nor does `ListInvestigations` report
+//!    the members the scope sets.
 //! 3. `ListInvestigations` and `GetInvestigation` report ONE scope: the summary's
 //!    `investigationType`, `findingId`, `accountId` and `adminAccountId` are the scope the
-//!    read reports under `scope`.
+//!    structured read reports under `scope`.
 //! 4. "When you set `SummaryFormat` to `STRUCTURED`, the summary is returned in
 //!    `SummaryData` instead" and "when this field is returned, `Summary` isn't returned"
 //!    (`smithy_query(query="doc",shape="Investigation",member="SummaryData")`), so the two
@@ -43,6 +48,18 @@ const ENDED_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long the poll pauses between two reads.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The `summaryFormat` query the STRUCTURED projection of the results is asked for
+/// with, the one format `SummaryData` and `Scope` are served under
+/// (`smithy_query(shape="SummaryFormat")` for the enum).
+const STRUCTURED_QUERY: &str = "?summaryFormat=STRUCTURED";
+
+/// Every `summaryFormat` a read can ask for that is NOT the structured one: the other
+/// member of the enum, and no query parameter at all.
+const TEXT_FORMAT_QUERIES: [(&str, &str); 2] = [
+    ("no summaryFormat at all", ""),
+    ("summaryFormat=STRING", "?summaryFormat=STRING"),
+];
 
 /// The `InvestigationType` members (`smithy_query(shape="InvestigationType")`), paired
 /// with the scope identifier each one sets and the ones it must leave unset.
@@ -274,13 +291,25 @@ async fn an_ended_pass_reports_the_subject_it_resolved() {
         };
 
         let id = initiate(&router, &detector_id, &prompt, case).await;
-        let investigation = ended(&router, &detector_id, &id, "", case).await;
+        let investigation = ended(&router, &detector_id, &id, STRUCTURED_QUERY, case).await;
         let scope = investigation["scope"].clone();
         assert!(
             !scope.is_null(),
-            "case {case:?}: an ended pass reports the scope it resolved, got {investigation:?}"
+            "case {case:?}: the structured read of an ended pass reports the scope it resolved, \
+             got {investigation:?}"
         );
         assert_one_identifier(&scope, expected_type, case);
+
+        // Rule 2: the same ended investigation reports no scope under either text
+        // format, whatever subject its pass resolved.
+        for (format_case, query) in TEXT_FORMAT_QUERIES {
+            let text_read = read(&router, &detector_id, &id, query, case).await;
+            assert!(
+                text_read["scope"].is_null(),
+                "case {case:?}, {format_case}: the text-format read reports no scope, got \
+                 {text_read:?}"
+            );
+        }
 
         let administrator = administrator_account_id();
         match expected_type {
@@ -333,8 +362,8 @@ async fn an_ended_pass_reports_the_subject_it_resolved() {
 // Rule 2.
 // ---------------------------------------------------------------------------
 
-/// An investigation whose pass has not ended has resolved no subject, so neither view
-/// reports one.
+/// An investigation whose pass has not ended has resolved no subject, so no read reports
+/// one under any format.
 #[tokio::test]
 async fn a_running_investigation_reports_no_scope() {
     let case = "an investigation read straight after it was initiated";
@@ -357,6 +386,16 @@ async fn a_running_investigation_reports_no_scope() {
         investigation["summaryData"].is_null() && investigation["summary"].is_null(),
         "case {case:?}: a pass that has not ended has reached no summary, got {investigation:?}"
     );
+    // The structured read of the same running investigation reports none either: the
+    // format decides which projection is served, not whether a subject was resolved.
+    let structured = read(&router, &detector_id, &id, STRUCTURED_QUERY, case).await;
+    if structured["status"] == json!(INVESTIGATION_RUNNING) {
+        assert!(
+            structured["scope"].is_null(),
+            "case {case:?}: a running pass reports no scope under the structured format \
+             either, got {structured:?}"
+        );
+    }
 
     let summary = summary_of(&router, &detector_id, &id, case).await;
     for member in ["investigationType", "findingId", "adminAccountId"] {
@@ -380,11 +419,7 @@ async fn the_summary_is_served_in_the_format_the_request_asks_for() {
     let formats: [(&str, &str, bool); 3] = [
         ("no summaryFormat at all", "", false),
         ("summaryFormat=STRING", "?summaryFormat=STRING", false),
-        (
-            "summaryFormat=STRUCTURED",
-            "?summaryFormat=STRUCTURED",
-            true,
-        ),
+        ("summaryFormat=STRUCTURED", STRUCTURED_QUERY, true),
     ];
     // (case, the findings the detector holds, whether it administers a member, whether
     // the prompt names a finding, the structured part the type carries)
@@ -442,6 +477,12 @@ async fn the_summary_is_served_in_the_format_the_request_asks_for() {
                 !structured,
                 "case {case:?}: exactly one of summary and summaryData is served, got \
                  {investigation:?}"
+            );
+            // The scope travels with the structured projection and with nothing else.
+            assert_eq!(
+                !investigation["scope"].is_null(),
+                structured,
+                "case {case:?}: the scope is served for STRUCTURED alone, got {investigation:?}"
             );
             if !structured {
                 continue;

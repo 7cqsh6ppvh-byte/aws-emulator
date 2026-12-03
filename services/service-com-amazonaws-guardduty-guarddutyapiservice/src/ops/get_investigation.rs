@@ -9,6 +9,12 @@
 //! the environment and the analysis conclusions that ended pass resolved — which was
 //! owed at that instant whether or not anybody called.
 //!
+//! The request picks which projection of a completed investigation's results is
+//! served: `SummaryFormat=STRUCTURED` answers with the structured view — `SummaryData`
+//! and the `Scope` saying what the pass analysed — while the text format (`STRING`, or
+//! no `SummaryFormat` at all) answers with the text `Summary` alone and reports
+//! neither.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -212,6 +218,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             false => None,
         };
+        // `Scope` describes "what the investigation analyzed" and belongs to the
+        // STRUCTURED projection of the results, which GuardDuty serves "only when
+        // you set `SummaryFormat` to `STRUCTURED`" and the investigation has
+        // completed
+        // (`smithy_query(query="doc",shape="Investigation",member="SummaryData")`):
+        // the text-format read — `STRING`, or no `SummaryFormat` at all — answers
+        // with the text summary alone and reports no scope, so nothing is
+        // synthesized for a format that does not carry it. What is served is still
+        // only ever the subject the ENDED pass resolved and stored, never anything
+        // about the request the read arrives on.
+        let scope = match structured {
+            true => investigation.scope_details(),
+            false => None,
+        };
 
         Ok(GetInvestigationOutput {
             investigation: Investigation {
@@ -247,13 +267,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     false => analysis.map(|analysis| analysis.summary.clone()),
                 },
                 summary_data,
-                // "Information about what the investigation analyzed … Returned only
-                // when the investigation status is COMPLETED"
-                // (`smithy_query(query="doc",shape="Investigation",member="Scope")`):
-                // the scope the pass RESOLVED when it ended, stored on the record, so
-                // the subject a reader reports is the one the pass covered rather
-                // than anything about the request the read arrives on.
-                scope: investigation.scope_details(),
+                // The subject the pass resolved, served under the one condition
+                // GuardDuty serves it: see `scope` above.
+                scope,
                 start_time: Some(::aws_smithy_types::DateTime::from_millis(
                     investigation.started_at_millis,
                 )),
