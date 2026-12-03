@@ -1,0 +1,203 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.firehose#CompressionFormat": {
+      "type": "enum",
+      "members": {
+        "UNCOMPRESSED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UNCOMPRESSED" }
+        },
+        "GZIP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GZIP" }
+        },
+        "ZIP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ZIP" }
+        },
+        "Snappy": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Snappy" }
+        },
+        "HADOOP_SNAPPY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "HADOOP_SNAPPY" }
+        },
+        "ZSTD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ZSTD" }
+        }
+      }
+    },
+    "com.amazonaws.firehose#S3DestinationConfiguration": {
+      "type": "structure",
+      "members": {
+        "RoleARN": {
+          "target": "com.amazonaws.firehose#RoleARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "BucketARN": {
+          "target": "com.amazonaws.firehose#BucketARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Prefix": { "target": "com.amazonaws.firehose#Prefix" },
+        "ErrorOutputPrefix": { "target": "com.amazonaws.firehose#ErrorOutputPrefix" },
+        "BufferingHints": { "target": "com.amazonaws.firehose#BufferingHints" },
+        "CompressionFormat": { "target": "com.amazonaws.firehose#CompressionFormat" },
+        "EncryptionConfiguration": {
+          "target": "com.amazonaws.firehose#EncryptionConfiguration"
+        },
+        "CloudWatchLoggingOptions": {
+          "target": "com.amazonaws.firehose#CloudWatchLoggingOptions"
+        }
+      }
+    },
+    "com.amazonaws.firehose#S3DestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "RoleARN": { "target": "com.amazonaws.firehose#RoleARN" },
+        "BucketARN": { "target": "com.amazonaws.firehose#BucketARN" },
+        "Prefix": { "target": "com.amazonaws.firehose#Prefix" },
+        "ErrorOutputPrefix": { "target": "com.amazonaws.firehose#ErrorOutputPrefix" },
+        "BufferingHints": { "target": "com.amazonaws.firehose#BufferingHints" },
+        "CompressionFormat": { "target": "com.amazonaws.firehose#CompressionFormat" },
+        "EncryptionConfiguration": {
+          "target": "com.amazonaws.firehose#EncryptionConfiguration"
+        },
+        "CloudWatchLoggingOptions": {
+          "target": "com.amazonaws.firehose#CloudWatchLoggingOptions"
+        }
+      }
+    },
+    "com.amazonaws.firehose#ExtendedS3DestinationConfiguration": {
+      "type": "structure",
+      "members": {
+        "RoleARN": {
+          "target": "com.amazonaws.firehose#RoleARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "BucketARN": {
+          "target": "com.amazonaws.firehose#BucketARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Prefix": { "target": "com.amazonaws.firehose#Prefix" },
+        "ErrorOutputPrefix": { "target": "com.amazonaws.firehose#ErrorOutputPrefix" },
+        "BufferingHints": { "target": "com.amazonaws.firehose#BufferingHints" },
+        "CompressionFormat": { "target": "com.amazonaws.firehose#CompressionFormat" },
+        "EncryptionConfiguration": {
+          "target": "com.amazonaws.firehose#EncryptionConfiguration"
+        },
+        "CloudWatchLoggingOptions": {
+          "target": "com.amazonaws.firehose#CloudWatchLoggingOptions"
+        },
+        "ProcessingConfiguration": {
+          "target": "com.amazonaws.firehose#ProcessingConfiguration"
+        },
+        "S3BackupMode": { "target": "com.amazonaws.firehose#S3BackupMode" },
+        "S3BackupConfiguration": {
+          "target": "com.amazonaws.firehose#S3DestinationConfiguration"
+        },
+        "DataFormatConversionConfiguration": {
+          "target": "com.amazonaws.firehose#DataFormatConversionConfiguration"
+        },
+        "DynamicPartitioningConfiguration": {
+          "target": "com.amazonaws.firehose#DynamicPartitioningConfiguration"
+        },
+        "FileExtension": { "target": "com.amazonaws.firehose#FileExtension" },
+        "CustomTimeZone": { "target": "com.amazonaws.firehose#CustomTimeZone" }
+      }
+    },
+    "com.amazonaws.firehose#ExtendedS3DestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "RoleARN": { "target": "com.amazonaws.firehose#RoleARN" },
+        "BucketARN": { "target": "com.amazonaws.firehose#BucketARN" },
+        "Prefix": { "target": "com.amazonaws.firehose#Prefix" },
+        "ErrorOutputPrefix": { "target": "com.amazonaws.firehose#ErrorOutputPrefix" },
+        "BufferingHints": { "target": "com.amazonaws.firehose#BufferingHints" },
+        "CompressionFormat": { "target": "com.amazonaws.firehose#CompressionFormat" },
+        "EncryptionConfiguration": {
+          "target": "com.amazonaws.firehose#EncryptionConfiguration"
+        },
+        "CloudWatchLoggingOptions": {
+          "target": "com.amazonaws.firehose#CloudWatchLoggingOptions"
+        },
+        "ProcessingConfiguration": {
+          "target": "com.amazonaws.firehose#ProcessingConfiguration"
+        },
+        "S3BackupMode": { "target": "com.amazonaws.firehose#S3BackupMode" },
+        "S3BackupUpdate": { "target": "com.amazonaws.firehose#S3DestinationUpdate" },
+        "DataFormatConversionConfiguration": {
+          "target": "com.amazonaws.firehose#DataFormatConversionConfiguration"
+        },
+        "DynamicPartitioningConfiguration": {
+          "target": "com.amazonaws.firehose#DynamicPartitioningConfiguration"
+        },
+        "FileExtension": { "target": "com.amazonaws.firehose#FileExtension" },
+        "CustomTimeZone": { "target": "com.amazonaws.firehose#CustomTimeZone" }
+      }
+    },
+    "com.amazonaws.firehose#RoleARN": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 512 },
+        "smithy.api#pattern": "^arn:.*:iam::\\d{12}:role/[a-zA-Z_0-9+=,.@\\-_/]+$"
+      }
+    },
+    "com.amazonaws.firehose#BucketARN": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 2048 },
+        "smithy.api#pattern": "^arn:.*:s3:::[\\w\\.\\-]{1,255}$"
+      }
+    },
+    "com.amazonaws.firehose#Prefix": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1024 },
+        "smithy.api#pattern": ".*"
+      }
+    },
+    "com.amazonaws.firehose#ErrorOutputPrefix": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1024 },
+        "smithy.api#pattern": ".*"
+      }
+    },
+    "com.amazonaws.firehose#FileExtension": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 128 },
+        "smithy.api#pattern": "^$|\\.[0-9a-z!\\-_.*'()]+$"
+      }
+    },
+    "com.amazonaws.firehose#CustomTimeZone": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 50 },
+        "smithy.api#pattern": "^$|[a-zA-Z/_]+$"
+      }
+    },
+    "com.amazonaws.firehose#S3BackupMode": {
+      "type": "enum",
+      "members": {
+        "Disabled": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Disabled" }
+        },
+        "Enabled": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Enabled" }
+        }
+      }
+    },
+    "com.amazonaws.firehose#BufferingHints": { "type": "structure" },
+    "com.amazonaws.firehose#EncryptionConfiguration": { "type": "structure" },
+    "com.amazonaws.firehose#CloudWatchLoggingOptions": { "type": "structure" },
+    "com.amazonaws.firehose#ProcessingConfiguration": { "type": "structure" },
+    "com.amazonaws.firehose#DataFormatConversionConfiguration": { "type": "structure" },
+    "com.amazonaws.firehose#DynamicPartitioningConfiguration": { "type": "structure" }
+  }
+}

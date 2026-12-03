@@ -55,10 +55,10 @@ struct Row {
 /// `Prefix` at all and what form it takes (a plain folder, a nested one, one not ending in
 /// the delimiter, and one whose own `!{timestamp:...}` expression replaces the automatic
 /// segments), the `CompressionFormat` whose default extension the name takes (every value
-/// `smithy_query(query="shape", shape="CompressionFormat")` lists: `UNCOMPRESSED` with none,
-/// `GZIP` with `.gz`, `ZIP` with `.zip`, and `Snappy` and `HADOOP_SNAPPY`
-/// sharing `.snappy`, plus the member left out), a `FileExtension` overriding that default,
-/// and how many records the flushed buffer holds.
+/// `ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS` lists: `UNCOMPRESSED` with none,
+/// `GZIP` with `.gz`, `ZIP` with `.zip`, `Snappy` and `HADOOP_SNAPPY`
+/// sharing `.snappy`, and `ZSTD` with `.zst`, plus the member left out), a `FileExtension`
+/// overriding that default, and how many records the flushed buffer holds.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -111,6 +111,14 @@ fn rows() -> Vec<Row> {
             file_extension: None,
             extension: ".snappy",
             records: 1,
+        },
+        Row {
+            case: "a prefix with ZSTD, whose default extension the name takes",
+            prefix: Some("zst/"),
+            compression: Some("ZSTD"),
+            file_extension: None,
+            extension: ".zst",
+            records: 2,
         },
         Row {
             case: "a FileExtension overriding the Snappy default",

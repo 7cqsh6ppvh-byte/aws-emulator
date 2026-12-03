@@ -52,25 +52,40 @@ const PROCESSOR_TYPE_VALUE_SET: [&str; 6] = [
 ///
 /// The second piece of evidence for the listing, and the one that pins the order the set
 /// below is built in: `GZIP` and `UNCOMPRESSED` share a bucket, so which of the two is
-/// stated first is decided by which was pushed later.
+/// stated first is decided by which was pushed later. Every other value of the type sits in
+/// a bucket of its own, `ZSTD` included.
 #[cfg(test)]
-const COMPRESSION_FORMAT_VALUE_SET: [&str; 5] =
-    ["ZIP", "HADOOP_SNAPPY", "Snappy", "GZIP", "UNCOMPRESSED"];
+const COMPRESSION_FORMAT_VALUE_SET: [&str; 6] = [
+    "ZIP",
+    "ZSTD",
+    "HADOOP_SNAPPY",
+    "Snappy",
+    "GZIP",
+    "UNCOMPRESSED",
+];
 
 /// The order the set of compression formats is built in: the order this service's API
 /// reference publishes the valid values of a `CompressionFormat` member in, which is the
-/// order the model declares them in as well (`smithy_query(query="shape",
-/// shape="CompressionFormat")`: `UNCOMPRESSED`, `GZIP`, `ZIP`, `Snappy`, `HADOOP_SNAPPY`).
+/// order the model's snapshot declares them in as well (`smithy_query(query="shape",
+/// shape="CompressionFormat")`: `UNCOMPRESSED`, `GZIP`, `ZIP`, `Snappy`, `HADOOP_SNAPPY`),
+/// followed by the format the service admits beyond that snapshot (`ZSTD`, declared in
+/// `smithy-model/local-additions.json`).
 ///
 /// It has to be published here because the values do NOT reach a refusal in that order: the
 /// generated schema carries a type's values as a sorted catalogue
-/// (`crate::ops::types::shared_types::COMPRESSION_FORMAT_VALUES`), which pushes
+/// (`crate::ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS`), which pushes
 /// `UNCOMPRESSED` after `GZIP`. Only the relative order of values that share a bucket is
 /// observable in a listing, so the one thing this row decides is that `UNCOMPRESSED` was
 /// pushed before `GZIP` — and the stated set that follows from it is the one the service's
 /// refusal is recorded stating ([`COMPRESSION_FORMAT_VALUE_SET`]).
-const COMPRESSION_FORMAT_BUILT_ORDER: &[&str] =
-    &["UNCOMPRESSED", "GZIP", "ZIP", "Snappy", "HADOOP_SNAPPY"];
+const COMPRESSION_FORMAT_BUILT_ORDER: &[&str] = &[
+    "UNCOMPRESSED",
+    "GZIP",
+    "ZIP",
+    "Snappy",
+    "HADOOP_SNAPPY",
+    "ZSTD",
+];
 
 /// Every enumerated type of this service whose own set is built in an order other than the
 /// one this checkout's model declares: the values as the model declares them, and the order
@@ -82,7 +97,7 @@ const COMPRESSION_FORMAT_BUILT_ORDER: &[&str] =
 /// whose model order is the service's needs no row: the listing follows the order the values
 /// were pushed in only where two of them share a bucket.
 const BUILT_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[(
-    crate::ops::types::shared_types::COMPRESSION_FORMAT_VALUES,
+    crate::ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS,
     COMPRESSION_FORMAT_BUILT_ORDER,
 )];
 
@@ -217,12 +232,12 @@ mod tests {
             ),
             (
                 "the generated catalogue's sorted order",
-                crate::ops::types::shared_types::COMPRESSION_FORMAT_VALUES.to_vec(),
+                crate::ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS.to_vec(),
             ),
             (
-                // The built order below, which is also the order the model declares (the
-                // doc comment on that constant cites the `smithy_query` it comes from), so
-                // this one case covers both presentations while they coincide.
+                // The built order below, which opens with the order the model's snapshot
+                // declares (the doc comment on that constant cites the `smithy_query` it
+                // comes from) and ends with the value the overlay adds.
                 "the order the service's own set is built in",
                 COMPRESSION_FORMAT_BUILT_ORDER.to_vec(),
             ),
@@ -241,7 +256,7 @@ mod tests {
         // that adds or drops a value is caught here rather than stating a set of its own.
         let mut published = COMPRESSION_FORMAT_BUILT_ORDER.to_vec();
         published.sort_unstable();
-        let mut modelled = crate::ops::types::shared_types::COMPRESSION_FORMAT_VALUES.to_vec();
+        let mut modelled = crate::ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS.to_vec();
         modelled.sort_unstable();
         assert_eq!(
             published, modelled,

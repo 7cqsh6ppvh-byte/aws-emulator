@@ -43,9 +43,10 @@
 //! Each row's declared values are the model's own
 //! (`smithy_query(query="shape", shape="ProcessorType,ProcessorParameterName,
 //! CompressionFormat,OrcCompression,ElasticsearchIndexRotationPeriod,HECEndpointType,
-//! ContentEncoding")`) and are checked against the generated value lists in `ops::types`,
-//! so neither the membership a row expects nor the listing it pins can drift from the type
-//! the model declares.
+//! ContentEncoding")`, and for `CompressionFormat` the one value this service's model
+//! overlay adds beyond that snapshot) and are checked against the value lists in
+//! `ops::types`, so neither the membership a row expects nor the listing it pins can drift
+//! from the type the service declares.
 //!
 //! The sibling suite `enum_value_set_order` pins the clause's envelope, subject and member
 //! path, and that a structural refusal keeps its own error code and leaves no stream
@@ -55,7 +56,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::{
-    COMPRESSION_FORMAT_VALUES, CONTENT_ENCODING_VALUES,
+    ADMITTED_COMPRESSION_FORMATS, CONTENT_ENCODING_VALUES,
     ELASTICSEARCH_INDEX_ROTATION_PERIOD_VALUES, H_E_C_ENDPOINT_TYPE_VALUES, ORC_COMPRESSION_VALUES,
     PROCESSOR_PARAMETER_NAME_VALUES, PROCESSOR_TYPE_VALUES,
 };
@@ -136,15 +137,22 @@ const PROCESSOR_PARAMETER_NAME_LISTING: &str = "DataMessageExtraction, NumberOfR
                                                 BufferIntervalInSeconds, LambdaArn, \
                                                 BufferSizeInMBs, CompressionFormat";
 
-/// `CompressionFormat` as the model declares it.
-const COMPRESSION_FORMAT_DECLARED: &[&str] =
-    &["UNCOMPRESSED", "GZIP", "ZIP", "Snappy", "HADOOP_SNAPPY"];
+/// `CompressionFormat` as this service's model declares it: the snapshot's five values and
+/// the one its overlay adds (`smithy-model/local-additions.json`).
+const COMPRESSION_FORMAT_DECLARED: &[&str] = &[
+    "UNCOMPRESSED",
+    "GZIP",
+    "ZIP",
+    "Snappy",
+    "HADOOP_SNAPPY",
+    "ZSTD",
+];
 
-/// `CompressionFormat`'s five values in the order the rule derives over the order this
-/// service's own set is built in (`UNCOMPRESSED`, `GZIP`, `ZIP`, `Snappy`,
-/// `HADOOP_SNAPPY`), `GZIP` and `UNCOMPRESSED` sharing one bucket and `GZIP` having been
-/// pushed later. The listing this service's refusal is recorded stating.
-const COMPRESSION_FORMAT_LISTING: &str = "ZIP, HADOOP_SNAPPY, Snappy, GZIP, UNCOMPRESSED";
+/// `CompressionFormat`'s six values in the order the rule derives over the order this
+/// service's own set is built in (`UNCOMPRESSED`, `GZIP`, `ZIP`, `Snappy`, `HADOOP_SNAPPY`,
+/// `ZSTD`), `GZIP` and `UNCOMPRESSED` sharing one bucket and `GZIP` having been pushed
+/// later. The listing this service's refusal is recorded stating.
+const COMPRESSION_FORMAT_LISTING: &str = "ZIP, ZSTD, HADOOP_SNAPPY, Snappy, GZIP, UNCOMPRESSED";
 
 /// `OrcCompression` as the model declares it.
 const ORC_COMPRESSION_DECLARED: &[&str] = &["NONE", "ZLIB", "SNAPPY"];
@@ -268,7 +276,7 @@ fn rows() -> Vec<Row> {
             path: "extendedS3DestinationConfiguration.compressionFormat",
             type_name: "CompressionFormat",
             declared: COMPRESSION_FORMAT_DECLARED,
-            modelled: COMPRESSION_FORMAT_VALUES,
+            modelled: ADMITTED_COMPRESSION_FORMATS,
             listing: COMPRESSION_FORMAT_LISTING,
             collision: Some(("UNCOMPRESSED", "GZIP")),
         },
@@ -291,7 +299,7 @@ fn rows() -> Vec<Row> {
             path: "splunkDestinationConfiguration.s3Configuration.compressionFormat",
             type_name: "CompressionFormat",
             declared: COMPRESSION_FORMAT_DECLARED,
-            modelled: COMPRESSION_FORMAT_VALUES,
+            modelled: ADMITTED_COMPRESSION_FORMATS,
             listing: COMPRESSION_FORMAT_LISTING,
             collision: Some(("UNCOMPRESSED", "GZIP")),
         },
@@ -309,7 +317,7 @@ fn rows() -> Vec<Row> {
             path: "extendedS3DestinationUpdate.compressionFormat",
             type_name: "CompressionFormat",
             declared: COMPRESSION_FORMAT_DECLARED,
-            modelled: COMPRESSION_FORMAT_VALUES,
+            modelled: ADMITTED_COMPRESSION_FORMATS,
             listing: COMPRESSION_FORMAT_LISTING,
             collision: Some(("UNCOMPRESSED", "GZIP")),
         },
@@ -777,10 +785,10 @@ async fn a_compression_format_outside_the_type_is_refused_with_the_set_this_serv
         let listed: Vec<&str> = stated.split(", ").collect();
         assert_eq!(
             membership(&listed),
-            membership(COMPRESSION_FORMAT_VALUES),
+            membership(ADMITTED_COMPRESSION_FORMATS),
             "case {:?}: the listing [{stated}] is not CompressionFormat's membership {:?}",
             position.case,
-            COMPRESSION_FORMAT_VALUES
+            ADMITTED_COMPRESSION_FORMATS
         );
         if let Some((first_case, first)) = stated_everywhere.first() {
             assert_eq!(

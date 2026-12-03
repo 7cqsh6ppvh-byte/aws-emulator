@@ -19,10 +19,11 @@
 //! 1-based index of the list it sat at.
 //!
 //! The expected `ProcessorType` set is the order Firehose's own refusal states it in; every
-//! stated set's MEMBERSHIP is checked against the model-derived value lists in `ops::types`
+//! stated set's MEMBERSHIP is checked against the value lists in `ops::types`
 //! (`smithy_query(query="shape", shape="ProcessorType,ProcessorParameterName,
-//! CompressionFormat,HECEndpointType")`), so a listing here cannot drift from the type the
-//! model declares.
+//! CompressionFormat,HECEndpointType")`, and for `CompressionFormat` the catalogue this
+//! service admits, which carries the one value its model's overlay adds), so a listing here
+//! cannot drift from the type the service declares.
 //!
 //! The last two tests cover the other half of the same request: an incomplete processor is
 //! Firehose's own SEMANTIC verdict (`InvalidArgumentException`), which must not share a
@@ -33,7 +34,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::{
-    COMPRESSION_FORMAT_VALUES, H_E_C_ENDPOINT_TYPE_VALUES, PROCESSOR_PARAMETER_NAME_VALUES,
+    ADMITTED_COMPRESSION_FORMATS, H_E_C_ENDPOINT_TYPE_VALUES, PROCESSOR_PARAMETER_NAME_VALUES,
     PROCESSOR_TYPE_VALUES,
 };
 
@@ -219,7 +220,7 @@ fn rows() -> Vec<Row> {
             }),
             path: "extendedS3DestinationConfiguration.compressionFormat",
             value_set: None,
-            declared: COMPRESSION_FORMAT_VALUES,
+            declared: ADMITTED_COMPRESSION_FORMATS,
         },
         // A FOURTH type, of two values, under a destination of its own.
         Row {

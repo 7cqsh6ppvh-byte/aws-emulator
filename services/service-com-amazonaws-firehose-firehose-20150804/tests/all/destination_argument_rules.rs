@@ -36,7 +36,7 @@
 //! The harness (`Emulator`, `error_code`, …) is the lifecycle suite's.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::COMPRESSION_FORMAT_VALUES;
+use service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS;
 
 use super::delivery_stream_lifecycle::{
     error_code, error_message, s3_configuration, Emulator, BUCKET_ARN, PAST_THE_TRANSITION,
@@ -829,9 +829,9 @@ async fn a_single_record_put_is_not_bound_by_the_batch_ceiling() {
 async fn every_value_the_compression_format_set_admits_can_be_configured_and_is_reported() {
     let emulator = Emulator::new();
 
-    // The set is the generated one, read from the model rather than written out here, so a
-    // value the service admits cannot be missing from this assertion.
-    for (index, format) in COMPRESSION_FORMAT_VALUES.iter().enumerate() {
+    // The set is the catalogue this service admits, read from its model rather than written
+    // out here, so a value the service admits cannot be missing from this assertion.
+    for (index, format) in ADMITTED_COMPRESSION_FORMATS.iter().enumerate() {
         let stream = format!("compression-{index}");
         let (status, created) = emulator
             .call(
@@ -899,7 +899,7 @@ async fn a_compression_format_outside_the_set_is_refused_with_the_whole_set() {
             .unwrap_or_else(|| panic!("case {value:?}: expected a value set in {message:?}"));
         let mut reported: Vec<&str> = reported;
         reported.sort_unstable();
-        let mut modelled: Vec<&str> = COMPRESSION_FORMAT_VALUES.to_vec();
+        let mut modelled: Vec<&str> = ADMITTED_COMPRESSION_FORMATS.to_vec();
         modelled.sort_unstable();
         assert_eq!(
             reported, modelled,

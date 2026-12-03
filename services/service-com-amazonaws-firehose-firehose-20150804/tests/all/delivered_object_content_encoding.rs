@@ -49,11 +49,11 @@ struct Row {
 
 /// The compression cases.
 ///
-/// One row per value the `CompressionFormat` enum admits (`smithy_query(query="shape",
-/// shape="CompressionFormat")`: `UNCOMPRESSED`, `GZIP`, `ZIP`, `Snappy`,
-/// `HADOOP_SNAPPY`), plus the member left out altogether for the documented default. Each
-/// compressed row's coding is the declared format in lower case; `UNCOMPRESSED` and the
-/// absent member carry none.
+/// One row per value the `CompressionFormat` enum admits
+/// (`ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS`: `UNCOMPRESSED`, `GZIP`, `ZIP`,
+/// `Snappy`, `HADOOP_SNAPPY`, `ZSTD`), plus the member left out altogether for the
+/// documented default. Each compressed row's coding is the declared format in lower case;
+/// `UNCOMPRESSED` and the absent member carry none.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -85,6 +85,11 @@ fn rows() -> Vec<Row> {
             case: "HADOOP_SNAPPY",
             declared: Some("HADOOP_SNAPPY"),
             coding: Some("hadoop_snappy"),
+        },
+        Row {
+            case: "ZSTD",
+            declared: Some("ZSTD"),
+            coding: Some("zstd"),
         },
     ]
 }

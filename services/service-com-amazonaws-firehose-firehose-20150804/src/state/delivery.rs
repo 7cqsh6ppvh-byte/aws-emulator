@@ -3856,6 +3856,11 @@ struct Encoded {
 /// decoder by — is the same.
 const SNAPPY_EXTENSION: &str = ".snappy";
 
+/// The file extension a zstd-compressed delivered object's name carries: the standard suffix
+/// of a zstd frame, which is the suffix the format's own specification gives it and the one
+/// every zstd consumer selects its decoder by.
+const ZSTD_EXTENSION: &str = ".zst";
+
 /// `body` encoded as the destination's `CompressionFormat` asks, with the file extension
 /// the delivered object's name carries and the content coding the stored object reports.
 ///
@@ -3873,12 +3878,13 @@ fn compressed(body: Vec<u8>, target: &S3Target) -> Option<Encoded> {
         // Firehose names a delivered object `<prefix><stream>-<version>-<stamp>-<uuid>` plus
         // that format's file extension, which is `.gz` for GZIP, `.zip` for ZIP and
         // `.snappy` for BOTH Snappy and HADOOP_SNAPPY — the two share the extension and
-        // differ only in the container the bytes are framed in. An uncompressed object
-        // carries no extension at all.
+        // differ only in the container the bytes are framed in — and `.zst` for ZSTD. An
+        // uncompressed object carries no extension at all.
         "GZIP" => (gzip(&body)?, ".gz"),
         "ZIP" => (zip(&body)?, ".zip"),
         "Snappy" => (snappy(&body)?, SNAPPY_EXTENSION),
         "HADOOP_SNAPPY" => (hadoop_snappy(&body)?, SNAPPY_EXTENSION),
+        "ZSTD" => (zstd(&body)?, ZSTD_EXTENSION),
         UNCOMPRESSED => (body, ""),
         other => {
             ::tracing::warn!(%other, "the destination asks for a compression format this emulator cannot write");
@@ -3974,6 +3980,16 @@ fn hadoop_snappy(body: &[u8]) -> Option<Vec<u8>> {
     framed.extend_from_slice(&u32::try_from(compressed.len()).ok()?.to_be_bytes());
     framed.extend_from_slice(&compressed);
     Some(framed)
+}
+
+/// `body` as one zstd frame, written by the maintained pure-Rust implementation of the
+/// format ([`::ruzstd::encoding`]) rather than by a container assembled here: a zstd object
+/// is the codec's own frame, so there is nothing around it to write.
+fn zstd(body: &[u8]) -> Option<Vec<u8>> {
+    Some(::ruzstd::encoding::compress_to_vec(
+        body,
+        ::ruzstd::encoding::CompressionLevel::Fastest,
+    ))
 }
 
 /// The name a delivered object carries, under whatever prefix it is written:

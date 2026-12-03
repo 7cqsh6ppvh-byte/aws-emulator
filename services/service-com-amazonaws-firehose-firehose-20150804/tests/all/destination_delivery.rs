@@ -725,7 +725,10 @@ fn s3_destination(bucket: &str, prefix: Option<&str>) -> Value {
 /// the Amazon S3 location (a plain destination, an extended one, and an Amazon Redshift
 /// destination whose `S3Configuration` every record passes through), whether a custom
 /// `Prefix` is configured and whether it carries an expression of its own, the
-/// `CompressionFormat` the body is encoded with (every value `CompressionFormat` admits),
+/// `CompressionFormat` the body is encoded with (one row per container this suite's decoder
+/// reads; that the WHOLE catalogue is taken and delivered is the child suite
+/// `compression_formats_follow_the_model`'s, and `ZSTD`'s own object is
+/// `admitted_compression_formats`'),
 /// a `FileExtension` overriding the format's own, the `SizeInMBs` of the `BufferingHints`
 /// the stream was created with (each published bound), the record count, and whether the
 /// destination's processing asks for a delimiter between records.

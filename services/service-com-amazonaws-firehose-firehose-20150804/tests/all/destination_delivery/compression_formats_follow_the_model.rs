@@ -9,11 +9,12 @@
 //! way, while a value the type does not declare is refused with `ValidationException` and
 //! the type's whole value set, leaving no stream behind.
 //!
-//! Both halves are driven from the GENERATED catalogue of the type
-//! (`ops::types::shared_types::COMPRESSION_FORMAT_VALUES`, rendered from
-//! `smithy_query(query="shape", shape="CompressionFormat")`) rather than from a list
-//! written out here, so a model revision moves this suite with it: a value the model gains
-//! has to be taken and delivered, and a value it drops has to be refused.
+//! Both halves are driven from the catalogue of the type
+//! (`ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS`, the snapshot's
+//! `smithy_query(query="shape", shape="CompressionFormat")` values plus the one its overlay
+//! adds, see `smithy-model/LOCAL-ADDITIONS.md`) rather than from a list written out here, so
+//! a model revision moves this suite with it: a value the model gains has to be taken and
+//! delivered, and a value it drops has to be refused.
 //!
 //! A child of the delivery suite, on its harness: the Firehose calls as `POST /` with
 //! `X-Amz-Target`, the destination read as the path-style Amazon S3 requests a client
@@ -22,7 +23,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::COMPRESSION_FORMAT_VALUES;
+use service_com_amazonaws_firehose_firehose_20150804::ops::types::shared_types::ADMITTED_COMPRESSION_FORMATS;
 
 use crate::delivery_stream_lifecycle::{error_code, error_message, ROLE_ARN};
 use crate::destination_delivery::Emulator;
@@ -52,7 +53,7 @@ async fn every_compression_format_the_model_declares_is_taken_and_delivered() {
     // Every stream is created before any of them is awaited, so the suite waits out ONE
     // clock-owed CREATING -> ACTIVE span rather than one per format.
     let mut legs: Vec<(String, String, &str)> = Vec::new();
-    for (ordinal, format) in COMPRESSION_FORMAT_VALUES.iter().enumerate() {
+    for (ordinal, format) in ADMITTED_COMPRESSION_FORMATS.iter().enumerate() {
         let stream = format!("modelled-compression-{ordinal}");
         let prefix = format!("fmt-{ordinal}/");
         emulator
@@ -122,11 +123,10 @@ async fn every_compression_format_the_model_declares_is_taken_and_delivered() {
 /// The compression-format names a destination is refused for.
 ///
 /// Real compression formats, named the way a caller expecting one of them would spell it,
-/// and each checked against the generated catalogue below so a row cannot silently test a
-/// value the type DOES declare: the type is a closed set, and a name outside it is a name
-/// the service does not take, however widely the format itself is used.
-const FORMATS_THE_TYPE_DOES_NOT_DECLARE: [&str; 6] =
-    ["ZSTD", "zstd", "BROTLI", "LZ4", "DEFLATE", "SNAPPY"];
+/// and each checked against the catalogue below so a row cannot silently test a value the
+/// type DOES declare: the type is a closed set, and a name outside it is a name the service
+/// does not take, however widely the format itself is used.
+const FORMATS_THE_TYPE_DOES_NOT_DECLARE: [&str; 5] = ["zstd", "BROTLI", "LZ4", "DEFLATE", "SNAPPY"];
 
 #[tokio::test]
 async fn a_compression_format_the_model_does_not_declare_is_refused_with_the_whole_set() {
@@ -134,9 +134,9 @@ async fn a_compression_format_the_model_does_not_declare_is_refused_with_the_who
 
     for (ordinal, format) in FORMATS_THE_TYPE_DOES_NOT_DECLARE.iter().enumerate() {
         assert!(
-            !COMPRESSION_FORMAT_VALUES.contains(format),
+            !ADMITTED_COMPRESSION_FORMATS.contains(format),
             "case {format:?}: this row must name a value the type does not declare, and the \
-             catalogue holds {COMPRESSION_FORMAT_VALUES:?}"
+             catalogue holds {ADMITTED_COMPRESSION_FORMATS:?}"
         );
         let stream = format!("unmodelled-compression-{ordinal}");
         let (status, answered) = emulator
@@ -170,7 +170,7 @@ async fn a_compression_format_the_model_does_not_declare_is_refused_with_the_who
             panic!("case {format:?}: expected an enum value set in {message:?}")
         });
         listed.sort_unstable();
-        let mut modelled: Vec<&str> = COMPRESSION_FORMAT_VALUES.to_vec();
+        let mut modelled: Vec<&str> = ADMITTED_COMPRESSION_FORMATS.to_vec();
         modelled.sort_unstable();
         assert_eq!(
             listed, modelled,
