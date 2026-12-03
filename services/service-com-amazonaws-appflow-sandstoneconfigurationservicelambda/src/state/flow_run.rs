@@ -154,6 +154,16 @@ const DEFAULT_FILE_TYPE: &str = "JSON";
 const FILE_TYPE_CSV: &str = "CSV";
 const FILE_TYPE_PARQUET: &str = "PARQUET";
 
+/// The media type the object a run transfers is WRITTEN with.
+///
+/// A run uploads the file it assembled as a stream of bytes rather than as a document of a
+/// type it declares, so the write names the generic binary media type for every `fileType`
+/// the destination may be configured with — the record format is carried by the key's own
+/// suffix and by the flow's output configuration, not by the stored object's media type.
+/// The write NAMES it, so a later read of that object reports this type rather than the
+/// object store's own default for a write that named none.
+const TRANSFERRED_OBJECT_CONTENT_TYPE: &str = "application/octet-stream";
+
 /// The task type that PROJECTS the source fields a run reads, and the one that MAPS a
 /// read field onto the name it is written under, and the one that maps EVERY field
 /// (`smithy_query(query="shape", shape="TaskType")`).
@@ -922,6 +932,9 @@ fn missing_actions(
 /// and the encryption by the object store's own function, and the checksum is the one
 /// Amazon S3 itself adds to a whole-object write that names no algorithm. The encryption is
 /// the one the flow's definition settles for everything it moves ([`object_encryption`]).
+///
+/// What the write DOES choose is the media type it uploads the file under
+/// ([`TRANSFERRED_OBJECT_CONTENT_TYPE`]).
 fn stored_object(
     store: &::service_com_amazonaws_s3_amazons3::state::ComAmazonawsS3Amazons3State,
     bucket: &str,
@@ -948,7 +961,10 @@ fn stored_object(
         last_modified: SystemTime::now(),
         storage_class: ::service_com_amazonaws_s3_amazons3::state::DEFAULT_STORAGE_CLASS
             .to_string(),
-        content_type: None,
+        // The upload names the media type it writes ([`TRANSFERRED_OBJECT_CONTENT_TYPE`]),
+        // so this is one of the few things a transferred object does NOT leave to the
+        // object store's default for a write that named none.
+        content_type: Some(TRANSFERRED_OBJECT_CONTENT_TYPE.to_string()),
         cache_control: None,
         content_disposition: None,
         content_encoding: None,

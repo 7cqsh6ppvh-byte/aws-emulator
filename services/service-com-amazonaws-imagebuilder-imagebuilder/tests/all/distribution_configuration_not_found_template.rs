@@ -12,8 +12,8 @@
 //! not-found error the model defines (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and its message is the
 //! required-resource template whose ONLY variable part is that ARN as the request carried it:
-//! "The following required resource 'DistributionConfiguration' cannot be found:
-//! '<identifier>'." Nothing else of the request — the Region it was
+//! "The resource ARN '<identifier>' was not found." Nothing else of the request — the Region it
+//! was
 //! signed for, the client token, the number of target Regions the configuration had — reaches
 //! the sentence, and the refusal is unchanged however many times it is asked for, because a read
 //! writes nothing.
@@ -40,11 +40,10 @@ const ACCOUNT: &str = "000000000000";
 
 /// The fixed text that opens the sentence a distribution configuration read carries, up to the
 /// ARN it quotes. Spelled out here rather than taken from the crate, so a reworded refusal fails.
-const TEMPLATE_HEAD: &str = "The following required resource 'DistributionConfiguration' cannot \
-                            be found: '";
+const TEMPLATE_HEAD: &str = "The resource ARN '";
 
 /// The fixed text that closes the sentence after the ARN.
-const TEMPLATE_TAIL: &str = "'.";
+const TEMPLATE_TAIL: &str = "' was not found.";
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {

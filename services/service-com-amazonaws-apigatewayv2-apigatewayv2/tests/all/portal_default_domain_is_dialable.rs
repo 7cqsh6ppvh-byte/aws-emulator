@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The default domain a portal announces is a NAME a consumer ADDRESSES the site by, and the
-//! portal's site answers for that name only while it is published.
-//!
-//! (The file's name predates the rule below, and the tooling a fix is made with cannot rename
-//! a file.)
+//! The default domain a portal announces is the ADDRESS this emulator serves the site at, and
+//! the portal's site answers there only while it is published.
 //!
 //! The rule, one level above the recorded cases (a `CreatePortal` whose
 //! `endpointConfiguration.portalDefaultDomainName` was asserted by shape rather than by
@@ -13,17 +10,16 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`): a DOMAIN NAME, so
-//! > the member carries a name — a host with no scheme, no path and no PORT, which is what a
-//! > consumer writes in a `Host` header and points a DNS alias at (the
-//! > `PortalDomainHostedZoneId` beside it is for exactly that). This emulator mints it from the
-//! > portal's own id and the Region it lives in, in the zone it may announce a name of its own
-//! > in, and never in AWS's own zone, which leads away from this process. The ADDRESS this
-//! > emulator serves the site at — the `host:port` of the listener the core opened for that
-//! > portal — is what the URL-typed members that send a client to the site carry
-//! > (`Preview$PreviewUrl`), because a client fetches those. So a consumer that dials the
-//! > address the site is served at, addressing the announced name, reaches the portal's own
-//! > site: refused while nothing is live, served once `PublishPortal` has settled in
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`): the one host a
+//! > consumer of the portal is handed — which it writes in a `Host` header and points a DNS
+//! > alias at (the `PortalDomainHostedZoneId` beside it is for exactly that). So this emulator
+//! > fills it with the address it ANSWERS the site at — the `host:port` of the listener the
+//! > core opened for that portal — because a name in the zone AWS generates those domains in
+//! > resolves nowhere near this process, and a consumer handed one could reach no portal at
+//! > all. The URL-typed members that send a client to the site carry that same address with
+//! > the scheme and path a URL needs (`Preview$PreviewUrl`). A consumer that dials it reaches
+//! > the portal's own site: refused while nothing is live, served once `PublishPortal` has
+//! > settled in
 //! > `PUBLISHED`, and refused again, on every later probe, once `DisablePortal` has driven the
 //! > portal to `DISABLED`.
 //!
@@ -49,8 +45,7 @@ use tokio::net::TcpStream;
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::custom_domain_mapping_invoke::{request_as, Answer};
 use crate::portal_lifecycle::{
-    assert_dialable_domain, assert_generated_domain_name, assert_published_domain_name,
-    custom_colors, portal_content,
+    assert_dialable_domain, assert_published_domain_name, custom_colors, portal_content,
 };
 
 /// The statuses the published site answers with: the portal's page, and the refusal a site
@@ -368,9 +363,9 @@ async fn a_client_that_addresses_the_announced_default_domain_reaches_the_portal
         let portal_id = as_str(&created, "portalId");
         let published = announced(case, "CreatePortal", &created);
         assert_published_domain_name(case, &published, &portal_id);
-        // The member is a NAME: the portal's own id and Region, in the zone this emulator
-        // announces its own names in, with no port of any listener in it.
-        assert_generated_domain_name(case, &published, &portal_id, row.region);
+        // The member is the ADDRESS this emulator serves the portal's site at: a host on this
+        // machine with the port the portal's own listener answers on.
+        assert_dialable_domain(case, &published);
 
         // And the address the site is SERVED at is an address on this machine, with the port
         // the core assigned the portal's own listener, which accepts a connection.

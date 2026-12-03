@@ -1,24 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `CreateEventSourceMapping` answers follows ONE thing the request asked for: whether
-//! it asked for polling.
+//! What `CreateEventSourceMapping` answers is ONE state, whatever the request asked for.
 //!
-//! THE RULE: a create is accepted rather than applied — it answers 202 — so a mapping with a
-//! POLLER to stand up is the one being STOOD UP: `State` is the
-//! transitional `Creating`, and the CLOCK then settles it into the `Enabled` its setting
+//! THE RULE: a create is accepted rather than applied — it answers 202 — so the mapping it
+//! answers is the one being STOOD UP: `State` is the
+//! transitional `Creating`, and the CLOCK then settles it into the state its `Enabled` setting
 //! asks for ("when true, the event source
-//! mapping is active"). A mapping asked for with polling PAUSED has no poller to stand up
-//! ("when false, Lambda
-//! pauses polling and invocation. Default: True"), so it is created in the `Disabled` its
-//! setting asks for. A client that creates a mapping it asked to poll
+//! mapping is active"; "when false, Lambda
+//! pauses polling and invocation. Default: True"). A client that creates a mapping
 //! therefore watches it leave the transitional state for the one it asked for.
 //!
 //! Where the suites beside this one assert the rule row by row, this one asserts the
-//! invariant over the SETS: every create that asked to POLL answered the same single
-//! transitional state, every create that asked to be PAUSED answered the same single terminal
-//! state, and NOTHING else the request carries — the event source it polls, the position it
-//! reads from — moves either answer. Every mapping still ends in the state its own request
-//! asked for, read back through `GetEventSourceMapping`.
+//! invariant over the SETS: every create answered the same single transitional state, whether
+//! it asked to POLL or to be PAUSED, and NOTHING the request carries — the event source it
+//! polls, the position it reads from — moves that answer. Every mapping still ends in the
+//! state its own request asked for, read back through `GetEventSourceMapping`.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) and which event source the mapping polls (a queue and a shard source,
@@ -140,12 +136,12 @@ async fn the_state_a_create_answers_is_keyed_on_the_polling_it_asked_for_alone()
         created.push((case, uuid, settled_state(&row.extras)));
     }
 
-    // The invariant: ONE state for every create that asked to poll — the transitional one,
-    // which is neither terminal state — and ONE state for every create that asked to be
-    // paused, the state it asked for; nothing else the request carries moves either.
+    // The invariant: ONE state for every create, the transitional one — which is neither
+    // terminal state — whether the request asked to poll or to be paused; nothing it carries
+    // moves it.
     for (asked, answered, expected) in [
         ("to poll", &polling_states, STATE_CREATING),
-        ("to be paused", &paused_states, STATE_DISABLED),
+        ("to be paused", &paused_states, STATE_CREATING),
     ] {
         assert_eq!(
             answered.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -156,9 +152,9 @@ async fn the_state_a_create_answers_is_keyed_on_the_polling_it_asked_for_alone()
     }
     for terminal in [STATE_ENABLED, STATE_DISABLED] {
         assert!(
-            !polling_states.contains(terminal),
-            "case the terminal state {terminal}: no create that asked to poll answers it, got \
-             {polling_states:?}"
+            !polling_states.contains(terminal) && !paused_states.contains(terminal),
+            "case the terminal state {terminal}: no create answers it, got {polling_states:?} \
+             and {paused_states:?}"
         );
     }
 

@@ -162,7 +162,7 @@ fn in_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
 }
 
 #[tokio::test]
-async fn every_slot_reports_what_the_single_item_reader_reports_for_its_own_key() {
+async fn every_slot_reports_the_pairs_its_own_read_projected() {
     let router = seeded().await;
 
     for row in compositions() {

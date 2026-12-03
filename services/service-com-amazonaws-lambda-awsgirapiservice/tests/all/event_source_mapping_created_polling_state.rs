@@ -3,16 +3,16 @@
 //! End-to-end tests for the `State` a mapping is CREATED in, over every operation that
 //! answers an `EventSourceMappingConfiguration`.
 //!
-//! THE RULE: a create is ACCEPTED rather than applied — it answers 202 — so a mapping with
-//! polling to stand up is the one being stood up:
+//! THE RULE: a create is ACCEPTED rather than applied — it answers 202 — so the mapping it
+//! answers is the one being stood up, whatever polling the request asked for:
 //! `CreateEventSourceMapping` reports the transitional `Creating`, and the CLOCK then settles
 //! the mapping into the state its `Enabled` setting asks for — "when true, the event source
 //! mapping is active. When false, Lambda pauses polling and invocation. Default: True"
 //! (`smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`) —
-//! so an active mapping ends `Enabled`, while a mapping created with polling OFF has no poller
-//! to stand up and is created in the terminal `Disabled` its setting asks for. Every later read
+//! so an active mapping ends `Enabled` and one created with polling OFF ends in the terminal
+//! `Disabled` its setting asks for. Every later read
 //! of the record reports the same state. A client that polls a mapping it has just created
-//! active therefore watches it leave `Creating` for the state it asked for.
+//! therefore watches it leave `Creating` for the state it asked for.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) and WHICH event source the mapping polls — a queue, each of the two
@@ -75,7 +75,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-queue-paused",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false }),
-            created_as: STATE_DISABLED,
+            created_as: STATE_CREATING,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -83,7 +83,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-kinesis-paused",
             event_source: KINESIS_SOURCE,
             extras: json!({ "Enabled": false, "StartingPosition": "LATEST" }),
-            created_as: STATE_DISABLED,
+            created_as: STATE_CREATING,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -99,7 +99,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-msk-paused",
             event_source: MSK_SOURCE,
             extras: json!({ "Enabled": false, "Topics": ["orders"] }),
-            created_as: STATE_DISABLED,
+            created_as: STATE_CREATING,
             settles_into: STATE_DISABLED,
         },
     ]

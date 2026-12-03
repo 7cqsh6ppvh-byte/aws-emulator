@@ -49,8 +49,9 @@ pub enum ModelRefusal {
 /// * a reference this service DOES read as a model identifier, naming a model this plane
 ///   cannot optimize a prompt for — one the catalogue holds none of, one it holds past its
 ///   end of life, or a cross-region inference-profile id, which names a routing profile
-///   rather than a base model — is reported as the model NOT FOUND, naming the identifier
-///   the request carried ([`model_not_found`]).
+///   rather than a base model — is refused as the invalid model id it is, in the same fixed
+///   words ([`invalid_identifier_message`]): the clause states that the identifier supplied
+///   is invalid and echoes none of it back.
 ///
 /// Every rejection is `Unusable` here, because `OptimizePrompt` declares no
 /// `ResourceNotFoundException` — its only client-fault error for a model reference it cannot
@@ -89,14 +90,14 @@ pub fn resolve<Eng: Send + Sync + 'static>(
         // naming a model it cannot optimize a prompt for: one that resolves to a model it
         // does not SPELL (an inference-profile id, which names a routing profile rather than
         // a base model), one the catalogue holds no entry of, or one it holds that serves no
-        // inference. Either way the model the request asked for is not one this plane has,
-        // which is what it reports — the identifier the request carried, and no detail of
-        // why the catalogue turned it down, because a caller fixes it by naming a model that
-        // IS served.
+        // inference. Every one of them is an invalid model id for this call, and the clause
+        // that says so is FIXED text: it names neither the identifier the request carried
+        // nor why the catalogue turned it down, because a caller fixes it by naming a model
+        // that IS served.
         Ok(_)
         | Err(
             runtime_state::ModelRejection::Invalid(_) | runtime_state::ModelRejection::NotFound(_),
-        ) => Err(ModelRefusal::Unusable(model_not_found(target_model_id))),
+        ) => Err(unreadable()),
     }
 }
 
@@ -158,10 +159,14 @@ fn emulator_partition() -> String {
         .unwrap_or_default()
 }
 
-/// The sentence a reference this service cannot read as a model identifier is refused
-/// with: what is wrong with the model id, stated after the sentence the model documents
-/// for this operation's `ValidationException`, which is how AWS words a refusal of this
-/// class ([`VALIDATION_FAILED`]).
+/// The sentence a reference naming no model this service can optimize a prompt for is
+/// refused with, as AWS words it for this error class: what is wrong with the model id,
+/// stated after the sentence the model documents for this operation's `ValidationException`
+/// ([`VALIDATION_FAILED`]).
+///
+/// The clause is the one this emulator states once for a model identifier it cannot use
+/// (`runtime_state::INVALID_MODEL_IDENTIFIER_MESSAGE`), and it is FIXED text: the identifier
+/// the request carried is not echoed into it.
 fn invalid_identifier_message() -> String {
     invalid_model_id(runtime_state::INVALID_MODEL_IDENTIFIER_MESSAGE)
 }
@@ -170,14 +175,6 @@ fn invalid_identifier_message() -> String {
 /// for this operation's `ValidationException`.
 fn invalid_model_id(detail: &str) -> String {
     format!("{VALIDATION_FAILED} Invalid model ID: {detail}")
-}
-
-/// The sentence a reference naming no model this service can optimize a prompt for is
-/// refused with, as AWS words it for this error class: the sentence the model documents for
-/// this operation's `ValidationException` ([`VALIDATION_FAILED`]), then the model that was
-/// not found, named as the request named it.
-fn model_not_found(target_model_id: &str) -> String {
-    format!("{VALIDATION_FAILED} Model not found: {target_model_id}")
 }
 
 /// The clause a prompt that carries no text to optimize is refused with, as AWS words it for

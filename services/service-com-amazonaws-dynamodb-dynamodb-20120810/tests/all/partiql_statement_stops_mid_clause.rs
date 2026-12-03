@@ -7,19 +7,19 @@
 //! with the fixed sentence `Statement wasn't well formed, can't be processed: ` and the parser's
 //! own phrase for the position the parse stopped at
 //! (`smithy_query(query="doc",shape="ExecuteStatement")` documents the surface; the sentence is
-//! the one every parse defect of it carries). Text that simply RUNS OUT spells no token at the
-//! position at all — there is nothing there to be the wrong kind of thing — so the phrase is
-//! the one a position that admits a TERM and has none earns, `Unexpected term`, WHEREVER the
-//! text stops: in a source path, in a projection, in a clause keyword's operand, in an alias.
-//! The phrase for a NAME position, `Expected identifier for simple path`, belongs to a token
-//! that IS there and is no name, which is the control below.
+//! the one every parse defect of it carries). Text that simply RUNS OUT is reported by the
+//! POSITION it ran out at: a position that needs a NAME — a source path, a projection, a SET
+//! clause's attribute, an alias — states `Expected identifier for simple path`, the parse
+//! having stopped on the path that name opens, while a position that admits a TERM states
+//! `Unexpected term`, there being nothing there to be the wrong kind of thing. A token that IS
+//! there and is no name earns the name position's phrase too, which is the control below.
 //!
 //! The rows differ along what the rule generalises over: WHERE the text stops (after a source
 //! path's `.`, after a `FROM`, after an `INTO`, after a verb, after a `SET`, after a `WHERE`,
 //! after an `ORDER BY`, after an `AS`, inside a projection path), which VERB the statement
 //! opens with, and whether the names it did spell are quoted or bare. The controls are the
-//! other side: a token that is present and is no name earns the identifier phrase, and the same
-//! statements completed are served.
+//! other side: a token that is present and is no name earns the name position's phrase, and the
+//! same statements completed are served.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -37,12 +37,13 @@ fn parse_failure(phrase: &str) -> String {
     format!("Statement wasn't well formed, can't be processed: {phrase}")
 }
 
-/// The phrase a position that admits a TERM and has none earns — which is every position the
-/// text simply stops at.
-const UNEXPECTED_TERM: &str = "Unexpected term";
-
-/// The phrase a position that needs a NAME and is given another token earns.
+/// The phrase a position that needs a NAME earns — the token there is no name, or the text ran
+/// out before it, the parse having stopped on the path that name opens.
 const EXPECTED_IDENTIFIER: &str = "Expected identifier for simple path";
+
+/// The phrase a position that admits a TERM and has none earns: there is nothing there to be
+/// the wrong kind of thing.
+const UNEXPECTED_TERM: &str = "Unexpected term";
 
 /// The emulator holding that table with one item in it, so the controls can be served and the
 /// refusals can be shown to write nothing.
@@ -75,63 +76,74 @@ async fn refused(router: &MultiServiceRouter, case: &str, statement: &str) -> St
 }
 
 #[tokio::test]
-async fn text_that_stops_where_the_grammar_needs_a_term_names_no_token() {
+async fn text_that_stops_is_reported_by_the_position_it_ran_out_at() {
     let router = seeded().await;
 
     // Every position the text can run out at, over all four data-manipulation verbs and both
-    // spellings of the names each one does state.
-    for (case, statement) in [
+    // spellings of the names each one does state, with the phrase that position earns.
+    for (case, statement, phrase) in [
         (
             "a source path that stops after the qualifier's dot",
             format!("SELECT * FROM \"{TABLE}\"."),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "the same source path spelled bare",
             format!("SELECT * FROM {TABLE}."),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a SELECT that stops after its FROM",
             "SELECT * FROM".to_string(),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a DELETE that stops after its FROM",
             "DELETE FROM".to_string(),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "an INSERT that stops after its INTO",
             "INSERT INTO".to_string(),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "an UPDATE that stops after its verb",
             "UPDATE".to_string(),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "an UPDATE that stops after its SET",
             format!("UPDATE \"{TABLE}\" SET"),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a SELECT that stops before its predicate",
             format!("SELECT * FROM \"{TABLE}\" WHERE"),
+            UNEXPECTED_TERM,
         ),
         (
             "a SELECT that stops after its ORDER BY",
             format!("SELECT * FROM \"{TABLE}\" ORDER BY"),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a projection that stops after a step into a path",
             "SELECT note.".to_string(),
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a projection that stops after its AS",
             "SELECT note AS".to_string(),
+            EXPECTED_IDENTIFIER,
         ),
     ] {
         let answered = refused(&router, case, &statement).await;
         assert_eq!(
             answered,
-            parse_failure(UNEXPECTED_TERM),
-            "case {case:?} ({statement:?}): text that runs out names no token, so the phrase is \
-             the term position's, got {answered:?}"
+            parse_failure(phrase),
+            "case {case:?} ({statement:?}): expected the phrase of the position the text stops \
+             at, got {answered:?}"
         );
     }
 }
@@ -140,8 +152,9 @@ async fn text_that_stops_where_the_grammar_needs_a_term_names_no_token() {
 async fn a_token_that_is_there_and_is_no_name_keeps_the_identifier_phrase() {
     let router = seeded().await;
 
-    // The CONTRAST: at these positions a token IS present and is not a name, which is the
-    // defect the identifier phrase states — so the two classes stay distinguishable.
+    // The CONTRAST: at these positions a token IS present and is not a name, which is the same
+    // defect the identifier phrase states — one phrase for the name position, however it
+    // failed.
     for (case, statement) in [
         (
             "a single-quoted attribute name in a projection",

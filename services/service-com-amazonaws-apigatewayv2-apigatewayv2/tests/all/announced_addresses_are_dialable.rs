@@ -18,10 +18,10 @@
 //! > so announcing one announces an address nothing reaches.
 //!
 //! A member that hands a caller a value it writes in a `Host` header rather than a URL it
-//! fetches is not one of these, though it names the same address:
+//! fetches names the same address without the scheme and path a URL carries:
 //! `EndpointConfigurationResponse$PortalDefaultDomainName` is the portal's default domain
-//! "generated and managed by API Gateway", which carries no scheme and no path
-//! (`portal_default_domain_is_dialable`).
+//! "generated and managed by API Gateway", asserted over real connections by
+//! `portal_default_domain_is_dialable`.
 //!
 //! The rows span what the rule generalises over: the resource whose address is announced (an
 //! HTTP api, a WEBSOCKET api, a portal), the operation that mints it (`CreateApi`, `ImportApi`,

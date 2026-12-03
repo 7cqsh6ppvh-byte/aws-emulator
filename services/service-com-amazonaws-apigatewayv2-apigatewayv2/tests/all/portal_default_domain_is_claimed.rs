@@ -310,7 +310,8 @@ fn an_emulator_that_opens_no_socket_announces_the_generated_name_for_the_portal(
         );
         let portal_id = as_str(&created, "portalId");
         let value = announced(case, &created);
-        assert_published_domain_name(case, &value, &portal_id);
+        // There is no address of this portal's own to announce here, so the member carries the
+        // generated NAME — asserted whole, which is the strongest statement of it there is.
         assert_generated_domain_name(case, &value, &portal_id, region);
 
         // Claimed just as it is on a socket of the portal's own: the refusal before a

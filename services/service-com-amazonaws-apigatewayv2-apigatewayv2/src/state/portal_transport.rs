@@ -5,11 +5,13 @@
 //!
 //! `EndpointConfigurationResponse$PortalDefaultDomainName` is the domain a CONSUMER of a
 //! developer portal is handed — "this domain name is generated and managed by API Gateway" —
-//! and what that consumer does with it is ADDRESS the site by it. That member carries a NAME,
-//! generated from the portal's own id and Region
-//! (`crate::state::announced_portal_default_domain_name`), which this service ANSWERS for
-//! host-style; the socket is the ADDRESS the site is served at, and it is what every URL-typed
-//! member that sends a client to the site carries, because a client FETCHES those. Each portal
+//! and what that consumer does with it is ADDRESS the site by it. So the socket this module
+//! opens is what that member carries: the `host:port` the site is served at, which this
+//! service ANSWERS for, and which every URL-typed member that sends a client to the site
+//! carries too, with the scheme and path a URL needs. A name in the zone AWS generates those
+//! domains in resolves nowhere near this process, so it is announced only for a portal no
+//! socket could be opened for (`crate::state::announced_portal_default_domain_name`). Each
+//! portal
 //! gets one opened through the core (`engine.listeners()`, which owns the socket, the bind
 //! interface, the port range and the connection caps), and the record keeps the `host:port` it
 //! answers on as that base — the same practice a custom domain name follows for its own

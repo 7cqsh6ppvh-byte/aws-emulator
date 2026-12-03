@@ -8,11 +8,11 @@
 //! Two rules under test, over the one `EventSourceMappingConfiguration` every mapping
 //! operation answers:
 //!
-//! 1. A create is accepted rather than applied (202), so a mapping with polling to stand up is
-//!    the one being stood up: it reports the transitional
-//!    `Creating`, and the clock then settles it into the `Enabled` its setting asks for, while
-//!    a mapping asked for with polling paused has no poller to stand up and is created in the
-//!    terminal `Disabled` ("when false, Lambda pauses polling and invocation") — which is what
+//! 1. A create is accepted rather than applied (202), so the mapping it answers is the one
+//!    being stood up whatever polling was asked for: it reports the transitional
+//!    `Creating`, and the clock then settles it into the state its setting asks for — the
+//!    `Enabled` of a mapping asked to poll, and the terminal `Disabled` of one asked to be
+//!    paused ("when false, Lambda pauses polling and invocation") — which is what
 //!    every later read
 //!    reports.
 //! 2. `FunctionResponseTypes` is "a list of CURRENT response type enums applied to the
@@ -72,7 +72,7 @@ fn rows() -> Vec<Row> {
             function: "esm-paused-queue",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false, "ScalingConfig": { "MaximumConcurrency": 2 } }),
-            created_state: STATE_DISABLED,
+            created_state: STATE_CREATING,
             settles_into: STATE_DISABLED,
             response_types: json!([]),
         },
@@ -85,7 +85,7 @@ fn rows() -> Vec<Row> {
                 "StartingPosition": "LATEST",
                 "FunctionResponseTypes": [REPORT_BATCH_ITEM_FAILURES],
             }),
-            created_state: STATE_DISABLED,
+            created_state: STATE_CREATING,
             settles_into: STATE_DISABLED,
             response_types: json!([REPORT_BATCH_ITEM_FAILURES]),
         },
@@ -98,7 +98,7 @@ fn rows() -> Vec<Row> {
                 "Topics": ["orders"],
                 "FunctionResponseTypes": [],
             }),
-            created_state: STATE_DISABLED,
+            created_state: STATE_CREATING,
             settles_into: STATE_DISABLED,
             response_types: json!([]),
         },

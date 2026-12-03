@@ -168,12 +168,11 @@ async fn transacted(router: &MultiServiceRouter, elements: Vec<Value>) -> Value 
 }
 
 #[tokio::test]
-async fn every_slot_reports_the_member_its_own_key_decides() {
+async fn every_slot_reports_the_member_its_own_read_decides() {
     let router = seeded().await;
 
     for row in rows() {
-        // The reference answer: the reader whose `Item` member states those same two facts for
-        // the same key and the same projection.
+        // The contrast: the single-item reader, over the same key and the same projection.
         let reference = single_item_member(&router, &row).await;
         assert_eq!(
             reference, row.reported,

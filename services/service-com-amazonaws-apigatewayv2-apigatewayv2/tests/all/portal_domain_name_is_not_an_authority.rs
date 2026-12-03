@@ -17,10 +17,11 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
-//! > address the portal's readers hand a consumer, so this emulator fills it with an address
-//! > it ANSWERS the portal's site at — the `host:port` of the listener the core opened for
-//! > that portal — and never with a host in AWS's own zone, which leads away from this
-//! > process. It carries no scheme and no path, because a client writes it in a `Host` header
+//! > host a consumer of the portal addresses its site by, so this emulator fills it with the
+//! > address it ANSWERS that site at — the `host:port` of the socket the core opened for the
+//! > portal — because a name in the zone AWS generates those domains in resolves nowhere near
+//! > this process. It carries no scheme and no path, because a client writes
+//! > it in a `Host` header
 //! > rather than fetching it as a URL. The value is settled ONCE, by the create, so every
 //! > operation that reports the portal reports that one value and no later caller's endpoint
 //! > moves it; and this service ANSWERS for it, so a request addressed there is refused while

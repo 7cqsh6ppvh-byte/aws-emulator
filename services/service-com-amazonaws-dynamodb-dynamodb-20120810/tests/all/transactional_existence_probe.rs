@@ -7,7 +7,7 @@
 //! and is there exactly where the read came to a PAIR — "If a requested item could not be
 //! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
 //! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`;
+//! (`TransactGetItems$Responses`) is about the ItemResponse OBJECT, and
 //! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
 //! else), the OBJECT being the empty one. So an item the projection named something of reports
 //! those pairs, while an item whose projection named nothing of it and a key that held no item

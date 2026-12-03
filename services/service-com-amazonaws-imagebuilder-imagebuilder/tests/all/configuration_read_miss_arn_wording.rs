@@ -15,12 +15,10 @@
 //! calling Region resolves to nothing with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the sentence it carries
-//! is the one that ROUTE's own recorded answer gives it: the DISTRIBUTION configuration's read
-//! names the resource KIND its ARN identifies, "The following required resource '<Kind>' cannot
-//! be found: '<arn>'.", the sentence every lookup of this service carries except where a route's
-//! own recording shows otherwise — and the INFRASTRUCTURE configuration's read is where it does,
-//! quoting the ARN and naming no kind: "The resource ARN '<arn>' was not found." The
-//! kind-naming sentence also reports a resource some other
+//! is the one that ROUTE's own recorded answer gives it: BOTH configuration reads quote the ARN
+//! and name no kind, "The resource ARN '<arn>' was not found." The
+//! kind-naming sentence — "The following required resource '<Kind>' cannot be found: '<arn>'." —
+//! reports a resource some other
 //! request REQUIRED a reference to — a mutation of it, a tagging write on it, or a create that
 //! had to resolve it — which the boundary test pins.
 //!
@@ -253,7 +251,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    read_names_kind: Some("DistributionConfiguration"),
+    read_names_kind: None,
 };
 
 /// The infrastructure configuration, as the model addresses it.

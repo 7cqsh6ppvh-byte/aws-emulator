@@ -10,8 +10,9 @@
 //! around the ARN branch, and `LayerNameOrArn`, a name OR a layer ARN of at most 2048
 //! characters whose alternation splices the 140-character bound into both branches. WHICH of
 //! the two an operation holds the member to is the operation's own, and the recorded answers
-//! are what say so: `GetLayerVersion` answers the first reading — the unbounded spelling, and a
-//! name past 140 characters refused for that BOUND — while every other layer operation answers
+//! are what say so: the operations that READ a layer's versions — `GetLayerVersion` and
+//! `ListLayerVersions` — answer the first reading, the unbounded spelling with a
+//! name past 140 characters refused for that BOUND, while every other layer operation answers
 //! the reading its input member TARGETS, quoting the model's own text, where a name past 140
 //! characters breaks that text's bounded runs and so earns the grammar clause (see
 //! `src/service/published_patterns.rs`).
@@ -189,13 +190,19 @@ async fn every_layer_operation_quotes_the_layer_name_expression_it_reads() {
     }
 }
 
-/// The operation whose validator holds the layer-name member to the 140-character reading,
-/// which the recorded answers name (`src/service/published_patterns.rs`).
-const READS_THE_BOUNDED_LAYER_NAME: &str = "GetLayerVersion";
+/// The operations whose validator holds the layer-name member to the 140-character reading,
+/// which the recorded answers name (`src/service/published_patterns.rs`): the two that READ a
+/// layer's versions.
+const READ_THE_BOUNDED_LAYER_NAME: [&str; 2] = ["GetLayerVersion", "ListLayerVersions"];
+
+/// Whether `operation` holds the member to that reading.
+fn reads_the_bounded_layer_name(operation: &str) -> bool {
+    READ_THE_BOUNDED_LAYER_NAME.contains(&operation)
+}
 
 /// The expression `operation`'s clause about a layer name quotes.
 fn quoted_for(operation: &str) -> &'static str {
-    match operation == READS_THE_BOUNDED_LAYER_NAME {
+    match reads_the_bounded_layer_name(operation) {
         true => PUBLISHED_LAYER_NAME_PATTERN,
         false => MODEL_LAYER_NAME_PATTERN,
     }
@@ -232,7 +239,7 @@ async fn every_layer_operation_states_the_requirement_its_reading_bounds_a_long_
                 String::from_utf8_lossy(&answered.body)
             );
             let stated = message(&case, &answered);
-            let requirement = match entry.operation == READS_THE_BOUNDED_LAYER_NAME {
+            let requirement = match reads_the_bounded_layer_name(entry.operation) {
                 true => {
                     format!("Member must have length less than or equal to {LAYER_NAME_LENGTH}")
                 }

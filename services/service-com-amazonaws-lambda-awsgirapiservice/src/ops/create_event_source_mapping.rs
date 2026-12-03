@@ -4,13 +4,13 @@
 //! Persists ONE event source mapping in [`crate::state`]: the event source the request
 //! names, the function it resolves, and every polling, filtering, destination and
 //! logging setting the request stated, under a UUID and an ARN minted once. The operation
-//! answers 202, so a mapping it accepts with polling ON is the one being STOOD UP —
-//! `State` is the transitional `Creating` — and the move to the state its
-//! `Enabled` setting asks for is owed by the CLOCK (see
+//! answers 202, so a mapping it accepts is the one being STOOD UP, whatever polling the
+//! request asked for — `State` is the transitional `Creating` — and the move to the state
+//! its `Enabled` setting asks for is owed by the CLOCK (see
 //! [`crate::state::EVENT_SOURCE_MAPPING_STATE_CREATING`] and
-//! [`crate::state::EventSourceMappingRecord::materialize`]). A mapping accepted with
-//! polling OFF has no poller to stand up, so it is created in the terminal `Disabled`
-//! state its setting asks for.
+//! [`crate::state::EventSourceMappingRecord::materialize`]): a mapping accepted with
+//! polling OFF leaves `Creating` for the terminal `Disabled` its setting asks for when
+//! that move becomes due.
 //!
 //! The event source has to be one `EventSourceArn` names: a resource of one of the
 //! vendors and resource types that member enumerates (see
@@ -1081,19 +1081,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
-            // The create is ACCEPTED rather than applied — it answers 202 — so a mapping
-            // that has polling to stand up is the one being stood up: it is `Creating`
-            // until the clock settles it at `settled_due` into the state its `Enabled`
-            // setting asks for (see
-            // [`crate::state::EVENT_SOURCE_MAPPING_STATE_CREATING`]). A mapping created
-            // with polling OFF has no poller to stand up — "when false, Lambda pauses
-            // polling and invocation" — so it is already in the state its setting asks
-            // for and reports the terminal `Disabled` from the create onwards.
-            state: if enabled {
-                crate::state::EVENT_SOURCE_MAPPING_STATE_CREATING.to_string()
-            } else {
-                crate::state::EVENT_SOURCE_MAPPING_STATE_DISABLED.to_string()
-            },
+            // The create is ACCEPTED rather than applied — it answers 202 — so the mapping
+            // it answers is the one being STOOD UP, whatever polling the request asked for:
+            // it reports the transitional `Creating` until the clock settles it at
+            // `settled_due` into the state its `Enabled` setting asks for (see
+            // [`crate::state::EVENT_SOURCE_MAPPING_STATE_CREATING`]). A mapping created with
+            // polling OFF is being stood up just the same — "when false, Lambda pauses
+            // polling and invocation" describes the mapping once it is there — so it leaves
+            // `Creating` for the terminal `Disabled` when that move becomes due rather than
+            // answering it from the create.
+            state: crate::state::EVENT_SOURCE_MAPPING_STATE_CREATING.to_string(),
             state_transition_reason: crate::state::event_source_mapping_transition_reason(
                 event_source_arn.as_deref(),
             )

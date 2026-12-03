@@ -186,13 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetDistributionConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        // A call that looks one of this service's resources up reports it
-                        // missing as the REQUIRED RESOURCE of the kind its ARN names
-                        // (`crate::state::required_resource_not_found_message`), which is
-                        // the sentence this read's own recorded answer carries: the kind
-                        // token is read off the ARN the request addressed, so a route needs
-                        // no second spelling of it.
-                        message: Some(crate::state::required_resource_not_found_message(
+                        // A read whose whole subject is a CONFIGURATION's own ARN quotes that
+                        // ARN and names no kind
+                        // (`crate::state::resource_arn_not_found_message`) — the sentence
+                        // `GetInfrastructureConfiguration` carries for the same class of
+                        // lookup. The kind is named only where the request asked for
+                        // something else and this configuration was a resource that call
+                        // REQUIRED (`crate::state::required_resource_not_found_message`).
+                        message: Some(crate::state::resource_arn_not_found_message(
                             &input.distribution_configuration_arn,
                         )),
                     },

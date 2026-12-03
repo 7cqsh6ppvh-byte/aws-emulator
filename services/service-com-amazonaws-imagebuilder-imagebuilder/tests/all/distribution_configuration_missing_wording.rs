@@ -8,12 +8,13 @@
 //! a signed AWS SDK request observes.
 //!
 //! The rule under test: which not-found sentence a refusal carries follows the ROUTE that
-//! looked the resource up. EVERY lookup of a distribution configuration — its read, its
-//! delete, its update and a tagging write on it — reports it as the required resource that
-//! request named, naming the kind its ARN identifies: "The following required resource
-//! 'DistributionConfiguration' cannot be found: '<arn>'." The second test pins the recorded
-//! exception on the sibling INFRASTRUCTURE configuration, whose own read and delete quote the
-//! ARN and name no kind: "The resource ARN '<arn>' was not found."
+//! looked the resource up. A distribution configuration's own READ quotes the ARN it could not
+//! resolve and names no kind — "The resource ARN '<arn>' was not found." — while every other
+//! lookup of one — its delete, its update and a tagging write on it — reports it as the
+//! required resource that request named, naming the kind its ARN identifies: "The following
+//! required resource 'DistributionConfiguration' cannot be found: '<arn>'." The second test
+//! pins the recorded exception on the sibling INFRASTRUCTURE configuration, whose read and
+//! DELETE both quote the ARN and name no kind.
 //!
 //! The rows span what the rule generalises over: which operation performs the lookup, why the
 //! ARN resolves to nothing (never created, deleted after an accepted update, a name that only
@@ -186,8 +187,8 @@ async fn create_distribution(router: &MultiServiceRouter, region: &str, name: &s
 }
 
 /// Every lookup of the distribution configuration `arn`, as (operation, method, uri, body,
-/// the sentence a configuration it cannot resolve is reported in) — every route names the kind
-/// its ARN identifies.
+/// the sentence a configuration it cannot resolve is reported in) — the READ quotes the ARN
+/// alone, and every other route names the kind its ARN identifies.
 fn distribution_lookups(
     region: &str,
     arn: &str,
@@ -200,7 +201,7 @@ fn distribution_lookups(
             "GET",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
             None,
-            kind.clone(),
+            arn_sentence(arn),
         ),
         (
             "DeleteDistributionConfiguration".to_string(),

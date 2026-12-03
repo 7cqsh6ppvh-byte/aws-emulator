@@ -196,9 +196,9 @@ async fn an_optimization_streams_an_analysis_and_a_non_empty_optimized_prompt() 
 
 /// RULE: a `targetModelId` naming no model this emulator serves is refused with
 /// `ValidationException` (400) — whatever KIND of reference it is — and never served with a
-/// stream. A reference this service reads AS a model identifier is refused as the model that
-/// was not found, naming the identifier the request carried; one it cannot read as a model
-/// identifier at all keeps the invalid-model-id sentence.
+/// stream. The sentence it carries states the invalid model id in FIXED words that echo none
+/// of the identifier back, except for an ARN of another region or partition, which AWS words
+/// its own way.
 #[tokio::test]
 async fn an_unusable_target_model_is_refused_with_a_validation_exception() {
     /// One model reference this emulator cannot optimize a prompt for, and the sentence
@@ -209,21 +209,12 @@ async fn an_unusable_target_model_is_refused_with_a_validation_exception() {
         message: Option<String>,
     }
 
-    /// The sentence a reference this service cannot read as a model identifier earns: the
-    /// sentence the model documents for `ValidationException`, then what was wrong.
+    /// The sentence every reference this emulator cannot optimize a prompt for earns: the
+    /// sentence the model documents for `ValidationException`, then the fixed clause that
+    /// says the model id supplied is invalid.
     const UNREADABLE: &str = "Input validation failed. Check your request parameters and \
                               retry the request. Invalid model ID: The provided model \
                               identifier is invalid.";
-
-    /// The sentence a reference that DOES name a model identifier, naming no model this
-    /// plane serves inference from, earns: the same documented sentence, then the model that
-    /// was not found as the request named it.
-    fn not_found(target_model_id: &str) -> Option<String> {
-        Some(format!(
-            "Input validation failed. Check your request parameters and retry the request. \
-             Model not found: {target_model_id}"
-        ))
-    }
 
     /// The sentence an ARN of another region or partition earns.
     const WRONG_PLACE: &str = "Invalid ARN format: Incorrect region/partition.";
@@ -232,22 +223,20 @@ async fn an_unusable_target_model_is_refused_with_a_validation_exception() {
         Row {
             case: "a bare id in no catalogue",
             target_model_id: "no-such-model".to_string(),
-            message: not_found("no-such-model"),
+            message: Some(UNREADABLE.to_string()),
         },
         Row {
             case: "a model past its end of life",
             // Source: the Bedrock Runtime catalogue's end-of-life rows ("Model lifecycle").
             target_model_id: "anthropic.claude-v2".to_string(),
-            message: not_found("anthropic.claude-v2"),
+            message: Some(UNREADABLE.to_string()),
         },
         Row {
             case: "a foundation-model ARN naming no published model",
             target_model_id: format!(
                 "arn:aws:bedrock:{REGION}::foundation-model/acme.not-a-model-v1:0"
             ),
-            message: not_found(&format!(
-                "arn:aws:bedrock:{REGION}::foundation-model/acme.not-a-model-v1:0"
-            )),
+            message: Some(UNREADABLE.to_string()),
         },
         Row {
             case: "an ARN of an account-scoped resource this emulator holds none of",
@@ -259,7 +248,7 @@ async fn an_unusable_target_model_is_refused_with_a_validation_exception() {
         Row {
             case: "a cross-region inference-profile id, which names no base model",
             target_model_id: "us.amazon.nova-pro-v1:0".to_string(),
-            message: not_found("us.amazon.nova-pro-v1:0"),
+            message: Some(UNREADABLE.to_string()),
         },
         Row {
             case: "a model ARN carrying an account, which a foundation-model ARN has none of",

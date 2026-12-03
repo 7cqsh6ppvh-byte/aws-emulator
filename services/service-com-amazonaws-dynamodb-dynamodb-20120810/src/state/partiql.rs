@@ -151,7 +151,11 @@ enum ParseDefect {
     /// ([`unsupported_statement_operation`]).
     NotDataManipulation,
     /// A NAME was required there — a table, an index, an attribute or an alias — and
-    /// what the statement spells is not one (a string literal, say).
+    /// what the statement spells is not one (a string literal, say), or the text STOPS
+    /// where that name belongs: the parse was reading the path a name opens, so a position
+    /// that holds no name and one that holds nothing at all are the same defect. A position
+    /// that admits a TERM rather than a name reports the term it has none of
+    /// ([`Self::UnexpectedTerm`]).
     Identifier,
     /// A keyword the grammar requires at that position is not there.
     Keyword,
@@ -164,7 +168,11 @@ enum ParseDefect {
     /// expression a query is — and the text carries on past it with a token nothing in the
     /// dialect can follow an expression with.
     TrailingToken,
-    /// The token at that position is not one the grammar admits there.
+    /// The token at that position is not one the grammar admits there — and, where the
+    /// position admits a TERM, the position the text runs out at, there being nothing there to
+    /// be the wrong kind of thing. A position that needs a NAME is the other case: text that
+    /// stops where a name belongs is reported as the name the parse could not read
+    /// ([`Self::Identifier`]).
     UnexpectedTerm,
     /// An INFIX operator — one of the boolean connectives, or a comparison — is the last
     /// thing the statement spells, so the expression it relates its left side TO is not
@@ -2077,12 +2085,14 @@ impl StatementParser<'_> {
     /// which is what makes quoting the way a name that collides with a keyword is
     /// spelled.
     ///
-    /// Text that STOPS where the name belongs spells no TOKEN at all, so the parse stopped
-    /// with nothing at the position to read: that is the defect text running out anywhere a
-    /// term is required earns ([`ParseDefect::UnexpectedTerm`], which [`Self::bump`] reports
-    /// for every such position), and not the phrase for a token that IS there and is no name
-    /// ([`ParseDefect::Identifier`]).
+    /// Text that STOPS where the name belongs spells no TOKEN at all, so there is nothing at
+    /// the position to read as a name: that is the same defect as a token that IS there and
+    /// is no name ([`ParseDefect::Identifier`]), because what the parse was reading is the
+    /// path a name opens either way.
     fn identifier(&mut self) -> Result<String, RequestError> {
+        if self.at_end() {
+            return Err(statement_parse_error(ParseDefect::Identifier));
+        }
         match self.bump()? {
             Token::Word(word) if is_statement_keyword(word) => Err(unexpected_word(word)),
             Token::Word(word) => Ok(word.clone()),
@@ -3539,6 +3549,10 @@ impl StatementParser<'_> {
                 }
                 Err(unsupported_value_data_type(&word, key, self.position()))
             }
+            // Text that STOPS where a value belongs spells no token at the position at all,
+            // and the position admits a TERM: there is nothing there to be the wrong kind of
+            // thing, which is the defect [`ParseDefect::UnexpectedTerm`] states. A position
+            // that needs a NAME is the other case ([`Self::identifier`]).
             _ => Err(unexpected_token(self.peek())),
         }
     }

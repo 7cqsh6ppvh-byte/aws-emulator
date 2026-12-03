@@ -332,8 +332,8 @@ async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
 
     for slot in slots() {
         let key = json!({"pk": {"S": slot.partition}});
-        // The single-item reader of the same key and the same projection: the member it
-        // reports is what the transactional slots are held to.
+        // The single-item reader of the same key and the same projection: the contrast its
+        // own envelope draws, where the empty map is the member's value.
         let single = ok(
             &router,
             "GetItem",

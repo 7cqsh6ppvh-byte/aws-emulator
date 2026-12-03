@@ -22,9 +22,9 @@
 //! WHICH of the two an operation's own validator holds the member to is the operation's, and
 //! the recorded answers are what say so:
 //!
-//! * `GetLayerVersion` answers the FIRST reading: the grammar clause quotes the unbounded
-//!   spelling, and a name past 140 characters is refused for that bound rather than for the
-//!   grammar — corpus `simparity-wire-aws-v1`, fixture
+//! * the operations that READ a layer's versions answer the FIRST reading: the grammar clause
+//!   quotes the unbounded spelling, and a name past 140 characters is refused for that bound
+//!   rather than for the grammar — corpus `simparity-wire-aws-v1`, fixture
 //!   `lambda-lls-malformed-layer-name-vs-absent-name`, steps `task#1` (a name carrying
 //!   characters the grammar admits nowhere) and `task#3` (a name of more characters than the
 //!   bound allows), answered `400` with the grammar clause and the bound clause respectively;
@@ -66,18 +66,19 @@ pub const PUBLISHED_LAYER_NAME_PATTERN: &str = r"(arn:(aws[a-zA-Z-]*)?:lambda:(e
 
 /// The operations whose own validator holds the layer-name member to the 140-character
 /// reading, so a clause of theirs quotes [`PUBLISHED_LAYER_NAME_PATTERN`] and a name past that
-/// bound is refused for the bound ([`PUBLISHED_LAYER_NAME_LENGTH`]).
+/// bound is refused for the bound ([`PUBLISHED_LAYER_NAME_LENGTH`]): the two that READ a
+/// layer's versions.
 ///
 /// An ENUMERATION, because the distinction exists only in the recorded answers: this model's
 /// snapshot has every layer operation's name member target `LayerNameOrArn`, so there is no
-/// per-member fact to derive the reading from, and the operation that is recorded answering the
-/// other reading has to be named. The recordings behind each side, both in the corpora this
-/// emulator is replayed against:
+/// per-member fact to derive the reading from, and the operations that are recorded answering
+/// the other reading have to be named. What they have in common is that they READ a layer's
+/// versions rather than writing a layer or a permission on one. The recordings behind each
+/// side, both in the corpora this emulator is replayed against:
 ///
-/// * `GetLayerVersion` — the one named here — is recorded quoting the unbounded expression for a
-///   name the grammar admits nowhere and refusing a name past 140 characters for that BOUND
-///   (wire fixture `lambda-lls-malformed-layer-name-vs-absent-name`, steps `task#1` and
-///   `task#3`);
+/// * the two reads named here are recorded quoting the unbounded expression for a name the
+///   grammar admits nowhere and refusing a name past 140 characters for that BOUND (wire
+///   fixture `lambda-lls-malformed-layer-name-vs-absent-name`, steps `task#1` and `task#3`);
 /// * the operations that take the default are recorded quoting the model's own text: a layer
 ///   name carrying a dot refused by `AddLayerVersionPermission` (wire fixture
 ///   `lambda-layer-permission-layer-name-with-dot-refused-plain-name-granted`, step `task#2`)
@@ -87,7 +88,8 @@ pub const PUBLISHED_LAYER_NAME_PATTERN: &str = r"(arn:(aws[a-zA-Z-]*)?:lambda:(e
 ///
 /// An operation this model adds later therefore takes the reading its member targets, which is
 /// the model's own and needs no recording to state.
-const OPERATIONS_READING_THE_BOUNDED_LAYER_NAME: [&str; 1] = ["GetLayerVersion"];
+const OPERATIONS_READING_THE_BOUNDED_LAYER_NAME: [&str; 2] =
+    ["GetLayerVersion", "ListLayerVersions"];
 
 /// Whether `operation` holds a layer name to the 140-character reading. `None` — the refusal
 /// path that is handed the violations with no operation named — takes the model's reading,
@@ -180,6 +182,10 @@ mod tests {
     const BOUNDED: Option<&str> = Some("GetLayerVersion");
     const TARGETED: Option<&str> = Some("AddLayerVersionPermission");
 
+    /// The OTHER read of a layer's versions, which reads the member the same way `BOUNDED`
+    /// does.
+    const BOUNDED_LISTING: Option<&str> = Some("ListLayerVersions");
+
     /// RULE: the layer-name expression a clause quotes is the one the CALLED operation reads
     /// the member on, and every other pattern of this model is quoted exactly as the shared
     /// rendering quotes it, whichever operation refused.
@@ -191,6 +197,12 @@ mod tests {
             (
                 "the layer-name alternation, refused by the operation reading the bounded shape",
                 BOUNDED,
+                DECLARED_LAYER_NAME_PATTERN,
+                PUBLISHED_LAYER_NAME_PATTERN,
+            ),
+            (
+                "the same alternation, refused by the LISTING of a layer's versions",
+                BOUNDED_LISTING,
                 DECLARED_LAYER_NAME_PATTERN,
                 PUBLISHED_LAYER_NAME_PATTERN,
             ),
@@ -343,13 +355,25 @@ mod tests {
                 "a layer ARN whose name segment passes the bound",
                 BOUNDED,
                 pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some(long_arn)),
-                bound,
+                bound.clone(),
             ),
             (
                 "a name the grammar admits nowhere",
                 BOUNDED,
                 pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some("bad layer!".to_string())),
                 grammar.clone(),
+            ),
+            (
+                "a name the grammar admits nowhere, refused by the versions listing",
+                BOUNDED_LISTING,
+                pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some("bad layer!".to_string())),
+                grammar.clone(),
+            ),
+            (
+                "a name past the bound, refused by the versions listing",
+                BOUNDED_LISTING,
+                pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some(long_name.clone())),
+                bound.clone(),
             ),
             (
                 "a long name the grammar admits nowhere, which broke the grammar too",

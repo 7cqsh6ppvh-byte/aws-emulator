@@ -559,9 +559,9 @@ async fn preview_portal_builds_a_preview_without_changing_what_the_portal_publis
              {expected_url:?}"
         );
         // The preview URL carries the dialable ADDRESS this emulator serves the site at (the
-        // `host:port` asserted just above) under the preview's own path, which is NOT the
-        // portal's default domain name: that member is a NAME, carrying no port, and this
-        // emulator answers the site for it host-style. What the member carries is
+        // `host:port` asserted just above) under the preview's own path — the same address the
+        // portal's default domain announces, which is the one host a consumer of this portal
+        // reaches its site at. What that member carries is
         // `portal_default_domain_is_dialable`'s subject, and the site served at both is
         // `portal_published_address`'s.
         assert!(
@@ -570,10 +570,9 @@ async fn preview_portal_builds_a_preview_without_changing_what_the_portal_publis
              {expected_url:?}"
         );
         assert!(
-            !expected_url.contains(&default_domain),
-            "case {case:?}: expected the preview URL on the address this emulator serves the \
-             site at rather than on the announced domain name, got {expected_url:?} beside \
-             {default_domain:?}"
+            expected_url.contains(&default_domain),
+            "case {case:?}: expected the preview URL on the address the portal's default domain \
+             announces, got {expected_url:?} beside {default_domain:?}"
         );
         assert_eq!(
             publish_status(case, &building),

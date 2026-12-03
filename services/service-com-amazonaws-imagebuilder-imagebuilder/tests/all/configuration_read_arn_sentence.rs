@@ -10,10 +10,10 @@
 //! The rule under test: WHICH of the two sentences a refusal carries follows the ROUTE that
 //! looked the resource up, under the error this service models for a resource it does not hold
 //! (`ResourceNotFoundException`, HTTP 404; the model defines the shape and no message text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). The INFRASTRUCTURE
-//! configuration's own read and its delete report the ARN they could not resolve, quoted and by
-//! itself: "The resource ARN '<arn>' was not found.", while every other lookup — the
-//! distribution configuration's own read, a delete, an
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A call addressed by a
+//! CONFIGURATION's own ARN as the whole subject of the route — the READS of both families, and
+//! the infrastructure configuration's delete — reports the ARN it could not resolve, quoted and
+//! by itself: "The resource ARN '<arn>' was not found.", while every other lookup — a delete, an
 //! update, a tagging write, a reference a create resolves, and the reads of the versioned
 //! families — is reported in the kind-naming sentence "The following required resource '<Kind>'
 //! cannot be found: '<arn>'."
@@ -48,12 +48,6 @@ fn arn_sentence(arn: &str) -> String {
 /// The sentence every other lookup of this service reports a missing resource in.
 fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
-}
-
-/// [`kind_sentence`] for the kind a DISTRIBUTION configuration's ARN identifies, which is what
-/// that family's own read carries.
-fn distribution_kind_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
@@ -219,7 +213,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    missing: distribution_kind_sentence,
+    missing: arn_sentence,
 };
 
 const INFRASTRUCTURE: Family = Family {

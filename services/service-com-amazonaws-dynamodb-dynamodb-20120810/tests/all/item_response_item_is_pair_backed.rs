@@ -22,14 +22,6 @@
 //! which positions such a get sits (alone, two of them together, beside a get that does come
 //! to pairs), and both readers that answer in that envelope (`TransactGetItems` and the
 //! PartiQL read transaction).
-//!
-//! What is pinned here is the INVARIANT, over rows that differ along what the rule
-//! generalises over: why the read came to no pair (an attribute the item does not hold, a
-//! path into a map that holds nothing there, a path past the end of a stored list, a path
-//! through a scalar, a key holding no item), how many gets the transaction carries and in
-//! which positions such a get sits (alone, two of them together, beside a get that does come
-//! to pairs), and both readers that answer in that envelope (`TransactGetItems` and the
-//! PartiQL read transaction).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;

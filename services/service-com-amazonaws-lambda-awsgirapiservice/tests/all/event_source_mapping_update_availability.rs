@@ -390,13 +390,13 @@ async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
             &create_request(case.function, Some(QUEUE_SOURCE), &extras),
         )
         .await;
-        // A create with polling off answers the state its setting asks for, read off the one
-        // statement of that rule these suites share ([`created_state`]) rather than off the
-        // answer being checked.
+        // A create answers the transitional state whatever its polling setting asks for, read
+        // off the one statement of that rule these suites share ([`created_state`]) rather
+        // than off the answer being checked.
         let answered_state = created_state(&extras);
         assert_eq!(
-            answered_state, STATE_DISABLED,
-            "case {label:?}: a paused create answers {STATE_DISABLED}"
+            answered_state, STATE_CREATING,
+            "case {label:?}: a create answers {STATE_CREATING}"
         );
         assert_eq!(
             (created.status, created.string("State")),

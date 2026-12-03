@@ -311,8 +311,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &portal_id,
         )
         .await;
-        let (site_base, socket) = match opened {
-            Ok(opened) => (opened.authority, Some(opened.listener)),
+        // "The portal default domain name. This domain name is generated and managed by API
+        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member is the
+        // one host a consumer of this portal is handed, so what this emulator fills it with is
+        // the host it ANSWERS that portal's website at — the ADDRESS of the socket the core
+        // opened for the portal, which a client on this machine reaches the site at. A name in
+        // the zone AWS generates those domains in resolves nowhere near this process, so a
+        // consumer could reach no portal at one; the generated name is the fallback for a
+        // portal this emulator could open no socket for
+        // (`crate::state::announced_portal_default_domain_name`, which states the whole rule),
+        // because the address the site is served at is then this emulator's front door and a
+        // PATH on it, and no path belongs in this member. The portal data plane claims whatever
+        // each portal RECORDS here (`crate::service::portal`), so the domain announced is one
+        // this emulator serves the portal's site on either way.
+        let (site_base, socket, portal_default_domain_name) = match opened {
+            Ok(opened) => {
+                let announced = opened.authority.clone();
+                (opened.authority, Some(opened.listener), announced)
+            }
             Err(reason) => {
                 // An emulator that could not open a socket for this portal serves the site
                 // at the portal's own endpoint on this emulator's front door, which is the
@@ -333,25 +349,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ctx.endpoint().as_str(),
                     ),
                     ::std::option::Option::None,
+                    crate::state::announced_portal_default_domain_name(
+                        &portal_id,
+                        &region,
+                        ctx.parts(),
+                        ctx.endpoint().as_str(),
+                    ),
                 )
             }
         };
-        // "The portal default domain name. This domain name is generated and managed by API
-        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member is a
-        // DOMAIN NAME, so it carries a name — a host with no port, no scheme and no path — and
-        // the name is generated from this portal's own id and Region
-        // (`crate::state::announced_portal_default_domain_name` states the whole rule,
-        // including the zone this emulator mints its own names in). The portal data plane
-        // claims whatever each portal RECORDS here host-style
-        // (`crate::service::portal`), so the domain announced is one this emulator serves the
-        // portal's site on; the `host:port` the site is actually served at is `site_base`,
-        // which is what the portal's URL-typed members carry.
-        let portal_default_domain_name = crate::state::announced_portal_default_domain_name(
-            &portal_id,
-            &region,
-            ctx.parts(),
-            ctx.endpoint().as_str(),
-        );
 
         let mut store = state.lock();
         weigh(&store, &included_portal_product_arns)?;
