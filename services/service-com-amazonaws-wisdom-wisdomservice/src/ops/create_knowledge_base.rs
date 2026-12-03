@@ -257,6 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let knowledge_base_id = crate::state::new_resource_id();
         let knowledge_base_arn = crate::state::knowledge_base_arn(&region, &knowledge_base_id);
+        let now = ::std::time::SystemTime::now();
         let stored = state.insert_knowledge_base(crate::state::KnowledgeBase {
             knowledge_base_id: knowledge_base_id.clone(),
             knowledge_base_arn,
@@ -270,7 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             source_configuration: input.source_configuration,
             rendering_configuration: input.rendering_configuration,
             server_side_encryption_configuration: input.server_side_encryption_configuration,
-            created_at: ::std::time::SystemTime::now(),
+            created_at: now,
+            // Nothing has written this record since the create that minted it, so the
+            // `lastModifiedTime` every read reports is that create's own instant until an
+            // operation writes it again.
+            modified_at: now,
         });
         if !stored {
             // The store holds as many knowledge bases as this emulator keeps

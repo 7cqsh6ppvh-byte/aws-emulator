@@ -182,21 +182,10 @@ pub struct RenderingConfiguration {
     pub template_uri: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.wisdom#KnowledgeBaseData")]
-#[derive(Debug, Clone, Default)]
-pub struct KnowledgeBaseData {
-    pub knowledge_base_id: String,
-    pub knowledge_base_arn: String,
-    pub name: String,
-    pub knowledge_base_type: String,
-    pub status: String,
-    pub last_content_modification_time: Option<::aws_smithy_types::DateTime>,
-    pub source_configuration: Option<SourceConfiguration>,
-    pub rendering_configuration: Option<RenderingConfiguration>,
-    pub server_side_encryption_configuration: Option<ServerSideEncryptionConfiguration>,
-    pub description: Option<String>,
-    pub tags: Option<std::collections::HashMap<String, String>>,
-}
+// `KnowledgeBaseData` is NOT declared here: AWS answers with two members this snapshot
+// does not declare, so it is generated from the overlay model instead — see
+// `super::knowledge_base_data_types`, which holds the one declaration of it (and of
+// `KnowledgeBaseSummary`) in this crate.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.wisdom#ImportJobData")]
 #[derive(Debug, Clone)]

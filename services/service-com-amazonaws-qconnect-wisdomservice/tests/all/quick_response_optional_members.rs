@@ -68,6 +68,17 @@ const MEMBERLESS_SHAPES: [&str; 2] = [
     "com.amazonaws.qconnect#GroupingConfiguration",
 ];
 
+/// The shapes whose overlay declaration differs from the snapshot's on purpose, because
+/// the live service's own is wider, each with the member it is reached through.
+const WIDER_SHAPES: [(&str, &str); 1] = [(
+    // The media types the live service admits for `StartContentUpload$contentType`: the
+    // recorded refusal of a media type outside the set quotes a pattern whose FIRST
+    // alternative is `(application/json\+guide)`, which the snapshot's does not carry. What
+    // it admits is asserted on the wire by `content_constraint_refusals`.
+    "com.amazonaws.qconnect#ContentType",
+    "StartContentUpload$contentType",
+)];
+
 /// Language codes the model documents for `language`
 /// (`smithy_query(query="doc",shape="CreateQuickResponseRequest",member="language")`: "The
 /// supported language codes include de_DE, en_US, es_ES, fr_FR, id_ID, it_IT, ja_JP,
@@ -420,6 +431,22 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_member_it_adds() {
                 added,
                 vec![LOCAL_MEMBER],
                 "{shape_id} may add {LOCAL_MEMBER} and nothing else, added {added:?}"
+            );
+            continue;
+        }
+
+        if let Some((_, member)) = WIDER_SHAPES
+            .iter()
+            .find(|(wider, _)| wider == &shape_id.as_str())
+        {
+            // Declared wider than the snapshot ON PURPOSE: all this row pins is that the
+            // two really do differ, so a snapshot refreshed to the live declaration retires
+            // the local one.
+            assert_ne!(
+                without_docs(declared),
+                without_docs(modelled),
+                "{shape_id} now matches the snapshot, so the local declaration for {member} \
+                 should give way to it"
             );
             continue;
         }

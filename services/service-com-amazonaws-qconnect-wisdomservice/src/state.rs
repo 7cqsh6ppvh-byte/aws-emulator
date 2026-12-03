@@ -1021,16 +1021,43 @@ pub fn message_unsupported_content_type(knowledge_base_type: &str) -> String {
 /// upload of this media type.
 pub const CONTENT_TYPE_CSV: &str = "text/csv";
 
+/// The media types a knowledge base that holds DOCUMENTS takes an upload of: the document
+/// alternatives of the `contentType` pattern this endpoint publishes
+/// (`smithy_query(query="shape",shape="ContentType",model_path="services/service-com-amazonaws-qconnect-wisdomservice/smithy-model/local-additions.json")`).
+///
+/// Each OTHER family that pattern admits belongs to the plane that produces it rather than
+/// to a document a caller uploads into a knowledge base of documents: a guide
+/// (`application/json+guide`) is authored through its own surface, an external source's own
+/// JSON (`application/x.wisdom-json;source=…`) is ingested from the source it names, and
+/// the comma-separated file ([`CONTENT_TYPE_CSV`]) is the quick-response IMPORT file.
+///
+/// The evidence is per family. `text/csv` is RECORDED both ways: refused for a knowledge
+/// base of documents, and accepted for the one that holds quick responses, which is what
+/// pins the split (the fixture `wisdom-content-upload-and-identifier-validation` refuses it
+/// against a `CUSTOM` knowledge base, and the quick-response import flow stages it against
+/// a `QUICK_RESPONSES` one). For the guide and the external-source families this is the
+/// same rule READ ONE LEVEL UP — a media type is uploaded into the knowledge base that
+/// holds that kind of asset, and neither kind is a document — and the only evidence beyond
+/// the rule is the pattern that admits them at all; a recording of either accepted
+/// somewhere is what should widen this list.
+pub const UPLOADABLE_DOCUMENT_CONTENT_TYPES: [&str; 4] = [
+    "text/plain",
+    "text/html",
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+];
+
 /// Whether a knowledge base of `knowledge_base_type` takes an upload of
 /// `content_type`.
 ///
 /// What an upload may be started for follows from what the knowledge base HOLDS, which is
 /// what its type says:
 ///
-/// * a [`KNOWLEDGE_BASE_TYPE_CUSTOM`] knowledge base holds documents a caller uploads —
+/// * a [`KNOWLEDGE_BASE_TYPE_CUSTOM`] knowledge base holds the documents a caller uploads —
 ///   "You can only upload content to a knowledge base of type CUSTOM"
-///   (`StartContentUpload`'s own documentation) — so it takes every media type the
-///   member's `@pattern` admits;
+///   (`StartContentUpload`'s own documentation) — so it takes the document media types the
+///   member's `@pattern` admits ([`UPLOADABLE_DOCUMENT_CONTENT_TYPES`]) and not the media
+///   types of the other planes that same pattern admits;
 /// * a [`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`] knowledge base holds quick responses, which
 ///   are imported from a file rather than uploaded as documents, so it takes the import
 ///   file's media type ([`CONTENT_TYPE_CSV`]) and nothing else;
@@ -1040,10 +1067,13 @@ pub const CONTENT_TYPE_CSV: &str = "text/csv";
 ///   one.
 ///
 /// A media type outside the member's `@pattern` never reaches here: the boundary refuses it
-/// before any handler runs.
+/// before any handler runs. The legacy Amazon Connect Wisdom view of this same endpoint
+/// decides it from its own copy of this rule
+/// (`services/service-com-amazonaws-wisdom-wisdomservice/src/state.rs`), so a client cannot
+/// get a different answer depending on which model it addressed.
 pub fn takes_content_upload(knowledge_base_type: &str, content_type: &str) -> bool {
     match knowledge_base_type {
-        KNOWLEDGE_BASE_TYPE_CUSTOM => true,
+        KNOWLEDGE_BASE_TYPE_CUSTOM => UPLOADABLE_DOCUMENT_CONTENT_TYPES.contains(&content_type),
         KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES => content_type == CONTENT_TYPE_CSV,
         _ => false,
     }
@@ -1062,6 +1092,45 @@ pub fn takes_content_upload(knowledge_base_type: &str, content_type: &str) -> bo
 /// get a different sentence depending on which model it addressed.
 pub fn message_quick_response_plane_unsupported(knowledge_base_type: &str) -> String {
     format!("QuickResponse APIs are not supported for {knowledge_base_type} knowledge bases")
+}
+
+/// The sentence every operation of the CONTENT plane refuses a knowledge base that holds
+/// no content with — one whose `knowledgeBaseType` is
+/// [`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`], the type whose knowledge bases hold quick
+/// responses instead.
+///
+/// The sibling of [`message_quick_response_plane_unsupported`], one plane over: the model
+/// states the rule on the `knowledgeBaseId` of the content operations
+/// (`smithy_query(query="doc",shape="GetContentRequest",member="knowledgeBaseId")` in the
+/// legacy view of this endpoint: "This should not be a QUICK_RESPONSES type knowledge base
+/// if you're storing Wisdom Content resource to it"), and the fixed text is the one the
+/// recorded wire answer of this endpoint carries for the class. Its one variable part is
+/// the MODELLED type of the knowledge base the request named, read from the STORED record,
+/// so the only thing a caller learns from it is which type it addressed. Every operation of
+/// the plane words the class from here, and the legacy view words it from its own copy of
+/// this text, so a client gets one sentence however it reached it.
+pub fn message_content_plane_unsupported(knowledge_base_type: &str) -> String {
+    format!("Content APIs are not supported for {knowledge_base_type} knowledge bases")
+}
+
+/// What the content plane of this endpoint makes of a `knowledgeBaseId` path label: the
+/// resolved id of the knowledge base it names, or why that knowledge base serves no
+/// content.
+///
+/// Every content operation resolves its label through
+/// [`ComAmazonawsQconnectWisdomserviceState::content_plane_knowledge_base`], so all of
+/// them refuse a knowledge base that holds no content alike and none of them has to decide
+/// the rule for itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentPlane {
+    /// The label names a knowledge base this account holds whose type serves content; the
+    /// resolved `knowledgeBaseId`.
+    Served(String),
+    /// The label names no knowledge base of this account.
+    NoKnowledgeBase,
+    /// The knowledge base is stored, but its type serves no content plane at all: the
+    /// sentence to refuse with ([`message_content_plane_unsupported`]).
+    Unsupported(String),
 }
 
 /// The `KnowledgeBaseType` values whose content comes from a source OUTSIDE this service
@@ -3837,6 +3906,27 @@ impl ComAmazonawsQconnectWisdomserviceState {
     /// disagree about which record a label names.
     pub fn knowledge_base_mut(&mut self, label: &str) -> Option<&mut KnowledgeBase> {
         self.knowledge_bases.get_mut(resolve_id(label))
+    }
+
+    /// What the CONTENT plane makes of a `knowledgeBaseId` path label: the one resolution
+    /// every content operation addresses its knowledge base through.
+    ///
+    /// It is [`Self::knowledge_base`] plus the plane's own gate: the content plane of this
+    /// endpoint is not served by a knowledge base whose type holds quick responses rather
+    /// than content ([`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`]), so such a knowledge base is
+    /// refused — in the sentence [`message_content_plane_unsupported`] words, naming the
+    /// type read from the STORED record — BEFORE the operation looks a content up. Living
+    /// here is what makes every content operation refuse it alike.
+    pub fn content_plane_knowledge_base(&self, label: &str) -> ContentPlane {
+        let Some(knowledge_base) = self.knowledge_base(label) else {
+            return ContentPlane::NoKnowledgeBase;
+        };
+        if knowledge_base.knowledge_base_type == KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES {
+            return ContentPlane::Unsupported(message_content_plane_unsupported(
+                &knowledge_base.knowledge_base_type,
+            ));
+        }
+        ContentPlane::Served(knowledge_base.knowledge_base_id.clone())
     }
 
     /// Forget a knowledge base and every index entry that named it, as

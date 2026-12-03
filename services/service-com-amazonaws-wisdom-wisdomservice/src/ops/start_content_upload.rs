@@ -191,12 +191,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The operation's own documentation: "You can only upload content to a knowledge
-        // base of type CUSTOM." A start against a knowledge base of any other modelled
-        // type is refused here rather than answered with a URL that could not be used,
-        // worded the way this endpoint words that class — naming the type the request
-        // pointed at by its internal name, read from the STORED knowledge base.
-        if knowledge_base.knowledge_base_type != crate::state::KNOWLEDGE_BASE_TYPE_CUSTOM {
+        // Two separate rules decide the `contentType` a start names: the member's own
+        // pattern, already enforced before this handler runs, says which media types the
+        // endpoint knows at all, and the knowledge base's TYPE says which of those it
+        // takes an upload of (`crate::state::supports_content_type` — the operation's own
+        // documentation states one half, "You can only upload content to a knowledge base
+        // of type CUSTOM", and the external-source media types are ingested from the
+        // source they belong to rather than uploaded). A media type the addressed
+        // knowledge base does not support is refused here rather than answered with a URL
+        // whose bytes the service would not accept, worded the way this endpoint words
+        // that class — naming the type the request pointed at by its internal name, read
+        // from the STORED knowledge base.
+        if !crate::state::takes_content_upload(
+            &knowledge_base.knowledge_base_type,
+            &input.content_type,
+        ) {
             return Err(StartContentUploadErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(crate::state::message_unsupported_content_type(

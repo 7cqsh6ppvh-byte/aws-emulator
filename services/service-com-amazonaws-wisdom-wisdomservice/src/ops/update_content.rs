@@ -183,16 +183,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A content is reachable only through the knowledge base it was created in, so the
         // parent is resolved first and a knowledge base this account does not hold is
-        // reported as the resource that is missing.
-        let Some(knowledge_base_id) = state.resolve_knowledge_base_id(&input.knowledge_base_id)
-        else {
-            return Err(UpdateContentErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND.to_string()),
-                    resource_name: Some(input.knowledge_base_id.clone()),
-                },
-            )
-            .into());
+        // reported as the resource that is missing. The plane's own gate is part of that
+        // resolution: a knowledge base whose type holds quick responses rather than
+        // content serves no content API at all, so the call is refused before the content
+        // lookup.
+        let knowledge_base_id = match state.content_plane_knowledge_base(&input.knowledge_base_id) {
+            crate::state::ContentPlane::Served(knowledge_base_id) => knowledge_base_id,
+            crate::state::ContentPlane::NoKnowledgeBase => {
+                return Err(UpdateContentErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND.to_string()),
+                        resource_name: Some(input.knowledge_base_id.clone()),
+                    },
+                )
+                .into())
+            }
+            crate::state::ContentPlane::Unsupported(message) => {
+                return Err(UpdateContentErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
         };
         // A label pair that crosses one knowledge base with another's content names
         // nothing either, and an update of a record that is gone writes nothing.

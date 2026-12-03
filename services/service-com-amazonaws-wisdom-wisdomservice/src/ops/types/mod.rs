@@ -13,6 +13,12 @@
 //! `pub mod <operation>;` per operation and glob-re-exports both, so a submodule
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
+//!
+//! Three of these modules are generated from the overlay model beside the snapshot
+//! rather than from the snapshot itself, because AWS answers with members — or accepts
+//! values — the snapshot does not declare: `quick_response_data_types`,
+//! `knowledge_base_data_types` and `start_content_upload_request_types`. See
+//! `smithy-model/LOCAL-ADDITIONS.md`.
 
 pub mod create_assistant_association_types;
 pub mod create_assistant_types;
@@ -35,6 +41,7 @@ pub mod get_knowledge_base_types;
 pub mod get_quick_response_types;
 pub mod get_recommendations_types;
 pub mod get_session_types;
+pub mod knowledge_base_data_types;
 pub mod list_assistant_associations_types;
 pub mod list_assistants_types;
 pub mod list_contents_types;
@@ -50,6 +57,7 @@ pub mod search_content_types;
 pub mod search_quick_responses_types;
 pub mod search_sessions_types;
 pub mod shared_types;
+pub mod start_content_upload_request_types;
 pub mod start_content_upload_types;
 pub mod start_import_job_types;
 pub mod tag_resource_types;
@@ -101,6 +109,8 @@ pub use get_recommendations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use knowledge_base_data_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_assistant_associations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_assistants_types::*;
@@ -130,6 +140,8 @@ pub use search_quick_responses_types::*;
 pub use search_sessions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_content_upload_request_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_content_upload_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

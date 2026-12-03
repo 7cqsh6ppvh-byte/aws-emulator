@@ -164,18 +164,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // The knowledge base the route names is resolved first: a label this account
-        // holds none under is the modelled not-found, not an empty page of matches.
-        let Some(knowledge_base_id) = store
-            .knowledge_base(&input.knowledge_base_id)
-            .map(|knowledge_base| knowledge_base.knowledge_base_id.clone())
-        else {
-            return Err(SearchContentErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND.to_string()),
-                    resource_name: Some(input.knowledge_base_id.clone()),
-                },
-            )
-            .into());
+        // holds none under is the modelled not-found, not an empty page of matches. The
+        // plane's own gate is part of that resolution: a knowledge base whose type holds
+        // quick responses rather than content serves no content API at all, so the search
+        // is refused rather than answered with an empty envelope.
+        let knowledge_base_id = match store.content_plane_knowledge_base(&input.knowledge_base_id) {
+            crate::state::ContentPlane::Served(knowledge_base_id) => knowledge_base_id,
+            crate::state::ContentPlane::NoKnowledgeBase => {
+                return Err(SearchContentErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND.to_string()),
+                        resource_name: Some(input.knowledge_base_id.clone()),
+                    },
+                )
+                .into())
+            }
+            crate::state::ContentPlane::Unsupported(message) => {
+                return Err(SearchContentErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
         };
 
         // A cursor names a position in ONE sequence of matches — this search, of this

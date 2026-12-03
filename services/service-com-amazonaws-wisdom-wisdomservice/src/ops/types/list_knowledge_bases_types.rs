@@ -25,18 +25,7 @@ pub struct ListKnowledgeBasesOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.wisdom#KnowledgeBaseSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct KnowledgeBaseSummary {
-    pub knowledge_base_id: String,
-    pub knowledge_base_arn: String,
-    pub name: String,
-    pub knowledge_base_type: String,
-    pub status: String,
-    pub source_configuration: Option<SourceConfiguration>,
-    pub rendering_configuration: Option<RenderingConfiguration>,
-    pub server_side_encryption_configuration: Option<ServerSideEncryptionConfiguration>,
-    pub description: Option<String>,
-    pub tags: Option<std::collections::HashMap<String, String>>,
-}
+// `KnowledgeBaseSummary` is NOT declared here: it carries two members this snapshot does
+// not declare, so it is generated from the overlay model beside `KnowledgeBaseData` —
+// see `super::knowledge_base_data_types`.
 

@@ -75,10 +75,13 @@ const QUICK_RESPONSE_TYPE_PUBLISHED: &str = r"(application/x\.quickresponse;form
 /// its START only, so the expression the service publishes is the model's text verbatim.
 const NAME_PATTERN: &str = r"^[a-zA-Z0-9\s_.,-]+";
 
-/// The `@pattern` of `StartContentUpload$contentType`, whose pair wraps a top-level
-/// alternation, and the expression the service publishes for it.
-const UPLOAD_TYPE_PATTERN: &str = r"^(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$";
-const UPLOAD_TYPE_PUBLISHED: &str = r"(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))";
+/// The `@pattern` of `StartContentUpload$contentType` as this endpoint publishes it, whose
+/// pair wraps a top-level alternation, and the expression quoted back for it. The media
+/// types it admits are the LIVE set, which is wider than the published model snapshot's —
+/// see `smithy-model/LOCAL-ADDITIONS.md` — and `(application/json\+guide)` is its first
+/// alternative.
+const UPLOAD_TYPE_PATTERN: &str = r"^(application/json\+guide)|(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$";
+const UPLOAD_TYPE_PUBLISHED: &str = r"(application/json\+guide)|(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))";
 
 /// One wire answer, reduced to what a client branches on.
 #[derive(Debug)]

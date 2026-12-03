@@ -403,18 +403,18 @@ fn documents() -> Vec<Document> {
             asset: "<p>REFUND requests are processed within seven days.</p>",
         },
         Document {
-            case: "a CSV table whose NAME carries the term",
+            case: "a plain-text table whose NAME carries the term",
             name: "refund-codes",
-            content_type: "text/csv",
+            content_type: "text/plain",
             title: Some("Codes and meanings"),
             asset: "code,meaning\nRF1,issued\nRF2,declined\n",
         },
         Document {
-            case: "a JSON-source article whose asset carries the term",
-            name: "zendesk-import",
-            content_type: "application/x.wisdom-json;source=zendesk",
+            case: "an HTML article whose asset carries the term",
+            name: "password-help",
+            content_type: "text/html",
             title: None,
-            asset: "{\"body\":\"password reset steps for a locked account\"}",
+            asset: "<p>password reset steps for a locked account</p>",
         },
         Document {
             case: "a PDF whose bytes are not text",
@@ -445,7 +445,7 @@ fn queries() -> Vec<Query> {
             expected: &[
                 "a plain-text article whose asset carries the marker",
                 "an HTML article whose asset carries the term in another case",
-                "a CSV table whose NAME carries the term",
+                "a plain-text table whose NAME carries the term",
             ],
         },
         Query {
@@ -459,9 +459,9 @@ fn queries() -> Vec<Query> {
             expected: &["a plain-text article whose asset carries the marker"],
         },
         Query {
-            case: "a term only a JSON-source asset carries",
+            case: "a term only one HTML asset carries",
             text: "password",
-            expected: &["a JSON-source article whose asset carries the term"],
+            expected: &["an HTML article whose asset carries the term"],
         },
         Query {
             case: "a term only a binary asset carries",
@@ -845,7 +845,7 @@ async fn the_matches_are_walked_by_max_results_and_next_token() {
     let mut expected: Vec<String> = [
         "a plain-text article whose asset carries the marker",
         "an HTML article whose asset carries the term in another case",
-        "a CSV table whose NAME carries the term",
+        "a plain-text table whose NAME carries the term",
     ]
     .iter()
     .map(|case| pipeline.content_id(case).to_string())

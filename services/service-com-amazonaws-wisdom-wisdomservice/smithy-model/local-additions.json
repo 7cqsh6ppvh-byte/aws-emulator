@@ -56,7 +56,187 @@
         "language": { "target": "com.amazonaws.wisdom#LanguageCode" },
         "tags": { "target": "com.amazonaws.wisdom#Tags" },
         "attributeList": { "target": "com.amazonaws.wisdom#ContactAttributeKeys" }
+      },
+      "traits": {
+        "smithy.api#references": [
+          { "resource": "com.amazonaws.wisdom#QuickResponse" },
+          { "resource": "com.amazonaws.wisdom#KnowledgeBase" }
+        ]
       }
+    },
+    "com.amazonaws.wisdom#KnowledgeBaseData": {
+      "type": "structure",
+      "members": {
+        "knowledgeBaseId": {
+          "target": "com.amazonaws.wisdom#Uuid",
+          "traits": { "smithy.api#required": {} }
+        },
+        "knowledgeBaseArn": {
+          "target": "com.amazonaws.wisdom#Arn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "name": {
+          "target": "com.amazonaws.wisdom#Name",
+          "traits": { "smithy.api#required": {} }
+        },
+        "knowledgeBaseType": {
+          "target": "com.amazonaws.wisdom#KnowledgeBaseType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": {
+          "target": "com.amazonaws.wisdom#KnowledgeBaseStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "lastContentModificationTime": {
+          "target": "smithy.api#Timestamp",
+          "traits": { "smithy.api#timestampFormat": "epoch-seconds" }
+        },
+        "sourceConfiguration": { "target": "com.amazonaws.wisdom#SourceConfiguration" },
+        "renderingConfiguration": { "target": "com.amazonaws.wisdom#RenderingConfiguration" },
+        "serverSideEncryptionConfiguration": {
+          "target": "com.amazonaws.wisdom#ServerSideEncryptionConfiguration"
+        },
+        "description": { "target": "com.amazonaws.wisdom#Description" },
+        "tags": { "target": "com.amazonaws.wisdom#Tags" },
+        "lastModifiedTime": { "target": "smithy.api#Timestamp" },
+        "lastModifiedRegion": { "target": "com.amazonaws.wisdom#AwsRegion" }
+      },
+      "traits": {
+        "smithy.api#references": [{ "resource": "com.amazonaws.wisdom#KnowledgeBase" }]
+      }
+    },
+    "com.amazonaws.wisdom#KnowledgeBaseSummary": {
+      "type": "structure",
+      "members": {
+        "knowledgeBaseId": {
+          "target": "com.amazonaws.wisdom#Uuid",
+          "traits": { "smithy.api#required": {} }
+        },
+        "knowledgeBaseArn": {
+          "target": "com.amazonaws.wisdom#Arn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "name": {
+          "target": "com.amazonaws.wisdom#Name",
+          "traits": { "smithy.api#required": {} }
+        },
+        "knowledgeBaseType": {
+          "target": "com.amazonaws.wisdom#KnowledgeBaseType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": {
+          "target": "com.amazonaws.wisdom#KnowledgeBaseStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "sourceConfiguration": { "target": "com.amazonaws.wisdom#SourceConfiguration" },
+        "renderingConfiguration": { "target": "com.amazonaws.wisdom#RenderingConfiguration" },
+        "serverSideEncryptionConfiguration": {
+          "target": "com.amazonaws.wisdom#ServerSideEncryptionConfiguration"
+        },
+        "description": { "target": "com.amazonaws.wisdom#Description" },
+        "tags": { "target": "com.amazonaws.wisdom#Tags" },
+        "lastModifiedTime": { "target": "smithy.api#Timestamp" },
+        "lastModifiedRegion": { "target": "com.amazonaws.wisdom#AwsRegion" }
+      },
+      "traits": {
+        "smithy.api#references": [{ "resource": "com.amazonaws.wisdom#KnowledgeBase" }]
+      }
+    },
+    "com.amazonaws.wisdom#StartContentUpload": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.wisdom#StartContentUploadRequest" },
+      "output": { "target": "com.amazonaws.wisdom#StartContentUploadResponse" },
+      "errors": [
+        { "target": "com.amazonaws.wisdom#AccessDeniedException" },
+        { "target": "com.amazonaws.wisdom#ResourceNotFoundException" },
+        { "target": "com.amazonaws.wisdom#ValidationException" }
+      ],
+      "traits": {
+        "smithy.api#http": {
+          "uri": "/knowledgeBases/{knowledgeBaseId}/upload",
+          "method": "POST"
+        }
+      }
+    },
+    "com.amazonaws.wisdom#StartContentUploadRequest": {
+      "type": "structure",
+      "members": {
+        "knowledgeBaseId": {
+          "target": "com.amazonaws.wisdom#UuidOrArn",
+          "traits": { "smithy.api#httpLabel": {}, "smithy.api#required": {} }
+        },
+        "contentType": {
+          "target": "com.amazonaws.wisdom#ContentType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "presignedUrlTimeToLive": { "target": "com.amazonaws.wisdom#TimeToLive" }
+      }
+    },
+    "com.amazonaws.wisdom#ContentType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#pattern": "^(application/json\\+guide)|(text/(plain|html|csv))|(application/(pdf|vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document))|(application/x\\.wisdom-json;source=(salesforce|servicenow|zendesk))$"
+      }
+    },
+    "com.amazonaws.wisdom#AwsRegion": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 8, "max": 31 },
+        "smithy.api#pattern": "^[a-z]{2}(-[a-z]+){1,2}(-[0-9])?$"
+      }
+    },
+    "com.amazonaws.wisdom#Name": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[a-zA-Z0-9\\s_.,-]+"
+      }
+    },
+    "com.amazonaws.wisdom#Description": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[a-zA-Z0-9\\s_.,-]+"
+      }
+    },
+    "com.amazonaws.wisdom#KnowledgeBaseType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#enum": [
+          { "value": "EXTERNAL", "name": "EXTERNAL" },
+          { "value": "CUSTOM", "name": "CUSTOM" },
+          { "value": "QUICK_RESPONSES", "name": "QUICK_RESPONSES" }
+        ]
+      }
+    },
+    "com.amazonaws.wisdom#KnowledgeBaseStatus": {
+      "type": "string",
+      "traits": {
+        "smithy.api#enum": [
+          { "value": "CREATE_IN_PROGRESS", "name": "CREATE_IN_PROGRESS" },
+          { "value": "CREATE_FAILED", "name": "CREATE_FAILED" },
+          { "value": "ACTIVE", "name": "ACTIVE" },
+          { "value": "DELETE_IN_PROGRESS", "name": "DELETE_IN_PROGRESS" },
+          { "value": "DELETE_FAILED", "name": "DELETE_FAILED" },
+          { "value": "DELETED", "name": "DELETED" }
+        ]
+      }
+    },
+    "com.amazonaws.wisdom#SourceConfiguration": { "type": "union", "members": {} },
+    "com.amazonaws.wisdom#RenderingConfiguration": { "type": "structure", "members": {} },
+    "com.amazonaws.wisdom#ServerSideEncryptionConfiguration": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.wisdom#UuidOrArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$|^arn:[a-z-]*?:wisdom:[a-z0-9-]*?:[0-9]{12}:[a-z-]*?/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?:/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$"
+      }
+    },
+    "com.amazonaws.wisdom#TimeToLive": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 60 } }
     },
     "com.amazonaws.wisdom#Arn": {
       "type": "string",

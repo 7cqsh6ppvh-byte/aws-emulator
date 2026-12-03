@@ -51,14 +51,14 @@ const ABSENT_UUID: &str = "00000000-0000-0000-0000-000000000000";
 /// CUSTOM").
 const TYPE_CUSTOM: &str = "CUSTOM";
 
-/// Media types from the modelled `ContentType` catalog
-/// (`smithy_query(query="shape",shape="ContentType")`:
-/// `^(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$`),
+/// Media types a knowledge base of documents takes an upload of, from the `ContentType`
+/// catalog this endpoint publishes
+/// (`smithy_query(query="shape",shape="ContentType",model_path="services/service-com-amazonaws-wisdom-wisdomservice/smithy-model/local-additions.json")`),
 /// so an asset replaced through an update is seen to carry the media type of the upload it
 /// came from rather than the one the content was created with.
 const TYPE_TEXT: &str = "text/plain";
 const TYPE_HTML: &str = "text/html";
-const TYPE_CSV: &str = "text/csv";
+const TYPE_PDF: &str = "application/pdf";
 
 /// The fixed sentences this endpoint answers the two not-found classes with, written out
 /// here rather than imported from the implementation so the assertions pin the wire text.
@@ -435,7 +435,7 @@ fn rows() -> Vec<Row> {
             title: "The final title",
             link_out_uri: Some("https://example.test/articles/final"),
             metadata: json!({ "source": "servicenow" }),
-            asset: Some((TYPE_CSV, "a,b\n1,2\n")),
+            asset: Some((TYPE_PDF, "a,b\n1,2\n")),
         },
     ]
 }

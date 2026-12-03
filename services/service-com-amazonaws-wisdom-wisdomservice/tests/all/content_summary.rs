@@ -303,7 +303,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a content with metadata but no tags",
             name: "metadata-only-content",
-            content_type: "text/csv",
+            content_type: "text/plain",
             extra: json!({ "metadata": { "locale": "en-GB" } }),
         },
         Row {
@@ -320,15 +320,15 @@ fn rows() -> Vec<Row> {
             extra: json!({ "title": "An office document" }),
         },
         Row {
-            case: "a content of a connector media type",
-            name: "connector-content",
-            content_type: "application/x.wisdom-json;source=servicenow",
-            extra: json!({ "title": "A connector record", "metadata": { "table": "kb" } }),
+            case: "a content of the HTML media type",
+            name: "html-content",
+            content_type: "text/html",
+            extra: json!({ "title": "A page", "metadata": { "table": "kb" } }),
         },
         Row {
-            case: "a content of another connector media type",
-            name: "zendesk-content",
-            content_type: "application/x.wisdom-json;source=zendesk",
+            case: "a second content of the HTML media type",
+            name: "second-html-content",
+            content_type: "text/html",
             extra: json!({}),
         },
     ]

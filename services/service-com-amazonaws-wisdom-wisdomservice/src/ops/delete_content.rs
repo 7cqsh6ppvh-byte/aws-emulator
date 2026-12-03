@@ -105,6 +105,15 @@ fn not_found(message: &str, resource_name: &str) -> DeleteContentError {
     .into()
 }
 
+/// The modelled `ValidationException` (HTTP 400) the content plane refuses a knowledge
+/// base that serves no content with.
+fn unsupported_plane(message: String) -> DeleteContentError {
+    DeleteContentErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
@@ -166,13 +175,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A content is reachable only through the knowledge base it lives in, so the
         // parent is resolved first and a label this account holds no knowledge base under
-        // is reported as the resource that is missing.
-        let Some(knowledge_base_id) = state.resolve_knowledge_base_id(&input.knowledge_base_id)
-        else {
-            return Err(not_found(
-                crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
-                &input.knowledge_base_id,
-            ));
+        // is reported as the resource that is missing. The plane's own gate is part of
+        // that resolution: a knowledge base whose type holds quick responses rather than
+        // content serves no content API at all, so the call is refused before any content
+        // is looked up.
+        let knowledge_base_id = match state.content_plane_knowledge_base(&input.knowledge_base_id) {
+            crate::state::ContentPlane::Served(knowledge_base_id) => knowledge_base_id,
+            crate::state::ContentPlane::NoKnowledgeBase => {
+                return Err(not_found(
+                    crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
+                    &input.knowledge_base_id,
+                ))
+            }
+            crate::state::ContentPlane::Unsupported(message) => {
+                return Err(unsupported_plane(message))
+            }
         };
         // The record and every index entry that named it go together, so a later read
         // cannot answer out of a leftover index. A content of ANOTHER knowledge base is

@@ -182,6 +182,7 @@ impl Emulator {
             rendering_configuration: None,
             server_side_encryption_configuration: None,
             created_at: std::time::SystemTime::now(),
+            modified_at: std::time::SystemTime::now(),
         });
         assert!(
             stored,

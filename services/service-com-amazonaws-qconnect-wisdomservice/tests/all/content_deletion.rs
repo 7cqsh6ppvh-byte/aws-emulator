@@ -56,10 +56,14 @@ const TYPE_CUSTOM: &str = "CUSTOM";
 const MESSAGE_KNOWLEDGE_BASE_NOT_FOUND: &str = "Knowledge Base does not exist.";
 const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 
+/// The one fixed sentence the front door refuses a caller it cannot place with, and the
+/// wire code it carries — written out for the same reason.
+const MESSAGE_UNAUTHORIZED: &str = "Unauthorized";
+const UNAUTHORIZED: &str = "UnauthorizedException";
+
 /// The error codes this suite distinguishes.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 const CONFLICT: &str = "ConflictException";
-const VALIDATION: &str = "ValidationException";
 
 /// The code a scaffolded operation answers with, which an implemented one never reaches:
 /// no request in this suite may be answered by it.
@@ -449,10 +453,10 @@ fn rows() -> Vec<Row> {
             content_by_arn: true,
         },
         Row {
-            case: "a csv content under a knowledge base addressed by ARN",
+            case: "an html content under a knowledge base addressed by ARN",
             name: "returns, refunds and credits",
-            content_type: "text/csv",
-            asset: b"policy,days\nreturns,30\n",
+            content_type: "text/html",
+            asset: b"<p>returns are accepted for 30 days</p>",
             extra: json!({ "metadata": { "table": "kb" } }),
             knowledge_base_by_arn: true,
             content_by_arn: false,
@@ -467,9 +471,9 @@ fn rows() -> Vec<Row> {
             content_by_arn: true,
         },
         Row {
-            case: "a wisdom-json content holding a larger asset",
+            case: "a plain-text content holding a larger asset",
             name: "20260101",
-            content_type: "application/x.wisdom-json;source=salesforce",
+            content_type: "text/plain",
             asset: b"{\"article\":\"0123456789 0123456789 0123456789 0123456789 0123456789\"}",
             extra: json!({ "metadata": { "org": "salesforce" } }),
             knowledge_base_by_arn: false,
@@ -1088,44 +1092,44 @@ async fn a_pair_naming_no_content_removes_nothing() {
                 "arn:aws:wisdom:{REGION}:123456789012:content/{first_kb}/{live_id}"
             )),
         },
-        // A label outside the modelled `UuidOrArn` pattern is refused by the model's own
-        // constraint, before any lookup; the pattern pins the service segment to `wisdom`
-        // and the hex to lowercase
-        // (`smithy_query(query="operation",operation="DeleteContent")`).
+        // A path LABEL that is no identifier of the resource it names never reaches that
+        // constraint: the front door authorizes the resources the route addresses first,
+        // and a segment naming no identifier names no resource to authorize, so the answer
+        // is the authorizer's own 401 `Unauthorized` (see `src/service/content_route.rs`).
         Miss {
             case: "a knowledge base label that is no id at all",
             knowledge_base_label: "not-a-knowledge-base".to_string(),
             content_label: live_id.clone(),
-            status: 400,
-            code: VALIDATION,
-            message: None,
+            status: 401,
+            code: UNAUTHORIZED,
+            message: Some(MESSAGE_UNAUTHORIZED),
             resource_name: None,
         },
         Miss {
             case: "a content label that is no id at all",
             knowledge_base_label: first_kb.clone(),
             content_label: "not-a-content".to_string(),
-            status: 400,
-            code: VALIDATION,
-            message: None,
+            status: 401,
+            code: UNAUTHORIZED,
+            message: Some(MESSAGE_UNAUTHORIZED),
             resource_name: None,
         },
         Miss {
             case: "an uppercase uuid, which the modelled pattern does not admit",
             knowledge_base_label: first_kb.clone(),
             content_label: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA".to_string(),
-            status: 400,
-            code: VALIDATION,
-            message: None,
+            status: 401,
+            code: UNAUTHORIZED,
+            message: Some(MESSAGE_UNAUTHORIZED),
             resource_name: None,
         },
         Miss {
             case: "a uuid one hex digit short",
             knowledge_base_label: first_kb.clone(),
             content_label: "0000000-0000-0000-0000-000000000000".to_string(),
-            status: 400,
-            code: VALIDATION,
-            message: None,
+            status: 401,
+            code: UNAUTHORIZED,
+            message: Some(MESSAGE_UNAUTHORIZED),
             resource_name: None,
         },
         Miss {
@@ -1134,9 +1138,9 @@ async fn a_pair_naming_no_content_removes_nothing() {
             content_label: format!(
                 "arn:aws:connect:{REGION}:{account}:content/{first_kb}/{live_id}"
             ),
-            status: 400,
-            code: VALIDATION,
-            message: None,
+            status: 401,
+            code: UNAUTHORIZED,
+            message: Some(MESSAGE_UNAUTHORIZED),
             resource_name: None,
         },
     ];

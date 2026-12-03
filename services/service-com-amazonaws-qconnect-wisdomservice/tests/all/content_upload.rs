@@ -61,11 +61,15 @@ const ENDPOINT_HOST: &str = "wisdom.eu-west-1.amazonaws.com";
 /// its path is what routes the request.
 const LOOPBACK_HOST: &str = "127.0.0.1:9297";
 
-/// Every value the modelled `ContentType` pattern admits
-/// (`smithy_query(query="operation",operation="StartContentUpload")`:
-/// `^(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$`),
-/// so the table spans the whole catalog rather than the one type a recording used.
-const CONTENT_TYPES: [&str; 8] = [
+/// Every media type the `contentType` pattern this endpoint publishes admits
+/// (`smithy_query(query="shape",shape="ContentType",model_path="services/service-com-amazonaws-qconnect-wisdomservice/smithy-model/local-additions.json")`:
+/// `^(application/json\+guide)|(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$`),
+/// so the table spans the whole catalog rather than the one type a recording used. Which of
+/// them a knowledge base takes an upload of follows from what it HOLDS, which is the
+/// `content_constraint_refusals` suite's subject; the rows below are the DOCUMENT types a
+/// knowledge base of documents takes.
+const CONTENT_TYPES: [&str; 9] = [
+    "application/json+guide",
     "text/plain",
     "text/html",
     "text/csv",
@@ -432,15 +436,16 @@ struct StartCase {
     asset: Vec<u8>,
 }
 
-/// The table: one row per axis the rules generalise over — every modelled
-/// `contentType`, the time to live (absent, both published bounds, and values between),
-/// whether the knowledge base is encrypted, the label form the start addresses it by,
-/// the endpoint host the URL is minted on, and the size and shape of the asset uploaded.
+/// The table: one row per axis the rules generalise over — every media type a knowledge
+/// base of documents takes an upload of, the time to live (absent, both published bounds,
+/// and values between), whether the knowledge base is encrypted, the label form the start
+/// addresses it by, the endpoint host the URL is minted on, and the size and shape of the
+/// asset uploaded.
 fn start_cases() -> Vec<StartCase> {
     vec![
         StartCase {
             label: "plain text, no time to live named, unencrypted, by id",
-            content_type: CONTENT_TYPES[0],
+            content_type: CONTENT_TYPES[1],
             time_to_live: None,
             kms_key_id: None,
             by_arn: false,
@@ -449,7 +454,7 @@ fn start_cases() -> Vec<StartCase> {
         },
         StartCase {
             label: "html at the shortest legal time to live, by ARN",
-            content_type: CONTENT_TYPES[1],
+            content_type: CONTENT_TYPES[2],
             time_to_live: Some(TIME_TO_LIVE_MIN),
             kms_key_id: None,
             by_arn: true,
@@ -457,17 +462,17 @@ fn start_cases() -> Vec<StartCase> {
             asset: b"<p>an article</p>".to_vec(),
         },
         StartCase {
-            label: "csv at the longest legal time to live, encrypted, by id",
+            label: "html at the longest legal time to live, encrypted, by id",
             content_type: CONTENT_TYPES[2],
             time_to_live: Some(TIME_TO_LIVE_MAX),
             kms_key_id: Some("arn:aws:kms:eu-west-1:111122223333:key/abc"),
             by_arn: false,
             host: ENDPOINT_HOST,
-            asset: b"a,b,c\n1,2,3\n".to_vec(),
+            asset: b"<ul><li>a</li></ul>".to_vec(),
         },
         StartCase {
             label: "pdf, encrypted, by ARN, binary asset",
-            content_type: CONTENT_TYPES[3],
+            content_type: CONTENT_TYPES[4],
             time_to_live: Some(30),
             kms_key_id: Some("1234abcd-12ab-34cd-56ef-1234567890ab"),
             by_arn: true,
@@ -476,7 +481,7 @@ fn start_cases() -> Vec<StartCase> {
         },
         StartCase {
             label: "a word document minted on a loopback endpoint",
-            content_type: CONTENT_TYPES[4],
+            content_type: CONTENT_TYPES[5],
             time_to_live: None,
             kms_key_id: None,
             by_arn: false,
@@ -484,8 +489,8 @@ fn start_cases() -> Vec<StartCase> {
             asset: b"PK\x03\x04 and the rest".to_vec(),
         },
         StartCase {
-            label: "a salesforce wisdom-json asset",
-            content_type: CONTENT_TYPES[5],
+            label: "plain text at five minutes",
+            content_type: CONTENT_TYPES[1],
             time_to_live: Some(5),
             kms_key_id: None,
             by_arn: false,
@@ -493,8 +498,9 @@ fn start_cases() -> Vec<StartCase> {
             asset: br#"{"source":"salesforce"}"#.to_vec(),
         },
         StartCase {
-            label: "a servicenow wisdom-json asset, encrypted, on a loopback endpoint",
-            content_type: CONTENT_TYPES[6],
+            label: "a word document one minute under the longest time to live, encrypted, \
+                    on a loopback endpoint",
+            content_type: CONTENT_TYPES[5],
             time_to_live: Some(TIME_TO_LIVE_MAX - 1),
             kms_key_id: Some("alias/wisdom"),
             by_arn: false,
@@ -502,8 +508,8 @@ fn start_cases() -> Vec<StartCase> {
             asset: br#"{"source":"servicenow"}"#.to_vec(),
         },
         StartCase {
-            label: "a zendesk wisdom-json asset, by ARN, empty body",
-            content_type: CONTENT_TYPES[7],
+            label: "plain text, by ARN, empty body",
+            content_type: CONTENT_TYPES[1],
             time_to_live: None,
             kms_key_id: None,
             by_arn: true,

@@ -24,12 +24,13 @@
 //!   contradicts a published header, that uses another method, that names another
 //!   knowledge base's path, or that carries more bytes than this endpoint accepts;
 //! * a start against a knowledge base this account does not hold is
-//!   `ResourceNotFoundException` (HTTP 404), and one against a knowledge base whose type
-//!   is not `CUSTOM` is `ValidationException` (HTTP 400) — the operation's own
-//!   documentation: "You can only upload content to a knowledge base of type CUSTOM." —
-//!   stating the type the request pointed at by the name this service uses for it
-//!   internally, read from the STORED knowledge base, for every modelled type that is not
-//!   `CUSTOM` and in both label forms;
+//!   `ResourceNotFoundException` (HTTP 404), and one naming a media type the addressed
+//!   knowledge base's type does not take an upload of is `ValidationException` (HTTP 400)
+//!   — the operation's own documentation: "You can only upload content to a knowledge base
+//!   of type CUSTOM." — stating the type the request pointed at by the name this service
+//!   uses for it internally, read from the STORED knowledge base, for every modelled type
+//!   that is not `CUSTOM` and in both label forms. Which media types a type does take is
+//!   the `content_api_refusals` suite's subject;
 //!
 //! This view of the shared `wisdom` endpoint answers under its own registration key (see
 //! `src/service.rs`), which is what every modelled request below is signed for; the
@@ -68,11 +69,17 @@ const EMULATOR_BASE_URL: &str = "https://emulator.invalid";
 /// out is scoped to.
 const SIGNING_NAME: &str = "wisdom";
 
-/// Every value the modelled `ContentType` pattern admits
-/// (`smithy_query(query="operation",operation="StartContentUpload")`:
-/// `^(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$`),
-/// so the table spans the whole catalog rather than the one type a recording used.
-const CONTENT_TYPES: [&str; 8] = [
+/// Every value the `contentType` pattern this endpoint publishes admits, in the order the
+/// pattern lists its alternatives
+/// (`smithy_query(query="shape",shape="ContentType",model_path="services/service-com-amazonaws-wisdom-wisdomservice/smithy-model/local-additions.json")`:
+/// `^(application/json\+guide)|(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$`),
+/// so the tables below span the whole catalog rather than the one type a recording used.
+/// Only the DOCUMENT types — plain text, HTML, pdf and the Word document — are uploaded
+/// into a knowledge base of documents; the guide, the comma-separated import file and the
+/// external-source ones belong to the planes that produce them, which is the
+/// `content_api_refusals` suite's subject.
+const CONTENT_TYPES: [&str; 9] = [
+    "application/json+guide",
     "text/plain",
     "text/html",
     "text/csv",
@@ -306,15 +313,18 @@ struct StartCase {
     asset: Vec<u8>,
 }
 
-/// The table: one row per axis the rules generalise over — every modelled
-/// `contentType`, the time to live (absent, both published bounds, and values between),
-/// whether the knowledge base is encrypted, the label form the start addresses it by,
-/// and the size and shape of the asset uploaded.
+/// The table: one row per axis the rules generalise over — every media type a CUSTOM
+/// knowledge base takes an upload of, the time to live (absent, both published bounds, and
+/// values between), whether the knowledge base is encrypted, the label form the start
+/// addresses it by, and the size and shape of the asset uploaded. The guide and
+/// external-source media types the same pattern admits are NOT uploadable into any
+/// knowledge-base type — each belongs to the plane that produces it — so they are rows of
+/// the `content_api_refusals` suite's media-type table instead.
 fn start_cases() -> Vec<StartCase> {
     vec![
         StartCase {
             label: "plain text, no time to live named, unencrypted, by id",
-            content_type: CONTENT_TYPES[0],
+            content_type: CONTENT_TYPES[1],
             time_to_live: None,
             kms_key_id: None,
             by_arn: false,
@@ -322,23 +332,23 @@ fn start_cases() -> Vec<StartCase> {
         },
         StartCase {
             label: "html at the shortest legal time to live, by ARN",
-            content_type: CONTENT_TYPES[1],
+            content_type: CONTENT_TYPES[2],
             time_to_live: Some(TIME_TO_LIVE_MIN),
             kms_key_id: None,
             by_arn: true,
             asset: b"<p>an article</p>".to_vec(),
         },
         StartCase {
-            label: "csv at the longest legal time to live, encrypted, by id",
+            label: "html at the longest legal time to live, encrypted, by id",
             content_type: CONTENT_TYPES[2],
             time_to_live: Some(TIME_TO_LIVE_MAX),
             kms_key_id: Some("arn:aws:kms:eu-west-3:111122223333:key/abc"),
             by_arn: false,
-            asset: b"a,b,c\n1,2,3\n".to_vec(),
+            asset: b"<ul><li>a</li></ul>".to_vec(),
         },
         StartCase {
             label: "pdf, encrypted, by ARN, binary asset",
-            content_type: CONTENT_TYPES[3],
+            content_type: CONTENT_TYPES[4],
             time_to_live: Some(30),
             kms_key_id: Some("1234abcd-12ab-34cd-56ef-1234567890ab"),
             by_arn: true,
@@ -346,31 +356,23 @@ fn start_cases() -> Vec<StartCase> {
         },
         StartCase {
             label: "a word document, no time to live named",
-            content_type: CONTENT_TYPES[4],
+            content_type: CONTENT_TYPES[5],
             time_to_live: None,
             kms_key_id: None,
             by_arn: false,
             asset: b"PK\x03\x04 and the rest".to_vec(),
         },
         StartCase {
-            label: "a salesforce wisdom-json asset",
-            content_type: CONTENT_TYPES[5],
-            time_to_live: Some(5),
-            kms_key_id: None,
-            by_arn: false,
-            asset: br#"{"source":"salesforce"}"#.to_vec(),
-        },
-        StartCase {
-            label: "a servicenow wisdom-json asset, encrypted",
-            content_type: CONTENT_TYPES[6],
+            label: "plain text one minute under the longest time to live, encrypted",
+            content_type: CONTENT_TYPES[1],
             time_to_live: Some(TIME_TO_LIVE_MAX - 1),
             kms_key_id: Some("alias/wisdom"),
             by_arn: false,
-            asset: br#"{"source":"servicenow"}"#.to_vec(),
+            asset: b"head\nrow\n".to_vec(),
         },
         StartCase {
-            label: "a zendesk wisdom-json asset, by ARN, empty body",
-            content_type: CONTENT_TYPES[7],
+            label: "plain text, by ARN, empty body",
+            content_type: CONTENT_TYPES[1],
             time_to_live: None,
             kms_key_id: None,
             by_arn: true,

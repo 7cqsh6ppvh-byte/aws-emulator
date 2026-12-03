@@ -238,13 +238,6 @@ fn body_rows() -> Vec<Row> {
             })),
             code: BAD_REQUEST,
         },
-        Row {
-            case: "StartImportJob (scaffolded) with an importJobType outside ImportJobType",
-            method: "POST",
-            uri: format!("/knowledgeBases/{ID}/importJobs"),
-            body: Some(json!({"importJobType": "ARTICLES", "uploadId": "an-upload-id"})),
-            code: BAD_REQUEST,
-        },
     ]
 }
 
@@ -252,6 +245,17 @@ fn body_rows() -> Vec<Row> {
 /// the body, or a body whose faults span both sides.
 fn service_rows() -> Vec<Row> {
     vec![
+        Row {
+            // The one operation whose out-of-set enum value the SERVICE refuses rather than
+            // the layer ahead of it: which layer answers is recorded per operation, and
+            // `StartImportJob`'s own recorded refusal names the member, the value and the
+            // admissible set (see `src/service/body_door.rs`).
+            case: "StartImportJob (scaffolded) with an importJobType outside ImportJobType",
+            method: "POST",
+            uri: format!("/knowledgeBases/{ID}/importJobs"),
+            body: Some(json!({"importJobType": "ARTICLES", "uploadId": "an-upload-id"})),
+            code: VALIDATION,
+        },
         Row {
             // `Name`'s pattern is `^[a-zA-Z0-9\s_.,-]+`, anchored at the start, so a name
             // whose first character is outside the class matches nowhere.

@@ -439,17 +439,17 @@ fn document_text(window: TextWindow) -> DocumentText {
 
 /// Whether a content of this media type carries TEXT this emulator can search.
 ///
-/// The modelled `ContentType` catalog
-/// (`smithy_query(query="shape",shape="ContentType")`) admits text media types, two
-/// JSON-source types, and the binary document types `application/pdf` and
-/// `application/vnd.openxmlformats-officedocument.wordprocessingml.document`. The first
-/// two kinds ARE text; extracting text from the binary two is not something this
-/// emulator does, so their assets are not searched at all rather than searched as if
-/// their bytes were prose.
+/// The `ContentType` catalog this endpoint publishes
+/// (`smithy_query(query="shape",shape="ContentType",model_path="services/service-com-amazonaws-wisdom-wisdomservice/smithy-model/local-additions.json")`)
+/// admits text media types, a guide type, three JSON-source types, and the binary document
+/// types `application/pdf` and
+/// `application/vnd.openxmlformats-officedocument.wordprocessingml.document`. The text and
+/// JSON-source kinds ARE text; extracting text from the binary two is not something this
+/// emulator does, so their assets are not searched at all rather than searched as if their
+/// bytes were prose.
 fn carries_searchable_text(content_type: &str) -> bool {
     content_type.starts_with("text/") || content_type.starts_with("application/x.wisdom-json")
 }
-
 /// The stored asset of `content` as text, when it is text.
 fn asset_text(content: &crate::state::Content) -> Option<&str> {
     if !carries_searchable_text(&content.content_type) {

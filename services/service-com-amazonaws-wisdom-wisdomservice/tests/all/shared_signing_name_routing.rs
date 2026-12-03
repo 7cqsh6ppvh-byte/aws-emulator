@@ -428,8 +428,9 @@ async fn a_body_value_outside_a_modelled_enum_is_refused_by_the_layer_ahead_of_t
     //
     // Every one of these values travels in the request BODY, so the layer ahead of the
     // handlers refuses it with `BadRequestException` and its one fixed sentence (see
-    // `src/service/body_door.rs`) — except the last row, which breaks a `@pattern` as well
-    // and is therefore left whole to the service.
+    // `src/service/body_door.rs`) — except the `StartImportJob` row, whose own recorded
+    // refusal is the service's modelled one, and the last row, which breaks a `@pattern`
+    // as well and is therefore left whole to the service.
     //
     // The value sets are the model's own: `AssistantType` [AGENT], `AssociationType`
     // [KNOWLEDGE_BASE], `KnowledgeBaseType` [CUSTOM, EXTERNAL, QUICK_RESPONSES],
@@ -473,12 +474,16 @@ async fn a_body_value_outside_a_modelled_enum_is_refused_by_the_layer_ahead_of_t
             "BadRequestException",
         ),
         (
+            // The one operation whose out-of-set enum value the SERVICE refuses rather
+            // than the layer ahead of it: which layer answers is recorded per operation,
+            // and `StartImportJob`'s own recorded refusal names the member, the value and
+            // the admissible set (see `src/service/body_door.rs`).
             "StartImportJob with an importJobType outside ImportJobType",
             "POST",
             format!("/knowledgeBases/{ID}/importJobs"),
             json!({"importJobType": "NOT_AN_IMPORT_JOB_TYPE", "uploadId": "upload-1"}),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "SearchContent with a nested filter field outside FilterField",

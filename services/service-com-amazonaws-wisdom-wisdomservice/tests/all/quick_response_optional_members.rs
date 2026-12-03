@@ -22,51 +22,19 @@
 //!   others (`smithy_query(query="shape",shape="QuickResponseSummary")`: no `language`,
 //!   and no `attributeList` either).
 //!
-//! The last test pins the local `attributeList` declaration against the model itself:
-//! every shape the overlay restates is compared declaration for declaration with the
-//! snapshot's, and `QuickResponseData` must differ from it by exactly that one member. A
-//! refreshed snapshot that declares the member, or that changes a target, value set,
-//! constraint or timestamp format the overlay restates, fails there rather than silently
-//! narrowing what the service reports.
+//! The local `attributeList` declaration is pinned against the model itself by the
+//! `local_model_overlay` suite, which compares every shape the overlay restates with the
+//! snapshot's declaration of it.
 //!
 //! The suite reuses `quick_response.rs`'s harness: the same router, the same signed
 //! region, the same knowledge-base helper.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::quick_response::{
     Emulator, Reply, ACTIVE_BY_DEFAULT, CHANNEL_CHAT, CONTENT_TYPE_BY_DEFAULT,
     CONTENT_TYPE_MARKDOWN, CONTENT_TYPE_PLAIN, LANGUAGE_BY_DEFAULT, STATUS_CREATED,
 };
-
-/// The published model snapshot this crate is generated from, embedded at compile time so
-/// the local `attributeList` declaration is checked against the model rather than against
-/// a copy of it.
-const SNAPSHOT: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/smithy-model/com-amazonaws-wisdom-wisdomservice.json"
-));
-
-/// The overlay model the local `QuickResponseData` declaration is generated from, embedded
-/// for the same reason: what it restates of the snapshot must still match it.
-const OVERLAY: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/smithy-model/local-additions.json"
-));
-
-/// The shape the local declaration is of.
-const DATA_SHAPE: &str = "com.amazonaws.wisdom#QuickResponseData";
-
-/// The member this crate declares locally, which the snapshot does not.
-const LOCAL_MEMBER: &str = "attributeList";
-
-/// The shapes the overlay restates for their TYPE alone: codegen resolves a structure
-/// member through the Rust field's type (the modelled type in `shared_types`), reading only
-/// the shape's type from the model.
-const MEMBERLESS_SHAPES: [&str; 2] = [
-    "com.amazonaws.wisdom#QuickResponseContents",
-    "com.amazonaws.wisdom#GroupingConfiguration",
-];
 
 /// Language codes the model documents for `language`
 /// (`smithy_query(query="doc",shape="CreateQuickResponseRequest",member="language")`: "The
@@ -337,117 +305,6 @@ fn strings(value: Option<&Value>) -> Option<Vec<String>> {
             .map(str::to_string)
             .collect(),
     )
-}
-
-/// The `shapes` object of one model document.
-fn model_shapes(model: &str) -> Value {
-    let parsed: Value = serde_json::from_str(model).expect("a model document must be JSON");
-    let shapes = parsed["shapes"]
-        .as_object()
-        .expect("a model document must carry a shapes object")
-        .clone();
-    Value::Object(shapes)
-}
-
-/// `declaration` with every documentation trait dropped, recursively — and with a traits
-/// object left empty by that dropped too, so a member the snapshot documents and nothing
-/// else compares equal to the same member restated with no traits at all.
-///
-/// Documentation is prose: the overlay restates what codegen READS — targets, types, enum
-/// values, constraint traits and the timestamp format — so comparing declarations has to
-/// ignore the traits that carry no behaviour.
-fn without_docs(declaration: &Value) -> Value {
-    const PROSE: [&str; 2] = ["smithy.api#documentation", "smithy.api#examples"];
-    match declaration {
-        Value::Object(members) => Value::Object(
-            members
-                .iter()
-                .filter(|(key, _)| !PROSE.contains(&key.as_str()))
-                .map(|(key, value)| (key.clone(), without_docs(value)))
-                .filter(|(key, value)| {
-                    key.as_str() != "traits" || !value.as_object().is_some_and(Map::is_empty)
-                })
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(without_docs).collect()),
-        other => other.clone(),
-    }
-}
-
-#[test]
-fn the_overlay_restates_the_snapshot_exactly_but_for_the_member_it_adds() {
-    // The overlay is what the local `QuickResponseData` is generated from, so anything it
-    // restates of the snapshot — a member's target and traits, a shape's type, an enum's
-    // values, a constraint — must still BE what the snapshot says, or the type on the wire
-    // would be narrower or wider than the model without any other test noticing.
-    let snapshot = model_shapes(SNAPSHOT);
-    let overlay = model_shapes(OVERLAY);
-    let restated = overlay
-        .as_object()
-        .expect("the overlay carries a shapes object");
-
-    for (shape_id, declared) in restated {
-        let modelled = &snapshot[shape_id];
-        assert!(
-            !modelled.is_null(),
-            "the overlay restates {shape_id}, which the snapshot does not declare"
-        );
-
-        if shape_id == DATA_SHAPE {
-            // The one shape that differs on purpose: the snapshot's members, restated as
-            // the snapshot declares them, plus the member AWS carries and it does not.
-            let declared_members = declared["members"]
-                .as_object()
-                .expect("the overlay declares the quick-response members");
-            let modelled_members = modelled["members"]
-                .as_object()
-                .expect("the snapshot declares the quick-response members");
-            assert!(
-                !modelled_members.contains_key(LOCAL_MEMBER),
-                "the snapshot now declares {LOCAL_MEMBER}, so the local declaration should \
-                 give way to the modelled member"
-            );
-            for (member, modelled_member) in modelled_members {
-                assert_eq!(
-                    without_docs(&declared_members[member]),
-                    without_docs(modelled_member),
-                    "member {member} of {shape_id} must be restated as the snapshot declares \
-                     it, got {:?}",
-                    declared_members.get(member)
-                );
-            }
-            let added: Vec<&String> = declared_members
-                .keys()
-                .filter(|member| !modelled_members.contains_key(*member))
-                .collect();
-            assert_eq!(
-                added,
-                vec![LOCAL_MEMBER],
-                "{shape_id} may add {LOCAL_MEMBER} and nothing else, added {added:?}"
-            );
-            continue;
-        }
-
-        if MEMBERLESS_SHAPES.contains(&shape_id.as_str()) {
-            // Restated for its type alone (see the constant): the modelled Rust type
-            // carries the members.
-            assert_eq!(
-                declared["type"], modelled["type"],
-                "{shape_id} must be restated with the type the snapshot gives it"
-            );
-            assert!(
-                declared["members"].as_object().is_some_and(Map::is_empty),
-                "{shape_id} is restated for its type alone, so it must declare no members"
-            );
-            continue;
-        }
-
-        assert_eq!(
-            without_docs(declared),
-            without_docs(modelled),
-            "{shape_id} must be restated exactly as the snapshot declares it"
-        );
-    }
 }
 
 #[tokio::test]

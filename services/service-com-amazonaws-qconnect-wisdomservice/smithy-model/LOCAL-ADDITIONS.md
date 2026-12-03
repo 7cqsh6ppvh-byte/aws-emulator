@@ -6,11 +6,11 @@ third-party artefact consumed at build time by `#[smithy_macros::smithy]`, so an
 edit there would be invisible to a reader of the crate's source and lost on the
 next refresh.
 
-AWS answers some operations with members that snapshot does not declare. Each is
-declared in this crate's own source instead, from the small overlay model
-`local-additions.json` beside the snapshot, so the declaration is generated the
-same way every modelled shape is — one member list, one set of traits, no
-hand-written schema or serializer. The same mechanism is used by
+AWS answers some operations with members that snapshot does not declare, and accepts
+values its constraints do not admit. Each is declared in this crate's own source instead,
+from the small overlay model `local-additions.json` beside the snapshot, so the
+declaration is generated the same way every modelled shape is — one member list, one set
+of traits, no hand-written schema or serializer. The same mechanism is used by
 `services/service-com-amazonaws-workspaces-workspacesservice`
 (`smithy-model/local-additions.json` +
 `src/ops/types/workspace_properties_types.rs`).
@@ -64,15 +64,36 @@ the crate holds ONE `QuickResponseData` type whichever module path reaches it, a
 that every operation answering with one reports the members the overlay declares —
 each `@required` one, `attributeList`, and nothing the overlay does not declare.
 
+## `StartContentUploadRequest$contentType`
+
+- **What AWS does**: accepts `application/json+guide` as well as the media types the
+  snapshot's pattern admits, and quotes the whole live pattern back — with
+  `(application/json\+guide)` as its FIRST alternative — in the `ValidationException` it
+  refuses a media type outside the set with. Recorded in the `simparity-wire-aws-v1` wire
+  fixture `wisdom-content-upload-and-identifier-validation` (step `task#4`).
+- **What the snapshot declares**: `com.amazonaws.qconnect#ContentType` with a pattern whose
+  first alternative is `(text/(plain|html|csv))`.
+- **Where it is declared**: `src/ops/types/start_content_upload_request_types.rs`, declared
+  from `src/ops/types_local/mod.rs` and re-exported by `shared_types.rs` exactly as
+  `QuickResponseData` is, for the same reason. The pattern is what BOTH halves of that
+  behaviour come from — which media types are accepted and the expression the refusal quotes
+  — so it is declared once, in the overlay, and the input schema is generated from there.
+  The overlay also restates the `StartContentUpload` operation itself: codegen reads an
+  input shape's route off the operation that takes it (`@http`), so a request shape in the
+  overlay needs its operation there too. WHICH of those media types a knowledge base takes
+  an upload of is a different rule, in `src/state.rs` (`takes_content_upload`), and
+  `tests/all/content_constraint_refusals.rs` pins both on the wire.
+
 ## After a model refresh
 
-The module's `mod` line is out of the generator's reach, so the crate keeps
-building through it. What the op-stub generator does rewrite is
+The modules' `mod` lines are out of the generator's reach, so the crate keeps
+building through them. What the op-stub generator does rewrite is
 `src/ops/types/shared_types.rs`, into which it renders a `QuickResponseData` of its
-own, so a refresh of the snapshot leaves one thing to redo, which the compiler
-points at: drop that rendered `QuickResponseData` from `shared_types.rs` and leave
-the re-export of the local one in its place — that module loads the snapshot alone,
-so a declaration carrying `attributeList` there does not resolve.
+own, and `src/ops/types/start_content_upload_types.rs`, into which it renders a
+`StartContentUploadInput`, so a refresh of the snapshot leaves two things to redo, which
+the compiler points at: drop those rendered declarations and leave the re-exports of the
+local ones in their place — those modules load the snapshot alone, so a declaration
+carrying `attributeList`, or the wider pattern, does not resolve there.
 
 Then restate in `local-additions.json` whatever members the refreshed snapshot
 added, which is what the overlay test above asks for.

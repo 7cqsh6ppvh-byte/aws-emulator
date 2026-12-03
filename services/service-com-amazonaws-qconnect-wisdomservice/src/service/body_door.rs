@@ -51,12 +51,79 @@
 //! own table and the SAME shared wording: the two are one endpoint, so a client cannot get a
 //! different code or sentence for the same body depending on which key it addressed.
 
-use ::service_common::front_door::{length_or_enum_body, FrontDoorTable};
+use ::service_common::front_door::{length_or_enum_body, FrontDoor, FrontDoorTable};
 use ::service_common::submitted_collections::{
     in_hashed_entry_order, QuotingSubmittedCollections, StatedClause,
 };
-use ::smithy_server_runtime::{Operation, OperationRoutingTable};
+use ::service_common::validation::SubmittedEcho;
+use ::smithy_server_runtime::{Operation, OperationRoutingTable, Refused, Violation, ViolationKind};
 use ::std::sync::Arc;
+
+use super::content_route::ContentRouteAuthorized;
+
+/// How the door words a refused body for an operation whose recorded refusal of a value
+/// outside an enumerated set is the SERVICE's own: the shared wording narrowed to the one
+/// class it still answers for.
+///
+/// Which layer refuses an out-of-set enum value is a fact about the OPERATION, recorded per
+/// operation: the body validator ahead of the service answers for most of this endpoint's
+/// enumerated members ([`length_or_enum_body`]), while `StartImportJob`'s `importJobType` is
+/// refused by the service itself, with the modelled `ValidationException` and AWS's
+/// constraint sentence naming the member, the rejected value and the admissible set. An
+/// operation served behind this wording leaves that class whole to the service behind the
+/// door — which is what renders it
+/// (`crate::service::EmulatedService::override_refusal`) — and keeps the shared wording for
+/// a `@length` bound, so one operation differing on one class does not reword any other.
+fn length_body(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
+    let states_its_own_set = refused
+        .iter()
+        .any(|(violation, _)| matches!(violation.kind, ViolationKind::EnumValue(_)));
+    if states_its_own_set {
+        return None;
+    }
+    length_or_enum_body(refused)
+}
+
+/// Serve one operation behind a door this table words differently, under the same modelled
+/// name [`FrontDoorTable::serve`] would file it under.
+fn serve_worded<O: Operation + ::smithy_server_runtime::ErasedOperation + 'static>(
+    table: &mut OperationRoutingTable,
+    operation: O,
+    wording: ::service_common::front_door::BodyWording,
+) {
+    table.add_operation(O::NAME, Box::new(FrontDoor::worded(operation, wording)));
+}
+
+/// Serve one content operation behind the authorization stage ahead of its door
+/// ([`ContentRouteAuthorized`]), under the same modelled name.
+fn serve_authorized<O: Operation + ::smithy_server_runtime::ErasedOperation + 'static>(
+    table: &mut OperationRoutingTable,
+    operation: O,
+) {
+    table.add_operation(
+        O::NAME,
+        Box::new(ContentRouteAuthorized::<O, _>::new(FrontDoor::worded(
+            operation,
+            length_or_enum_body,
+        ))),
+    );
+}
+
+/// Serve one content operation in FRONT of the door ([`serve_quoting`]) and behind the
+/// authorization stage ahead of THAT, under the same modelled name: the two layers an
+/// operation needs when its own recorded answers put it in front of the door and its route
+/// carries a `contentId`.
+fn serve_authorized_quoting<O: Operation + ::smithy_server_runtime::ErasedOperation + 'static>(
+    table: &mut OperationRoutingTable,
+    operation: O,
+) {
+    table.add_operation(
+        O::NAME,
+        Box::new(ContentRouteAuthorized::<O, _>::new(
+            QuotingSubmittedCollections::new(operation, stated_clause()),
+        )),
+    );
+}
 
 /// The error code every operation of this model declares for input it will not accept, and
 /// the only constraint-refusal code any of them declares
@@ -160,7 +227,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
     .serve(crate::ops::delete_assistant_association::DeleteAssistantAssociation::new(
         Arc::clone(engine),
     ))
-    .serve(crate::ops::delete_content::DeleteContent::new(Arc::clone(engine)))
     .serve(crate::ops::delete_content_association::DeleteContentAssociation::new(Arc::clone(
         engine,
     )))
@@ -178,9 +244,7 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
     .serve(crate::ops::get_assistant_association::GetAssistantAssociation::new(Arc::clone(
         engine,
     )))
-    .serve(crate::ops::get_content::GetContent::new(Arc::clone(engine)))
     .serve(crate::ops::get_content_association::GetContentAssociation::new(Arc::clone(engine)))
-    .serve(crate::ops::get_content_summary::GetContentSummary::new(Arc::clone(engine)))
     .serve(crate::ops::get_import_job::GetImportJob::new(Arc::clone(engine)))
     .serve(crate::ops::get_knowledge_base::GetKnowledgeBase::new(Arc::clone(engine)))
     .serve(crate::ops::get_message_template::GetMessageTemplate::new(Arc::clone(engine)))
@@ -242,7 +306,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
     .serve(crate::ops::search_sessions::SearchSessions::new(Arc::clone(engine)))
     .serve(crate::ops::send_message::SendMessage::new(Arc::clone(engine)))
     .serve(crate::ops::start_content_upload::StartContentUpload::new(Arc::clone(engine)))
-    .serve(crate::ops::start_import_job::StartImportJob::new(Arc::clone(engine)))
     .serve(crate::ops::tag_resource::TagResource::new(Arc::clone(engine)))
     .serve(crate::ops::untag_resource::UntagResource::new(Arc::clone(engine)))
     .serve(crate::ops::update_ai_agent::UpdateAIAgent::new(Arc::clone(engine)))
@@ -272,7 +335,30 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         &mut table,
         crate::ops::create_content::CreateContent::new(Arc::clone(engine)),
     );
-    serve_quoting(
+
+    // The one operation whose out-of-set enum refusal is the service's own.
+    serve_worded(
+        &mut table,
+        crate::ops::start_import_job::StartImportJob::new(Arc::clone(engine)),
+        length_body,
+    );
+
+    // Every content operation whose route carries a `contentId`: the content read, its
+    // summary, the delete and the update, each served behind the authorization stage ahead
+    // of the layer it was already served through.
+    serve_authorized(
+        &mut table,
+        crate::ops::get_content::GetContent::new(Arc::clone(engine)),
+    );
+    serve_authorized(
+        &mut table,
+        crate::ops::get_content_summary::GetContentSummary::new(Arc::clone(engine)),
+    );
+    serve_authorized(
+        &mut table,
+        crate::ops::delete_content::DeleteContent::new(Arc::clone(engine)),
+    );
+    serve_authorized_quoting(
         &mut table,
         crate::ops::update_content::UpdateContent::new(Arc::clone(engine)),
     );

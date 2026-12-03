@@ -22,9 +22,10 @@
 //! * a refused request writes nothing: the content keeps the title, the metadata and the
 //!   revision it had, and a refused create mints none;
 //! * what an upload may be started for follows from what the knowledge base HOLDS: a `CUSTOM`
-//!   knowledge base holds documents a caller uploads, so it takes every media type the
-//!   modelled `contentType` pattern admits; a `QUICK_RESPONSES` one holds quick responses,
-//!   which are imported from a CSV file, so it takes `text/csv` and nothing else; and the
+//!   knowledge base holds the documents a caller uploads, so it takes the DOCUMENT media
+//!   types the published `contentType` pattern admits and not the media types of the planes
+//!   that produce their own assets; a `QUICK_RESPONSES` one holds quick responses, which
+//!   are imported from a CSV file, so it takes `text/csv` and nothing else; and the
 //!   other modelled types take none.
 //!
 //! The harness below is this suite's own and is shared with the sibling suites that need a
@@ -59,11 +60,12 @@ const METADATA_MAX: usize = 10;
 pub(crate) const CONTENT_TYPE_PLAIN: &str = "text/plain";
 pub(crate) const CONTENT_TYPE_CSV: &str = "text/csv";
 
-/// Every value the modelled `contentType` pattern admits
-/// (`smithy_query(query="operation",operation="StartContentUpload")`:
-/// `^(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$`),
+/// Every value the `contentType` pattern this endpoint publishes admits
+/// (`smithy_query(query="shape",shape="ContentType",model_path="services/service-com-amazonaws-qconnect-wisdomservice/smithy-model/local-additions.json")`:
+/// `^(application/json\+guide)|(text/(plain|html|csv))|(application/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))|(application/x\.wisdom-json;source=(salesforce|servicenow|zendesk))$`),
 /// so the upload table spans the whole catalog rather than the one type a recording used.
-const UPLOAD_CONTENT_TYPES: [&str; 8] = [
+const UPLOAD_CONTENT_TYPES: [&str; 9] = [
+    "application/json+guide",
     "text/plain",
     "text/html",
     "text/csv",
@@ -72,6 +74,17 @@ const UPLOAD_CONTENT_TYPES: [&str; 8] = [
     "application/x.wisdom-json;source=salesforce",
     "application/x.wisdom-json;source=servicenow",
     "application/x.wisdom-json;source=zendesk",
+];
+
+/// The DOCUMENT media types of that catalog: the ones a knowledge base that HOLDS documents
+/// takes an upload of. Each other family belongs to the plane that produces it — a guide is
+/// authored through its own surface, an external source's JSON is ingested from the source
+/// it names, and the comma-separated file is the quick-response import file.
+const DOCUMENT_CONTENT_TYPES: [&str; 4] = [
+    "text/plain",
+    "text/html",
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ];
 
 /// Every value of the modelled `KnowledgeBaseType` enum
@@ -658,9 +671,9 @@ async fn a_refused_content_update_leaves_the_record_exactly_as_it_was() {
 }
 
 /// What an upload may be started for follows from what the knowledge base HOLDS: a `CUSTOM`
-/// knowledge base takes every media type the modelled pattern admits, a `QUICK_RESPONSES`
-/// one takes the import file's `text/csv` and nothing else, and the other modelled types
-/// take none — refused with the sentence this endpoint words that class with.
+/// knowledge base takes the DOCUMENT media types the published pattern admits, a
+/// `QUICK_RESPONSES` one takes the import file's `text/csv` and nothing else, and the other
+/// modelled types take none — refused with the sentence this endpoint words that class with.
 #[tokio::test]
 async fn which_media_types_a_knowledge_base_takes_an_upload_of_follows_from_its_type() {
     let emulator = Emulator::new();
@@ -692,7 +705,7 @@ async fn which_media_types_a_knowledge_base_takes_an_upload_of_follows_from_its_
 
         for content_type in UPLOAD_CONTENT_TYPES {
             let takes = match kind {
-                "CUSTOM" => true,
+                "CUSTOM" => DOCUMENT_CONTENT_TYPES.contains(&content_type),
                 "QUICK_RESPONSES" => content_type == CONTENT_TYPE_CSV,
                 _ => false,
             };

@@ -75,7 +75,7 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service, Violation};
 use std::sync::Arc;
 
 /// The data planes this service publishes URLs into, served behind the emulator's own
@@ -85,6 +85,10 @@ mod data_plane;
 /// The layer ahead of this endpoint's handlers that validates a request's JSON body, and
 /// the table of operations served behind it.
 pub mod body_door;
+
+/// The layer that decides WHO is calling a content path before anything reads what the
+/// call says.
+pub mod content_route;
 
 /// How long a signature over a request to this endpoint stays usable, and how a request
 /// presented past that window is refused.
@@ -96,17 +100,36 @@ mod signature_window;
 #[path = "ops/types_local/mod.rs"]
 pub mod types_local;
 
-/// `refusal` with every enumerated type's value set listed in LEXICOGRAPHIC order, and any
-/// refusal that carries no violation returned as it came.
+/// The value sets this endpoint LISTS for an enumerated type whose live set is not the one
+/// the model snapshot declares, in the order the endpoint lists them
+/// (`::service_common::validation_message::StatedEnumValueSets`: the model's values on the
+/// left, the endpoint's own statement of them on the right).
+///
+/// `ImportJobType` is such a type: the snapshot declares `[QUICK_RESPONSES]`, and the
+/// recorded refusal of a value outside the set names `[QUICK_RESPONSES, QUICK_REPLIES]` —
+/// the live set includes the name quick responses carried before the API spelled them
+/// `QUICK_RESPONSES` (`crate::state::knowledge_base_type_token` records the same rename on
+/// the knowledge-base type), and it is not stated sorted. Which values the member ADMITS is
+/// not decided here — that stays the enum the model targets — so this moves nothing but the
+/// set a refusal lists. The legacy Amazon Connect Wisdom view of this same endpoint states
+/// the set from its own copy of this row.
+const STATED_ENUM_VALUE_SETS: &::service_common::validation_message::StatedEnumValueSets<'static> =
+    &[(&["QUICK_RESPONSES"], &["QUICK_RESPONSES", "QUICK_REPLIES"])];
+
+/// `refusal` with every enumerated type's value set listed as this endpoint lists it: the
+/// order it STATES for a set it states one of ([`STATED_ENUM_VALUE_SETS`]), and otherwise
+/// LEXICOGRAPHIC order. Any refusal that carries no violation is returned as it came.
 ///
 /// A refusal of a value outside an enumerated type names the values that type admits, and
 /// this endpoint states that set sorted: this model declares a type's members in an order of
 /// its own (`smithy_query(query="shape",shape="MessageType")` reads `TEXT`,
 /// `TOOL_USE_RESULT`, `DATA`), which is a fact about the model and not about the type. The
+/// one exception is a set whose live values are not the snapshot's at all, which the
+/// endpoint publishes in its own order; that set's row is the only thing chosen here. The
 /// re-ordering happens BEFORE the clauses are rendered, so the envelope, the error count,
 /// the member path, the echoed value and every requirement sentence still come from the one
 /// place that writes them, and the order itself is the fleet's one home for it
-/// (`service_common::validation_message::in_sorted_enum_order`).
+/// (`service_common::validation_message::in_sorted_enum_order` and `in_stated_enum_order`).
 ///
 /// The order is over the declared values themselves rather than over a table of enums here,
 /// so every member targeting any enumerated type of this model — at any depth, carried in
@@ -122,15 +145,25 @@ pub mod types_local;
 /// change the other.
 fn in_lexicographic_enum_order(refusal: &Refusal) -> Refusal {
     match refusal {
-        Refusal::Invalid(violations) => Refusal::Invalid(
-            violations
-                .iter()
-                .map(::service_common::validation_message::in_sorted_enum_order)
-                .collect(),
-        ),
+        Refusal::Invalid(violations) => {
+            Refusal::Invalid(violations.iter().map(as_this_endpoint_lists_it).collect())
+        }
         // An authentication refusal carries no violation to re-order.
         other => other.clone(),
     }
+}
+
+/// One violation with its value set as this endpoint lists it: the stated order when the
+/// set is one this endpoint states, else sorted.
+fn as_this_endpoint_lists_it(violation: &Violation) -> Violation {
+    let stated = ::service_common::validation_message::in_stated_enum_order(
+        violation,
+        STATED_ENUM_VALUE_SETS,
+    );
+    if &stated != violation {
+        return stated;
+    }
+    ::service_common::validation_message::in_sorted_enum_order(violation)
 }
 
 /// Every member of this model that declares `@timestampFormat("date-time")`, by the

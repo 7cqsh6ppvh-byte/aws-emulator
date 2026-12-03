@@ -338,7 +338,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a name carrying a space and a dot",
             name: "Billing FAQ v2.1",
-            content_type: "text/csv",
+            content_type: "text/plain",
             extra: json!({ "metadata": { "locale": "en-GB" } }),
         },
         Row {
@@ -356,13 +356,13 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a name carrying a comma",
             name: "returns, refunds and credits",
-            content_type: "application/x.wisdom-json;source=salesforce",
+            content_type: "text/html",
             extra: json!({ "metadata": { "table": "kb" } }),
         },
         Row {
             case: "a name of digits alone",
             name: "20260101",
-            content_type: "application/x.wisdom-json;source=zendesk",
+            content_type: "text/plain",
             extra: json!({}),
         },
     ]

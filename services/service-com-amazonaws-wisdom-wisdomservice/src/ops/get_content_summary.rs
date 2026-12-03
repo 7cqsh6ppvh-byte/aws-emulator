@@ -107,6 +107,15 @@ fn not_found(message: &str, resource_name: &str) -> GetContentSummaryError {
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
 pub type GetContentSummaryError = crate::scaffolded::Scaffolded<GetContentSummaryErrorModeled>;
 
+/// The modelled `ValidationException` (HTTP 400) the content plane refuses a knowledge
+/// base that serves no content with.
+fn unsupported_plane(message: String) -> GetContentSummaryError {
+    GetContentSummaryErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
@@ -168,13 +177,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The knowledge base the route names is resolved first: a content is reachable
         // only through the knowledge base it lives in, so a label this account holds none
-        // under is the modelled not-found.
-        let Some(knowledge_base_id) = state.resolve_knowledge_base_id(&input.knowledge_base_id)
-        else {
-            return Err(not_found(
-                crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
-                &input.knowledge_base_id,
-            ));
+        // under is the modelled not-found. The plane's own gate is part of that
+        // resolution: a knowledge base whose type holds quick responses rather than
+        // content serves no content API at all, so the call is refused before the content
+        // lookup.
+        let knowledge_base_id = match state.content_plane_knowledge_base(&input.knowledge_base_id) {
+            crate::state::ContentPlane::Served(knowledge_base_id) => knowledge_base_id,
+            crate::state::ContentPlane::NoKnowledgeBase => {
+                return Err(not_found(
+                    crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
+                    &input.knowledge_base_id,
+                ))
+            }
+            crate::state::ContentPlane::Unsupported(message) => {
+                return Err(unsupported_plane(message))
+            }
         };
         // A content of ANOTHER knowledge base is one this knowledge base does not hold,
         // which is the same not-found as an id nothing was ever created under.

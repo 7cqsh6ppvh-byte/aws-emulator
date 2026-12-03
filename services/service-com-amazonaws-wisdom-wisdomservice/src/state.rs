@@ -16,7 +16,7 @@ use crate::ops::types::{
     AssistantAssociationData, AssistantAssociationOutputData, AssistantAssociationSummary,
     AssistantData, AssistantIntegrationConfiguration, AssistantSummary,
     ContentData, ContentSummary,
-    GroupingConfiguration, KnowledgeBaseAssociationData, KnowledgeBaseData,
+    GroupingConfiguration, KnowledgeBaseAssociationData, KnowledgeBaseData, KnowledgeBaseSummary,
     QuickResponseContentProvider, QuickResponseContents, QuickResponseData,
     QuickResponseSearchResultData, QuickResponseSummary,
     RecommendationData, RecommendationTrigger, RenderingConfiguration,
@@ -423,6 +423,69 @@ pub fn message_unsupported_content_type(knowledge_base_type: &str) -> String {
     )
 }
 
+/// The media types a knowledge base that holds DOCUMENTS takes an upload of: the document
+/// alternatives of the `contentType` pattern this endpoint publishes
+/// (`smithy_query(query="shape",shape="ContentType",model_path="services/service-com-amazonaws-wisdom-wisdomservice/smithy-model/local-additions.json")`).
+///
+/// Each OTHER family that pattern admits belongs to the plane that produces it rather than
+/// to a document a caller uploads into a knowledge base of documents: a guide
+/// (`application/json+guide`) is authored through its own surface, an external source's own
+/// JSON (`application/x.wisdom-json;source=…`) is ingested from the source it names, and
+/// the comma-separated file ([`CONTENT_TYPE_CSV`]) is the quick-response IMPORT file.
+///
+/// The evidence is per family. `text/csv` is RECORDED both ways: refused for a knowledge
+/// base of documents, and accepted for the one that holds quick responses, which is what
+/// pins the split (the fixture `wisdom-content-upload-and-identifier-validation` refuses it
+/// against a `CUSTOM` knowledge base, and the quick-response import flow stages it against
+/// a `QUICK_RESPONSES` one). For the guide and the external-source families this is the
+/// same rule READ ONE LEVEL UP — a media type is uploaded into the knowledge base that
+/// holds that kind of asset, and neither kind is a document — and the only evidence beyond
+/// the rule is the pattern that admits them at all; a recording of either accepted
+/// somewhere is what should widen this list.
+pub const UPLOADABLE_DOCUMENT_CONTENT_TYPES: [&str; 4] = [
+    "text/plain",
+    "text/html",
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+];
+
+/// The media type a quick-response IMPORT file is staged under: the comma-separated file
+/// the quick-response import flow takes.
+///
+/// `StartContentUpload`'s own `contentType` admits it, and the import flow documented on
+/// `StartImportJob` — "uploadId: A pointer to the uploaded asset. This value is returned by
+/// StartContentUpload" for `importJobType` `QUICK_RESPONSES` — is staged through exactly
+/// this operation, so a knowledge base that holds quick responses takes an upload of this
+/// media type and a knowledge base of documents does not.
+pub const CONTENT_TYPE_CSV: &str = "text/csv";
+
+/// Whether a knowledge base of `knowledge_base_type` takes an upload of `content_type`.
+///
+/// Two separate rules decide a `contentType`, which is why this is asked of a value the
+/// member's own pattern has already admitted: the pattern says which media types the
+/// endpoint knows at all, and this says which of them the type of the addressed knowledge
+/// base supports. A media type that fails this is refused with
+/// [`message_unsupported_content_type`].
+///
+/// What an upload may be started for follows from what the knowledge base HOLDS, which is
+/// what its type says: a [`KNOWLEDGE_BASE_TYPE_CUSTOM`] knowledge base holds the documents
+/// a caller uploads — "You can only upload content to a knowledge base of type CUSTOM"
+/// (`StartContentUpload`'s own documentation) — so it takes
+/// [`UPLOADABLE_DOCUMENT_CONTENT_TYPES`]; a [`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`] one
+/// holds quick responses, which are IMPORTED from a file rather than uploaded as documents,
+/// so it takes that file's media type ([`CONTENT_TYPE_CSV`]) and nothing else; and every
+/// other modelled type describes content this endpoint takes no upload for at all. The
+/// Amazon Q in Connect view of this same endpoint decides it from its own copy of this rule
+/// (`services/service-com-amazonaws-qconnect-wisdomservice/src/state.rs`), so a client
+/// cannot get a different answer depending on which model it addressed.
+pub fn takes_content_upload(knowledge_base_type: &str, content_type: &str) -> bool {
+    match knowledge_base_type {
+        KNOWLEDGE_BASE_TYPE_CUSTOM => UPLOADABLE_DOCUMENT_CONTENT_TYPES.contains(&content_type),
+        KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES => content_type == CONTENT_TYPE_CSV,
+        _ => false,
+    }
+}
+
 /// The sentence every operation of the quick-response plane refuses a knowledge base that
 /// holds no quick responses with — one whose `knowledgeBaseType` is not
 /// [`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`].
@@ -434,6 +497,44 @@ pub fn message_unsupported_content_type(knowledge_base_type: &str) -> String {
 /// class from here, so a client gets one sentence however it reached it.
 pub fn message_quick_response_plane_unsupported(knowledge_base_type: &str) -> String {
     format!("QuickResponse APIs are not supported for {knowledge_base_type} knowledge bases")
+}
+
+/// The sentence every operation of the CONTENT plane refuses a knowledge base that holds
+/// no content with — one whose `knowledgeBaseType` is
+/// [`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`], the type whose knowledge bases hold quick
+/// responses instead.
+///
+/// The sibling of [`message_quick_response_plane_unsupported`], one plane over: the model
+/// states the rule on the `knowledgeBaseId` of every content operation
+/// (`smithy_query(query="doc",shape="GetContentRequest",member="knowledgeBaseId")`: "This
+/// should not be a QUICK_RESPONSES type knowledge base if you're storing Wisdom Content
+/// resource to it"), and the fixed text is the one the recorded wire answer of this
+/// endpoint carries for the class. Its one variable part is the MODELLED type of the
+/// knowledge base the request named, read from the STORED record, so the only thing a
+/// caller learns from it is which type it addressed. Every operation of the plane words
+/// the class from here, so a client gets one sentence however it reached it.
+pub fn message_content_plane_unsupported(knowledge_base_type: &str) -> String {
+    format!("Content APIs are not supported for {knowledge_base_type} knowledge bases")
+}
+
+/// What the content plane of this endpoint makes of a `knowledgeBaseId` path label: the
+/// resolved id of the knowledge base it names, or why that knowledge base serves no
+/// content.
+///
+/// Every content operation resolves its label through
+/// [`ComAmazonawsWisdomWisdomserviceState::content_plane_knowledge_base`], so all of them
+/// refuse a knowledge base that holds no content alike and none of them has to decide the
+/// rule for itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentPlane {
+    /// The label names a knowledge base this account holds whose type serves content; the
+    /// resolved `knowledgeBaseId`.
+    Served(String),
+    /// The label names no knowledge base of this account.
+    NoKnowledgeBase,
+    /// The knowledge base is stored, but its type serves no content plane at all: the
+    /// sentence to refuse with ([`message_content_plane_unsupported`]).
+    Unsupported(String),
 }
 
 /// How long an upload URL stays valid when the caller names no
@@ -1031,6 +1132,11 @@ pub struct KnowledgeBase {
     /// `KnowledgeBaseData` models no creation-time member, so nothing renders it; it
     /// is the record's own age and is never derived from the request.
     pub created_at: SystemTime,
+    /// When this knowledge base's own members were last written: the create that minted
+    /// it, until an operation that writes the record re-stamps it. It is what the reported
+    /// `lastModifiedTime` renders, so a read of a record nothing has changed since its
+    /// create reports the create's instant.
+    pub modified_at: SystemTime,
 }
 
 impl KnowledgeBase {
@@ -1055,6 +1161,33 @@ impl KnowledgeBase {
             // implemented in this view of the endpoint, so no knowledge base it holds
             // has content whose modification time there would be to report.
             last_content_modification_time: None,
+            // When and where this record was last written: the stored instant, and the
+            // Region the knowledge base's own ARN names ([`arn_region`]).
+            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_region: arn_region(&self.knowledge_base_arn),
+        }
+    }
+
+    /// This knowledge base as the `KnowledgeBaseSummary` shape a listing reports: the same
+    /// stored fields [`Self::to_data`] answers with, reduced to the members the summary
+    /// shape declares, so a list page and a read of one record cannot disagree.
+    pub fn to_summary(&self) -> KnowledgeBaseSummary {
+        KnowledgeBaseSummary {
+            knowledge_base_id: self.knowledge_base_id.clone(),
+            knowledge_base_arn: self.knowledge_base_arn.clone(),
+            name: self.name.clone(),
+            knowledge_base_type: self.knowledge_base_type.clone(),
+            status: self.status.clone(),
+            description: self.description.clone(),
+            tags: wire_tags(&self.tags),
+            source_configuration: self.source_configuration.clone(),
+            rendering_configuration: self.rendering_configuration.clone(),
+            server_side_encryption_configuration: self
+                .server_side_encryption_configuration
+                .clone(),
+            // The same stored instant and Region a read of the knowledge base reports.
+            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_region: arn_region(&self.knowledge_base_arn),
         }
     }
 }
@@ -2037,6 +2170,27 @@ impl ComAmazonawsWisdomWisdomserviceState {
         self.knowledge_bases.get(&id)
     }
 
+    /// What the CONTENT plane makes of a `knowledgeBaseId` path label: the one resolution
+    /// every content operation addresses its knowledge base through.
+    ///
+    /// It is [`Self::knowledge_base`] plus the plane's own gate: the content plane of this
+    /// endpoint is not served by a knowledge base whose type holds quick responses rather
+    /// than content ([`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`]), so such a knowledge base is
+    /// refused — in the sentence [`message_content_plane_unsupported`] words, naming the
+    /// type read from the STORED record — BEFORE the operation looks a content up. Living
+    /// here is what makes every content operation refuse it alike.
+    pub fn content_plane_knowledge_base(&self, label: &str) -> ContentPlane {
+        let Some(knowledge_base) = self.knowledge_base(label) else {
+            return ContentPlane::NoKnowledgeBase;
+        };
+        if knowledge_base.knowledge_base_type == KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES {
+            return ContentPlane::Unsupported(message_content_plane_unsupported(
+                &knowledge_base.knowledge_base_type,
+            ));
+        }
+        ContentPlane::Served(knowledge_base.knowledge_base_id.clone())
+    }
+
     /// Whether this store already holds [`MAX_KNOWLEDGE_BASES`] knowledge bases, i.e.
     /// whether a create must be refused rather than add another record.
     pub fn knowledge_bases_at_capacity(&self) -> bool {
@@ -2704,6 +2858,23 @@ pub fn encode_cursor(key: &str) -> String {
 pub fn decode_cursor(token: &str) -> Option<String> {
     let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
     decoded.strip_prefix(CURSOR_SCOPE).map(str::to_string)
+}
+
+/// The Region a resource this emulator minted lives in, read off its own stored ARN —
+/// the fourth field of `arn:aws:wisdom:<region>:<account>:<resource>`.
+///
+/// This is what every `lastModifiedRegion` reports: the resources of this endpoint are
+/// regional — a resource is addressable only in the Region it was created in, and that
+/// Region is the one its ARN names — so the Region in the stored ARN is the Region every
+/// write of that record was served in. Reading it off the record keeps ONE source of truth
+/// for a resource's Region rather than a second copy that could disagree with the ARN
+/// beside it. The reading itself is the fleet's one home for it
+/// (`service_common::arn::region_of`), which reports no Region for a value that is not a
+/// well-formed ARN of this endpoint's namespace — so a record carrying one reports no
+/// Region rather than some field of another string. The Amazon Q in Connect view of this
+/// same endpoint reports its own copy of this value the same way.
+pub fn arn_region(arn: &str) -> Option<String> {
+    ::service_common::arn::region_of(arn, ARN_NAMESPACE).map(str::to_string)
 }
 
 /// The region a request was signed for, read from its SigV4 credential scope

@@ -1634,6 +1634,16 @@ pub enum QuickResponseDataProvider {
 // exactly as it resolves a shape declared here.
 pub use crate::service::types_local::quick_response_data_types::QuickResponseData;
 
+// `StartContentUploadInput` is NOT declared in `start_content_upload_types.rs` either,
+// and for the same reason one level over: the media types AWS accepts for its
+// `contentType` are wider than the snapshot's pattern, so the input — and the schema the
+// boundary validates against and quotes back — is declared in
+// `crate::service::types_local::start_content_upload_request_types` from the overlay
+// model, and re-exported here so the operation resolves it through `types/mod.rs`.
+pub use crate::service::types_local::start_content_upload_request_types::{
+    StartContentUploadInput, START_CONTENT_UPLOAD_INPUT_SCHEMA,
+};
+
 /// The values `AIAgentAssociationConfigurationType` accepts on the wire.
 pub const A_I_AGENT_ASSOCIATION_CONFIGURATION_TYPE_VALUES: &[&str] = &["KNOWLEDGE_BASE"];
 
