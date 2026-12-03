@@ -5,8 +5,10 @@
 //!
 //! Every ARN here is minted for the region of the request's own SigV4
 //! credential scope ([`request_region`]), and that region is the one field of
-//! these ARNs a caller chooses — so it is held to the characters the minted
-//! ARN's own shape admits before it reaches one ([`is_arn_region`]).
+//! these ARNs a caller chooses — so it is held, before it reaches one, to what
+//! EVERY member reporting that ARN admits: the characters of the field it stands
+//! in and the length the tightest of those members leaves for it
+//! ([`is_arn_region`]).
 
 use super::*;
 
@@ -505,10 +507,11 @@ pub fn check_resource_arn(
 ///
 /// A request's credential scope is the CALLER's own, and the region field in it
 /// is bounded by nothing but being non-empty, while every ARN minted from it is
-/// reported in a member whose shape is `ARN`. So a scope naming a region a
-/// minted ARN cannot carry ([`is_arn_region`]) is attributed to
+/// reported in members of two shapes — `ARN` and, through the tagging surface,
+/// `ResourceARN` ([`MINTED_ARN_MAX`]). So a scope naming a region a minted ARN
+/// cannot carry ([`is_arn_region`]) is attributed to
 /// [`DEFAULT_REGION`], exactly as a request carrying no scope at all is: the
-/// region a record stores, and every ARN built from it, stays inside the shape
+/// region a record stores, and every ARN built from it, stays inside EVERY shape
 /// that reports it.
 ///
 /// Total: the scope is parsed by the server's own `Option`-answering parser, so
@@ -521,19 +524,80 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// How long an ARN this service reports may be: the `@length(min: 1, max: 2048)`
-/// of `ARN`, the shape every member carrying one of the ARNs minted here targets
-/// (`smithy_query(query="shape", shape="ARN")`).
+/// How long a member of shape `ARN` may carry one: that shape's
+/// `@length(min: 1, max: 2048)` (`smithy_query(query="shape", shape="ARN")`),
+/// which is the bound on the change set, entity and assessment members a minted
+/// ARN is reported in.
 const ARN_MAX: usize = 2048;
 
-/// How long the region field of a minted ARN may be: what [`ARN_MAX`] leaves for
-/// it once the longest ARN this service mints has taken its other fields — the
-/// literal `arn`, the `aws` partition the emulator mints in
+/// How long an ARN this service MINTS may be: the TIGHTEST of the modelled
+/// `@length` maxima of the shapes the members carrying one target.
+///
+/// A minted ARN is reported in members of shape `ARN` ([`ARN_MAX`]) AND in
+/// `ListTagsForResourceResponse$ResourceArn`, which targets `ResourceARN`
+/// ([`RESOURCE_ARN_MAX`]) — the same shape the tagging and resource-policy
+/// surface takes a resource ARN back through ([`is_resource_arn`]). So the
+/// tighter bound is the one every minted ARN has to satisfy: an ARN past it
+/// would be answered in a member that forbids it, and then refused as input by
+/// the very operation that reported it.
+const MINTED_ARN_MAX: usize = if ARN_MAX < RESOURCE_ARN_MAX {
+    ARN_MAX
+} else {
+    RESOURCE_ARN_MAX
+};
+
+/// The longest of `values`, in characters — every value measured here is ASCII,
+/// so its byte length is its character count.
+const fn longest(values: &[&str]) -> usize {
+    let mut max = 0;
+    let mut index = 0;
+    while index < values.len() {
+        if values[index].len() > max {
+            max = values[index].len();
+        }
+        index += 1;
+    }
+    max
+}
+
+/// The widest resource TYPE segment one of these ARNs carries: the change set
+/// and assessment types these builders write
+/// ([`CHANGE_SET_RESOURCE_TYPE`], [`ASSESSMENT_ARN_RESOURCE_TYPE`]), or, for an
+/// entity, its `EntityType` — which is one of the types this catalog has
+/// ([`ENTITY_TYPES`], the set `is_entity_type_reference` holds a change's
+/// `Entity$Type` to) and so not the whole [`ENTITY_MEMBER_MAX`] that member may
+/// be.
+const MINTED_RESOURCE_TYPE_MAX: usize = {
+    let fixed = longest(&[CHANGE_SET_RESOURCE_TYPE, ASSESSMENT_ARN_RESOURCE_TYPE]);
+    let entity = longest(ENTITY_TYPES);
+    if fixed > entity {
+        fixed
+    } else {
+        entity
+    }
+};
+
+/// The widest ID one of these ARNs carries: a kind prefix and
+/// [`MINTED_ID_DIGITS`] hex digits, which is every id this service mints.
+///
+/// The id in one of these ARNs is always a minted one — a change set's and an
+/// assessment's are minted where the resource is created, and an entity's is
+/// either minted with the entity or the id of an entity this catalog already
+/// holds — so no caller-chosen value stands here.
+const MINTED_ID_MAX: usize = longest(&[
+    CHANGE_SET_ID_PREFIX,
+    ENTITY_ID_PREFIX,
+    ASSESSMENT_ID_PREFIX,
+]) + MINTED_ID_DIGITS;
+
+/// How long the region field of a minted ARN may be: what [`MINTED_ARN_MAX`]
+/// leaves for it once the longest ARN this service mints has taken its other
+/// fields — the literal `arn`, the `aws` partition the emulator mints in
 /// (`::engine::emulator_arn`), this service's [`ARN_NAMESPACE`], the account id,
 /// and the widest resource these builders write
-/// (`<catalog>/<entity type>/<entity id>`, each of the latter two at the
-/// modelled [`ENTITY_MEMBER_MAX`]).
-const ARN_REGION_MAX: usize = ARN_MAX
+/// (`<catalog>/<type>/<id>`, at [`MINTED_RESOURCE_TYPE_MAX`] and
+/// [`MINTED_ID_MAX`]).
+const ARN_REGION_MAX: usize = MINTED_ARN_MAX
     - ("arn:aws:".len()
         + ARN_NAMESPACE.len()
         + ":".len()
@@ -542,16 +606,17 @@ const ARN_REGION_MAX: usize = ARN_MAX
         + ":".len()
         + AWS_MARKETPLACE_CATALOG.len()
         + "/".len()
-        + ENTITY_MEMBER_MAX
+        + MINTED_RESOURCE_TYPE_MAX
         + "/".len()
-        + ENTITY_MEMBER_MAX);
+        + MINTED_ID_MAX);
 
 /// Whether an ARN this service mints can name `region`: a non-empty region of at
 /// most [`ARN_REGION_MAX`] of the ASCII letters, digits and `-` that `ARN`'s
-/// `^[a-zA-Z0-9:*/-]+$` admits INSIDE one of an ARN's fields.
+/// `^[a-zA-Z0-9:*/-]+$` and `ResourceARN`'s `[\w+=/,.@-]*` region field both
+/// admit INSIDE one of an ARN's fields.
 ///
-/// The three characters of that class left out are the `:` that separates an
-/// ARN's fields, the `/` that separates its resource segments and the `*` of a
+/// The three characters of the wider class left out are the `:` that separates
+/// an ARN's fields, the `/` that separates its resource segments and the `*` of a
 /// wildcard: a region carrying one of them would not name a region in the field
 /// it stands in, so the region a published region name is spelled with — letters,
 /// digits and `-` — is the whole class a minted ARN can take here.
@@ -559,7 +624,10 @@ const ARN_REGION_MAX: usize = ARN_MAX
 /// A member whose boundary validation this service replaces with a predicate of
 /// its own is still bounded by it, length included ([`ENTITY_MEMBER_MAX`]); the
 /// region reaches no boundary validator at all, so this predicate is what keeps
-/// it inside the shape every ARN built from it is reported in.
+/// every ARN built from it inside the TIGHTEST shape any member reports one in
+/// ([`MINTED_ARN_MAX`]) — which is also what keeps a minted ARN addressable: the
+/// resource it names is reachable through the very ARN this service answered for
+/// it.
 pub fn is_arn_region(region: &str) -> bool {
     (1..=ARN_REGION_MAX).contains(&region.chars().count())
         && region

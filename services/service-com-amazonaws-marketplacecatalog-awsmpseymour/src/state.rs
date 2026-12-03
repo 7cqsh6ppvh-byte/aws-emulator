@@ -650,6 +650,26 @@ pub const CHANGE_TYPES: &[&str] = &[
 /// there instead, which is how one resource ARN form names both.
 pub const CHANGE_SET_RESOURCE_TYPE: &str = "ChangeSet";
 
+/// The prefix every change set id this service mints carries
+/// ([`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_change_set_id`]),
+/// which is what tells a change set id apart from an entity's or an
+/// assessment's.
+pub const CHANGE_SET_ID_PREFIX: &str = "cs-";
+
+/// The prefix every entity id this service mints carries
+/// ([`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_entity_id`]).
+pub const ENTITY_ID_PREFIX: &str = "ent-";
+
+/// How many hex digits of its counter an id this service mints carries after its
+/// prefix — the width every minter writes
+/// ([`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_change_set_id`],
+/// [`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_entity_id`],
+/// [`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_assessment_id`]),
+/// each masking its counter to exactly that many digits. So every minted id is
+/// of a FIXED width, which is what gives the ARNs built around one a longest
+/// form known before any of them is minted ([`MINTED_ID_MAX`]).
+pub const MINTED_ID_DIGITS: usize = 12;
+
 /// The policy document a resource carrying no resource-based policy reports.
 ///
 /// `GetResourcePolicy` reports the policy OF a resource in a member targeting
@@ -2163,7 +2183,10 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     pub fn mint_change_set_id(&mut self) -> String {
         loop {
             self.change_set_seq = self.change_set_seq.wrapping_add(1);
-            let id = format!("cs-{:012x}", self.change_set_seq & 0xffff_ffff_ffff);
+            let id = format!(
+                "{CHANGE_SET_ID_PREFIX}{:012x}",
+                self.change_set_seq & 0xffff_ffff_ffff
+            );
             if !self.change_sets.contains_key(&id) {
                 return id;
             }
@@ -2177,7 +2200,7 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     pub fn mint_entity_id(&mut self) -> String {
         loop {
             self.entity_seq = self.entity_seq.wrapping_add(1);
-            let id = format!("ent-{:012x}", self.entity_seq & 0xffff_ffff_ffff);
+            let id = format!("{ENTITY_ID_PREFIX}{:012x}", self.entity_seq & 0xffff_ffff_ffff);
             if !self.entities.contains_key(&id) && self.locking_change_set(&id).is_none() {
                 return id;
             }

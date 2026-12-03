@@ -7,11 +7,17 @@
 //! client takes.
 //!
 //! The rule under test: a value this service mints into an answered member satisfies the
-//! constraint of the shape that member targets, so the one caller-chosen field of a
+//! constraint of EVERY member that carries it, so the one caller-chosen field of a
 //! minted ARN — the region of the request's SigV4 credential scope, which no boundary
-//! validator sees — names the ARN only when `ARN`'s `^[a-zA-Z0-9:*/-]+$` and its
-//! `@length(max: 2048)` admit it in that field, and otherwise the service's own default
-//! region names it, exactly as for a request carrying no credential scope at all.
+//! validator sees — names the ARN only when `ARN`'s `^[a-zA-Z0-9:*/-]+$` admits it in that
+//! field and the ARN it leaves stays inside the TIGHTEST `@length` any member reporting one
+//! declares, and otherwise the service's own default region names it, exactly as for a
+//! request carrying no credential scope at all.
+//!
+//! That tightest bound is `ResourceARN`'s `@length(max: 255)`, not `ARN`'s 2048: the same
+//! minted ARN is reported in `ListTagsForResourceResponse$ResourceArn`, which targets
+//! `ResourceARN`. What the two bounds mean for a minted ARN's addressability is
+//! `minted_arn_is_addressable`'s own suite; here they fix how long the region field may be.
 //!
 //! The rows below differ along what the rule generalises over: which character the signed
 //! region is spelled with, and how long it is — and every one of them is checked on all
@@ -41,13 +47,16 @@ const FALLBACK_REGION: &str = "us-east-1";
 /// entity ARNs they mint.
 const ENTITY_TYPE: &str = "AmiProduct";
 
-/// How long the region field of a minted ARN may be: `ARN`'s `@length(max: 2048)`
-/// (`smithy_query(query="shape", shape="ARN")`) less the longest ARN this service mints
-/// around it — `arn:aws:` (8) + `aws-marketplace` (15) + the two `:` around the region
-/// (2) + the account id (12) + `:` (1) + `AWSMarketplace` (14) + `/` (1) + an entity type
-/// at `EntityType`'s `@length(max: 255)` + `/` (1) + an entity id at `EntityId`'s
-/// `@length(max: 255)`, which is 564 characters.
-const REGION_LIMIT: usize = 2048 - 564;
+/// How long the region field of a minted ARN may be: the tightest `@length` of a member
+/// this service reports one in — `ResourceARN`'s `max: 255` (`smithy_query(query="shape",
+/// shape="ResourceARN")`), the shape `ListTagsForResourceResponse$ResourceArn` targets,
+/// tighter than `ARN`'s 2048 — less the longest ARN this service mints around that field:
+/// `arn:aws:` (8) + `aws-marketplace` (15) + the two `:` around the region (2) + the
+/// account id (12) + `:` (1) + `AWSMarketplace` (14) + `/` (1) + the longest resource type
+/// one of these ARNs carries (`ExpressPrivateOfferConfiguration`, 32 — the longest entity
+/// type this catalog has) + `/` (1) + the longest id this catalog mints (`assessment-` and
+/// twelve hex digits, 23), which is 109 characters.
+const REGION_LIMIT: usize = 255 - 109;
 
 /// `ARN`'s `^[a-zA-Z0-9:*/-]+$` with its `@length(min: 1, max: 2048)`, spelled out here
 /// rather than taken from the crate's own predicate so a wrong implementation cannot make
@@ -282,12 +291,12 @@ async fn every_minted_arn_names_a_region_its_shape_admits() {
             "a".to_string(),
         ),
         (
-            "a region exactly as long as the ARN's region field allows".to_string(),
+            "a region exactly as long as a minted ARN's region field allows".to_string(),
             "a".repeat(REGION_LIMIT),
             "a".repeat(REGION_LIMIT),
         ),
         (
-            "a region one character past what the ARN's region field allows".to_string(),
+            "a region one character past what a minted ARN's region field allows".to_string(),
             "a".repeat(REGION_LIMIT + 1),
             FALLBACK_REGION.to_string(),
         ),
