@@ -1028,21 +1028,26 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
             .map(|data_source| &mut data_source.tags)
     }
 
-    /// Every package VISIBLE to this account, in `PackageID` order: the plugin
-    /// packages the SERVICE publishes ([`published_packages`]) and the packages this
-    /// account created itself.
+    /// Every package VISIBLE to this account: the plugin packages the SERVICE publishes
+    /// ([`published_packages`]), in the order its catalog publishes them, and then the
+    /// packages this account created itself, in `PackageID` order — the order the store
+    /// keys them in.
     ///
     /// This is the set every package READ reports and resolves an id against —
     /// `DescribePackages` describes "all packages available to Amazon OpenSearch
     /// Service", not only the ones a caller created. The published entries are
     /// computed from the read-only catalog table on each call rather than inserted
-    /// into the store, so reporting them writes nothing, and the merged set is ordered
-    /// by package id — the order the store itself keys the account's packages in — so
-    /// two calls report the same order and a pagination token names a place in it.
+    /// into the store, so reporting them writes nothing.
+    ///
+    /// The SERVICE's catalog decides the order its own packages are reported in: it is a
+    /// published listing, so a client reading its first page lands on the entries the
+    /// catalog leads with rather than on whichever ids sorted first. A caller's own
+    /// packages follow it in the store's own order, so the merged set is order-stable
+    /// either way — which is what lets two calls report the same order and a pagination
+    /// token name a place in it.
     pub fn visible_packages(&self) -> Vec<Package> {
         let mut visible = published_packages();
         visible.extend(self.packages.values().cloned());
-        visible.sort_by(|left, right| left.package_id.cmp(&right.package_id));
         visible
     }
 

@@ -718,6 +718,18 @@ pub fn package_reference_path(package: &Package) -> Option<String> {
 /// conflict-shaped missing-resource one (HTTP 409). Its wording is the service's
 /// fixed sentence for that condition ([`PACKAGE_NOT_FOUND`]), which carries no value
 /// of the request: the rejected id is NOT interpolated into it.
+///
+/// This CLASS and this wording are RECORDED behaviour of these operations, not a
+/// reading of the model — which declares `ValidationException` (400) and
+/// `ResourceNotFoundException` (409) side by side and documents both with the same
+/// sentence about "accessing or deleting a resource that doesn't exist", so it does not
+/// settle which one carries an unresolvable id. The recorded answer of
+/// `GetPackageVersionHistory`, `DeletePackage`, `UpdatePackage` and both
+/// `AssociatePackage` spellings, for an id whose package was deleted and for one no
+/// package of the account ever had, is code `ValidationException`, HTTP 400, and this
+/// sentence in full. A reader tempted to move it to the 409 channel should change the
+/// recorded refusal first: the suites that pin it are this crate's package-registry,
+/// package-version and published-catalog suites.
 pub fn package_not_found() -> ValidationException {
     ValidationException {
         message: Some(PACKAGE_NOT_FOUND.to_string()),

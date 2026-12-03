@@ -1648,9 +1648,9 @@ impl ComAmazonawsElasticsearchserviceAmazonelasticsearchservice2015State {
             .map(|(_, package)| package)
     }
 
-    /// Every package VISIBLE in one Region, in package-id order: the packages
-    /// the SERVICE publishes ([`published_packages`]) and the packages this
-    /// account created in that Region.
+    /// Every package VISIBLE in one Region: the packages the SERVICE publishes
+    /// ([`published_packages`]), in the order its catalog publishes them, and then
+    /// the packages this account created in that Region, in package-id order.
     ///
     /// This is the set the package reads report and resolve an id against —
     /// `DescribePackages` describes "all packages available to Amazon ES", not
@@ -1658,12 +1658,12 @@ impl ComAmazonawsElasticsearchserviceAmazonelasticsearchservice2015State {
     /// the read-only catalog on each call rather than inserted into the store, so
     /// reporting them writes nothing and they are the same in every Region, while
     /// an account's own package is held by the Region its create was signed for.
-    /// The merged set is ordered by package id, so two calls report the same
-    /// order and a pagination token names a place in it.
+    /// The SERVICE's catalog decides the order its own packages are reported in and the
+    /// account's follow it in the store's own order, so the merged set is order-stable:
+    /// two calls report the same order and a pagination token names a place in it.
     pub fn visible_packages(&self, region: &str) -> Vec<Package> {
         let mut visible = published_packages();
         visible.extend(self.packages_in(region).cloned());
-        visible.sort_by(|left, right| left.package_id.cmp(&right.package_id));
         visible
     }
 

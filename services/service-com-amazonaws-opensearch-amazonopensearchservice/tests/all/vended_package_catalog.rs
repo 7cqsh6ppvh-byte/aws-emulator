@@ -10,17 +10,17 @@
 //!
 //! The rule under test: the catalog publishes exactly the packages the service VENDS —
 //! separately licensed third-party plugins, each owned by its vendor, built against ONE
-//! engine release and published for every release the service offers from the one the
-//! vendor first built it for — and publishes nothing a domain already runs, because a
-//! plugin the engine's own distribution ships is installed with the engine and is no
-//! package a client can associate.
+//! engine release and published for the releases its vendor has shipped builds for — and
+//! publishes nothing a domain already runs, because a plugin the engine's own
+//! distribution ships is installed with the engine and is no package a client can
+//! associate.
 //!
 //! So the assertions span a SET of inputs rather than one entry: every package the
 //! listing publishes (crossed with the members a `PackageDetails` carries and with the
 //! history read of the same package), every plugin name of the engine's bundled set,
 //! and, for every row of the catalog, every release the service offers — the plugin's
-//! own earliest release, the newest release the service offers, and the release just
-//! BELOW the earliest, which is published nothing.
+//! own earliest release, its latest, and the releases outside that span, which are
+//! published nothing.
 
 use std::collections::BTreeSet;
 
@@ -294,10 +294,10 @@ async fn a_vended_plugin_is_published_for_every_release_from_the_one_it_was_buil
         );
 
         // Every release the service offers, crossed with the one package the catalog
-        // publishes for it: a release at or after the plugin's first is published
-        // exactly one package, and a release before it none at all. The bounds are in
-        // the set — the first release itself and the newest release the service offers —
-        // and so is the release just BELOW the first, which is published nothing.
+        // publishes for it: a release inside the span the plugin's vendor has built it
+        // across is published exactly one package, and a release outside that span none
+        // at all. Both bounds of the span are in the set, and so are the releases either
+        // side of it, which are published nothing.
         let mut ids: BTreeSet<String> = BTreeSet::new();
         let mut instants: Vec<(String, f64)> = Vec::new();
         for engine_version in SUPPORTED_ENGINE_VERSIONS {

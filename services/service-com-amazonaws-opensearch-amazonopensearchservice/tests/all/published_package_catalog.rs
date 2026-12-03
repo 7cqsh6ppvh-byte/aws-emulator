@@ -242,11 +242,18 @@ async fn the_listing_reports_the_published_plugin_catalog() {
             Some(name.as_str()),
             "case {case}: expected the plugin named for the package, got {properties:?}"
         );
+        // "The version of the plugin": a plugin is built against ONE engine release, so
+        // its version states that release as the engine itself versions it — the bare
+        // release at its first patch — followed by the vendor's build of it.
+        let row = PUBLISHED_PACKAGES
+            .iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("case {case}: expected the catalog's row for {name}"));
         assert_eq!(
             properties["Version"].as_str(),
-            Some(bare_engine_release(&engine_version)),
-            "case {case}: expected the plugin built for the release the package names, got \
-             {properties:?}"
+            Some(format!("{}.0.{}", bare_engine_release(&engine_version), row.build).as_str()),
+            "case {case}: expected the plugin built for the release the package names, stated as \
+             that release and the vendor's build of it, got {properties:?}"
         );
         assert!(
             properties["ClassName"]
@@ -584,13 +591,19 @@ async fn the_account_s_packages_are_reported_beside_the_published_catalog() {
         ids.len()
     );
 
-    // The listing is one SET, so its order is the one the ids are keyed in: a page of
-    // it names a place in that order rather than in one of the two halves.
-    let mut sorted = ids.clone();
-    sorted.sort();
+    // The listing is one SET and its order is the one the service publishes it in: the
+    // SERVICE's own catalog leads, in the sequence that catalog publishes, and the
+    // account's own packages follow in the order the store keys them — so a page of the
+    // listing names a place in one order rather than in one of the two halves.
+    let expected: Vec<String> = published
+        .iter()
+        .map(|package| string_member(package, "PackageID", "the published catalog"))
+        .chain([created.clone()])
+        .collect();
     assert_eq!(
-        ids, sorted,
-        "case after the create: expected one order-stable set keyed by PackageID, got {ids:?}"
+        ids, expected,
+        "case after the create: expected the published catalog in its own sequence followed by \
+         the account's own package, got {ids:?}"
     );
 
     // A filter selects across both halves: the owner filter picks the account's own

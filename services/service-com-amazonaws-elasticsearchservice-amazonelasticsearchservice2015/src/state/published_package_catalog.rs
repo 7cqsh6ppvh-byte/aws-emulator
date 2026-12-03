@@ -83,23 +83,23 @@ fn projected(published: &opensearch::Package) -> Package {
 /// the surface that states the rows derives its own records once too
 /// (`opensearch::state`'s `published_catalog`).
 ///
-/// In `PackageID` order — the order the store keys an account's own packages in, so
-/// the two sets merge into one order-stable set a pagination token can name a place
-/// in. The ORDER is owned here, so one sort decides it however the source lists its
-/// rows.
+/// In the order the CATALOG publishes its packages, which is the order the surface
+/// that states the rows reports them in: a package is ONE resource of the service
+/// published through two API versions, so the two surfaces cannot publish one catalog
+/// in two sequences. That order is a property of the rows rather than of how they were
+/// written, so it is stable across reads and a pagination token can name a place in it.
 fn published_catalog() -> &'static [Package] {
     static CATALOG: ::std::sync::OnceLock<Vec<Package>> = ::std::sync::OnceLock::new();
     CATALOG.get_or_init(|| {
-        let mut packages: Vec<Package> = opensearch::published_packages()
+        opensearch::published_packages()
             .iter()
             .map(projected)
-            .collect();
-        packages.sort_by(|left, right| left.package_id.cmp(&right.package_id));
-        packages
+            .collect()
     })
 }
 
-/// The whole published catalog as this surface's records, in `PackageID` order.
+/// The whole published catalog as this surface's records, in the order the catalog
+/// publishes them.
 pub fn published_packages() -> Vec<Package> {
     published_catalog().to_vec()
 }
