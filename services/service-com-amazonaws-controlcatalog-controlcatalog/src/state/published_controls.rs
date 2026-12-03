@@ -435,7 +435,27 @@ pub(super) struct ControlSeed {
     pub(super) frameworks: &'static [FrameworkItem],
 }
 
-/// The catalog's controls, in one table.
+/// Further controls the catalog publishes over AWS Config managed rules, kept in their
+/// own file so the published table can grow by service without any one file growing
+/// without bound. Their rows are read through [`published_controls`] exactly like this
+/// module's own, and their published catalog records through
+/// [`published_catalog_record`].
+mod config_rule_controls;
+
+/// Every control the catalog publishes, across the tables that hold the rows.
+///
+/// A control is published whichever table its row lives in, so every pass over the
+/// catalog — the seeder, the invariant checks, the published-record lookups — walks the
+/// catalog through this one iterator rather than through one table of it. The order is
+/// fixed, and it is not the order a listing walks either way: the seeded collections are
+/// keyed by ARN, and that key order is what a page and a `NextToken` follow.
+pub(super) fn published_controls() -> impl Iterator<Item = &'static ControlSeed> {
+    PUBLISHED_CONTROLS
+        .iter()
+        .chain(config_rule_controls::PUBLISHED_CONFIG_RULE_CONTROLS)
+}
+
+/// The controls this module's own table publishes.
 pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
     // --- AWS Config managed rules: detective controls -----------------------
     ControlSeed {
@@ -2955,10 +2975,20 @@ pub(super) const PUBLISHED_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
 
 /// The published catalog record of the control `slug` names, or `None` when this catalog
 /// records none for it.
+///
+/// A record is read from every table that holds one, for the same reason
+/// [`published_controls`] walks every table of rows: which file a control's row lives in
+/// does not change what the catalog publishes for it.
 fn published_catalog_record(slug: &str) -> Option<&'static PublishedCatalogRecord> {
+    published_catalog_records().find(|record| record.slug == slug)
+}
+
+/// Every published catalog record this crate holds, across the tables that hold them.
+pub(super) fn published_catalog_records() -> impl Iterator<Item = &'static PublishedCatalogRecord>
+{
     PUBLISHED_CATALOG_RECORDS
         .iter()
-        .find(|record| record.slug == slug)
+        .chain(config_rule_controls::PUBLISHED_CONFIG_RULE_CATALOG_RECORDS)
 }
 
 /// The opaque catalog identifier published for the control `slug` names, or `None` when
@@ -3094,6 +3124,53 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
             ("maximumAllowedRotationFrequency", OPTIONAL),
             ("maximumAllowedRotationFrequencyInHours", OPTIONAL),
         ],
+    ),
+    // The input parameters of the managed rules behind the controls in
+    // `config_rule_controls`, read here for the same reason as the rules above: the
+    // parameters belong to the RULE, so every control that rule implements publishes them
+    // and no control's row carries them. A rule neither table names takes no input
+    // parameter, so a control it implements supports none.
+    //
+    // The log types a DB instance has to publish beyond its engine's own.
+    ("RDS_LOGGING_ENABLED", &[("additionalLogs", OPTIONAL)]),
+    // The VPCs an internet gateway may be attached to.
+    (
+        "INTERNET_GATEWAY_AUTHORIZED_VPC_ONLY",
+        &[("AuthorizedVpcIds", OPTIONAL)],
+    ),
+    // The web ACLs a load balancer may be associated with.
+    ("ALB_WAF_ENABLED", &[("wafWebAclIds", OPTIONAL)]),
+    // The bucket a distribution's access logs have to be delivered to.
+    (
+        "CLOUDFRONT_ACCESSLOGS_ENABLED",
+        &[("S3BucketName", OPTIONAL)],
+    ),
+    // The keys the scheduled-deletion check applies to.
+    (
+        "KMS_CMK_NOT_SCHEDULED_FOR_DELETION",
+        &[("kmsKeyIds", OPTIONAL)],
+    ),
+    // The subnets a function has to be attached to.
+    ("LAMBDA_INSIDE_VPC", &[("subnetIds", OPTIONAL)]),
+    // The shortest retention a log group may be configured with, and the log groups the
+    // check applies to.
+    (
+        "CW_LOGGROUP_RETENTION_PERIOD_CHECK",
+        &[("MinRetentionTime", OPTIONAL), ("LogGroupNames", OPTIONAL)],
+    ),
+    // The certificates a REST API stage's client certificate may be one of.
+    ("API_GW_SSL_ENABLED", &[("CertificateIDs", OPTIONAL)]),
+    // The keys an endpoint configuration may be encrypted with.
+    (
+        "SAGEMAKER_ENDPOINT_CONFIGURATION_KMS_KEY_CONFIGURED",
+        &[("kmsKeyArns", OPTIONAL)],
+    ),
+    // The customer managed keys a secret may be encrypted with.
+    ("SECRETSMANAGER_USING_CMK", &[("kmsKeyArns", OPTIONAL)]),
+    // How long a secret may go unaccessed before it counts as unused.
+    (
+        "SECRETSMANAGER_SECRET_UNUSED",
+        &[("unusedForDays", OPTIONAL)],
     ),
 ];
 
@@ -3943,7 +4020,7 @@ mod tests {
     #[test]
     fn a_control_deployed_as_the_artifact_that_enforces_it_publishes_no_identifier() {
         let mut kinds_seen: Vec<&str> = Vec::new();
-        for seed in PUBLISHED_CONTROLS {
+        for seed in published_controls() {
             if !is_deployed_artifact(seed.implementation_type) {
                 assert!(
                     seed.implementation_identifier.is_some(),
@@ -4001,11 +4078,7 @@ mod tests {
         let cross_walked = OBJECTIVE_FRAMEWORKS
             .iter()
             .flat_map(|(_, items)| items.iter())
-            .chain(
-                PUBLISHED_CONTROLS
-                    .iter()
-                    .flat_map(|seed| seed.frameworks.iter()),
-            )
+            .chain(published_controls().flat_map(|seed| seed.frameworks.iter()))
             .filter(|(framework, _)| *framework == ISO_IEC_27001_2022_ANNEX_A);
         let mut covered = 0usize;
         for (_, clause) in cross_walked {

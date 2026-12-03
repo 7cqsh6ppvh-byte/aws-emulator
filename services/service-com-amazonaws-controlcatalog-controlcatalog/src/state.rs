@@ -1122,14 +1122,12 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
     // Every recorded published record names a row of the table below: a stale entry
     // would otherwise leave its control served under a minted identifier with no signal.
     debug_assert!(
-        published_controls::PUBLISHED_CATALOG_RECORDS
-            .iter()
-            .all(|record| published_controls::PUBLISHED_CONTROLS
-                .iter()
-                .any(|seed| seed.slug == record.slug)),
+        published_controls::published_catalog_records().all(|record| {
+            published_controls::published_controls().any(|seed| seed.slug == record.slug)
+        }),
         "a published catalog record must name a published control"
     );
-    for seed in published_controls::PUBLISHED_CONTROLS {
+    for seed in published_controls::published_controls() {
         let arn = control_arn(seed.slug);
         // The parameters of the surface that implements the control, so two controls
         // over one implementation report one parameter set.
@@ -1224,7 +1222,7 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
         "a recorded published mapping set must name a published control"
     );
     let mut mapping_seed: Vec<(String, MappingDetails)> = Vec::new();
-    for seed in published_controls::PUBLISHED_CONTROLS {
+    for seed in published_controls::published_controls() {
         let arn = control_arn(seed.slug);
         match published_control_mappings::published_mappings(seed.slug) {
             Some(published) => {
@@ -1428,7 +1426,7 @@ mod tests {
         assert!(
             published_control_mappings::every_recorded_set_names_a_published_control(),
             "case published mapping table: every recorded set must name a control in \
-             published_controls::PUBLISHED_CONTROLS"
+             published_controls::published_controls()"
         );
         let state = ComAmazonawsControlcatalogControlcatalogState::default();
         for arn in published_mapping_control_arns() {

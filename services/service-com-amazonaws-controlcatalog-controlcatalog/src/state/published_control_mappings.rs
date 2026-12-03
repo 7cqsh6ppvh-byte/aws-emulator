@@ -172,8 +172,6 @@ pub(super) fn published_mappings(slug: &str) -> Option<&'static [PublishedMappin
 /// with no signal, which is the defect this table exists to close.
 pub(super) fn every_recorded_set_names_a_published_control() -> bool {
     PUBLISHED_CONTROL_MAPPINGS.iter().all(|set| {
-        super::published_controls::PUBLISHED_CONTROLS
-            .iter()
-            .any(|control| control.slug == set.slug)
+        super::published_controls::published_controls().any(|control| control.slug == set.slug)
     })
 }

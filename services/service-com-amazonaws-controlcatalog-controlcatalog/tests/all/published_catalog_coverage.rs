@@ -76,6 +76,12 @@ const PUBLISHED_IMPLEMENTATIONS: &[(&str, &str)] = &[
 /// (`@range 1..100`).
 const PAGE_SIZES: [Option<u32>; 4] = [None, Some(1), Some(7), Some(100)];
 
+/// The values the modeled `ControlSeverity` admits
+/// (`smithy_query(query="shape", shape="ControlSeverity",
+/// model_path="services/service-com-amazonaws-controlcatalog-controlcatalog/smithy-model/com-amazonaws-controlcatalog-controlcatalog.json")`),
+/// which the severities the rows below pin are drawn from.
+const MODELED_SEVERITIES: [&str; 4] = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
+
 /// Every control the catalog publishes, keyed by its ARN.
 async fn catalog(emulator: &Emulator) -> BTreeMap<String, Value> {
     let controls = drain(emulator, "/list-controls", "Controls", None, "{}").await;
@@ -300,6 +306,19 @@ const PUBLISHED_CONFIG_CONTROLS: &[PublishedConfigControl] = &[
             "Checks if RSA certificates managed by AWS Certificate Manager (ACM) have a \
              key length of at least '2048' bits. The rule is NON_COMPLIANT if the minimum \
              key length is less than 2048 bits.",
+        ),
+    },
+    PublishedConfigControl {
+        rule: "ACM_CERTIFICATE_TRANSPARENT_LOGGING_ENABLED",
+        identifier: "807si05f8op37hy9qnk5nzylq",
+        designators: &["CONFIG.ACM.DT.2"],
+        release_time: 1_779_840_000,
+        governed_resources: &["AWS::CertificateManager::Certificate"],
+        parameter_requirement_summary: "NONE",
+        description: Some(
+            "Checks if AWS Certificate Manager certificates have certificate \
+             transparency logging enabled. The rule is NON_COMPLIANT if \
+             CertificateTransparencyLoggingPreference is explicitly set DISABLED.",
         ),
     },
     PublishedConfigControl {
@@ -582,6 +601,16 @@ const PUBLISHED_CONFIG_TEXT: &[PublishedConfigText] = &[
         severity: "MEDIUM",
     },
     PublishedConfigText {
+        rule: "ACM_CERTIFICATE_TRANSPARENT_LOGGING_ENABLED",
+        name: "Checks if AWS Certificate Manager certificates have certificate \
+               transparency logging enabled",
+        description: "Checks if AWS Certificate Manager certificates have certificate \
+                      transparency logging enabled. The rule is NON_COMPLIANT if \
+                      CertificateTransparencyLoggingPreference is explicitly set \
+                      DISABLED.",
+        severity: "MEDIUM",
+    },
+    PublishedConfigText {
         rule: "ELB_LOGGING_ENABLED",
         name: "Checks whether the Application Load Balancers and the Classic Load \
                Balancers have logging enabled",
@@ -710,5 +739,478 @@ async fn the_config_rule_page_carries_every_published_row_with_its_published_tex
         sentence_counts.len() >= 3,
         "case table: the rows must span descriptions of differing sentence counts, saw \
          {sentence_counts:?}"
+    );
+}
+
+/// One implementation the catalog publishes a control over, with what the published
+/// control reports about the resources it governs and the parameters a caller supplies
+/// when enabling it.
+///
+/// Source: the implementing AWS Config managed rule's identifier — what
+/// `Implementation.Identifier` reports and an `Implementations.Identifiers` filter names —
+/// the CloudFormation resource types the rule evaluates, which is what the control
+/// publishes as `GovernedResources` ("[a] list of Amazon Web Services resource types that
+/// are governed by this control"; "If GovernedResources cannot be represented by available
+/// resource types, it's returned as an empty list"), and the rule's own input parameters,
+/// which a control an AWS Config managed rule implements publishes and whose presence is
+/// what its `ParameterRequirementSummary` summarises
+/// (`smithy_query(query="shape", shape="ControlSummary")`).
+struct PublishedImplementation {
+    rule: &'static str,
+    governed_resources: &'static [&'static str],
+    parameter_requirement_summary: &'static str,
+    /// The `ControlSeverity` the catalog classifies the control at.
+    severity: &'static str,
+    /// `GLOBAL` for a control whose implementing surface is global, which therefore
+    /// reports no deployable Region, `REGIONAL` otherwise — `ControlScope`, read back
+    /// through `GetControl`'s `RegionConfiguration`.
+    scope: &'static str,
+}
+
+/// Implementations the catalog publishes a control over, spanning what the rule below
+/// generalises over rather than one shape of row: the governing service (certificates,
+/// block storage, Kubernetes clusters, API stages, model endpoints, backup recovery
+/// points, secrets, keys, load balancers, distributions, search domains, subnets, internet
+/// gateways, buckets, functions, databases, trails, log groups, instances, network
+/// interfaces, addresses, users), a governed-resource list of none against one, both
+/// parameter summaries a Config-implemented control can carry, and both control scopes.
+///
+/// Source: the published AWS Config managed rule identifiers themselves. None of these is
+/// an implementation the suite's other tables name, so the rule is asserted beyond the
+/// rows those pin.
+const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
+    PublishedImplementation {
+        rule: "ACM_CERTIFICATE_TRANSPARENT_LOGGING_ENABLED",
+        governed_resources: &["AWS::CertificateManager::Certificate"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        // An account-level setting, which no available resource type represents.
+        rule: "EC2_EBS_ENCRYPTION_BY_DEFAULT",
+        governed_resources: &[],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "EKS_SECRETS_ENCRYPTED",
+        governed_resources: &["AWS::EKS::Cluster"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "API_GW_CACHE_ENABLED_AND_ENCRYPTED",
+        governed_resources: &["AWS::ApiGateway::Stage"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "API_GW_SSL_ENABLED",
+        governed_resources: &["AWS::ApiGateway::Stage"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "SAGEMAKER_ENDPOINT_CONFIGURATION_KMS_KEY_CONFIGURED",
+        governed_resources: &["AWS::SageMaker::EndpointConfig"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "BACKUP_RECOVERY_POINT_ENCRYPTED",
+        governed_resources: &["AWS::Backup::RecoveryPoint"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "SECRETSMANAGER_USING_CMK",
+        governed_resources: &["AWS::SecretsManager::Secret"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "SECRETSMANAGER_SECRET_UNUSED",
+        governed_resources: &["AWS::SecretsManager::Secret"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "KMS_CMK_NOT_SCHEDULED_FOR_DELETION",
+        governed_resources: &["AWS::KMS::Key"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "CRITICAL",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "ALB_HTTP_TO_HTTPS_REDIRECTION_CHECK",
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        // A distribution is a global resource, so its control deploys to no Region of its
+        // own.
+        rule: "CLOUDFRONT_VIEWER_POLICY_HTTPS",
+        governed_resources: &["AWS::CloudFront::Distribution"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "GLOBAL",
+    },
+    PublishedImplementation {
+        rule: "CLOUDFRONT_DEFAULT_ROOT_OBJECT_CONFIGURED",
+        governed_resources: &["AWS::CloudFront::Distribution"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "GLOBAL",
+    },
+    PublishedImplementation {
+        rule: "CLOUDFRONT_ACCESSLOGS_ENABLED",
+        governed_resources: &["AWS::CloudFront::Distribution"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "GLOBAL",
+    },
+    PublishedImplementation {
+        rule: "OPENSEARCH_NODE_TO_NODE_ENCRYPTION_CHECK",
+        governed_resources: &["AWS::OpenSearchService::Domain"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "OPENSEARCH_IN_VPC_ONLY",
+        governed_resources: &["AWS::OpenSearchService::Domain"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "SUBNET_AUTO_ASSIGN_PUBLIC_IP_DISABLED",
+        governed_resources: &["AWS::EC2::Subnet"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "INTERNET_GATEWAY_AUTHORIZED_VPC_ONLY",
+        governed_resources: &["AWS::EC2::InternetGateway"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "S3_BUCKET_ACL_PROHIBITED",
+        governed_resources: &["AWS::S3::Bucket"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "LAMBDA_INSIDE_VPC",
+        governed_resources: &["AWS::Lambda::Function"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "RDS_LOGGING_ENABLED",
+        governed_resources: &["AWS::RDS::DBInstance"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "RDS_MULTI_AZ_SUPPORT",
+        governed_resources: &["AWS::RDS::DBInstance"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "CLOUD_TRAIL_ENCRYPTION_ENABLED",
+        governed_resources: &["AWS::CloudTrail::Trail"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "CW_LOGGROUP_RETENTION_PERIOD_CHECK",
+        governed_resources: &["AWS::Logs::LogGroup"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "EC2_INSTANCE_MANAGED_BY_SSM",
+        governed_resources: &["AWS::EC2::Instance"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "EC2_SECURITY_GROUP_ATTACHED_TO_ENI",
+        governed_resources: &["AWS::EC2::SecurityGroup"],
+        parameter_requirement_summary: "NONE",
+        severity: "LOW",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "EIP_ATTACHED",
+        governed_resources: &["AWS::EC2::EIP"],
+        parameter_requirement_summary: "NONE",
+        severity: "LOW",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        // IAM is a global service, so its controls deploy to no Region of their own.
+        rule: "IAM_USER_NO_POLICIES_CHECK",
+        governed_resources: &["AWS::IAM::User"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "GLOBAL",
+    },
+    PublishedImplementation {
+        rule: "ALB_WAF_ENABLED",
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+];
+
+/// Implementation identifiers the catalog publishes NO control over, so the other side of
+/// the rule can be read too: a made-up identifier, an AWS Config managed rule this catalog
+/// publishes no control for, a published identifier with one character missing, and a
+/// published identifier in the wrong case — an identifier is matched as published, not
+/// matched loosely.
+const UNPUBLISHED_IMPLEMENTATIONS: &[&str] = &[
+    "NOT_A_PUBLISHED_IMPLEMENTATION",
+    "RDS_CLUSTER_IAM_AUTHENTICATION_ENABLED",
+    "ACM_CERTIFICATE_TRANSPARENT_LOGGING_ENABLE",
+    "s3_bucket_acl_prohibited",
+];
+
+/// A filter that names a published implementation answers with the published control rows
+/// that match it, never with an empty page: each row is carried by the
+/// `Implementations.Identifiers` page at every page size, by the page its implementation
+/// TYPE selects, and by the unfiltered catalog, and reads back under its own ARN through
+/// `GetControl`. The other side of the rule holds too: a filter that names an
+/// implementation the catalog publishes nothing over answers with an empty page and no
+/// `NextToken`.
+#[tokio::test]
+async fn a_filter_naming_a_published_implementation_answers_with_its_control_rows() {
+    let emulator = Emulator::new();
+    let published = catalog(&emulator).await;
+    let config_page = by_arn(
+        drain(
+            &emulator,
+            "/list-controls",
+            "Controls",
+            None,
+            &type_filter(CONFIG_RULE),
+        )
+        .await,
+    );
+
+    let mut governed_resource_counts: BTreeSet<usize> = BTreeSet::new();
+    let mut summaries_seen: BTreeSet<&str> = BTreeSet::new();
+    let mut scopes_seen: BTreeSet<&str> = BTreeSet::new();
+    let mut severities_seen: BTreeSet<String> = BTreeSet::new();
+    let mut governing_services: BTreeSet<String> = BTreeSet::new();
+
+    for row in PUBLISHED_IMPLEMENTATION_INVENTORY {
+        let body = identifier_filter(row.rule);
+        let mut per_page_size: Vec<(Option<u32>, Vec<Value>)> = Vec::new();
+
+        for page_size in PAGE_SIZES {
+            let case = format!("{} maxResults={page_size:?}", row.rule);
+            let selected = drain(&emulator, "/list-controls", "Controls", page_size, &body).await;
+            assert!(
+                !selected.is_empty(),
+                "case {case}: the catalog publishes a control over this implementation, so \
+                 the page must carry it, got an empty Controls list"
+            );
+            per_page_size.push((page_size, by_arn(selected)));
+        }
+
+        // The page size decides how the selected set is walked, never how much of it the
+        // walk reaches.
+        let (first_size, selected) = &per_page_size[0];
+        for (page_size, walked) in &per_page_size[1..] {
+            assert_eq!(
+                walked, selected,
+                "case {} maxResults={page_size:?}: expected the same control(s) the walk \
+                 at maxResults={first_size:?} reached, got {walked:?}",
+                row.rule
+            );
+        }
+
+        for control in selected {
+            let case = format!("{} {}", row.rule, control["Arn"]);
+            let arn = control["Arn"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: a control carries its ARN"));
+            assert_eq!(
+                (
+                    control["Implementation"]["Type"].as_str(),
+                    control["Implementation"]["Identifier"].as_str(),
+                ),
+                (Some(CONFIG_RULE), Some(row.rule)),
+                "case {case}: expected the implementing surface {CONFIG_RULE}/{}, got {:?}",
+                row.rule,
+                control["Implementation"]
+            );
+            assert_eq!(
+                strings(control, "GovernedResources"),
+                row.governed_resources,
+                "case {case}: expected the published governed resource types {:?}, got {:?}",
+                row.governed_resources,
+                strings(control, "GovernedResources")
+            );
+            assert_eq!(
+                control["ParameterRequirementSummary"].as_str(),
+                Some(row.parameter_requirement_summary),
+                "case {case}: expected ParameterRequirementSummary {}, got {:?}",
+                row.parameter_requirement_summary,
+                control["ParameterRequirementSummary"]
+            );
+            let name = control["Name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: a control carries its name"));
+            let description = control["Description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: a control carries its description"));
+            // The published description is the implementing rule's own text, whose first
+            // sentence is the control's published name.
+            assert!(
+                description.starts_with(name) && description.len() > name.len(),
+                "case {case}: expected a description opening with the published name \
+                 {name:?}, got {description:?}"
+            );
+            let severity = control["Severity"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: a control carries its severity"));
+            assert_eq!(
+                severity, row.severity,
+                "case {case}: expected the published severity {}, got {severity}",
+                row.severity
+            );
+
+            // The same row is in the page its implementation TYPE selects and in the
+            // unfiltered catalog: a filter narrows the catalog, it does not hold rows of
+            // its own.
+            assert!(
+                config_page
+                    .iter()
+                    .any(|carried| carried["Arn"].as_str() == Some(arn)),
+                "case {case}: the {CONFIG_RULE} page must carry this control too"
+            );
+            assert!(
+                published.contains_key(arn),
+                "case {case}: the unfiltered listing must publish {arn} too"
+            );
+
+            // A client that harvested the ARN reads the control back by it, and the
+            // record it reads is the one the page projected.
+            let read_back = emulator
+                .ok("/get-control", &format!(r#"{{"ControlArn":"{arn}"}}"#))
+                .await;
+            for member in ["Arn", "Name", "Description", "Severity", "CreateTime"] {
+                assert_eq!(
+                    read_back[member], control[member],
+                    "case {case}: GetControl and ListControls must report one {member}, \
+                     got {:?} and {:?}",
+                    read_back[member], control[member]
+                );
+            }
+            assert_eq!(
+                read_back["RegionConfiguration"]["Scope"].as_str(),
+                Some(row.scope),
+                "case {case}: expected the published scope {}, got {:?}",
+                row.scope,
+                read_back["RegionConfiguration"]
+            );
+            let deployable = strings(&read_back["RegionConfiguration"], "DeployableRegions");
+            assert_eq!(
+                deployable.is_empty(),
+                row.scope == "GLOBAL",
+                "case {case}: a GLOBAL control reports no deployable Region and a REGIONAL \
+                 one reports the Regions it deploys to, got {deployable:?}"
+            );
+
+            severities_seen.insert(severity.to_string());
+            for resource in strings(control, "GovernedResources") {
+                if let Some(service) = resource.split("::").nth(1) {
+                    governing_services.insert(service.to_string());
+                }
+            }
+        }
+
+        governed_resource_counts.insert(row.governed_resources.len());
+        summaries_seen.insert(row.parameter_requirement_summary);
+        scopes_seen.insert(row.scope);
+    }
+
+    for rule in UNPUBLISHED_IMPLEMENTATIONS {
+        let page = emulator.ok("/list-controls", &identifier_filter(rule)).await;
+        let selected = page
+            .get("Controls")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {rule}: the response carries a Controls list"));
+        assert!(
+            selected.is_empty(),
+            "case {rule}: the catalog publishes no control over this implementation, so \
+             the page is empty, got {selected:?}"
+        );
+        assert!(
+            page.get("NextToken").is_none(),
+            "case {rule}: an empty page carries no NextToken, got {page:?}"
+        );
+    }
+
+    // The rows span what the rule generalises over rather than one shape of row.
+    assert!(
+        governed_resource_counts.len() > 1,
+        "case table: the rows must span a control that governs no representable resource \
+         type and one that governs a type, saw {governed_resource_counts:?}"
+    );
+    for summary in ["NONE", "OPTIONAL"] {
+        assert!(
+            summaries_seen.contains(summary),
+            "case table: the rows must span the {summary} parameter summary, saw \
+             {summaries_seen:?}"
+        );
+    }
+    assert_eq!(
+        scopes_seen.len(),
+        2,
+        "case table: the rows must span both control scopes, saw {scopes_seen:?}"
+    );
+    assert!(
+        severities_seen.len() >= 3,
+        "case table: the rows must span more than two published severities, saw \
+         {severities_seen:?}"
+    );
+    for severity in &severities_seen {
+        assert!(
+            MODELED_SEVERITIES.contains(&severity.as_str()),
+            "case table: a row pins the severity {severity}, which the modeled \
+             ControlSeverity does not admit ({MODELED_SEVERITIES:?})"
+        );
+    }
+    assert!(
+        governing_services.len() >= 10,
+        "case table: the rows must span the services the catalog governs with AWS Config \
+         managed rules, saw {governing_services:?}"
     );
 }
