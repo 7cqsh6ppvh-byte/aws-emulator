@@ -28,6 +28,11 @@
 //!
 //! Everything goes over the wire, so a response that is not computed from persisted state
 //! cannot pass.
+//!
+//! The harness this suite builds its state with — the emulator, the fixture of assistants,
+//! knowledge bases, contents and associations, and the reply reader — is `pub(crate)` so the
+//! sibling suites of this crate's one test target retrieve out of the SAME fixture instead of
+//! standing up a second copy of it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -40,17 +45,17 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// The region every request in this suite is signed for; the handlers read it out of the
 /// SigV4 credential scope to build ARNs.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The endpoint host those requests address.
 const ENDPOINT_HOST: &str = "wisdom.us-west-2.amazonaws.com";
 
 /// A UUID no create ever mints, for the not-found assertions. The all-zero id is NOT one: it
 /// names the system-managed session every assistant is provisioned with.
-const ABSENT_UUID: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+pub(crate) const ABSENT_UUID: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 
 /// A second one, so a table can name more than one absent association at a time.
-const OTHER_ABSENT_UUID: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
+pub(crate) const OTHER_ABSENT_UUID: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
 
 /// The two `AssociationType` values the model declares
 /// (`smithy_query(query="shape",shape="AssociationType")`).
@@ -66,7 +71,7 @@ const ACCESS_ROLE_ARN: &str = "arn:aws:iam::123456789012:role/QConnectBedrockAcc
 /// The `RetrieveErrorCode` values a per-association failure carries
 /// (`smithy_query(query="shape",shape="RetrieveErrorCode")`), written out here rather than
 /// imported from the implementation so the assertions pin the modelled values.
-const CODE_RESOURCE_NOT_FOUND: &str = "RESOURCE_NOT_FOUND";
+pub(crate) const CODE_RESOURCE_NOT_FOUND: &str = "RESOURCE_NOT_FOUND";
 const CODE_DEPENDENCY_FAILED: &str = "DEPENDENCY_FAILED";
 
 /// The one `ReferenceType` a content of a knowledge base of this service is retrieved under
@@ -80,7 +85,8 @@ const REFERENCE_TYPE_KNOWLEDGE_BASE: &str = "KNOWLEDGE_BASE";
 /// that source alone are worded differently, and neither is worded as the direct read of the
 /// same missing resource.
 const MESSAGE_ASSISTANT_NOT_FOUND: &str = "Assistant does not exist.";
-const MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND: &str = "Could not find the specified association.";
+pub(crate) const MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND: &str =
+    "Could not find the specified association.";
 const MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE: &str =
     "Associated knowledge base does not exist or is not active.";
 const MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION: &str =
@@ -100,14 +106,14 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// One wire answer, reduced to what a client branches on.
 #[derive(Debug)]
-struct Reply {
-    status: u16,
-    error_type: String,
-    body: Value,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) error_type: String,
+    pub(crate) body: Value,
 }
 
 impl Reply {
-    fn string(&self, pointer: &str) -> String {
+    pub(crate) fn string(&self, pointer: &str) -> String {
         self.body
             .pointer(pointer)
             .and_then(Value::as_str)
@@ -133,7 +139,7 @@ impl Reply {
 
     /// The `(associationId, sourceId, referenceType, contentText)` of every result, in the
     /// order they were reported.
-    fn results(&self) -> Vec<(String, String, String, String)> {
+    pub(crate) fn results(&self) -> Vec<(String, String, String, String)> {
         self.array("/results")
             .iter()
             .map(|result| {
@@ -156,7 +162,7 @@ impl Reply {
 
     /// The `(associationId, code, message)` of every `errors` entry, in the order they were
     /// reported.
-    fn errors(&self) -> Vec<(String, String, String)> {
+    pub(crate) fn errors(&self) -> Vec<(String, String, String)> {
         self.array("/errors")
             .iter()
             .map(|entry| {
@@ -179,12 +185,12 @@ impl Reply {
 
 /// An emulator with just this service mounted on a fresh engine, driven in-process through
 /// the production router.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signatures are not what this suite is about; the router still routes by the SigV4
@@ -194,7 +200,7 @@ impl Emulator {
         Self { router }
     }
 
-    async fn send(&self, method: &str, uri: &str, body: Option<Value>) -> Reply {
+    pub(crate) async fn send(&self, method: &str, uri: &str, body: Option<Value>) -> Reply {
         let authorization = format!(
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/wisdom/aws4_request, \
              SignedHeaders=host, Signature=not-verified-in-this-suite"
@@ -359,7 +365,7 @@ impl Emulator {
 
     /// `Retrieve` against one assistant label, with the given association ids, query and
     /// optional `filter`/`numberOfResults`.
-    async fn retrieve(&self, assistant_label: &str, request: Retrieval<'_>) -> Reply {
+    pub(crate) async fn retrieve(&self, assistant_label: &str, request: Retrieval<'_>) -> Reply {
         let mut configuration = json!({
             "knowledgeSource": { "assistantAssociationIds": request.associations },
         });
@@ -382,7 +388,7 @@ impl Emulator {
 }
 
 /// One `Retrieve` request, as this suite's tables state it.
-struct Retrieval<'request> {
+pub(crate) struct Retrieval<'request> {
     associations: Vec<String>,
     query: &'request str,
     filter: Option<Value>,
@@ -392,7 +398,7 @@ struct Retrieval<'request> {
 impl<'request> Retrieval<'request> {
     /// A retrieval of `query` out of `associations`, with neither member the configuration
     /// leaves optional.
-    fn new(associations: &[&str], query: &'request str) -> Self {
+    pub(crate) fn new(associations: &[&str], query: &'request str) -> Self {
         Self {
             associations: associations.iter().map(|id| (*id).to_string()).collect(),
             query,
@@ -406,7 +412,7 @@ impl<'request> Retrieval<'request> {
         self
     }
 
-    fn limited(mut self, number_of_results: i64) -> Self {
+    pub(crate) fn limited(mut self, number_of_results: i64) -> Self {
         self.number_of_results = Some(number_of_results);
         self
     }
@@ -432,18 +438,18 @@ fn ingestion() -> Value {
 }
 
 /// This account, as the emulator mints it into every ARN it hands out.
-fn account() -> &'static str {
+pub(crate) fn account() -> &'static str {
     engine::EMULATOR_ACCOUNT_ID
 }
 
 /// One content the fixture stores: how it is named, its title, the asset bytes it is created
 /// from, the metadata a `filter` selects on, and the link-out URI a result reports as its
 /// source when the content carries one.
-struct Document {
-    key: &'static str,
+pub(crate) struct Document {
+    pub(crate) key: &'static str,
     name: &'static str,
     title: &'static str,
-    asset: &'static str,
+    pub(crate) asset: &'static str,
     locale: &'static str,
     revision: &'static str,
     channel: Option<&'static str>,
@@ -464,7 +470,7 @@ impl Document {
 /// differ along what the rules generalise over: which field carries a term (asset or title),
 /// how many of a query's terms a document carries, whether a content names a link-out URI,
 /// and which knowledge base holds it.
-const DOCUMENTS: [Document; 3] = [
+pub(crate) const DOCUMENTS: [Document; 3] = [
     Document {
         key: "refund-policy",
         name: "refund-policy",
@@ -503,12 +509,12 @@ const BILLING_DOCUMENT: &str = "billing-faq";
 
 /// One assistant, two knowledge bases holding the documents above, and the associations that
 /// name them — the state every test in this suite retrieves out of.
-struct Fixture {
-    assistant_id: String,
+pub(crate) struct Fixture {
+    pub(crate) assistant_id: String,
     /// The association naming the support knowledge base, and the one naming the billing
     /// knowledge base.
-    support: String,
-    billing: String,
+    pub(crate) support: String,
+    pub(crate) billing: String,
     /// The ARN of the support association, for the rows that name an association by ARN.
     support_arn: String,
     /// The association naming a Bedrock knowledge base — data outside this service.
@@ -529,7 +535,7 @@ struct Fixture {
 
 impl Fixture {
     /// Create the whole fixture and wait until every content it holds is retrievable.
-    async fn new(emulator: &Emulator) -> Self {
+    pub(crate) async fn new(emulator: &Emulator) -> Self {
         let assistant_id = emulator.assistant("retrieval-assistant").await;
         let support_knowledge_base = emulator.knowledge_base("retrieval-support", true).await;
         let billing_knowledge_base = emulator.knowledge_base("retrieval-billing", true).await;
@@ -661,7 +667,7 @@ impl Fixture {
 
     /// What a result for one document must report: the association that served it, its
     /// source, the origin of its knowledge base and the text the query was found in.
-    fn expected(&self, key: &str, text: &str) -> (String, String, String, String) {
+    pub(crate) fn expected(&self, key: &str, text: &str) -> (String, String, String, String) {
         let document = DOCUMENTS
             .iter()
             .find(|document| document.key == key)
@@ -711,7 +717,9 @@ impl Fixture {
 
 /// The results of a reply as a SET, for the rows whose documents score alike and are
 /// therefore reported in an order the test does not fix.
-fn as_set(results: &[(String, String, String, String)]) -> Vec<(String, String, String, String)> {
+pub(crate) fn as_set(
+    results: &[(String, String, String, String)],
+) -> Vec<(String, String, String, String)> {
     let mut sorted = results.to_vec();
     sorted.sort();
     sorted
