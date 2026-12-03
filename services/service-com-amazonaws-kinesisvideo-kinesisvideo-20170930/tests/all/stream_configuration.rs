@@ -6,8 +6,9 @@
 //! `DescribeEdgeConfiguration`, together with the three updates that write the state
 //! they report (`UpdateNotificationConfiguration`,
 //! `UpdateImageGenerationConfiguration`, `UpdateMediaStorageConfiguration`),
-//! `StartEdgeConfigurationUpdate` and `ListEdgeAgentConfigurations`, which reports the
-//! stored edge configurations of one hub device.
+//! `StartEdgeConfigurationUpdate`, `DeleteEdgeConfiguration` and
+//! `ListEdgeAgentConfigurations`, which reports the stored edge configurations of one hub
+//! device.
 //!
 //! Every case drives the real request walk (route -> deserialize -> validate ->
 //! handle -> serialize) through [`MultiServiceRouter::dispatch`], so a response here
@@ -2324,6 +2325,409 @@ async fn a_configuration_write_over_persisted_media_needs_the_stream_to_retain_d
             answer.body
         );
     }
+}
+
+/// One stream whose stored edge configuration is deleted, as the deletion rule below
+/// drives it.
+struct EdgeDeletion {
+    case: &'static str,
+    /// The stream the row owns, so the rows do not interfere.
+    name: &'static str,
+    /// The configuration submitted for it. Every value satisfies its member's modeled
+    /// constraint, so the boundary validator passes the request through to the rule under
+    /// test.
+    config: serde_json::Value,
+    /// Whether the delete addresses the stream by `StreamARN` rather than `StreamName`:
+    /// the rule is about the stream's configuration, not about how the stream is named.
+    by_arn: bool,
+    /// Whether the row waits for the submitted configuration to reach its terminal sync
+    /// status before deleting it, so the rule is driven from both sync statuses a stored
+    /// configuration can be in when the delete arrives.
+    from_terminal_sync_status: bool,
+}
+
+/// The rows the edge-configuration deletion rule is driven over. They differ along which
+/// identifier addresses the stream, which optional members of `EdgeConfig` the stored
+/// configuration carries, and which sync status it is in when the delete arrives.
+fn edge_deletions() -> Vec<EdgeDeletion> {
+    vec![
+        EdgeDeletion {
+            case: "a configuration carrying every optional member, deleted while SYNCING",
+            name: "edge-delete-full",
+            config: serde_json::json!({
+                "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/delete-hub-full",
+                "RecorderConfig": {
+                    "MediaSourceConfig": {
+                        "MediaUriSecretArn":
+                            "arn:aws:secretsmanager:us-east-1:000000000000:secret:camera",
+                        "MediaUriType": "RTSP_URI"
+                    },
+                    "ScheduleConfig": {
+                        "ScheduleExpression": "0 0 12 * * ?",
+                        "DurationInSeconds": 120
+                    }
+                },
+                "UploaderConfig": {
+                    "ScheduleConfig": {
+                        "ScheduleExpression": "0 30 * * * ?",
+                        "DurationInSeconds": 3600
+                    }
+                },
+                "DeletionConfig": {
+                    "EdgeRetentionInHours": 24,
+                    "LocalSizeConfig": {
+                        "MaxLocalMediaSizeInMB": 128,
+                        "StrategyOnFullSize": "DELETE_OLDEST_MEDIA"
+                    },
+                    "DeleteAfterUpload": true
+                }
+            }),
+            by_arn: false,
+            from_terminal_sync_status: false,
+        },
+        EdgeDeletion {
+            case: "a configuration carrying only its required members, deleted by StreamARN",
+            name: "edge-delete-minimal",
+            config: serde_json::json!({
+                "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/delete-hub-minimal",
+                "RecorderConfig": {
+                    "MediaSourceConfig": {
+                        "MediaUriSecretArn":
+                            "arn:aws:secretsmanager:us-east-1:000000000000:secret:file",
+                        "MediaUriType": "FILE_URI"
+                    }
+                }
+            }),
+            by_arn: true,
+            from_terminal_sync_status: false,
+        },
+        EdgeDeletion {
+            case: "a configuration already in its terminal sync status",
+            name: "edge-delete-synced",
+            config: serde_json::json!({
+                "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/delete-hub-synced",
+                "RecorderConfig": {
+                    "MediaSourceConfig": {
+                        "MediaUriSecretArn":
+                            "arn:aws:secretsmanager:us-east-1:000000000000:secret:synced",
+                        "MediaUriType": "RTSP_URI"
+                    }
+                }
+            }),
+            by_arn: false,
+            from_terminal_sync_status: true,
+        },
+    ]
+}
+
+/// Look at `DescribeEdgeConfiguration` until the stream `name` carries NO edge
+/// configuration, which is what a completed deletion leaves behind: "When the deletion
+/// process has completed successfully, the edge configuration is no longer accessible."
+///
+/// Condition-driven under the same generous deadline as [`poll_until_active`], so a
+/// loaded host only takes longer rather than failing.
+async fn poll_until_edge_deleted(router: &MultiServiceRouter, name: &str) -> Answer {
+    let deadline = std::time::Instant::now() + ACTIVATION_DEADLINE;
+    loop {
+        let answer = call(
+            router,
+            "/describeEdgeConfiguration",
+            serde_json::json!({ "StreamName": name }),
+        )
+        .await;
+        if answer.status != 200 {
+            return answer;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the edge configuration of {name:?} was never removed: last read {:?}",
+            answer.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// RULE: `DeleteEdgeConfiguration` starts the ASYNCHRONOUS removal of the stored edge
+/// configuration of the stream its `StreamName`/`StreamARN` pair names — the
+/// configuration is reported in the non-terminal `DELETING` sync status until the clock
+/// owes its removal, past which the stream carries none — and a stream that carries no
+/// configuration is refused with `StreamEdgeConfigurationNotFoundException` (HTTP 404),
+/// the same 404 the read of that state answers.
+///
+/// The rows differ as [`edge_deletions`] describes; the cases outside the table cover the
+/// states around the window: a repeated delete inside it, a submission during it, the
+/// 404 past it, and the submission AWS documents next ("To move an edge configuration
+/// from one device to another, use DeleteEdgeConfiguration to delete the current edge
+/// configuration. You can then invoke StartEdgeConfigurationUpdate with an updated Hub
+/// Device ARN.").
+#[tokio::test]
+async fn deleting_an_edge_configuration_removes_it_on_the_clock() {
+    let router = harness();
+    let rows = edge_deletions();
+
+    // Every stream is created first and then polled, so the rows wait on ONE activation
+    // rather than one each. An edge configuration is only accepted for a stream that
+    // retains media, hence the retention on the create.
+    let mut arns: Vec<String> = Vec::new();
+    for row in &rows {
+        arns.push(
+            create_stream(
+                &router,
+                row.name,
+                serde_json::json!({ "DataRetentionInHours": 24 }),
+            )
+            .await,
+        );
+    }
+    for row in &rows {
+        poll_until_active(&router, row.name).await;
+    }
+
+    for (row, arn) in rows.iter().zip(&arns) {
+        let case = row.case;
+        let answer = call(
+            &router,
+            "/startEdgeConfigurationUpdate",
+            serde_json::json!({ "StreamName": row.name, "EdgeConfig": row.config }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: StartEdgeConfigurationUpdate failed with {} {:?}",
+            answer.status, answer.body
+        );
+        if row.from_terminal_sync_status {
+            poll_until_edge_synced(&router, row.name).await;
+        }
+
+        let selector = if row.by_arn {
+            serde_json::json!({ "StreamARN": arn })
+        } else {
+            serde_json::json!({ "StreamName": row.name })
+        };
+        let before = stream_version(&router, row.name).await;
+        let answer = call(&router, "/deleteEdgeConfiguration", selector.clone()).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected the delete to be accepted, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.body,
+            serde_json::json!({}),
+            "case {case:?}: DeleteEdgeConfigurationOutput models no members, got {:?}",
+            answer.body
+        );
+
+        // The record changed, so its optimistic-concurrency token moved with it.
+        let after = stream_version(&router, row.name).await;
+        assert_ne!(
+            after, before,
+            "case {case:?}: expected a re-minted Version after the delete, got {after:?}"
+        );
+
+        // Read straight back: the deletion is asynchronous, so the caller observes the
+        // configuration in the non-terminal status the delete put it in, with the stored
+        // configuration still reported.
+        let answer = call(
+            &router,
+            "/describeEdgeConfiguration",
+            serde_json::json!({ "StreamName": row.name }),
+        )
+        .await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.body.get("SyncStatus").and_then(serde_json::Value::as_str)
+            ),
+            (200, Some("DELETING")),
+            "case {case:?}: expected the configuration reported DELETING, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.body.get("EdgeConfig"),
+            Some(&row.config),
+            "case {case:?}: expected the stored EdgeConfig while it is DELETING, got {:?}",
+            answer.body
+        );
+
+        // A repeated delete inside the window asks for the deletion already running: it
+        // is accepted, and writes nothing, so the token stays where the first one left it.
+        let answer = call(&router, "/deleteEdgeConfiguration", selector.clone()).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected a repeated delete to be accepted, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            stream_version(&router, row.name).await,
+            after,
+            "case {case:?}: a repeated delete writes nothing, so the Version stays {after:?}"
+        );
+
+        // A submission during the deletion is refused: the configuration has not reached
+        // a terminal sync status yet.
+        let answer = call(
+            &router,
+            "/startEdgeConfigurationUpdate",
+            serde_json::json!({ "StreamName": row.name, "EdgeConfig": row.config }),
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?}: expected a submission during the deletion to be refused, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+
+    // The clock, not a reader, is what completes the deletion.
+    for (row, arn) in rows.iter().zip(&arns) {
+        let case = row.case;
+        let answer = poll_until_edge_deleted(&router, row.name).await;
+        assert_edge_configuration_not_found(&answer, case, "a read past the deletion");
+
+        // The configuration is gone, so the delete of it is the same 404 the read is.
+        let selector = if row.by_arn {
+            serde_json::json!({ "StreamARN": arn })
+        } else {
+            serde_json::json!({ "StreamName": row.name })
+        };
+        let answer = call(&router, "/deleteEdgeConfiguration", selector).await;
+        assert_edge_configuration_not_found(&answer, case, "a delete past the deletion");
+
+        // "You can then invoke StartEdgeConfigurationUpdate with an updated Hub Device
+        // ARN": the slot the deletion freed takes a new configuration.
+        let moved = serde_json::json!({
+            "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/moved-hub",
+            "RecorderConfig": {
+                "MediaSourceConfig": {
+                    "MediaUriSecretArn":
+                        "arn:aws:secretsmanager:us-east-1:000000000000:secret:moved",
+                    "MediaUriType": "RTSP_URI"
+                }
+            }
+        });
+        let answer = call(
+            &router,
+            "/startEdgeConfigurationUpdate",
+            serde_json::json!({ "StreamName": row.name, "EdgeConfig": moved }),
+        )
+        .await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.body.get("SyncStatus").and_then(serde_json::Value::as_str)
+            ),
+            (200, Some("SYNCING")),
+            "case {case:?}: expected a new configuration to be accepted past the deletion, got \
+             {} {:?}",
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.body.get("EdgeConfig"),
+            Some(&moved),
+            "case {case:?}: expected the newly submitted EdgeConfig back, got {:?}",
+            answer.body
+        );
+    }
+
+    // A stream that never had a configuration is the same 404 as one whose configuration
+    // was deleted, and an unresolvable selector pair is refused before that state is read
+    // at all — the two refusals a client tells apart by their code.
+    let absent_config_arn = create_stream(
+        &router,
+        "edge-delete-never-configured",
+        serde_json::json!({ "DataRetentionInHours": 2 }),
+    )
+    .await;
+    let answer = call(
+        &router,
+        "/deleteEdgeConfiguration",
+        serde_json::json!({ "StreamName": "edge-delete-never-configured" }),
+    )
+    .await;
+    assert_edge_configuration_not_found(&answer, "a stream that was never configured", "a delete");
+
+    // (case, the request, the expected status and code, the expected Message)
+    let selector_cases: Vec<(&str, serde_json::Value, (u16, &str), &str)> = vec![
+        (
+            "both identifiers",
+            serde_json::json!({
+                "StreamName": "edge-delete-never-configured",
+                "StreamARN": absent_config_arn.clone(),
+            }),
+            (400, "InvalidArgumentException"),
+            "One of StreamName or StreamARN must be provided, but not both.",
+        ),
+        (
+            "neither identifier",
+            serde_json::json!({}),
+            (400, "InvalidArgumentException"),
+            "One of StreamName or StreamARN must be provided, but not both.",
+        ),
+        (
+            "a well-formed ARN naming no stored stream",
+            serde_json::json!({ "StreamARN": absent_stream_arn(&absent_config_arn) }),
+            (404, "ResourceNotFoundException"),
+            "The requested stream is not found or not active.",
+        ),
+        (
+            "a name naming no stored stream",
+            serde_json::json!({ "StreamName": "edge-delete-absent" }),
+            (404, "ResourceNotFoundException"),
+            "The requested stream is not found or not active.",
+        ),
+    ];
+    for (case, request, (status, code), message) in selector_cases {
+        let answer = call(&router, "/deleteEdgeConfiguration", request).await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (status, code),
+            "case {case:?}: expected {status} {code}, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            message,
+            "case {case:?}: expected Message {message:?}, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// Assert `answer` is the refusal a stream carrying no edge configuration gets: HTTP 404,
+/// `StreamEdgeConfigurationNotFoundException`, this service's one sentence for the class
+/// (from [`kvs::state::EDGE_CONFIGURATION_NOT_FOUND_MESSAGE`]) and the `restJson1` error
+/// envelope.
+fn assert_edge_configuration_not_found(answer: &Answer, case: &str, read: &str) {
+    /// What this service says when the stream exists and carries no edge configuration.
+    const NOT_FOUND: &str = "No edge configuration exist for the stream";
+
+    assert_eq!(
+        (answer.status, answer.error_code().as_str()),
+        (404, "StreamEdgeConfigurationNotFoundException"),
+        "case {case:?} on {read:?}: expected 404 StreamEdgeConfigurationNotFoundException, got {} \
+         {:?}",
+        answer.status,
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        NOT_FOUND,
+        "case {case:?} on {read:?}: expected Message {NOT_FOUND:?}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        (answer.content_type.as_str(), answer.error_type.as_str()),
+        (JSON_CONTENT_TYPE, "StreamEdgeConfigurationNotFoundException"),
+        "case {case:?} on {read:?}: the restJson1 error envelope, got {:?}",
+        answer.body
+    );
 }
 
 /// The account and region every `HubDeviceArn` in the edge-agent listing cases names an

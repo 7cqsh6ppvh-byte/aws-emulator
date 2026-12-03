@@ -251,20 +251,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You will have to wait for the sync status to reach a terminal state such as:
         // IN_SYNC, or SYNC_FAILED, before using this API again. If you invoke this API
-        // during the syncing process, a ResourceInUseException will be thrown."
-        if stream
-            .edge
-            .as_ref()
-            .is_some_and(|edge| edge.sync_status == crate::state::SYNC_STATUS_SYNCING)
-        {
+        // during the syncing process, a ResourceInUseException will be thrown." The
+        // condition is a NON-TERMINAL sync status, whichever asynchronous process the
+        // clock still owes an outcome for left it there — the sync this operation starts,
+        // or the deletion `DeleteEdgeConfiguration` starts, after which "you can then
+        // invoke StartEdgeConfigurationUpdate with an updated Hub Device ARN".
+        if let Some(edge) = stream.edge.as_ref().filter(|edge| edge.sync_in_progress()) {
             return Err(
                 StartEdgeConfigurationUpdateErrorModeled::ResourceInUseException(
                     ResourceInUseException {
                         message: Some(format!(
                             "The edge configuration of stream {} is {}; \
                              wait for it to reach a terminal sync status.",
-                            stream.stream_name,
-                            crate::state::SYNC_STATUS_SYNCING
+                            stream.stream_name, edge.sync_status
                         )),
                     },
                 )
@@ -289,6 +288,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_updated_time_millis: now_millis,
             sync_status: crate::state::SYNC_STATUS_SYNCING.to_string(),
             synced_at: Some(syncs_at),
+            // No deletion is in flight on a configuration this call just wrote: a
+            // submission is served only past a terminal sync status, so a deletion that
+            // had been started has already taken the previous configuration out.
+            deletes_at: None,
         };
         let stream_name = stream.stream_name.clone();
         let stream_arn = stream.stream_arn.clone();

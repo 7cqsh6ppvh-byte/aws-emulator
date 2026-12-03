@@ -73,6 +73,16 @@ pub const DEFAULT_STORAGE_TIER: &str = "HOT";
 pub const SYNC_STATUS_SYNCING: &str = "SYNCING";
 /// See [`SYNC_STATUS_SYNCING`].
 pub const SYNC_STATUS_IN_SYNC: &str = "IN_SYNC";
+/// See [`SYNC_STATUS_SYNCING`]. `DeleteEdgeConfiguration` documents the status its own
+/// asynchronous process runs in: "When you invoke this API, the sync status is set to
+/// DELETING. A deletion process starts … When the deletion process has completed
+/// successfully, the edge configuration is no longer accessible."
+pub const SYNC_STATUS_DELETING: &str = "DELETING";
+
+/// The `SyncStatus` values this service holds a configuration in while its asynchronous
+/// process is still running, i.e. the ones that are NOT terminal
+/// ([`EdgeConfiguration::sync_in_progress`]).
+pub const NON_TERMINAL_SYNC_STATUSES: &[&str] = &[SYNC_STATUS_SYNCING, SYNC_STATUS_DELETING];
 
 /// How long a just-submitted edge configuration reports `SYNCING` before the clock owes
 /// it `IN_SYNC`.
@@ -84,6 +94,19 @@ pub const SYNC_STATUS_IN_SYNC: &str = "IN_SYNC";
 /// this span is CHOSEN — deliberately non-zero, so a caller that describes the
 /// configuration immediately still observes `SYNCING` and the refusal it carries.
 pub const EDGE_SYNC_SPAN: Duration = Duration::from_millis(500);
+
+/// How long an edge configuration whose deletion was started stays readable, reporting
+/// [`SYNC_STATUS_DELETING`], before the clock owes its removal from the stream's record.
+///
+/// `DeleteEdgeConfiguration` is "an asynchronous API" that starts "a deletion process …
+/// The time to delete varies, depending on the total amount of stored media", so the
+/// configuration moves to the non-terminal [`SYNC_STATUS_DELETING`] and its
+/// disappearance is owed by the clock rather than performed by whoever reads it next.
+/// AWS publishes no duration for it, so this span is CHOSEN — deliberately non-zero, so
+/// a caller that describes the configuration straight after the delete still observes
+/// `DELETING` and the refusals that status carries. It is the span this service already
+/// gives its other clock-owed REMOVAL, [`STREAM_DELETION_SPAN`].
+pub const EDGE_DELETION_SPAN: Duration = Duration::from_secs(3);
 
 /// The `ChannelType` a `CreateSignalingChannel` call that names none gets: "Currently,
 /// `SINGLE_MASTER` is the only supported channel type" (`ChannelType`'s docs on
@@ -383,11 +406,30 @@ pub struct EdgeConfiguration {
     /// milliseconds.
     pub last_updated_time_millis: i64,
     /// A `SyncStatus` value — [`SYNC_STATUS_SYNCING`] until the clock owes
-    /// [`SYNC_STATUS_IN_SYNC`].
+    /// [`SYNC_STATUS_IN_SYNC`], and [`SYNC_STATUS_DELETING`] from the delete that starts
+    /// the configuration's removal until the clock owes that removal.
     pub sync_status: String,
     /// When the clock owes this configuration the move out of `SYNCING`; `None` once the
     /// sync status is terminal.
     pub synced_at: Option<Instant>,
+    /// When the clock owes this configuration's REMOVAL from the stream's record, set by
+    /// the delete that started it; `None` while no deletion is in flight.
+    pub deletes_at: Option<Instant>,
+}
+
+impl EdgeConfiguration {
+    /// Whether this configuration's `SyncStatus` is one of the NON-TERMINAL ones
+    /// ([`NON_TERMINAL_SYNC_STATUSES`]), i.e. whether an asynchronous process the clock
+    /// still owes an outcome is running over it.
+    ///
+    /// `StartEdgeConfigurationUpdate` is served only on a configuration whose process has
+    /// finished — "You will have to wait for the sync status to reach a terminal state
+    /// such as: IN_SYNC, or SYNC_FAILED, before using this API again. If you invoke this
+    /// API during the syncing process, a ResourceInUseException will be thrown" — so the
+    /// condition is read one way here rather than per status.
+    pub fn sync_in_progress(&self) -> bool {
+        NON_TERMINAL_SYNC_STATUSES.contains(&self.sync_status.as_str())
+    }
 }
 
 impl Stream {
@@ -672,7 +714,19 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
                 stream.activates_at = None;
                 stream.status = STATUS_ACTIVE.to_string();
             }
-            if let Some(edge) = stream.edge.as_mut() {
+            // An edge configuration whose deletion has fallen due is gone, for the same
+            // reason the stream record above is: the delete that marked it `DELETING`
+            // fixed the instant, and past it "the edge configuration is no longer
+            // accessible" (`DeleteEdgeConfiguration`). The removal is checked first,
+            // because a configuration on its way out is not one owed a sync status.
+            if stream
+                .edge
+                .as_ref()
+                .and_then(|edge| edge.deletes_at)
+                .is_some_and(|due| now >= due)
+            {
+                stream.edge = None;
+            } else if let Some(edge) = stream.edge.as_mut() {
                 if edge.synced_at.is_some_and(|due| now >= due) {
                     edge.synced_at = None;
                     edge.sync_status = SYNC_STATUS_IN_SYNC.to_string();

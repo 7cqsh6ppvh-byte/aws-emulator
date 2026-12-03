@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteEdgeConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteEdgeConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteEdgeConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts the deletion of the edge configuration of the stored stream a
+//! `StreamName`/`StreamARN` pair names, leaving it `DELETING` until the clock owes its
+//! removal, and refusing with `StreamEdgeConfigurationNotFoundException` when that
+//! stream carries none.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +150,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteEdgeConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteEdgeConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteEdgeConfiguration"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteEdgeConfigurationErrorModeled::ClientLimitExceededException(
+                    ClientLimitExceededException {
+                        message: Some(
+                            "The stream store is unavailable. Try again later.".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let now_millis = crate::state::now_millis();
+        let deletes_at = ::std::time::Instant::now() + crate::state::EDGE_DELETION_SPAN;
+
+        let mut store = state.lock();
+        store.settle_clock();
+
+        let (stream_name, started) = {
+            let stream = store
+                .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
+                .map_err(lookup_error)?;
+            let stream_name = stream.stream_name.clone();
+
+            // A stream that exists but carries no edge configuration is the case
+            // `StreamEdgeConfigurationNotFoundException` is modeled for — a DIFFERENT 404
+            // from the one for a stream that does not exist, which is what lets a client
+            // tell the two apart. It is also what a caller gets once a deletion has run
+            // to completion, since past it "the edge configuration is no longer
+            // accessible".
+            let Some(edge) = stream.edge.as_mut() else {
+                return Err(
+                    DeleteEdgeConfigurationErrorModeled::StreamEdgeConfigurationNotFoundException(
+                        StreamEdgeConfigurationNotFoundException {
+                            message: Some(
+                                crate::state::EDGE_CONFIGURATION_NOT_FOUND_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            };
+
+            // "When you invoke this API, the sync status is set to DELETING. A deletion
+            // process starts … When the deletion process has completed successfully, the
+            // edge configuration is no longer accessible." So this call marks the
+            // configuration and fixes the instant its removal falls due; the removal
+            // itself is owed by the clock, which is what leaves a caller reading straight
+            // back on `DELETING`.
+            //
+            // A second delete inside that window starts no second process: the deletion
+            // already running keeps the instant it was started with, so a repeated call
+            // cannot postpone the removal it asks for.
+            let started = edge.deletes_at.is_none();
+            if started {
+                edge.sync_status = crate::state::SYNC_STATUS_DELETING.to_string();
+                // The move to a terminal SYNC status is no longer owed: the configuration
+                // is on its way out of the record, not on its way into sync.
+                edge.synced_at = None;
+                edge.deletes_at = Some(deletes_at);
+                edge.last_updated_time_millis = now_millis;
+            }
+            (stream_name, started)
+        };
+
+        // The record changed, so its optimistic-concurrency token is re-minted: a
+        // `CurrentVersion` read before this write is a stale read from here on. A repeated
+        // delete wrote nothing, so it leaves the token as it was.
+        if started {
+            store.remint_stream_version(&stream_name);
+        }
+
+        // `DeleteEdgeConfigurationOutput` models no members: the deletion is
+        // asynchronous, and how far it has got is read with `DescribeEdgeConfiguration`.
+        Ok(DeleteEdgeConfigurationOutput {})
     }
+}
+
+/// State the failure to resolve a `StreamName`/`StreamARN` pair as this service's
+/// own modeled error: a pair that does not name exactly one identifier is a bad
+/// argument (400), a well-formed identifier for no stored stream is a missing
+/// resource (404).
+fn lookup_error(error: crate::state::LookupError) -> DeleteEdgeConfigurationError {
+    match error {
+        crate::state::LookupError::NotExactlyOneIdentifier => {
+            DeleteEdgeConfigurationErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(crate::state::STREAM_IDENTIFIER_MESSAGE.to_string()),
+                },
+            )
+        }
+        crate::state::LookupError::NotFound => {
+            DeleteEdgeConfigurationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::STREAM_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+        }
+    }
+    .into()
 }
