@@ -877,7 +877,8 @@ pub fn request_region(ctx: &::smithy_server_runtime::OperationContext<'_>) -> St
 }
 
 /// Encode a `ListSubscriptions` page's resume point — the ARN of the last summary
-/// the page returned — as an opaque `nextToken`.
+/// the page returned — as an opaque `nextToken`. The ONE mint, and so the one thing
+/// [`decode_page_token`] accepts.
 pub fn encode_page_token(arn: &str) -> String {
     hex::encode(arn.as_bytes())
 }
@@ -892,12 +893,19 @@ pub fn encode_page_token(arn: &str) -> String {
 /// two hex characters per byte) instead of by what a caller sends. A token whose
 /// subscription has since been deleted is still valid: the token is a cursor into the
 /// ordered store, not a handle on a record.
+///
+/// Accepted ONLY when the token is byte for byte what [`encode_page_token`] mints for
+/// the resume point it carries, so the decoder's acceptance set is exactly the encoder's
+/// output set and nothing wider: `hex::decode` also reads spellings `hex::encode` never
+/// emits (upper-case and mixed-case digits), and those spell a token no page of this
+/// service ever handed out. Re-minting the decoded ARN and comparing is what keeps the
+/// two exact inverses, whatever the encoding becomes.
 pub fn decode_page_token(token: &str) -> Option<String> {
     if token.len() > 2 * MAX_SUBSCRIPTION_ARN_LENGTH {
         return None;
     }
     let decoded = String::from_utf8(hex::decode(token).ok()?).ok()?;
-    is_subscription_arn(&decoded).then_some(decoded)
+    (is_subscription_arn(&decoded) && encode_page_token(&decoded) == token).then_some(decoded)
 }
 
 /// The modelled maximum length of a `SubscriptionArn` (`@length(min: 1, max: 2048)`).
@@ -1108,6 +1116,8 @@ mod tests {
             &hex::encode("zzz"),
             &hex::encode("arn:aws:s3:::bucket/key"),
             &hex::encode("arn:aws:pricingplanmanager:us-east-1:000000000000:other/1"),
+            // A spelling of an issued token the one mint cannot emit.
+            &encode_page_token(&arn).to_uppercase(),
         ] {
             assert_eq!(
                 decode_page_token(forged),
