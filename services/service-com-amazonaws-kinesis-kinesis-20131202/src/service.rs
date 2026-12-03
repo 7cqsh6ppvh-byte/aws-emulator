@@ -330,7 +330,7 @@ impl<O> StatedPerOperation<O> {
 /// answers in its own envelope.
 ///
 /// The collecting half is the tree's shared one,
-/// `service_common::validation::refusing_violations_with_declared_echoes_rendering_up_to`:
+/// `service_common::validation::refusing_violations_with_declared_and_mapped_echoes_rendering_up_to`:
 /// one read of the request yields the framework's own violations (the protocol's
 /// deserializer for an absent `@required` member, `constraints::validate` over the built
 /// input) together with the echo each clause can state its value from. Nothing is re-checked
@@ -342,7 +342,9 @@ impl<O> StatedPerOperation<O> {
 /// * the COLLECTION the caller submitted where the framework stored its own `<n> items`
 ///   summary of one (`validation_message::quoting_the_submitted_collection`) — the clause a
 ///   `@length` on a list earns, which is checked on the member before the walk descends into
-///   the elements. A collection the request carried NO element in has no element to render,
+///   the elements. A MAP is one of those collections and is rendered as the entries it holds,
+///   so which kind of collection a member is does not decide whether its clause carries a
+///   value half. A collection the request carried NO element in has no element to render,
 ///   so there is nothing for its clause to state the value half from HERE: it is quoted as
 ///   the empty rendering of its kind by [`validation`], which needs no request for it.
 ///
@@ -366,7 +368,7 @@ fn stated_refusal<O: Operation>(
         quoting_the_submitted_collection, quoting_the_whole_submitted_value,
     };
     let violations: Vec<Violation> =
-        ::service_common::validation::refusing_violations_with_declared_echoes_rendering_up_to::<O>(
+        ::service_common::validation::refusing_violations_with_declared_and_mapped_echoes_rendering_up_to::<O>(
             protocol,
             req,
             submitted_batch::QUOTED_BATCH_POSITIONS,

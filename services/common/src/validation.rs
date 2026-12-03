@@ -608,6 +608,43 @@ pub fn refusing_violations_with_declared_echoes_rendering_up_to_or_unreadable<O:
         .collect())
 }
 
+/// As [`refusing_violations_with_declared_echoes_rendering_up_to`], with a MAP rendered as
+/// the entries it holds, in key order ([`rendered_map`]), instead of reported
+/// [`SubmittedEcho::Unrendered`].
+///
+/// For a service whose recordings show a clause about a COLLECTION member quoting that
+/// collection WHICHEVER kind of collection it is: a map's own `@length` is checked on the
+/// member before the walk descends into its entries, so the only rendering the framework has
+/// for it is the `<n> entries` count summary, and a clause quoting that summary states a
+/// value no caller sent. The entries answer that, for a map the same way the elements answer
+/// it for a list — which the forms above already render — so the kind of collection no longer
+/// decides whether a clause carries a value half.
+///
+/// Both ceilings are the SERVICE's, for the reason
+/// [`refusing_violations_with_declared_echoes_rendering_up_to`] states: they are read from the
+/// largest collection the model declares, so no response is sized by the request and past
+/// them the framework's own count summary stands. Everything else is that function's: the same
+/// collecting walk, the same violations, the same structure form, the same per-message echo
+/// budget.
+#[must_use]
+pub fn refusing_violations_with_declared_and_mapped_echoes_rendering_up_to<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+    max_render: usize,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let refusing = violations_in::<O>(
+        protocol,
+        req,
+        Echoes::DeclaredMappedRenderingsRenderingUpTo(max_positions, max_render),
+    );
+    refusing
+        .violations
+        .into_iter()
+        .zip(refusing.echoes)
+        .collect()
+}
+
 /// As [`refusing_violations_with_declared_echoes_over`], with the members a structure is
 /// printed over stated by the CALLER for the shapes `printed` names, instead of read off
 /// the model.
@@ -842,6 +879,10 @@ pub(crate) enum Echoes {
     /// ([`refusing_violations_with_declared_echoes_rendering_up_to`]) instead of
     /// [`MAX_RESTORED_ECHO`].
     DeclaredRenderingsRenderingUpTo(usize, usize),
+    /// As [`Self::DeclaredRenderingsRenderingUpTo`], with a MAP rendered as the entries it
+    /// holds rather than reported as a value no clause states
+    /// ([`refusing_violations_with_declared_and_mapped_echoes_rendering_up_to`]).
+    DeclaredMappedRenderingsRenderingUpTo(usize, usize),
     /// As [`Self::DeclaredRenderingsOver`], with a MAP rendered as the entries it holds, the
     /// declared members of a structure reached as a MEMBER read off the shape schemas the
     /// caller hands over, and no `@sensitive` value rendered at all
@@ -1173,6 +1214,26 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         max_positions,
                         StructureForm::EveryMemberDeclared,
                         MapForm::Unrendered,
+                        max_render,
+                        max_render,
+                        SensitiveValues::Disclosed,
+                    )
+                    .into_iter()
+                    .unzip();
+                    Refusing {
+                        violations,
+                        lists: HashMap::new(),
+                        echoes,
+                    }
+                }
+                Echoes::DeclaredMappedRenderingsRenderingUpTo(max_positions, max_render) => {
+                    let (violations, echoes) = echoed_over_rendering_up_to(
+                        violations,
+                        &input,
+                        schema,
+                        max_positions,
+                        StructureForm::EveryMemberDeclared,
+                        MapForm::Entries,
                         max_render,
                         max_render,
                         SensitiveValues::Disclosed,

@@ -17731,6 +17731,7 @@ dependencies = [
 name = "service-com-amazonaws-kinesis-kinesis-20131202"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",

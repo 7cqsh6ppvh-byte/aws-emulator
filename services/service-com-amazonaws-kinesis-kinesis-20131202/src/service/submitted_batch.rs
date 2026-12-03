@@ -8,7 +8,7 @@
 //! every member its shape declares, an unset member as `null`, a blob as the buffer it was
 //! read into — and that rendering, the walk that collects it, and the rule that restores it
 //! into the clause all live in the tree's one home for it
-//! (`service_common::validation::refusing_violations_with_declared_echoes_rendering_up_to`
+//! (`service_common::validation::refusing_violations_with_declared_and_mapped_echoes_rendering_up_to`
 //! and `service_common::validation_message::quoting_the_submitted_collection`, reached from
 //! [`super::stated_refusal`]). Two services asked how one batch is quoted must not answer
 //! differently.

@@ -77,6 +77,7 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+automod = { workspace = true }
 sha2 = { workspace = true }
 # Decodes one `application/vnd.amazon.eventstream` frame, so the enhanced fan-out suite reads
 # the frames `SubscribeToShard` answers with the way an SDK's decoder does.
