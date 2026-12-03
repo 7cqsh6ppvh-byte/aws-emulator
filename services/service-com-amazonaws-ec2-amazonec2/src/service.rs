@@ -87,6 +87,11 @@ pub mod injected_faults;
 /// [`Ec2QueryEnvelope::serialize_output`].
 pub mod recorded_response_members;
 
+/// The `tagSet` element the live EC2 wire does NOT render on a reported shape that holds no
+/// tags, left out of the body [`Ec2QueryEnvelope::serialize_output`] renders — the same seam
+/// the recorded elements above are written at, from the other side.
+pub mod empty_tag_sets;
+
 /// The resources an EC2 request ADDRESSES, as the ARNs IAM judges its action against: what
 /// [`authorization_refusal`] reads out of the request so the gate can decide an action that
 /// supports resource-level permissions.
@@ -687,9 +692,15 @@ impl ServerProtocol for Ec2QueryEnvelope {
         // ([`recorded_response_members`]): an element the model does not carry cannot be a
         // field of a generated shape, so it is written here, where the shape is, for every
         // operation that reports it.
+        //
+        // And the same seam is where an element the live wire does NOT render is left out:
+        // the `tagSet` of a reported shape that holds no tags ([`empty_tag_sets`]), which
+        // the framework's writer renders as the empty element for a tag list that is
+        // present and empty.
         let recorded = recorded_response_members::RecordedMembersRef(body, operation_name);
+        let without_empty_tag_sets = empty_tag_sets::WithoutEmptyTagSets(&recorded);
         let mut response = self.inner.serialize_output(
-            &DecimalFloatsRef(&recorded),
+            &DecimalFloatsRef(&without_empty_tag_sets),
             output_schema,
             operation_name,
             success_status,

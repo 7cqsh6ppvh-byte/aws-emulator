@@ -1022,11 +1022,16 @@ async fn an_address_reports_every_tag_it_carries() {
             reported, wanted,
             "case {case:?}: expected every tag as its own item of the list, got {described}"
         );
-        // The list is reported whether or not it holds anything, so a client that reads it
-        // finds the empty list rather than nothing at all.
-        assert!(
+        // The element is written only when the address HOLDS tags: the recorded answer for
+        // an address with none carries no `tagSet` member at all, so a client that branches
+        // on the element's presence reads "no tags" rather than an empty collection. The
+        // rule is pinned over every reported shape it holds for in
+        // `tests/all/empty_tag_sets.rs`.
+        assert_eq!(
             child(address, "tagSet").is_some(),
-            "case {case:?}: the tagSet member is reported even when empty, got {described}"
+            !tags.is_empty(),
+            "case {case:?}: the tagSet member is reported exactly when the address holds \
+             tags, got {described}"
         );
         // …and the tag keys are reachable the other way round, through the filter that
         // reads the same stored tags.

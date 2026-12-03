@@ -80,7 +80,10 @@ use ::std::collections::BTreeMap;
 
 /// The namespace every shape of this service's model lives in, so an element is only ever
 /// written onto a shape of EC2's own.
-const EC2_NAMESPACE: &str = "com.amazonaws.ec2";
+///
+/// Reached by the sibling that OMITS an element at this same seam
+/// ([`super::empty_tag_sets`]), so the two read a shape's identity the same way.
+pub(super) const EC2_NAMESPACE: &str = "com.amazonaws.ec2";
 
 /// The scope a reported VPC's DHCP option set comes from, as `dhcpOptionsSource` names it:
 /// the VPC itself, which is where every DHCP option set this store associates is associated
@@ -889,8 +892,11 @@ fn recorded_writer_for(schema: &Schema) -> Option<RecordedWriter> {
 /// shape it belongs to is the part between the two separators.
 ///
 /// What tells two members of the same NAME apart when they target different shapes, which
-/// is the one question [`recorded_writer_for`]'s name match cannot answer on its own.
-fn declaring_shape(schema: &Schema) -> Option<String> {
+/// is the one question [`recorded_writer_for`]'s name match cannot answer on its own — and
+/// the same question the sibling that OMITS an element at this seam asks of a tag-list
+/// member ([`super::empty_tag_sets`]), which is why it is reached from there rather than
+/// restated.
+pub(super) fn declaring_shape(schema: &Schema) -> Option<String> {
     schema.member_name()?;
     let id = schema.shape_id().to_string();
     let (_, qualified) = id.split_once('#')?;
