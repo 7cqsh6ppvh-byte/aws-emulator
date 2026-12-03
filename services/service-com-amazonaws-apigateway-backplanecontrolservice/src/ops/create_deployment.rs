@@ -183,6 +183,22 @@ pub fn canary_needs_stage_name(stage_name: Option<&str>) -> String {
     )
 }
 
+/// The `BadRequestException` message for a canary release deployment whose `stageName` names
+/// a stage the API does not have yet.
+///
+/// A canary is "settings for the canary deployment" of a stage (`Stage$canarySettings`) — a
+/// share of that stage's traffic — so the stage has to exist before a deployment can put a
+/// canary on it, which is what this sentence states. It belongs to the same
+/// `Invalid deployment content specified.` family as [`canary_needs_stage_name`]: the content
+/// of the deployment is what is wrong, and the only variable part is the `stageName` the
+/// request asked for.
+pub fn canary_stage_must_already_exist(stage_name: &str) -> String {
+    format!(
+        "Invalid deployment content specified.Stage {stage_name} must already be created \
+         before making a canary release deployment"
+    )
+}
+
 /// Refuse a request whose caller-sized members would grow the store past a bound.
 ///
 /// Called BEFORE the store lock is taken, so an over-sized request never reaches the
@@ -402,16 +418,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // API Gateway's published per-API stage quota.
             // A canary is configured ON a stage, and the deployment it serves is the one
             // the canary's share of that stage's traffic reaches, so the `stageName` a
-            // canary release deployment names has to be a stage the API HAS. A `stageName`
-            // the REQUEST supplies that names no stage of the addressed API is a bad INPUT
-            // to the call rather than a report that the resource being created was not
-            // found, and it is stated with this service's one sentence for a stage
-            // identifier that names no record (`crate::state::NO_SUCH_STAGE`), which every
-            // operation taking such a value answers with. Deploying to a stage the API does
-            // not have yet is what the same call WITHOUT `canarySettings` does.
+            // canary release deployment names has to be a stage the API already HAS: a
+            // canary release deployment does not CREATE the stage it is a share of the
+            // traffic of. A `stageName` naming no stage of the addressed API is therefore
+            // refused as the deployment CONTENT it is — the sentence states the rule and
+            // names the stage the request asked for ([`canary_stage_must_already_exist`]) —
+            // rather than as a stage identifier that resolves to nothing. Deploying to a
+            // stage the API does not have yet is what the same call WITHOUT `canarySettings`
+            // does.
             let canary_stage = input.canary_settings.as_ref().and(stage_name.as_deref());
-            if canary_stage.is_some_and(|stage_name| !api.stages.contains_key(stage_name)) {
-                return Err(bad_request(crate::state::NO_SUCH_STAGE.to_string()));
+            if let Some(stage_name) =
+                canary_stage.filter(|stage_name| !api.stages.contains_key(*stage_name))
+            {
+                return Err(bad_request(canary_stage_must_already_exist(stage_name)));
             }
             let creates_stage = stage_name
                 .as_deref()

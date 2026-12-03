@@ -365,25 +365,18 @@ fn patch_cache_ttl(current: &mut i32, patch: &Patch) -> Result<(), PatchFailure>
 /// account can have raised, so no maximum is a contract and only those rules are refusals.
 const INVALID_THROTTLING_SETTING: &str = "Invalid throttling setting";
 
-/// How API Gateway refuses an access log `format` that identifies the request by neither
-/// identifier of it.
+/// How API Gateway refuses an access log `format` that breaks one of the rules the member
+/// publishes.
 ///
-/// Both the REQUIREMENT and the sentence are the tree's one statement of them
-/// (`::service_common::api_gateway_access_logs`): both API Gateway planes configure the same
-/// `AccessLogSettings`, so one format cannot be required to name different variables by each
-/// of them, and the sentence's only variable part is the REJECTED format between single
-/// quotes — the value the patch operation carried, written out exactly as the caller wrote it
-/// so the caller can see which of its formats was refused.
-fn access_log_format_refused(format: &str) -> String {
-    ::service_common::api_gateway_access_logs::format_must_identify_the_request(format)
-}
-
-/// Whether `format` identifies the request, read through that same shared statement of the
-/// requirement
-/// (`::service_common::api_gateway_access_logs::identifies_the_request`): an identifier named
-/// as a REFERENCE rather than as the prefix of a longer member name.
-fn identifies_the_request(format: &str) -> bool {
-    ::service_common::api_gateway_access_logs::identifies_the_request(format)
+/// Both the RULES and their sentences are the tree's one statement of them
+/// (`::service_common::api_gateway_access_logs::accepted_format`): both API Gateway planes
+/// configure the same `AccessLogSettings`, so one format cannot be held to different rules —
+/// the published quota on its length, the single line its text is, and the identifier of the
+/// request it names — by each of them.
+///
+/// `Err` carries the `BadRequestException` message, and the stage keeps the format it had.
+fn accepted_access_log_format(format: &str) -> Result<(), String> {
+    ::service_common::api_gateway_access_logs::accepted_format(format)
 }
 
 /// The sentence API Gateway refuses an `op` a stage supports no path for with.
@@ -1027,18 +1020,26 @@ fn apply_access_log_patch(entry: &mut StageEntry, patch: &Patch) -> Result<(), P
             if matches!(patch.op, PatchOpKind::Remove) && nested.tokens.len() == 1 {
                 return remove_method_setting(entry, patch);
             }
-            patch_optional_string(&mut settings.format, &nested, MAX_STRING_CHARS)?;
-            // From `AccessLogSettings$format`: "The format must include at least
-            // $context.requestId." EITHER identifier of the request satisfies it, named as a
-            // reference rather than as the prefix of a longer member
-            // ([`identifies_the_request`]), and the refusal names them all
-            // ([`access_log_format_refused`]), so the caller is told the whole rule rather
-            // than one half of it.
-            if let Some(format) = &settings.format {
-                if !identifies_the_request(format) {
-                    return Err(PatchFailure::BadRequest(access_log_format_refused(format)));
-                }
+            // Every rule the format publishes is decided on the value the patch CARRIES,
+            // before it is applied: a refused patch leaves the stage's stored format exactly
+            // as it was, and the caller is told in the service's own sentence for the rule it
+            // broke rather than in a store guard's ([`accepted_access_log_format`]). The
+            // bound the store is held to IS that rule, so the member is applied under the
+            // published quota rather than under this service's generic string guard. A
+            // pointer reaching PAST the format names no value of the member, so it is
+            // refused as the path it is before any value is read.
+            nested.require_single_valued()?;
+            if matches!(nested.op, PatchOpKind::Add | PatchOpKind::Replace)
+                && !nested.unsets_member()
+            {
+                accepted_access_log_format(nested.require_value()?)
+                    .map_err(PatchFailure::BadRequest)?;
             }
+            patch_optional_string(
+                &mut settings.format,
+                &nested,
+                ::service_common::api_gateway_access_logs::MAX_FORMAT_CHARACTERS,
+            )?;
         }
         _ => return Err(patch.unsupported_path()),
     }

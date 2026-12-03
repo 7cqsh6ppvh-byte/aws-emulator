@@ -107,7 +107,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use super::put_integration::MAX_TEMPLATE_CHARS;
+use super::put_integration::MAX_TEMPLATE_BYTES;
 use super::put_integration_response::{
     invalid_integration_response_mapping, is_integration_response_mapping_value,
 };
@@ -188,13 +188,14 @@ fn apply_patch(
         // verbatim — nothing in the model constrains its text.
         "responseTemplates" => {
             let content_type = crate::state::bounded_map_key(patch, 1)?;
+            super::put_integration::bound_patched_template(patch)?;
             let mut templates = crate::state::ordered_map(entry.response_templates.take());
             patch_string_map(
                 &mut templates,
                 patch,
                 content_type,
                 MAX_COLLECTION_ENTRIES,
-                MAX_TEMPLATE_CHARS,
+                MAX_TEMPLATE_BYTES,
             )?;
             entry.response_templates = crate::state::stored_map(templates);
             Ok(())

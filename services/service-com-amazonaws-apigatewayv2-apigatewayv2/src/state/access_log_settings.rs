@@ -11,13 +11,15 @@
 //!
 //! Two rules decided from the REQUEST alone, each about one member:
 //!
-//! * the `Format` has to identify the request: "the format must include at least
-//!   $context.requestId" (`AccessLogSettings$Format`), and API Gateway accepts EITHER
-//!   identifier of the request in its place — the shared reading of which variables those are
-//!   ([`::service_common::api_gateway_access_logs::identifies_the_request`]), so the REST
-//!   plane of API Gateway and this one cannot require different things of one format. It is
-//!   also held to the length the SERVICE stores a format up to, which is the one rule of this
-//!   member the model does not carry and lives in [`super::access_log_format`];
+//! * the `Format` has to be a format a stage can be configured from: at most the characters
+//!   API Gateway's published quota admits — the one rule of this member the model does not
+//!   carry, which lives in [`super::access_log_format`] — with its TEXT a SINGLE line ("A
+//!   single line format of the access logs of data"), identifying the request ("the format
+//!   must include at least $context.requestId", `AccessLogSettings$Format`, which API Gateway
+//!   satisfies with EITHER identifier of the request). The shared statement of those rules
+//!   ([`::service_common::api_gateway_access_logs::accepted_format`]) is what both the REST
+//!   plane of API Gateway and this one decide them by, so neither can require different things
+//!   of one format;
 //! * the `DestinationArn` has to be an ARN: "the ARN of the CloudWatch Logs log group to
 //!   receive access logs" (`AccessLogSettings$DestinationArn`), so a value that is not one —
 //!   a bare log group name, say — names no destination at all.
@@ -39,20 +41,17 @@ use super::*;
 /// instead ([`::service_common::api_gateway_access_logs::REQUEST_IDENTIFIER_VARIABLES`]).
 pub const REQUIRED_ACCESS_LOG_CONTEXT_VARIABLE: &str = "$context.requestId";
 
-/// How this service refuses `AccessLogSettings` whose `Format` identifies the request by
-/// neither identifier.
+/// How this service refuses `AccessLogSettings` whose `Format` breaks one of the rules the
+/// member publishes.
 ///
 /// The fixed text is `The following errors are found in Access Log Format: ` followed by the
-/// one sentence both API Gateway planes word that requirement in
-/// ([`::service_common::api_gateway_access_logs::format_must_identify_the_request`]), whose
-/// own only variable part is the REJECTED format between single quotes — the value the
-/// request carried, written out exactly as the caller wrote it, so the caller can see which
-/// of its formats was refused.
-fn access_log_format_refused(format: &str) -> String {
-    format!(
-        "{ACCESS_LOG_FORMAT_ERRORS_PREFIX}{}",
-        ::service_common::api_gateway_access_logs::format_must_identify_the_request(format)
-    )
+/// one sentence both API Gateway planes word the broken rule in
+/// ([`::service_common::api_gateway_access_logs::accepted_format`]) — the published quota on
+/// the format's length, the single line its text is, or the identifier of the request it names,
+/// whose own only variable part is the REJECTED format between single quotes, written out
+/// exactly as the caller wrote it so the caller can see which of its formats was refused.
+fn access_log_format_refused(stated: &str) -> String {
+    format!("{ACCESS_LOG_FORMAT_ERRORS_PREFIX}{stated}")
 }
 
 /// The clause this service states the errors found in an access log format under, which every
@@ -70,13 +69,14 @@ pub(super) const ACCESS_LOG_FORMAT_ERRORS_PREFIX: &str = "The following errors a
 /// `Ok(())` or the message for the operation's `BadRequestException`.
 pub fn validate_access_log_settings(settings: &wire::AccessLogSettings) -> Result<(), String> {
     if let Some(format) = settings.format.as_ref() {
-        // The length the service stores a format up to is weighed FIRST: it is a property of
-        // the whole value, so a format past it is refused whatever it says
-        // ([`super::access_log_format`]).
+        // The length is weighed FIRST: it is a property of the whole value, so a format past
+        // it is refused whatever it says ([`super::access_log_format`], which carries this
+        // plane's wording of that bound). Every rule the member publishes is then weighed
+        // through the tree's one statement of them, under the clause this service reports an
+        // error found in a format under.
         super::access_log_format::validate_access_log_format_length(format)?;
-        if !::service_common::api_gateway_access_logs::identifies_the_request(format) {
-            return Err(access_log_format_refused(format));
-        }
+        ::service_common::api_gateway_access_logs::accepted_format(format)
+            .map_err(|stated| access_log_format_refused(&stated))?;
     }
     if let Some(destination) = carried_destination(settings) {
         // "The ARN of the CloudWatch Logs log group to receive access logs"
@@ -307,6 +307,49 @@ mod tests {
             assert_eq!(
                 pointed, *group,
                 "case {case:?}: expected the destination group {group:?}, got {pointed:?}"
+            );
+        }
+    }
+
+    /// RULE: the rules a format is held to are the ones both planes share, so a format past
+    /// the published quota, or one whose text is broken over more than one line, is refused
+    /// here too, under this service's own clause.
+    #[test]
+    fn a_format_is_held_to_the_quota_and_to_being_a_single_line() {
+        use ::service_common::api_gateway_access_logs::{
+            format_must_be_a_single_line, format_too_long, MAX_FORMAT_CHARACTERS,
+        };
+
+        /// A format of exactly `characters` characters that identifies the request. The
+        /// identifier is followed by a space, because a reference ends where its member name
+        /// does: padding run straight onto it would spell a longer name.
+        fn padded(characters: usize) -> String {
+            let mut format = format!("{REQUIRED_ACCESS_LOG_CONTEXT_VARIABLE} ");
+            while format.chars().count() < characters {
+                format.push('x');
+            }
+            format
+        }
+        let broken = format!("{REQUIRED_ACCESS_LOG_CONTEXT_VARIABLE}\n$context.status");
+        // (case, the format, the message it earns, if any)
+        let rows: Vec<(&str, String, Option<String>)> = vec![
+            ("a format at the quota", padded(MAX_FORMAT_CHARACTERS), None),
+            (
+                "a format one past the quota",
+                padded(MAX_FORMAT_CHARACTERS + 1),
+                Some(access_log_format_refused(&format_too_long())),
+            ),
+            (
+                "a format broken over two lines",
+                broken,
+                Some(access_log_format_refused(&format_must_be_a_single_line())),
+            ),
+        ];
+        for (case, format, expected) in rows {
+            let got = validate_access_log_settings(&settings(None, Some(&format))).err();
+            assert_eq!(
+                got, expected,
+                "case {case:?}: expected {expected:?}, got {got:?}"
             );
         }
     }

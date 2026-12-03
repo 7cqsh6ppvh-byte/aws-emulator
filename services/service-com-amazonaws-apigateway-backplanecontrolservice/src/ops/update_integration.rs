@@ -162,7 +162,7 @@
 use super::types::*;
 
 use super::put_integration::{
-    complete_integration, validate_integration, MAX_TEMPLATE_CHARS, PASSTHROUGH_BEHAVIORS,
+    complete_integration, validate_integration, MAX_TEMPLATE_BYTES, PASSTHROUGH_BEHAVIORS,
 };
 use super::put_method::method_key;
 use crate::state::{
@@ -312,13 +312,14 @@ fn apply_patch(entry: &mut GetIntegrationOutput, patch: &Patch) -> Result<(), Pa
         // plain member string — the bound `PutIntegration` applies to the same value.
         "requestTemplates" => {
             let content_type = crate::state::bounded_map_key(patch, 1)?;
+            super::put_integration::bound_patched_template(patch)?;
             let mut templates = crate::state::ordered_map(entry.request_templates.take());
             patch_string_map(
                 &mut templates,
                 patch,
                 content_type,
                 MAX_COLLECTION_ENTRIES,
-                MAX_TEMPLATE_CHARS,
+                MAX_TEMPLATE_BYTES,
             )?;
             entry.request_templates = crate::state::stored_map(templates);
             Ok(())

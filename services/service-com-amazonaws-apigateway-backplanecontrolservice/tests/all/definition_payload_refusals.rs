@@ -562,9 +562,10 @@ async fn a_body_the_reader_could_not_finish_is_refused_as_no_document() {
 /// own `BadRequestException` and stores nothing, however it was imported.
 ///
 /// The guards are `crate::state::MAX_COLLECTION_ENTRIES` (entries of a caller-sized map or
-/// list) and `crate::ops::put_integration::MAX_TEMPLATE_CHARS` (one mapping template), which
-/// is what `PutMethod`, `PutMethodResponse` and `PutIntegration` bound the same members by,
-/// and which this test reads from the crate rather than re-typing.
+/// list) and `crate::ops::put_integration::MAX_TEMPLATE_BYTES` (API Gateway's published quota
+/// for one mapping template), which is what `PutMethod`, `PutMethodResponse` and
+/// `PutIntegration` bound the same members by, and which this test reads from the crate rather
+/// than re-typing.
 /// The rows differ along WHICH member of the operation is over its bound — the method's
 /// request parameters, a response's headers, an integration's request templates, one
 /// template's length — and the served rows are the same documents exactly AT each bound,
@@ -573,7 +574,9 @@ async fn a_body_the_reader_could_not_finish_is_refused_as_no_document() {
 async fn an_imported_operation_is_bounded_like_the_operations_that_write_it_one_at_a_time() {
     // The guards themselves, imported rather than re-typed, so a row at the bound is at the
     // bound the code enforces.
-    use service_com_amazonaws_apigateway_backplanecontrolservice::ops::put_integration::MAX_TEMPLATE_CHARS;
+    use service_com_amazonaws_apigateway_backplanecontrolservice::ops::put_integration::{
+        MAX_TEMPLATE_BYTES, TEMPLATE_TOO_LARGE,
+    };
     use service_com_amazonaws_apigateway_backplanecontrolservice::state::MAX_COLLECTION_ENTRIES as MAX_ENTRIES;
 
     /// An OpenAPI 3 document declaring one GET operation with `parameters` header
@@ -618,27 +621,35 @@ async fn an_imported_operation_is_bounded_like_the_operations_that_write_it_one_
     let (api, _root) = create_api(&gateway, "definition-guards").await;
     let before = api_count(&gateway, "before the refusals").await;
 
-    // (case, document) — each one member past its bound, the rest at or under it.
-    let refused: Vec<(String, String)> = vec![
+    // (case, document, the fixed text its refusal states) — each document is one member past
+    // its bound, the rest at or under it. A bound this emulator sets as a resource guard is
+    // stated in its own words, naming the bound it broke; the one bound API GATEWAY publishes
+    // — a single mapping template's size — is stated in API Gateway's own sentence, the same
+    // one `PutIntegration` answers a template past it with.
+    let refused: Vec<(String, String, &str)> = vec![
         (
             format!("{} request parameters", MAX_ENTRIES + 1),
             definition("too many parameters", MAX_ENTRIES + 1, 0, 0, 0),
+            "at most",
         ),
         (
             format!("{} response headers", MAX_ENTRIES + 1),
             definition("too many headers", 0, MAX_ENTRIES + 1, 0, 0),
+            "at most",
         ),
         (
             format!("{} request templates", MAX_ENTRIES + 1),
             definition("too many templates", 0, 0, MAX_ENTRIES + 1, 1),
+            "at most",
         ),
         (
-            format!("a request template of {} characters", MAX_TEMPLATE_CHARS + 1),
-            definition("an oversized template", 0, 0, 1, MAX_TEMPLATE_CHARS + 1),
+            format!("a request template of {} bytes", MAX_TEMPLATE_BYTES + 1),
+            definition("an oversized template", 0, 0, 1, MAX_TEMPLATE_BYTES + 1),
+            TEMPLATE_TOO_LARGE,
         ),
     ];
 
-    for (case, body) in &refused {
+    for (case, body, states) in &refused {
         let imported = import_rest_api(&gateway, body).await;
         assert_eq!(
             imported.status, 400,
@@ -653,9 +664,9 @@ async fn an_imported_operation_is_bounded_like_the_operations_that_write_it_one_
         );
         let stated = message(&imported, case);
         assert!(
-            stated.contains("at most"),
-            "case ImportRestApi with {case}: expected a refusal naming the bound it broke, \
-             got {stated:?}"
+            stated.contains(states),
+            "case ImportRestApi with {case}: expected a refusal stating {states:?}, got \
+             {stated:?}"
         );
         let put = gateway
             .call_raw("PUT", &format!("/restapis/{api}?mode=overwrite"), body)
@@ -690,8 +701,8 @@ async fn an_imported_operation_is_bounded_like_the_operations_that_write_it_one_
             definition("templates at the bound", 0, 0, MAX_ENTRIES, 1),
         ),
         (
-            format!("a request template of {MAX_TEMPLATE_CHARS} characters"),
-            definition("a template at the bound", 0, 0, 1, MAX_TEMPLATE_CHARS),
+            format!("a request template of {MAX_TEMPLATE_BYTES} bytes"),
+            definition("a template at the bound", 0, 0, 1, MAX_TEMPLATE_BYTES),
         ),
     ];
     for (case, body) in &served {

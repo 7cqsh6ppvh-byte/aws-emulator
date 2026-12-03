@@ -147,17 +147,21 @@ use crate::state::{MethodEntry, ResourceEntry, RestApiEntry};
 use super::create_resource::child_path;
 use super::create_rest_api::ROOT_RESOURCE_PATH;
 
-/// Emulator resource guard, NOT an AWS quota: the largest API definition this emulator
-/// reads.
+/// The largest API definition `ImportRestApi` and `PutRestApi` read: the 6 MB API Gateway
+/// publishes as the maximum size of an API definition file, which the `body` member states
+/// ("The maximum size of the API definition file is 6MB").
 ///
-/// The `body` member documents AWS's own limit as 6MB ("The maximum size of the API
-/// definition file is 6MB"), but an API here holds at most
-/// [`crate::state::MAX_RESOURCES_PER_API`] resources, so a definition past this cannot be
-/// imported in full anyway. Bounding the BODY is also what bounds the work the readers
-/// below do: once aliases are refused (see [`DefinitionBuilder`]) a definition's parsed
-/// tree is linear in the bytes it was written in, so a request's parse cost is bounded by
-/// this constant rather than by what the document says.
-const MAX_DEFINITION_BYTES: usize = 1024 * 1024;
+/// A definition AT this size is one the service imports, so the bound refuses only what is
+/// past it. Bounding the BODY is also what bounds the work the readers below do: once aliases
+/// are refused (see [`DefinitionBuilder`]) a definition's parsed tree is linear in the bytes
+/// it was written in, so a request's parse cost is bounded by this constant rather than by
+/// what the document says.
+pub const MAX_DEFINITION_BYTES: usize = 6 * 1024 * 1024;
+
+/// How API Gateway refuses a `body` past [`MAX_DEFINITION_BYTES`]: entirely fixed text,
+/// naming neither the limit nor the length the request carried. No API is created and no
+/// existing API is modified.
+pub const DEFINITION_TOO_LARGE: &str = "Body length exceeds maximum import size.";
 
 /// The most nodes one parsed definition may hold.
 ///
@@ -1108,10 +1112,7 @@ pub fn parse_definition(body: &[u8], scope: &ImportScope) -> Result<ImportedDefi
         return Err(EMPTY_DEFINITION.to_string());
     }
     if body.len() > MAX_DEFINITION_BYTES {
-        return Err(format!(
-            "body may be at most {MAX_DEFINITION_BYTES} bytes, got {}",
-            body.len()
-        ));
+        return Err(DEFINITION_TOO_LARGE.to_string());
     }
     // Bytes that are not text are a body no reader could parse in either spelling; which
     // refusal in front of the reading that earns is settled over what of the body IS text,
@@ -2920,7 +2921,6 @@ pub fn bound_definition(definition: &ImportedDefinition) -> Result<(), String> {
 /// [`bound_definition`], before the store lock is taken, so an over-sized definition never
 /// reaches the records.
 fn bound_imported_method(method: &MethodEntry) -> Result<(), String> {
-    use super::put_integration::MAX_TEMPLATE_CHARS;
     use crate::state::{bound_chars, bound_entries, MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS};
 
     // What `PutMethod` bounds on the method itself.
@@ -3033,7 +3033,7 @@ fn bound_imported_method(method: &MethodEntry) -> Result<(), String> {
         bound_entries("requestTemplates", templates.len(), MAX_COLLECTION_ENTRIES)?;
         for (key, value) in templates {
             bound_chars("a requestTemplates key", key, MAX_STRING_CHARS)?;
-            bound_chars("a requestTemplates value", value, MAX_TEMPLATE_CHARS)?;
+            super::put_integration::bound_template(value)?;
         }
     }
     if let Some(parameters) = &integration.cache_key_parameters {
@@ -3080,7 +3080,7 @@ fn bound_imported_method(method: &MethodEntry) -> Result<(), String> {
             bound_entries("responseTemplates", templates.len(), MAX_COLLECTION_ENTRIES)?;
             for (key, value) in templates {
                 bound_chars("a responseTemplates key", key, MAX_STRING_CHARS)?;
-                bound_chars("a responseTemplates value", value, MAX_TEMPLATE_CHARS)?;
+                super::put_integration::bound_template(value)?;
             }
         }
     }

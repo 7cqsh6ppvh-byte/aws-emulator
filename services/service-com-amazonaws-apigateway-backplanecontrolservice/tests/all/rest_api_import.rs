@@ -755,8 +755,10 @@ async fn a_body_that_is_not_an_api_definition_is_refused_and_changes_nothing() {
     );
 }
 
-/// Emulator resource guard (`put_rest_api.rs`): the largest definition the import reads.
-const MAX_DEFINITION_BYTES: usize = 1024 * 1024;
+/// The largest definition the import reads: API Gateway's published API-definition import
+/// size, read off the crate (`put_rest_api.rs`'s `MAX_DEFINITION_BYTES`) rather than restated,
+/// so the row below sends a body past exactly what the code admits.
+use service_com_amazonaws_apigateway_backplanecontrolservice::ops::put_rest_api::MAX_DEFINITION_BYTES;
 
 #[tokio::test]
 async fn a_definition_built_to_explode_the_parse_is_refused_and_changes_nothing() {

@@ -444,22 +444,55 @@ pub fn missing_vpc_link_connection_id() -> String {
     )
 }
 
-/// API Gateway's published quota for the size of ONE mapping template: 300 KB. A template
-/// this long is one the service accepts and evaluates, so nothing that stores or renders a
-/// template may refuse it for its size.
-pub const PUBLISHED_TEMPLATE_QUOTA_BYTES: usize = 300 * 1024;
-
-/// Emulator resource guard, NOT an AWS quota: the longest single mapping template this
-/// emulator stores for one content type.
+/// API Gateway's published quota for the size of ONE mapping template: 300 KB. A template at
+/// that size is one the service saves and evaluates; one PAST it is a resource too large to
+/// save ([`TEMPLATE_TOO_LARGE`]).
 ///
-/// It sits ABOVE [`PUBLISHED_TEMPLATE_QUOTA_BYTES`], because the quota is not where API
-/// Gateway stops: a template past it is still stored and still evaluated, so a guard AT the
-/// quota would refuse a template the service accepts. It bounds the store without refusing a
-/// realistic template — and it is also what the renderer's own output guard is derived from
-/// ([`crate::service::mapping_template`]), so every template that can be STORED can be
-/// RENDERED, whichever plane stored it (the v2 control plane stores the same
-/// `TemplateMap` values under no bound of its own).
-pub const MAX_TEMPLATE_CHARS: usize = 2 * PUBLISHED_TEMPLATE_QUOTA_BYTES;
+/// It is a SIZE, so it bounds the bytes a template is written in rather than the characters it
+/// spells — a template of multi-byte text reaches it sooner than one of ASCII — which is what
+/// [`bound_template`] measures.
+pub const MAX_TEMPLATE_BYTES: usize = 300 * 1024;
+
+/// The `BadRequestException` message API Gateway refuses a resource whose mapping template is
+/// past [`MAX_TEMPLATE_BYTES`] with: entirely fixed text — no request value appears in it —
+/// naming the parts of a resource a caller can make smaller.
+pub const TEMPLATE_TOO_LARGE: &str = "The resource being saved is too large. Consider reducing \
+                                      the number of modeled parameters, the number of response \
+                                      mappings, or perhaps the size of your VTL templates if \
+                                      used.";
+
+/// Refuse a mapping template past the published quota, whichever member of whichever resource
+/// carries it.
+///
+/// A mapping template is "a map of Velocity templates" keyed by content type
+/// (`Integration$requestTemplates`, `IntegrationResponse$responseTemplates`), and API Gateway
+/// publishes ONE quota for a single template, so every operation that saves one — on an
+/// integration, on an integration response, written one at a time or imported as part of a
+/// definition — holds it to this bound and words the refusal the same way. A refused request
+/// leaves the record's templates as they were.
+pub fn bound_template(template: &str) -> Result<(), String> {
+    if template.len() > MAX_TEMPLATE_BYTES {
+        return Err(TEMPLATE_TOO_LARGE.to_string());
+    }
+    Ok(())
+}
+
+/// [`bound_template`] for a patch that writes ONE entry of a template map.
+///
+/// The value the patch carries is held to the quota BEFORE the patch is applied, so a refused
+/// patch leaves the record's templates exactly as they were and the caller is told in API
+/// Gateway's own sentence rather than in a store guard's. An op that sets no value
+/// ([`crate::state::Patch::unsets_member`]) drops the entry and carries no template to bound.
+pub fn bound_patched_template(
+    patch: &crate::state::Patch,
+) -> Result<(), crate::state::PatchFailure> {
+    use crate::state::{PatchFailure, PatchOpKind};
+
+    if matches!(patch.op, PatchOpKind::Add | PatchOpKind::Replace) && !patch.unsets_member() {
+        bound_template(patch.require_value()?).map_err(PatchFailure::BadRequest)?;
+    }
+    Ok(())
+}
 
 /// Refuse a request whose caller-sized members would grow the store past a bound.
 ///
@@ -492,7 +525,7 @@ fn bound_input(input: &PutIntegrationInput) -> Result<(), String> {
         bound_entries("requestTemplates", templates.len(), MAX_COLLECTION_ENTRIES)?;
         for (key, value) in templates {
             bound_chars("a requestTemplates key", key, MAX_STRING_CHARS)?;
-            bound_chars("a requestTemplates value", value, MAX_TEMPLATE_CHARS)?;
+            bound_template(value)?;
         }
     }
     if let Some(parameters) = &input.cache_key_parameters {

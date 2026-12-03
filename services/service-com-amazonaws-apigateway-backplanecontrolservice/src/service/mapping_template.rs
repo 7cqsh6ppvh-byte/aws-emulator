@@ -176,7 +176,7 @@ impl Overrides {
 
 /// Emulator resource guard, NOT an AWS quota: the largest body one template renders to.
 ///
-/// A template is at most [`crate::ops::put_integration::MAX_TEMPLATE_CHARS`] and each
+/// A template is at most [`crate::ops::put_integration::MAX_TEMPLATE_BYTES`] and each
 /// reference in it stands for a value of the call, so the rendering is bounded by the
 /// PRODUCT of how many references a developer stored and how large the payload one of them
 /// names is — which is what this caps, rather than either factor alone. A small multiple of
@@ -189,7 +189,7 @@ impl Overrides {
 /// is always one it can RENDER: a ceiling below the longest stored template would refuse a
 /// configuration the service accepted, which reaches the caller as the gateway's own failure
 /// for a call the api is configured to serve.
-const MAX_RENDERED_BYTES: usize = 8 * crate::ops::put_integration::MAX_TEMPLATE_CHARS;
+const MAX_RENDERED_BYTES: usize = 8 * crate::ops::put_integration::MAX_TEMPLATE_BYTES;
 
 /// Emulator resource guard, NOT an AWS quota: the work one rendering may do, counted in the
 /// bytes it READS.

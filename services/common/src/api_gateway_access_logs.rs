@@ -22,6 +22,13 @@
 //! has no value for as. A record is therefore always a complete line: a format naming a
 //! variable this emulator does not produce still identifies the request it is about.
 //!
+//! # What a format has to say
+//!
+//! A format a stage is configured from is held to three rules, decided once for both planes
+//! ([`accepted_format`]): it is at most [`MAX_FORMAT_CHARACTERS`] characters long, its text is
+//! a SINGLE line ("A single line format of the access logs of data"), and it identifies the
+//! request each record is about ("the format must include at least `$context.requestId`").
+//!
 //! # Where a record is written
 //!
 //! `destinationArn` names a log group, and a record is one log event in it, written through
@@ -140,6 +147,92 @@ pub fn identifies_the_request(format: &str) -> bool {
                 .is_none_or(|next| !next.is_ascii_alphanumeric() && next != '_')
         })
     })
+}
+
+/// The longest access log format API Gateway configures a stage from: 3000 characters, the
+/// stage quota API Gateway publishes for the access log format.
+///
+/// It is counted in CHARACTERS of the format, not in the bytes it is encoded in — see
+/// [`format_length`].
+pub const MAX_FORMAT_CHARACTERS: usize = 3000;
+
+/// How long `format` is for [`MAX_FORMAT_CHARACTERS`]: its length in UTF-16 code units, which
+/// is the character count API Gateway holds the quota against.
+///
+/// A format is text, so its length is not the number of bytes it is encoded in: an
+/// `$context` reference written beside non-ASCII literal text costs what it spells rather
+/// than what UTF-8 takes for it. A character outside the Basic Multilingual Plane counts as
+/// the TWO code units it is made of, which is the length the service measures the format at.
+#[must_use]
+pub fn format_length(format: &str) -> usize {
+    format.encode_utf16().count()
+}
+
+/// How API Gateway refuses a format longer than [`MAX_FORMAT_CHARACTERS`].
+///
+/// Fixed text whose only variable part is the limit itself, so the sentence and the bound it
+/// states can never disagree.
+#[must_use]
+pub fn format_too_long() -> String {
+    format!("Access log format must be less than or equal to {MAX_FORMAT_CHARACTERS} characters")
+}
+
+/// `Ok(())`, or [`format_too_long`] for a format past [`MAX_FORMAT_CHARACTERS`].
+///
+/// The quota on its own, for a plane that weighs the LENGTH of a format before anything the
+/// format says — it is a property of the whole value, so a format past the quota is refused
+/// whatever it says.
+pub fn format_within_the_quota(format: &str) -> Result<(), String> {
+    if format_length(format) > MAX_FORMAT_CHARACTERS {
+        return Err(format_too_long());
+    }
+    Ok(())
+}
+
+/// The character that breaks a line of text into two; see [`format_is_a_single_line`].
+const LINE_FEED: char = '\n';
+
+/// Whether the TEXT of `format` is ONE line, as `AccessLogSettings$format` states the member
+/// is ("A single line format of the access logs of data").
+///
+/// A record is one line, so a format whose text carries a LINE BREAK would write a record
+/// split across lines: it is not a format at all, whatever it says. The whitespace that merely
+/// SURROUNDS the format is not part of its text — a format written with a line feed at an end
+/// is still the one line its text spells, which is what API Gateway stores (a recorded call
+/// carrying such a format is served) — so the rule is decided on the format without it.
+#[must_use]
+pub fn format_is_a_single_line(format: &str) -> bool {
+    !format.trim().contains(LINE_FEED)
+}
+
+/// How API Gateway refuses a format whose text is not one line.
+///
+/// Fixed text stating the rule the member publishes, in the member's own words, and nothing of
+/// the rejected value: its text carries the line break that was rejected, so quoting it back
+/// would be the refusal writing the very break it refuses.
+#[must_use]
+pub fn format_must_be_a_single_line() -> String {
+    "Access log format must be a single line".to_string()
+}
+
+/// Every rule an access log `format` a stage is configured from has to satisfy, in the order
+/// API Gateway decides them: it is at most [`MAX_FORMAT_CHARACTERS`] long, its text is a single
+/// line, and it identifies the request its records are about.
+///
+/// Both API Gateway planes configure the same `AccessLogSettings`, so one format cannot be
+/// held to different rules by each of them; a plane that wraps a refusal in a clause of its
+/// own does so around the whole sentence.
+///
+/// `Ok(())`, or the message for that plane's `BadRequestException`.
+pub fn accepted_format(format: &str) -> Result<(), String> {
+    format_within_the_quota(format)?;
+    if !format_is_a_single_line(format) {
+        return Err(format_must_be_a_single_line());
+    }
+    if !identifies_the_request(format) {
+        return Err(format_must_identify_the_request(format));
+    }
+    Ok(())
 }
 
 /// The sentence API Gateway states the requirement [`identifies_the_request`] decides in,
@@ -338,6 +431,137 @@ mod tests {
             assert_eq!(
                 got, expected,
                 "case {case:?}: expected {expected:?}, got {got:?}"
+            );
+        }
+    }
+
+    /// RULE: a format is accepted up to the published quota, counted in characters, as long
+    /// as its text is a single line that names an identifier of the request; past the quota,
+    /// broken over more than one line, or naming no identifier, it earns the sentence that
+    /// states the rule it broke.
+    #[test]
+    fn a_format_is_accepted_up_to_the_quota_as_one_line_identifying_the_request() {
+        /// The identifier every row's format carries, so a row is judged on the rule it is
+        /// about rather than on the identifier requirement.
+        const IDENTIFIER: &str = "$context.requestId";
+        /// A format of exactly `characters` code units: the identifier, then `filler`
+        /// repeated to fill the rest. The identifier is followed by a space, because a
+        /// reference ends where its member name does: filler run straight onto it would
+        /// spell a longer name and name no identifier at all.
+        fn padded(characters: usize, filler: char) -> String {
+            let mut format = format!("{IDENTIFIER} ");
+            while format_length(&format) + filler.len_utf16() <= characters {
+                format.push(filler);
+            }
+            while format_length(&format) < characters {
+                format.push('x');
+            }
+            format
+        }
+        // The rows differ along what the rule generalises over: the format's LENGTH (well
+        // under the quota, one short of it, exactly at it, one past it, well past it),
+        // whether its characters are ASCII, outside ASCII but inside the Basic Multilingual
+        // Plane, or supplementary (two code units each), and WHERE a line break stands —
+        // inside the format's text, or in the whitespace that merely surrounds it.
+        // (case, the format, the message it earns, if any)
+        let rows: Vec<(&str, String, Option<String>)> = vec![
+            ("a short ascii format", IDENTIFIER.to_string(), None),
+            (
+                "an ascii format at the quota",
+                padded(MAX_FORMAT_CHARACTERS, 'x'),
+                None,
+            ),
+            (
+                "an ascii format one short of the quota",
+                padded(MAX_FORMAT_CHARACTERS - 1, 'x'),
+                None,
+            ),
+            (
+                "an ascii format one past the quota",
+                format!("{}x", padded(MAX_FORMAT_CHARACTERS, 'x')),
+                Some(format_too_long()),
+            ),
+            (
+                "an ascii format well past the quota",
+                padded(MAX_FORMAT_CHARACTERS * 2, 'x'),
+                Some(format_too_long()),
+            ),
+            (
+                // Each of these takes more than one UTF-8 byte, so a format at the quota in
+                // characters is past it in the bytes it is encoded in.
+                "a format of non-ascii characters at the quota",
+                padded(MAX_FORMAT_CHARACTERS, 'é'),
+                None,
+            ),
+            (
+                // A supplementary character is TWO code units, so the quota admits half as
+                // many of them as of a character in the Basic Multilingual Plane.
+                "a format of supplementary characters at the quota",
+                padded(MAX_FORMAT_CHARACTERS, '𝄞'),
+                None,
+            ),
+            (
+                "a format of supplementary characters one past the quota",
+                format!("{}𝄞", padded(MAX_FORMAT_CHARACTERS, '𝄞')),
+                Some(format_too_long()),
+            ),
+            (
+                "a format broken over two lines",
+                format!("{IDENTIFIER}\n$context.status"),
+                Some(format_must_be_a_single_line()),
+            ),
+            (
+                // Broken over two lines even though BOTH of them identify the request: the
+                // rule is the single line the member publishes, not what the lines say.
+                "a format broken over two lines that both identify the request",
+                format!("{IDENTIFIER}\n{IDENTIFIER}"),
+                Some(format_must_be_a_single_line()),
+            ),
+            (
+                "a format broken by the pair that ends a line together",
+                format!("{IDENTIFIER}\r\n$context.status"),
+                Some(format_must_be_a_single_line()),
+            ),
+            (
+                // AWS's own sample formats are written with tabs between the variables
+                // (a recorded `Format` of `$context.requestId\t$context.routeKey\t…`), so a
+                // tab is part of one line rather than a break between two.
+                "a format carrying a tab, which breaks no line",
+                format!("{IDENTIFIER}\t$context.status"),
+                None,
+            ),
+            (
+                // The whitespace that merely surrounds a format is not part of its text: a
+                // recorded call carrying a format written with a line feed at an end is
+                // SERVED, so the one line its text spells is what is stored.
+                "a format written with a trailing line feed",
+                format!("{IDENTIFIER} $context.status\n"),
+                None,
+            ),
+            (
+                "a format written with a leading line feed",
+                format!("\n{IDENTIFIER} $context.status"),
+                None,
+            ),
+            (
+                "a format of nothing but a line feed, whose text is no format at all",
+                "\n".to_string(),
+                Some(format_must_identify_the_request("\n")),
+            ),
+            (
+                "a format naming no identifier of the request",
+                "$context.status".to_string(),
+                Some(format_must_identify_the_request("$context.status")),
+            ),
+        ];
+        for (case, format, expected) in rows {
+            let got = accepted_format(&format).err();
+            assert_eq!(
+                got,
+                expected,
+                "case {case:?}: expected {expected:?} for a format of {} characters, got \
+                 {got:?}",
+                format_length(&format),
             );
         }
     }

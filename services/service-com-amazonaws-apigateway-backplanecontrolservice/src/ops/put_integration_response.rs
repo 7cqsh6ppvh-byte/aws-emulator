@@ -130,7 +130,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use super::put_integration::MAX_TEMPLATE_CHARS;
+use super::put_integration::bound_template;
 use super::put_method::method_key;
 use super::put_method_response::{
     invalid_response_parameter, is_field_name_char, is_method_response_header,
@@ -251,8 +251,8 @@ pub fn invalid_integration_response_mapping(value: &str) -> String {
 /// records at all. The integration response COUNT per integration needs no cap of its
 /// own: a response is keyed by a `statusCode` the model constrains to `^[1-5]\d\d$`, so
 /// an integration holds at most that many. A `responseTemplates` value is a mapping
-/// template, bounded by [`MAX_TEMPLATE_CHARS`] the way an integration's request templates
-/// are.
+/// template, bounded by the published per-template quota the way an integration's request
+/// templates are ([`bound_template`]).
 fn bound_input(input: &PutIntegrationResponseInput) -> Result<(), String> {
     use crate::state::{bound_chars, bound_entries, MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS};
 
@@ -274,7 +274,7 @@ fn bound_input(input: &PutIntegrationResponseInput) -> Result<(), String> {
         bound_entries("responseTemplates", templates.len(), MAX_COLLECTION_ENTRIES)?;
         for (key, value) in templates {
             bound_chars("a responseTemplates key", key, MAX_STRING_CHARS)?;
-            bound_chars("a responseTemplates value", value, MAX_TEMPLATE_CHARS)?;
+            bound_template(value)?;
         }
     }
     Ok(())

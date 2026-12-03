@@ -13,10 +13,10 @@
 //! * a canary release deployment is a share of ONE stage's traffic, so a request carrying
 //!   `canarySettings` with no stage named — the member absent, or carrying a value that
 //!   names no stage at all — is refused, naming the value it supplied;
-//! * the stage a canary release deployment names has to be a stage the API HAS, so a name
-//!   it holds no stage for is a bad INPUT to the call — the class and the sentence this
-//!   service answers any supplied `stageName` that names no stage with — and leaves neither
-//!   a deployment nor a stage behind;
+//! * the stage a canary release deployment names has to be a stage the API already HAS, so a
+//!   name it holds no stage for is bad deployment CONTENT — the class and the sentence that
+//!   states the canary rule and names the stage the request asked for — and leaves neither a
+//!   deployment nor a stage behind;
 //! * `stageName` is OPTIONAL on `CreateDeployment` and an EMPTY value names no stage: the
 //!   deployment is taken, no stage is created, and the members that would have configured
 //!   that stage are ignored — while a value that is nothing but blanks is no name at all
@@ -26,12 +26,10 @@
 
 use serde_json::{json, Value};
 
-// The sentence a `stageName` a request SUPPLIES that names no stage of the addressed API
-// earns is this service's own sentence for a stage identifier that names no record, read
-// off the crate rather than restated here, so this suite and the sibling
-// `crate::refusal_class_and_quota_wording` (which holds the same class against the other
-// operations that take such a value) cannot drift apart.
-use service_com_amazonaws_apigateway_backplanecontrolservice::state::NO_SUCH_STAGE;
+// The sentence a CANARY release deployment naming a stage the API does not have earns: the
+// deployment CONTENT is what is wrong, so it is `create_deployment`'s own sentence, read off
+// the crate rather than restated here.
+use service_com_amazonaws_apigateway_backplanecontrolservice::ops::create_deployment::canary_stage_must_already_exist;
 
 use crate::deployment_collection::{get_deployments, reported_ids};
 use crate::execute_api_data_plane::{put_integration, put_method};
@@ -220,7 +218,12 @@ async fn a_canary_deployment_for_a_stage_the_api_does_not_have_is_refused_and_cr
                 json!({ "stageName": value, "canarySettings": canary }),
             )
             .await;
-            assert_refusal(&refused, BAD_REQUEST, NO_SUCH_STAGE, &case);
+            assert_refusal(
+                &refused,
+                BAD_REQUEST,
+                &canary_stage_must_already_exist(value),
+                &case,
+            );
             assert_eq!(
                 deployments_of(&gateway, &api, &case).await,
                 before,
