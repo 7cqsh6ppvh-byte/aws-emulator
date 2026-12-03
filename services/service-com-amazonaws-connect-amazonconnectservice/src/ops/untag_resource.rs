@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the keys the request names from the tags of the resource its `resourceArn`
+//! names, whichever kind of Connect resource that is: the instance itself, a queue, flow
+//! or hours of operation inside it, an integration association, or a phone number claimed
+//! to the account. The lookup from an ARN to the record that carries the tags is
+//! [`crate::state::ComAmazonawsConnectAmazonconnectserviceState::tags_of_resource_mut`],
+//! the same writing form `TagResource` edits through and the writing form of the one
+//! resolution `ListTagsForResource` reads through, so every ARN-addressed operation of
+//! the tagging plane resolves its target the same way.
+//!
+//! The call removes keys and nothing else: a key the resource carries is dropped with the
+//! value it held, a key it does not carry is simply not there to remove (so the call is
+//! idempotent and never fails for it), and a key the request does not name keeps the
+//! value it had. An ARN no stored resource carries is this service's single 404.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +170,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UntagResourceErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let mut store = state.lock();
+
+        // The ARN is resolved against the stored records, so there is nothing to untag
+        // until the resource exists — including one an ARN named until a delete retired
+        // it. That is the same refusal every other operation of this service gives for a
+        // resource that is not there (`crate::state::resource_not_found`), whichever kind
+        // of resource the ARN names: the model leaves the ARN's form unconstrained, and
+        // this service states that one sentence for every resource it cannot resolve, so
+        // an ARN that resolves to nothing is answered that way whatever it looks like.
+        let tags = store
+            .tags_of_resource_mut(&input.resource_arn)
+            .ok_or_else(|| {
+                UntagResourceErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+            })?;
+
+        // REMOVING the keys the request names, and nothing else: a key the resource
+        // carries is dropped with the value it held, a key the request does not name keeps
+        // the value it had, and a key the resource does not carry is simply not there to
+        // remove — so a repeated call, or one naming a key that was never stored, is
+        // served and leaves the same tags behind. Removing every key a resource carries
+        // leaves it untagged, which is a resource with no tags rather than no resource.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        // The stored map is what every later read of this resource reports — its own
+        // `Describe`/`List` as much as `ListTagsForResource`. Nothing here can push the
+        // map past the modelled maximum `TagResource` holds it to, since the map only
+        // shrinks.
+        for key in &input.tag_keys {
+            tags.remove(key);
+        }
+
+        // The modelled output is empty (`Unit`): what this call removed is read back
+        // through the tags of the resource it named.
+        Ok(UntagResourceOutput)
     }
 }

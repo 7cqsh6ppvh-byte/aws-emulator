@@ -14042,6 +14042,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "percent-encoding",
  "serde_json",
  "service-com-amazonaws-connectparticipant-amazonconnectparticipantservicelambda",
  "service-common",

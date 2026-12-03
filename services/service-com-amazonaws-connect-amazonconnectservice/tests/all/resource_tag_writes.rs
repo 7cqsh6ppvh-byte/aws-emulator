@@ -24,8 +24,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::harness::{
-    connect_managed, expected, label, queue_with_tags, tag_map, tags_of, Answer, Connect,
-    ABSENT_ID, FLOW_CONTENT, RESOURCE_NOT_FOUND, TAG_MAP_MAXIMUM,
+    connect_managed, expected, label, queue_with_tags, tag_map, tag_map_want, tags_of, Answer,
+    Connect, ABSENT_ID, FLOW_CONTENT, RESOURCE_NOT_FOUND, TAG_MAP_MAXIMUM,
 };
 
 /// A key made only of the punctuation `TagKey`'s pattern admits: letters, numbers, spaces
@@ -73,13 +73,6 @@ impl Connect {
 /// A `CreateQueue` body with no `Tags` member at all: a resource that starts untagged.
 fn queue_without_tags(name: &str) -> Value {
     json!({ "Name": name, "HoursOfOperationId": ABSENT_ID })
-}
-
-/// The tag map of `count` entries [`tag_map`] builds, as the map a read should report.
-fn tag_map_want(count: usize) -> BTreeMap<String, String> {
-    (0..count)
-        .map(|index| (format!("key{index}"), format!("value{index}")))
-        .collect()
 }
 
 /// One row of the merge table: the case, the map the resource is created with (`None` for

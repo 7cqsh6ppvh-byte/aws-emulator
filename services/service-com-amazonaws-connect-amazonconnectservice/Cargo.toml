@@ -49,6 +49,9 @@ automod = { workspace = true }
 # `time` for `tokio::time::sleep`: the lifecycle test waits past the clock-owed
 # CREATION_IN_PROGRESS -> ACTIVE instant without blocking the test's worker.
 tokio = { workspace = true, features = ["time"] }
+# Percent-encoding: a suite that puts a tag key carrying reserved punctuation into a
+# request's query string encodes it with this rather than hand-rolling the escaping.
+percent-encoding = "2.3"
 
 [lints]
 workspace = true

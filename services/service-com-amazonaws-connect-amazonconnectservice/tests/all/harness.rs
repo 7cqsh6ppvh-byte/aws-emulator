@@ -330,6 +330,18 @@ pub(crate) fn tag_map(count: usize) -> Value {
     )
 }
 
+/// The map [`tag_map`] builds, as the map a read of a resource carrying it should report.
+pub(crate) fn tag_map_want(count: usize) -> BTreeMap<String, String> {
+    (0..count)
+        .map(|index| (format!("key{index}"), format!("value{index}")))
+        .collect()
+}
+
+/// The keys [`tag_map`] builds, as the list a request names.
+pub(crate) fn tag_map_keys(count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("key{index}")).collect()
+}
+
 /// Build the `maxResults`/`nextToken` query string the `List*` models bind, plus any
 /// number of repetitions of one list-valued query parameter (`queueTypes`,
 /// `contactFlowTypes`). Pass an empty `values` for a `List*` that binds no such member.
