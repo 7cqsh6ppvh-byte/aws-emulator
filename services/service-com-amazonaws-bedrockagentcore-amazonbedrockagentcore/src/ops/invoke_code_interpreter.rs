@@ -122,7 +122,11 @@
 //!   emulator holds for that code interpreter.
 //! * `ValidationException` (HTTP 400) — the session named is `TERMINATED` (stopped, or
 //!   past its time-to-live), so it is no longer a session a tool can run in; or the
-//!   invoked tool was given no argument it cannot work without.
+//!   invoked tool was not given the arguments its own rules require (`executeCode`'s
+//!   `code` and `language`, a `content` entry's `path` and one of `text`/`blob`, …).
+//!   Neither carries `reason` or `fieldList`: those classify a modelled request MEMBER
+//!   that failed its constraints, and in both cases every member of the request is well
+//!   formed ([`tool_argument`]).
 //! * `AccessDeniedException` (403), `InternalServerException` (500),
 //!   `ServiceQuotaExceededException` (402), `ThrottlingException` (429).
 
@@ -246,14 +250,15 @@ const DIRECTORY_MEDIA_TYPE: &str = "inode/directory";
 /// states a duration in.
 const MILLISECONDS_PER_SECOND: f64 = 1_000.0;
 
-/// This operation's own modelled 400 `ValidationException`, for a tool argument the
-/// invoked tool cannot work without or cannot work with.
+/// This operation's own modelled 400 `ValidationException`, for a request body this
+/// operation cannot read at all.
 ///
-/// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source:
-/// smithy_query query="shape" shape="ValidationExceptionReason", values CannotParse |
+/// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source: smithy_query
+/// query="shape" shape="ValidationExceptionReason", values CannotParse |
 /// FieldValidationFailed | IdempotentParameterMismatchException | EventInOtherSession |
-/// ResourceConflict), which is the member-level failure every case here is.
-fn validation(message: impl Into<String>) -> InvokeCodeInterpreterErrorModeled {
+/// ResourceConflict): the request walk could not read the members it carries, which is the
+/// member-level failure this classification is for.
+fn malformed_request(message: impl Into<String>) -> InvokeCodeInterpreterErrorModeled {
     InvokeCodeInterpreterErrorModeled::ValidationException(ValidationRefusal::Field(
         ValidationException {
             message: message.into(),
@@ -263,15 +268,56 @@ fn validation(message: impl Into<String>) -> InvokeCodeInterpreterErrorModeled {
     ))
 }
 
+/// This operation's own modelled 400 `ValidationException`, for ARGUMENTS the invoked tool
+/// cannot run without or cannot run with.
+///
+/// The body carries `message` alone ([`ValidationRefusal::unclassified`]): `reason`
+/// classifies a modelled request MEMBER that failed its own constraints and `fieldList`
+/// names those members, and the tool's required-argument rules are the TOOL's, checked
+/// after the request walk has already found every member of the request well formed — so
+/// there is nothing for either member to carry. The sibling browser plane reports a refusal
+/// no request member is at fault for the same way.
+fn tool_argument(message: impl Into<String>) -> InvokeCodeInterpreterErrorModeled {
+    InvokeCodeInterpreterErrorModeled::ValidationException(ValidationRefusal::unclassified(
+        message,
+    ))
+}
+
+/// The refusal for a tool invocation that states none of the arguments the invoked tool
+/// requires, worded the way the service words a missing tool argument: the fields the tool
+/// cannot run without, then the fixed text naming where they belong.
+///
+/// The sentence states the TOOL's own rule rather than the one field that happens to be
+/// absent \u2014 recorded behaviour: a call missing either of `executeCode`'s two required
+/// arguments, or both, is refused with the one sentence that names both \u2014 so one rule
+/// reads as one sentence whichever of its fields the call left out.
+fn required_arguments(fields: &[&str]) -> InvokeCodeInterpreterErrorModeled {
+    let named = fields.join(" and ");
+    let (noun, verb) = match fields.len() {
+        1 => ("field", "is"),
+        _ => ("fields", "are"),
+    };
+    tool_argument(format!("{named} {noun} {verb} required in argument."))
+}
+
+/// The refusal for a `content` entry that does not state the path to write and the bytes to
+/// write there: `InputContentBlock` models `path` `@required` beside `text` and `blob`, of
+/// which an entry states exactly one, so an entry that states no path, or neither (or both)
+/// of the two, describes no file to write. Fixed text, recorded as the sentence the service
+/// refuses such an entry with.
+fn content_block_rule() -> InvokeCodeInterpreterErrorModeled {
+    tool_argument("path field and one of (text, blob) field is required in content.")
+}
+
 /// This operation's own modelled 400 `ValidationException`, for a session a tool can no
 /// longer run in.
 ///
-/// The body carries `message` alone ([`ValidationRefusal::resource_state`]): the request's
+/// The body carries `message` alone ([`ValidationRefusal::unclassified`]): the request's
 /// members are all well formed — the session they address has stopped — so there is no
 /// member for `reason` to classify or for `fieldList` to name. The sibling browser plane
 /// reports the identical condition the same way.
 fn session_not_active(message: impl Into<String>) -> InvokeCodeInterpreterErrorModeled {
-    InvokeCodeInterpreterErrorModeled::ValidationException(ValidationRefusal::resource_state(
+    InvokeCodeInterpreterErrorModeled::ValidationException(ValidationRefusal::unclassified(
         message,
     ))
 }
@@ -322,7 +368,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
     ) -> Result<Response, InvokeCodeInterpreterErrorModeled> {
         let input: InvokeCodeInterpreterInput =
             deserialize_request(protocol, req, &InvokeCodeInterpreterInput::SCHEMA)
-                .map_err(validation)?;
+                .map_err(malformed_request)?;
 
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| internal("the shared engine does not carry this service's state"))?;
@@ -489,7 +535,11 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 &session_id,
                 &arguments,
             ),
-            other => return Err(validation(format!("{other} is not a code interpreter tool."))),
+            other => {
+                return Err(tool_argument(format!(
+                    "{other} is not a code interpreter tool."
+                )))
+            }
         };
         let result = outcome?.into_result();
 
@@ -588,15 +638,12 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         session_id: &str,
         arguments: &ToolArguments,
     ) -> Result<ToolOutcome, InvokeCodeInterpreterErrorModeled> {
-        let Some(script) = arguments.code.clone() else {
-            return Err(validation(
-                "The executeCode tool requires the code argument.",
-            ));
-        };
-        let Some(language) = arguments.language.clone() else {
-            return Err(validation(
-                "The executeCode tool requires the language argument.",
-            ));
+        // `code` names the program and `language` the engine it is written for, so the
+        // tool cannot run without either: one rule, reported as one sentence whichever of
+        // the two the call left out.
+        let (Some(script), Some(language)) = (arguments.code.clone(), arguments.language.clone())
+        else {
+            return Err(required_arguments(&["code", "language"]));
         };
         // `language` names what the program IS and `runtime` what it is to run under, so
         // the engine follows from the language and a runtime that cannot run that
@@ -769,9 +816,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         arguments: &ToolArguments,
     ) -> Result<ToolOutcome, InvokeCodeInterpreterErrorModeled> {
         let Some(command) = arguments.command.clone() else {
-            return Err(validation(
-                "The executeCommand tool requires the command argument.",
-            ));
+            return Err(required_arguments(&["command"]));
         };
         if let Some(refused) = command_past_the_ceiling("executeCommand", &command) {
             return Ok(refused);
@@ -829,9 +874,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         arguments: &ToolArguments,
     ) -> Result<ToolOutcome, InvokeCodeInterpreterErrorModeled> {
         let Some(command) = arguments.command.clone() else {
-            return Err(validation(
-                "The startCommandExecution tool requires the command argument.",
-            ));
+            return Err(required_arguments(&["command"]));
         };
         if let Some(refused) = command_past_the_ceiling("startCommandExecution", &command) {
             return Ok(refused);
@@ -871,7 +914,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         session_id: &str,
         arguments: &ToolArguments,
     ) -> Result<ToolOutcome, InvokeCodeInterpreterErrorModeled> {
-        let task_id = required_task_id("getTask", arguments)?;
+        let task_id = required_task_id(arguments)?;
         let now = SystemTime::now();
         self.with_session(
             state,
@@ -895,7 +938,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         session_id: &str,
         arguments: &ToolArguments,
     ) -> Result<ToolOutcome, InvokeCodeInterpreterErrorModeled> {
-        let task_id = required_task_id("stopTask", arguments)?;
+        let task_id = required_task_id(arguments)?;
         let now = SystemTime::now();
         self.with_session_mut(
             state,
@@ -1144,15 +1187,12 @@ fn command_past_the_ceiling(tool: &str, command: &str) -> Option<ToolOutcome> {
 }
 
 /// The `taskId` a task tool cannot work without.
-fn required_task_id(
-    tool: &str,
-    arguments: &ToolArguments,
-) -> Result<String, InvokeCodeInterpreterErrorModeled> {
+fn required_task_id(arguments: &ToolArguments) -> Result<String, InvokeCodeInterpreterErrorModeled> {
     arguments
         .task_id
         .clone()
         .filter(|task_id| !task_id.is_empty())
-        .ok_or_else(|| validation(format!("The {tool} tool requires the taskId argument.")))
+        .ok_or_else(|| required_arguments(&["taskId"]))
 }
 
 /// How a task is reported, whichever tool reports it: its id and its status always, and
@@ -1373,29 +1413,28 @@ fn write_files(
 ) -> Result<ToolOutcome, InvokeCodeInterpreterErrorModeled> {
     let blocks = arguments.content.as_deref().unwrap_or_default();
     if blocks.is_empty() {
-        return Err(validation(
-            "The writeFiles tool requires the content argument to carry at least one file.",
-        ));
+        return Err(required_arguments(&["content"]));
     }
     if blocks.len() > MAX_TOOL_PATHS {
         return Err(too_many_paths("writeFiles", blocks.len()));
     }
     let mut pending: Vec<(String, Vec<u8>)> = Vec::with_capacity(blocks.len());
     for block in blocks {
-        let key = match workspace_key("writeFiles", &block.path) {
-            Ok(key) => key,
-            Err(refused) => return *refused,
-        };
+        // Every entry has to describe ONE file to write: the path to write it at, and
+        // exactly one of the two members that carry its bytes. An entry that states no
+        // path, or neither of the two, or both of them, describes no file at all, so the
+        // call is refused before anything is written rather than answered as a write.
+        if block.path.is_empty() {
+            return Err(content_block_rule());
+        }
         let bytes = match (block.text.as_ref(), block.blob.as_ref()) {
             (Some(text), None) => text.as_bytes().to_vec(),
             (None, Some(blob)) => blob.clone(),
-            (None, None) => Vec::new(),
-            (Some(_), Some(_)) => {
-                return Err(validation(format!(
-                    "The writeFiles content block for {key} carries both text and blob; it must \
-                     carry one."
-                )))
-            }
+            (None, None) | (Some(_), Some(_)) => return Err(content_block_rule()),
+        };
+        let key = match workspace_key("writeFiles", &block.path) {
+            Ok(key) => key,
+            Err(refused) => return *refused,
         };
         // One entry per path, so the room this batch needs is the room its last write
         // of each path needs.
@@ -1623,11 +1662,7 @@ fn workspace_keys(arguments: &ToolArguments, tool: &str) -> Result<Vec<String>, 
     let named: Vec<String> = match (arguments.paths.as_deref(), arguments.path.as_deref()) {
         (Some(paths), _) if !paths.is_empty() => paths.to_vec(),
         (_, Some(path)) => vec![path.to_string()],
-        _ => {
-            return Err(Box::new(Err(validation(format!(
-                "The {tool} tool requires the paths argument."
-            )))))
-        }
+        _ => return Err(Box::new(Err(required_arguments(&["paths"])))),
     };
     if named.len() > MAX_TOOL_PATHS {
         return Err(Box::new(Err(too_many_paths(tool, named.len()))));
@@ -1644,7 +1679,7 @@ fn workspace_keys(arguments: &ToolArguments, tool: &str) -> Result<Vec<String>, 
 
 /// The 400 for a tool call that addresses more files than one call may.
 fn too_many_paths(tool: &str, named: usize) -> InvokeCodeInterpreterErrorModeled {
-    validation(format!(
+    tool_argument(format!(
         "The {tool} tool was given {named} paths; at most {MAX_TOOL_PATHS} are accepted in one \
          call."
     ))

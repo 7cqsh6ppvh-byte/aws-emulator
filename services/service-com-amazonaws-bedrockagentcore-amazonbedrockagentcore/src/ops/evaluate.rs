@@ -25,17 +25,27 @@
 //!
 //! ## What a result carries
 //!
-//! A rating is what an EVALUATOR produces — `evaluationResults` holds "numerical or
-//! categorical ratings based on the evaluator's rating scale, and token usage
-//! statistics for the evaluation process" — and no judge model runs in this emulator,
-//! so no result carries one: `value`, `label`, `explanation` and `tokenUsage` are all
-//! left out rather than filled with a number or a sentence nothing produced. What each
-//! result does carry is the evaluator it was asked for, the `spanContext` of the span
-//! data it was computed from, and an `errorCode` saying why it is unscored — the
-//! context's log events were not among the submitted spans, or they were and no judge
-//! model ran. The ground truth a
-//! request supplies is read for the contexts it addresses and for the uniqueness rule
-//! above, and nothing is compared against it.
+//! A result reports the evaluator it was asked for, the `spanContext` of the span data it
+//! was computed from, and an `errorCode` saying why it carries no rating: `value`, `label`,
+//! `explanation` and `tokenUsage` are left out of every result rather than filled with a
+//! number or a sentence nothing produced, because a rating is what an EVALUATOR produces
+//! and no judge model runs in this emulator.
+//!
+//! Which code applies is decided by COMPLETENESS first. The spans a request submits are the
+//! session's span data, and a span carries its own log event only when it records what
+//! happened inside it: the input it was given, the output it answered with, or the tool it
+//! called — stated as a span attribute in either of the conventions this operation reads,
+//! or as a log record attached to the span ([`REQUEST_ATTRIBUTES`],
+//! [`RESPONSE_ATTRIBUTES`], [`TOOL_NAME_ATTRIBUTES`], [`EVENT_MEMBERS`]). One submitted
+//! span that records none of them leaves the SESSION's span data incomplete, so every
+//! result of the request reports that one span as the span whose log event is missing
+//! ([`LOG_EVENT_MISSING_CODE`]), whichever trace each result is about. A unit whose span
+//! data is complete reports instead that nothing judged it ([`NO_JUDGE_MODEL_CODE`]). The
+//! ground truth a request supplies is read for the contexts it addresses and for the
+//! uniqueness rule above, and nothing is compared against it.
+//!
+//! A CODE-BASED evaluator is different: its own function is the evaluator, so the result is
+//! the verdict that function returned ([`scored`]).
 //!
 //! The span members read here are the OpenTelemetry ones, in both the spelling the
 //! OTLP/JSON encoding uses and the snake_case several exporters write
@@ -258,13 +268,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         // A CODE-BASED evaluator evaluates by running its own function, one invocation
-        // per unit, and the verdict that function returns is the unit's result; every
-        // other evaluator has no judge to run here ([`reported`]).
+        // per unit, and the verdict that function returns is the unit's result: the
+        // function IS the evaluator, and it is handed the submitted spans to decide on.
+        // Every other evaluator is one the service scores ([`reported`]).
         let EvaluationInput::sessionSpans(submitted) = &input.evaluation_input;
         let mut evaluation_results = Vec::with_capacity(units.len());
         for unit in &units {
             evaluation_results.push(match &evaluator.lambda {
-                None => reported(unit, &evaluator),
+                None => reported(unit, &evaluator, &spans),
                 Some(function) => {
                     let payload = code_evaluator_payload(
                         &evaluator,
@@ -313,13 +324,60 @@ const SESSION_ID_ATTRIBUTE: &str = "session.id";
 /// span carrying one records a tool call.
 const TOOL_NAME_ATTRIBUTES: [&str; 2] = ["gen_ai.tool.name", "tool.name"];
 
-/// The attributes carrying the text a span answered with: `gen_ai.completion` and
-/// `gen_ai.output.messages` from the OpenTelemetry GenAI conventions, and `output.value`
-/// from the OpenInference ones. A span carrying one records an answer.
-const RESPONSE_ATTRIBUTES: [&str; 3] = [
+/// The attributes carrying what a span was GIVEN: the prompt or input messages of the
+/// OpenTelemetry GenAI conventions, and the input value of the OpenInference ones. A span
+/// carrying one records the request half of what happened inside it.
+const REQUEST_ATTRIBUTES: [&str; 6] = [
+    "gen_ai.prompt",
+    "gen_ai.input.messages",
+    "gen_ai.content.prompt",
+    "input.value",
+    "llm.input_messages",
+    "llm.prompts",
+];
+
+/// The attributes carrying the text a span answered with: `gen_ai.completion`,
+/// `gen_ai.output.messages` and `gen_ai.content.completion` from the OpenTelemetry GenAI
+/// conventions, and `output.value` and the message lists from the OpenInference ones. A
+/// span carrying one records an answer.
+const RESPONSE_ATTRIBUTES: [&str; 6] = [
     "gen_ai.completion",
     "gen_ai.output.messages",
+    "gen_ai.content.completion",
     "output.value",
+    "llm.output_messages",
+    "llm.completions",
+];
+
+/// The members a span states the LOG RECORDS attached to it under: OpenTelemetry's
+/// `events`, and the two spellings an exporter that carries a span's log events beside it
+/// writes. The GenAI conventions emit a span's message content as log records rather than
+/// as attributes, so a span's own content is read from these as well as from its
+/// attributes — which is what "a corresponding log event" is about.
+const EVENT_MEMBERS: [&str; 3] = ["events", "logs", "logEvents"];
+
+/// The members one log record states its own name under.
+const EVENT_NAME_MEMBERS: [&str; 3] = ["name", "eventName", "event.name"];
+
+/// The members one log record states its content under, beside its attributes.
+const EVENT_BODY_MEMBERS: [&str; 2] = ["body", "content"];
+
+/// The log-record names the GenAI conventions emit what a span was GIVEN under: the
+/// messages of the conversation that reached it.
+const REQUEST_EVENT_NAMES: [&str; 5] = [
+    "gen_ai.user.message",
+    "gen_ai.system.message",
+    "gen_ai.tool.message",
+    "gen_ai.prompt",
+    "gen_ai.content.prompt",
+];
+
+/// The log-record names the same conventions emit what a span ANSWERED under.
+const RESPONSE_EVENT_NAMES: [&str; 4] = [
+    "gen_ai.choice",
+    "gen_ai.assistant.message",
+    "gen_ai.completion",
+    "gen_ai.content.completion",
 ];
 
 /// How deeply a structured attribute value is read for the text it holds. A caller
@@ -393,12 +451,6 @@ const MAX_ERROR_MESSAGE: usize = 2048;
 /// absent value reads the same wherever it is reported.
 const UNNAMED_SPAN: &str = "None";
 
-/// The `errorCode` a result carries when the context's log events ARE there and no
-/// judge model ran over them. It is the EMULATOR's own code — a rating comes from an
-/// evaluator, no evaluator runs here, and reporting that is the honest answer where a
-/// number would be one nothing produced.
-const NO_JUDGE_MODEL_CODE: &str = "NoJudgeModelAvailable";
-
 /// The `evaluationInput.sessionSpans` member path a refusal names.
 const SESSION_SPANS: &str = "evaluationInput.sessionSpans";
 
@@ -437,11 +489,10 @@ struct TraceSpan {
     name: Option<String>,
     /// The session it belongs to, from [`SESSION_ID_ATTRIBUTE`].
     session_id: Option<String>,
-    /// Whether the span records an interaction of the agent — a tool call
-    /// ([`TOOL_NAME_ATTRIBUTES`]) or an answer ([`RESPONSE_ATTRIBUTES`]) — which is
-    /// what makes it a log event of the context it belongs to rather than a span with
-    /// nothing in it to evaluate.
-    records_interaction: bool,
+    /// What the span RECORDS of what happened inside it, read from its attributes and
+    /// from the log records attached to it. A span that records nothing is one whose log
+    /// event did not arrive with it ([`SpanContent::carries_log_event`]).
+    content: SpanContent,
     /// Whether the span records a TOOL CALL ([`TOOL_NAME_ATTRIBUTES`]), which is what
     /// makes it a unit of the tool-call level.
     calls_tool: bool,
@@ -449,6 +500,40 @@ struct TraceSpan {
     start: u128,
     /// Where it arrived in `sessionSpans`, which orders spans sharing a start instant.
     at: usize,
+}
+
+/// What one span records of the operation it spans: the request that reached it, the
+/// answer it gave, the tool it called, and any other content its log records carry.
+///
+/// This is the span's own LOG EVENT as this operation reads it. The GenAI and
+/// OpenInference conventions put that content either in attributes or in log records
+/// attached to the span, and an exporter writes whichever its instrumentation emits, so
+/// both are read and neither spelling makes a span look empty.
+#[derive(Debug, Clone, Default)]
+struct SpanContent {
+    /// What reached the span: the prompt, the input messages, the conversation so far.
+    request: Option<String>,
+    /// What the span answered with.
+    response: Option<String>,
+    /// The tool the span invoked, by name.
+    tool: Option<String>,
+    /// Content of the span's log records that states neither half: it is still a record
+    /// of what happened inside the span, so it is what keeps such a span from being read
+    /// as one whose log event is missing.
+    other: Option<String>,
+}
+
+impl SpanContent {
+    /// Whether the span carries its corresponding log event: it records something of what
+    /// happened inside it — what it was given, what it answered, the tool it called, or
+    /// another log record of its own. A span that records none of them arrived without
+    /// its log event.
+    fn carries_log_event(&self) -> bool {
+        self.request.is_some()
+            || self.response.is_some()
+            || self.tool.is_some()
+            || self.other.is_some()
+    }
 }
 
 /// The context one `evaluationReferenceInputs` entry addresses. The ground truth that
@@ -609,12 +694,106 @@ fn attributes(
     read
 }
 
-/// Whether the attributes state any of `names`.
-fn states_any(
+/// The first of `names` the attributes state WITH text: a name stated with no text at all
+/// states nothing, so the next candidate spelling is read instead of it.
+fn stated_attribute(
     attributes: &std::collections::BTreeMap<String, String>,
     names: &[&str],
-) -> bool {
-    names.iter().any(|name| attributes.contains_key(*name))
+) -> Option<String> {
+    names.iter().find_map(|name| {
+        attributes
+            .get(*name)
+            .filter(|text| !text.trim().is_empty())
+            .cloned()
+    })
+}
+
+/// How many log records attached to ONE span this operation reads. A caller chooses how
+/// many it attaches, so this is the EMULATOR's own bound on that side of the walk, well
+/// above the handful of message records one interaction emits.
+const MAX_SPAN_LOG_RECORDS: usize = 64;
+
+/// One log record attached to a span: the name it states, and the content it carries.
+#[derive(Debug)]
+struct LogRecord {
+    name: Option<String>,
+    text: Option<String>,
+}
+
+/// The log records attached to a span ([`EVENT_MEMBERS`]), each with the name it states
+/// and the content it carries — its body, or the attributes it states that content in.
+fn log_records(
+    members: &std::collections::HashMap<String, ::aws_smithy_types::Document>,
+) -> Vec<LogRecord> {
+    use ::aws_smithy_types::Document;
+    let mut records: Vec<LogRecord> = Vec::new();
+    for member in EVENT_MEMBERS {
+        let Some(Document::Array(entries)) = members.get(member) else {
+            continue;
+        };
+        for entry in entries {
+            if records.len() >= MAX_SPAN_LOG_RECORDS {
+                return records;
+            }
+            let Document::Object(entry) = entry else {
+                continue;
+            };
+            let body = EVENT_BODY_MEMBERS
+                .iter()
+                .find_map(|name| entry.get(*name).and_then(leaf_text));
+            let text = body
+                .or_else(|| {
+                    let stated = attributes(entry);
+                    let joined: Vec<&str> = stated.values().map(String::as_str).collect();
+                    (!joined.is_empty()).then(|| joined.join(" "))
+                })
+                .filter(|text| !text.trim().is_empty());
+            records.push(LogRecord {
+                name: text_member(entry, &EVENT_NAME_MEMBERS),
+                text,
+            });
+        }
+    }
+    records
+}
+
+/// What one span records of the operation it spans ([`SpanContent`]): the content its
+/// attributes state, and the content of the log records attached to it.
+///
+/// An attribute and a log record carry the same thing in different places, so both are
+/// read: the first attribute of each half is the span's own value for it, and every log
+/// record adds what it carries to the half its name says it is of.
+fn span_content(
+    members: &std::collections::HashMap<String, ::aws_smithy_types::Document>,
+    attributes: &std::collections::BTreeMap<String, String>,
+) -> SpanContent {
+    let mut content = SpanContent {
+        request: stated_attribute(attributes, &REQUEST_ATTRIBUTES),
+        response: stated_attribute(attributes, &RESPONSE_ATTRIBUTES),
+        tool: stated_attribute(attributes, &TOOL_NAME_ATTRIBUTES),
+        other: None,
+    };
+    for record in log_records(members) {
+        let Some(text) = record.text else {
+            continue;
+        };
+        let half = match record.name.as_deref() {
+            Some(name) if REQUEST_EVENT_NAMES.contains(&name) => &mut content.request,
+            Some(name) if RESPONSE_EVENT_NAMES.contains(&name) => &mut content.response,
+            // A record of another kind is still a record of what happened inside the
+            // span, so it is kept — as content of neither half, because its name does not
+            // say which half it is of.
+            _ => &mut content.other,
+        };
+        match half {
+            Some(held) => {
+                held.push(' ');
+                held.push_str(&text);
+            }
+            None => *half = Some(text),
+        }
+    }
+    content
 }
 
 /// The submitted spans in trace order, refusing a request whose spans cannot be read or
@@ -671,13 +850,14 @@ fn read_spans(input: &EvaluationInput) -> Result<Vec<TraceSpan>, EvaluateError> 
                 )
             })?,
         };
-        let calls_tool = states_any(&attributes, &TOOL_NAME_ATTRIBUTES);
+        let content = span_content(members, &attributes);
+        let calls_tool = content.tool.is_some();
         spans.push(TraceSpan {
             span_id,
             trace_id: text_member(members, &TRACE_ID_MEMBERS),
             name: text_member(members, &NAME_MEMBERS),
             session_id: attributes.get(SESSION_ID_ATTRIBUTE).cloned(),
-            records_interaction: calls_tool || states_any(&attributes, &RESPONSE_ATTRIBUTES),
+            content,
             calls_tool,
             start,
             at,
@@ -846,15 +1026,20 @@ fn target_units<'a>(
     /// Refuse an evaluation of more units than [`MAX_EVALUATED_UNITS`], naming the bound
     /// and what to send instead, rather than evaluating some of them and reporting nothing
     /// about the rest.
-    fn bounded_units(derived: Vec<Addressed>) -> Result<Vec<Addressed>, EvaluateError> {
+    /// Refuse an evaluation of more units than [`MAX_EVALUATED_UNITS`], naming the member
+    /// whose entries the units were derived from, the bound and what to send instead,
+    /// rather than evaluating some of them and reporting nothing about the rest.
+    fn bounded_units(
+        member: &str,
+        derived: Vec<Addressed>,
+    ) -> Result<Vec<Addressed>, EvaluateError> {
         match derived.len() <= MAX_EVALUATED_UNITS {
             true => Ok(derived),
             false => Err(refused(
-                SESSION_SPANS,
+                member,
                 format!(
-                    "the submitted session spans hold {} units of the level this evaluator \
-                     is defined at, and one evaluation evaluates at most \
-                     {MAX_EVALUATED_UNITS}. Name the units to evaluate in \
+                    "{member} holds {} units to evaluate, and one evaluation evaluates at \
+                     most {MAX_EVALUATED_UNITS}. Name the units to evaluate in \
                      {EVALUATION_TARGET} and retry.",
                     derived.len()
                 ),
@@ -881,12 +1066,14 @@ fn target_units<'a>(
         // evaluator, each tool call for a tool-call-level one, and the whole conversation
         // — one unit — for a session-level one.
         None if level == Some(crate::state::EVALUATOR_LEVEL_TRACE) => bounded_units(
+            SESSION_SPANS,
             submitted_traces(spans)
                 .into_iter()
                 .map(|trace_id| (None, Some(trace_id), None))
                 .collect(),
         )?,
         None if level == Some(crate::state::EVALUATOR_LEVEL_TOOL_CALL) => bounded_units(
+            SESSION_SPANS,
             spans
                 .iter()
                 .filter(|span| span.calls_tool)
@@ -894,28 +1081,33 @@ fn target_units<'a>(
                 .collect(),
         )?,
         None if level == Some(crate::state::EVALUATOR_LEVEL_SESSION) => vec![(None, None, None)],
-        None if !references.is_empty() => references
-            .iter()
-            .map(|reference| {
-                (
-                    Some(reference.session_id.to_string()),
-                    reference.trace_id.map(str::to_string),
-                    reference.span_id.map(str::to_string),
-                )
-            })
-            .collect(),
+        None if !references.is_empty() => bounded_units(
+            REFERENCE_INPUTS,
+            references
+                .iter()
+                .map(|reference| {
+                    (
+                        Some(reference.session_id.to_string()),
+                        reference.trace_id.map(str::to_string),
+                        reference.span_id.map(str::to_string),
+                    )
+                })
+                .collect(),
+        )?,
         None => vec![(None, None, None)],
     };
 
     let mut units = Vec::with_capacity(contexts.len());
     for (named_session, trace_id, span_id) in contexts {
         // The scan below is one pass over the submitted spans per unit. Both factors are
-        // bounded: at most the units one evaluation evaluates (`MAX_EVALUATED_UNITS` —
-        // the 10 ids a request can target, the 1000 contexts its reference inputs can
-        // address, or the units of the evaluator's own level the submitted spans yield,
-        // held to that bound above) over at most 20000 spans (`Spans` is
-        // `@length(1..20000)`, source: smithy_query query="shape" shape="Spans"), so no
-        // request can ask for work that grows without limit.
+        // bounded: at most the units one evaluation evaluates (`MAX_EVALUATED_UNITS`) over
+        // at most 20000 spans (`Spans` is `@length(1..20000)`, source: smithy_query
+        // query="shape" shape="Spans"), so no request can ask for work that grows without
+        // limit. Every branch above that derives units from something a REQUEST sizes — the
+        // contexts its reference inputs address, up to 1000 of them, and the units of the
+        // evaluator's own level the submitted spans yield — goes through `bounded_units`,
+        // which is what holds the first factor; the 10 ids a request can target are inside
+        // that bound by the member's own `@length`.
         let addressed: Vec<&TraceSpan> = spans
             .iter()
             .filter(|span| matches_ids(span, trace_id.as_deref(), span_id.as_deref()))
@@ -1493,15 +1685,18 @@ fn invalid_response_message(answered: &::serde_json::Value) -> String {
     format!("Invalid Lambda response: {}", missing.join(", "))
 }
 
-/// The span of this unit whose log event is missing: the first one, in trace order, that
-/// records nothing the agent did. A span belonging to the context records a log event of
-/// it only when it records a tool call or an answer, so one that records neither is a
-/// span whose log event did not arrive with it.
-fn incomplete_span<'a>(unit: &Unit<'a>) -> Option<&'a TraceSpan> {
-    unit.spans
+/// The span of the SUBMITTED session span data whose log event is missing: the first one,
+/// in trace order, that records nothing of what happened inside it.
+///
+/// The check is over the WHOLE submitted set, not over one unit's spans. The spans a
+/// request submits are the session's span data — which is what the refusal is about — so
+/// one span that arrived without its log event leaves that data incomplete for every unit
+/// the request asks to have evaluated, and every result names that one span, whichever
+/// trace the result itself is about.
+fn incomplete_span(spans: &[TraceSpan]) -> Option<&TraceSpan> {
+    spans
         .iter()
-        .copied()
-        .find(|span| !span.records_interaction)
+        .find(|span| !span.content.carries_log_event())
 }
 
 /// The message a result carries for a span with no corresponding log event: AWS's
@@ -1535,29 +1730,41 @@ fn within_error_message_limit(message: String) -> String {
     }
 }
 
-/// One unit's result: the evaluator it was asked for, the context of the span data it was
-/// computed from, and why it carries no rating.
+/// One unit's result where the evaluator is one the SERVICE scores: the reason it carries
+/// no rating.
 ///
-/// A rating is an evaluator's output, and no judge model runs in this emulator, so
-/// `value`, `label`, `explanation` and `tokenUsage` are left out of every result rather
-/// than filled with a number or a sentence nothing produced. `errorCode` says which of
-/// the two reasons applies: the context's log events were not among the submitted spans,
-/// or they were and nothing judged them.
-fn reported(unit: &Unit<'_>, evaluator: &ResolvedEvaluator) -> EvaluationResultContent {
-    let incomplete = incomplete_span(unit);
-    let (error_code, error_message) = match (incomplete, unit.spans.is_empty()) {
-        // One span of the context arrived without its log event: the result says which
-        // span it was and what to resubmit.
-        (Some(span), _) => (
-            LOG_EVENT_MISSING_CODE,
+/// The completeness of the submitted span data is decided first and over the whole
+/// submitted set ([`incomplete_span`]): one span that arrived without its log event leaves
+/// the session's span data incomplete, so every result of that request reports that span. A
+/// unit the submitted spans carry NOTHING for is reported the same way, about the context
+/// it was asked about. A unit whose span data IS complete carries no rating either, because
+/// a rating is an evaluator's output and no judge model runs here
+/// ([`NO_JUDGE_MODEL_CODE`]) — the three cases differ only in which code and sentence say
+/// why.
+fn reported(
+    unit: &Unit<'_>,
+    evaluator: &ResolvedEvaluator,
+    spans: &[TraceSpan],
+) -> EvaluationResultContent {
+    // One span of the submitted session span data arrived without its log event: every
+    // result says which span it was and what to resubmit.
+    if let Some(span) = incomplete_span(spans) {
+        return unrated_result(
+            unit,
+            evaluator,
+            LOG_EVENT_MISSING_CODE.to_string(),
             incomplete_span_message(&span.span_id, span.name.as_deref()),
-        ),
-        // No span of the context arrived at all. A unit that targets ONE span still names
-        // it, so the span it was about is reported the same way, with no name to state;
-        // a trace- or session-level unit names no span, so the message states the fact
-        // instead — the recordings this wording follows cover the span case only.
-        (None, true) => (
-            LOG_EVENT_MISSING_CODE,
+        );
+    }
+    // No span of the context arrived at all. A unit that targets ONE span still names it,
+    // so the span it was about is reported the same way, with no name to state; a trace- or
+    // session-level unit names no span, so the message states the fact instead — the
+    // recordings this wording follows cover the span case only.
+    if unit.spans.is_empty() {
+        return unrated_result(
+            unit,
+            evaluator,
+            LOG_EVENT_MISSING_CODE.to_string(),
             match unit.span_id.as_deref() {
                 Some(span_id) => incomplete_span_message(span_id, None),
                 None => within_error_message_limit(
@@ -1567,44 +1774,27 @@ fn reported(unit: &Unit<'_>, evaluator: &ResolvedEvaluator) -> EvaluationResultC
                         .to_string(),
                 ),
             },
-        ),
-        (None, false) => (
-            NO_JUDGE_MODEL_CODE,
-            within_error_message_limit(format!(
-                "No judge model runs in this emulator, so evaluator {} rated nothing for this \
-                 {} context.",
-                evaluator.id,
-                unit.level()
-            )),
-        ),
-    };
-
-    EvaluationResultContent {
-        evaluator_arn: evaluator.arn.clone(),
-        evaluator_id: evaluator.id.clone(),
-        evaluator_name: evaluator.name.clone(),
-        // An explanation is the judge's reasoning about its rating, so there is none.
-        explanation: None,
-        context: Context::spanContext(SpanContext {
-            session_id: unit.session_id.clone(),
-            trace_id: unit.trace_id.clone(),
-            span_id: unit.span_id.clone(),
-        }),
-        // A dimension name identifies which dimension of a MULTI-DIMENSIONAL rating scale
-        // a result scored, and a rating is an evaluator's output: nothing here scored any
-        // dimension, for the same reason `value` and `label` are absent.
-        evaluation_dimension_name: None,
-        // A numerical or categorical rating on the evaluator's own rating scale, which
-        // only an evaluator produces.
-        value: None,
-        label: None,
-        // `tokenUsage` is what the EVALUATION spent, and nothing was spent; the token
-        // counts a trace carries are the AGENT's.
-        token_usage: None,
-        error_message: Some(error_message),
-        error_code: Some(error_code.to_string()),
-        // Nothing was compared against the supplied reference input, so no field of one
-        // was singled out as ignored.
-        ignored_reference_input_fields: None,
+        );
     }
+    // The context's log events ARE among the submitted spans, and a rating is an
+    // EVALUATOR's output: no judge model runs in this emulator, so the result reports that
+    // instead of a number nothing computed.
+    unrated_result(
+        unit,
+        evaluator,
+        NO_JUDGE_MODEL_CODE.to_string(),
+        within_error_message_limit(format!(
+            "No judge model runs in this emulator, so evaluator {} rated nothing for this \
+             {} context.",
+            evaluator.id,
+            unit.level()
+        )),
+    )
 }
+
+/// The `errorCode` a result carries when the context's log events ARE there and no judge
+/// model ran over them. It is the EMULATOR's own code — a rating comes from an evaluator,
+/// no evaluator runs here, and reporting that is the honest answer where a number would be
+/// one nothing produced.
+const NO_JUDGE_MODEL_CODE: &str = "NoJudgeModelAvailable";
+

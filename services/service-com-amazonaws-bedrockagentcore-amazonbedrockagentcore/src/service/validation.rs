@@ -9,12 +9,14 @@
 //! publishes an order of.
 //!
 //! THE RULE this service states: a refusal of a value outside a modelled `@pattern`, a
-//! modelled `@range` bound or an enumerated type's value set names the MEMBER PATH and the
-//! REQUIREMENT only — never the value that was rejected — with a `@pattern` requirement
-//! quoted WITHOUT the anchors a whole-value expression wraps it in, and an enumerated
-//! type's value set stated in the order this service publishes that set
-//! ([`STATED_ENUM_VALUE_SETS`]). The code stays the modelled `ValidationException`
-//! (HTTP 400) — what the framework would have answered — so only the wording changes.
+//! modelled `@range` bound or an enumerated type's value set, and a refusal of a `@required`
+//! member the request did not carry, name the MEMBER PATH and the REQUIREMENT only — never
+//! a value — with a `@pattern` requirement quoted WITHOUT the anchors a whole-value
+//! expression wraps it in, and an enumerated type's value set stated in the order this
+//! service publishes that set ([`STATED_ENUM_VALUE_SETS`]). An absent member carries no
+//! value for a message to state, and this service's recordings state none. The code stays
+//! the modelled `ValidationException` (HTTP 400) — what the framework would have answered —
+//! so only the wording changes.
 //!
 //! A refusal of any other class keeps the framework's own wording, value and all: this
 //! service has no recorded wording to replace it with, and a sentence invented here would
@@ -63,10 +65,14 @@ pub(crate) const STATED_ROLE_VALUES: [&str; 4] = ["USER", "OTHER", "TOOL", "ASSI
 pub(crate) const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> =
     &[(ROLE_VALUES, &STATED_ROLE_VALUES)];
 
-/// Whether `violation` is one of the classes this service states WITHOUT the value that
-/// violated it: a `@pattern` miss, a violated numeric `@range` bound, or a value outside
-/// an enumerated type's set. Such a refusal names the member path and the requirement
-/// only.
+/// Whether `violation` is one of the classes this service states WITHOUT a value: a
+/// `@pattern` miss, a violated numeric `@range` bound, a value outside an enumerated type's
+/// set, or a `@required` member the request did not carry at all. Such a refusal names the
+/// member path and the requirement only.
+///
+/// An absent member is here because there IS no value to state for it — the member carries
+/// none — and this service's recordings state none: a read refused for a `sessionId` the
+/// request never sent names the member and the requirement alone.
 fn withholds_value(violation: &Violation) -> bool {
     matches!(
         violation.kind,
@@ -74,6 +80,7 @@ fn withholds_value(violation: &Violation) -> bool {
             | ViolationKind::MaxValue(_)
             | ViolationKind::Pattern(_)
             | ViolationKind::EnumValue(_)
+            | ViolationKind::MissingRequiredMember
     )
 }
 
@@ -208,6 +215,12 @@ mod tests {
                  less than or equal to 100"
                     .to_string(),
             ),
+            (
+                "a required member the request did not carry",
+                violation("sessionId", ViolationKind::MissingRequiredMember, None),
+                "Value at 'sessionId' failed to satisfy constraint: Member must not be null"
+                    .to_string(),
+            ),
         ];
         for (case, offence, clause) in rows {
             let expected = format!("1 validation error detected: {clause}");
@@ -236,14 +249,6 @@ mod tests {
                     "actorId",
                     ViolationKind::MaxLength(255),
                     Some("an actor id"),
-                )]),
-            ),
-            (
-                "an absent required member",
-                Refusal::Invalid(vec![violation(
-                    "eventTimestamp",
-                    ViolationKind::MissingRequiredMember,
-                    None,
                 )]),
             ),
         ] {

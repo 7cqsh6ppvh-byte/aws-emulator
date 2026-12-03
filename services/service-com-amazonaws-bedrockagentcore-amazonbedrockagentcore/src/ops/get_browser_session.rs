@@ -262,7 +262,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             session_id: session.session_id.clone(),
             name: session.name.clone(),
             created_at: ::aws_smithy_types::DateTime::from(session.created_at),
-            view_port: session.view_port.clone(),
+            // The viewport the session runs with, which a session started without one
+            // runs with by the service's own default: a session always has a viewport, so
+            // this read always reports one.
+            view_port: Some(session.view_port.clone()),
             extensions: session.extensions.clone(),
             enterprise_policies: session.enterprise_policies.clone(),
             profile_configuration: session.profile_configuration.clone(),

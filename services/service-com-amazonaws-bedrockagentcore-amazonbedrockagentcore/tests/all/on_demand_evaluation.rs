@@ -16,8 +16,9 @@
 //! * no result carries a rating: a rating is an evaluator's output and no judge model
 //!   runs in this emulator, so `value`, `label`, `explanation` and `tokenUsage` are
 //!   absent from every result and `errorCode` says which of the two reasons applies —
-//!   the context's log events were not among the submitted spans, or they were and
-//!   nothing judged them. Supplying ground truth does not change that.
+//!   one submitted span records nothing of what happened inside it, so the session's span
+//!   data is incomplete, or it is complete and nothing judged it.
+//!   `evaluate_span_log_events.rs` holds the rules that decide between the two.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator
 //! serves with, so the routes, status codes, `restJson1` bodies and modelled error
@@ -267,9 +268,8 @@ type TargetRow = (
     Vec<ReportedContext>,
 );
 
-/// One row of [`no_result_carries_a_rating_and_each_result_says_why`]: the case name,
-/// the spans sent, the target sent, the reference inputs sent, and the `errorCode` the
-/// result must carry.
+/// One row of [`each_result_is_unrated_and_says_why`]: the case name, the spans sent, the
+/// target sent, the reference inputs sent, and the `errorCode` the result must carry.
 type UnratedRow = (
     &'static str,
     Vec<Value>,
@@ -564,17 +564,18 @@ async fn each_addressed_unit_is_reported_once_in_the_order_it_was_named() {
     }
 }
 
-/// No result carries a rating, and each one says which of the two reasons applies: the
-/// context's log events were not among the submitted spans, or they were and no judge
+/// No result carries a rating, and each one says which of the two reasons applies: one
+/// submitted span records nothing of what happened inside it, or they all do and no judge
 /// model ran over them.
 #[tokio::test]
-async fn no_result_carries_a_rating_and_each_result_says_why() {
+async fn each_result_is_unrated_and_says_why() {
     let (router, _engine) = emulator();
 
     // Rows differ along the level the unit sits at, how the context is addressed (a
     // target, a reference input, or nothing), what the spans record for it (a tool call,
     // an answer, both, or nothing), and how much ground truth the request supplies —
     // including the fullest ground truth the model allows, which is still not a rating.
+    // The last element is the `errorCode` the result must carry.
     let cases: Vec<UnratedRow> = vec![
         (
             "the-whole-session-with-no-ground-truth",
@@ -653,7 +654,7 @@ async fn no_result_carries_a_rating_and_each_result_says_why() {
             LOG_EVENTS_MISSING,
         ),
         (
-            "spans-of-the-context-that-record-neither-an-answer-nor-a-tool-call",
+            "a-submitted-span-that-records-nothing-of-what-happened-inside-it",
             vec![otlp_span(SPAN_A1, TRACE_A, 1, &[("session.id", SESSION)])],
             None,
             vec![reference(Some(TRACE_A), None, Some(SESSION_ANSWER), &[], &[])],

@@ -38,13 +38,14 @@ pub const BROWSER_ACTION_SUCCESS: &str = "SUCCESS";
 pub const BROWSER_ACTION_FAILED: &str = "FAILED";
 
 /// The width of the surface a session renders and dispatches on when its start asked for
-/// no viewport.
+/// no viewport, which is also the viewport such a session RUNS with and reports.
 ///
 /// AWS documents that "if not specified, Amazon Bedrock AgentCore uses a default viewport
-/// size" without publishing that size, so this is an EMULATOR surface — this process's own
-/// choice, in the same spirit as the ceilings this plane declares — and not a value a read
-/// of such a session reports as its viewport. It lies inside `ViewPort`'s modelled ranges
-/// (width 320..3840, height 240..2160).
+/// size" without publishing that size, so these dimensions are this process's own choice,
+/// in the same spirit as the ceilings this plane declares. They are the session's
+/// EFFECTIVE viewport ([`super::effective_view_port`]), the one a read of the session
+/// reports, so the screen its actions happen on and the viewport it reports are one value.
+/// Both lie inside `ViewPort`'s modelled ranges (width 320..3840, height 240..2160).
 pub const DEFAULT_SURFACE_WIDTH: u32 = 1280;
 
 /// The height of that same surface, chosen for the same reason.
@@ -97,24 +98,18 @@ pub struct BrowserSurface {
 impl BrowserSurface {
     /// The surface a session with `view_port` renders and dispatches on.
     #[must_use]
-    pub fn of(view_port: Option<&ViewPort>) -> Self {
-        match view_port {
-            // `ViewPort`'s members are `@required` and modelled positive, so a stored
-            // viewport is the surface; a value outside that range is no dimension at all
-            // and leaves the emulator's own surface standing, and neither dimension is
-            // rendered past the maximum the member publishes.
-            Some(view_port) => Self {
-                width: u32::try_from(view_port.width)
-                    .unwrap_or(DEFAULT_SURFACE_WIDTH)
-                    .min(MAX_SURFACE_WIDTH),
-                height: u32::try_from(view_port.height)
-                    .unwrap_or(DEFAULT_SURFACE_HEIGHT)
-                    .min(MAX_SURFACE_HEIGHT),
-            },
-            None => Self {
-                width: DEFAULT_SURFACE_WIDTH,
-                height: DEFAULT_SURFACE_HEIGHT,
-            },
+    pub fn of(view_port: &ViewPort) -> Self {
+        // `ViewPort`'s members are `@required` and modelled positive, so the session's
+        // viewport is the surface; a value outside that range is no dimension at all and
+        // leaves the emulator's own surface standing, and neither dimension is rendered
+        // past the maximum the member publishes.
+        Self {
+            width: u32::try_from(view_port.width)
+                .unwrap_or(DEFAULT_SURFACE_WIDTH)
+                .min(MAX_SURFACE_WIDTH),
+            height: u32::try_from(view_port.height)
+                .unwrap_or(DEFAULT_SURFACE_HEIGHT)
+                .min(MAX_SURFACE_HEIGHT),
         }
     }
 
@@ -208,7 +203,7 @@ impl BrowserSessionRecord {
     /// The screen this session's actions happen on.
     #[must_use]
     pub fn surface(&self) -> BrowserSurface {
-        BrowserSurface::of(self.view_port.as_ref())
+        BrowserSurface::of(&self.view_port)
     }
 
     /// Move the pointer to `(x, y)`, or say why that point is not on this session's

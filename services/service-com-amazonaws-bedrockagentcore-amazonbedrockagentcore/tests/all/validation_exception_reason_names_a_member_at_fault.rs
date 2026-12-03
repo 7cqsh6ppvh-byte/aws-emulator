@@ -6,16 +6,18 @@
 //! (`ValidationExceptionReason` = CannotParse | FieldValidationFailed |
 //! IdempotentParameterMismatchException | EventInOtherSession | ResourceConflict, source:
 //! `smithy_query(query="shape", shape="ValidationExceptionReason")`) and `fieldList` names
-//! those members, so a refusal that NO request member is at fault for — the resource the
-//! request addresses is in a state that no longer permits the call — carries `message`
-//! alone, while a refusal a member IS at fault for carries the classification with it. The
-//! status (400), the error code (`ValidationException`) and the message are the same either
-//! way.
+//! those members, so a refusal that NO request member is at fault for carries `message`
+//! alone — the resource the request addresses is in a state that no longer permits the
+//! call, or the invoked tool was given arguments its own rules do not admit, both decided
+//! after the request walk has already found every member well formed. A refusal a member IS
+//! at fault for carries the classification with it. The status (400), the error code
+//! (`ValidationException`) and the message are the same either way.
 //!
 //! The rows span what the rule generalises over: the plane (the browser sessions plane and
 //! the code interpreter sessions plane), how the session stopped being one the call can be
 //! served in (a stop, and a time-to-live that ran out), which action or tool the call asked
-//! for, and — for the other half of the rule — which member of which tool is at fault.
+//! for, and — for the tool-argument half — which argument of which tool is missing. The
+//! wording of each tool-argument sentence is `code_interpreter_tool_arguments.rs`.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves
 //! with, so what is asserted is the body a client parses.
@@ -481,22 +483,37 @@ async fn a_refusal_over_a_sessions_state_carries_the_message_alone() {
     }
 }
 
-/// The other half of the rule: a refusal a request MEMBER is at fault for still classifies
-/// it, so the same operation on a LIVE session answers the same 400 code with `reason`
-/// carrying the classification.
+/// A refusal over the ARGUMENTS the invoked tool was given carries `message` alone for the
+/// same reason: the tool's own required-argument rules are checked after the request walk
+/// has already found every member of the request well formed, so no member is at fault for
+/// one of them either.
 #[tokio::test]
-async fn a_refusal_a_member_is_at_fault_for_still_classifies_it() {
+async fn a_refusal_over_a_tools_arguments_carries_the_message_alone() {
     let (router, _engine) = emulator();
 
-    // Rows differ along which tool was invoked and which of its arguments is at fault:
-    // one the tool cannot work without, and one it cannot work with as given.
+    // Rows differ along which tool was invoked and which of its arguments the call did not
+    // state: one of a pair, both of that pair, a single required argument, and the entry of
+    // a list that describes nothing to write.
     let rows: Vec<(&str, &str, Value)> = vec![
-        ("execute-code-with-no-code", "executeCode", json!({"language": "javascript"})),
+        (
+            "execute-code-with-no-code",
+            "executeCode",
+            json!({"language": "javascript"}),
+        ),
         ("execute-code-with-no-language", "executeCode", json!({"code": "1"})),
         ("execute-code-with-no-arguments-at-all", "executeCode", Value::Null),
         ("read-files-with-no-paths", "readFiles", json!({})),
         ("remove-files-with-no-paths", "removeFiles", json!({})),
-        ("write-files-with-an-empty-content-list", "writeFiles", json!({"content": []})),
+        (
+            "write-files-with-an-empty-content-list",
+            "writeFiles",
+            json!({"content": []}),
+        ),
+        (
+            "write-files-content-entry-with-no-bytes",
+            "writeFiles",
+            json!({"content": [{"path": "notes.txt"}]}),
+        ),
     ];
 
     for (case, tool, arguments) in rows {
@@ -516,15 +533,74 @@ async fn a_refusal_a_member_is_at_fault_for_still_classifies_it() {
             "case {case:?}: expected {VALIDATION_EXCEPTION}, got {:?} with {body:?}",
             refused.error_code()
         );
+        let carried = carried_members(&body);
+        let names: Vec<&str> = carried.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
-            body.get("reason").and_then(Value::as_str),
-            Some("FieldValidationFailed"),
-            "case {case:?}: expected the member-level classification, got {body:?}"
+            names,
+            vec!["message"],
+            "case {case:?}: expected the message alone, got {carried:?}"
         );
-        let message = body.get("message").and_then(Value::as_str).unwrap_or("");
-        assert!(
-            message.contains(tool),
-            "case {case:?}: expected the message to name the tool {tool:?}, got {message:?}"
+        // The session the refused call named is still one a tool can run in.
+        let status = interpreter_session_status(&router, &session_id).await;
+        assert_eq!(
+            status, "READY",
+            "case {case:?}: a refusal must leave the session as it found it, got {status:?}"
+        );
+    }
+}
+
+/// The other half of the rule: a refusal a request MEMBER is at fault for still classifies
+/// it, so the same status and code carry `reason` where the request walk is what found the
+/// fault.
+#[tokio::test]
+async fn a_refusal_a_member_is_at_fault_for_still_classifies_it() {
+    let (router, _engine) = emulator();
+
+    // Rows differ along the class of the member-level failure: a member of the submitted
+    // span data that cannot be read at all, and one whose value breaks what this operation
+    // requires of it. Both are failures the request walk's own reading reports, which is
+    // what `reason` classifies.
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "a-span-that-is-not-an-object",
+            json!({"evaluationInput": {"sessionSpans": ["not a span"]}}),
+            "CannotParse",
+        ),
+        (
+            "a-span-carrying-no-span-id",
+            json!({"evaluationInput": {"sessionSpans": [
+                {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "attributes": {"session.id": "s-1"}},
+            ]}}),
+            "FieldValidationFailed",
+        ),
+    ];
+
+    for (case, body, expected_reason) in rows {
+        let refused = send(
+            &router,
+            "POST",
+            "/evaluations/evaluate/Builtin.Correctness",
+            &[],
+            Some(body),
+        )
+        .await;
+        let answered = refused.json();
+
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with {answered:?}",
+            refused.status
+        );
+        assert_eq!(
+            refused.error_code(),
+            VALIDATION_EXCEPTION,
+            "case {case:?}: expected {VALIDATION_EXCEPTION}, got {:?} with {answered:?}",
+            refused.error_code()
+        );
+        assert_eq!(
+            answered.get("reason").and_then(Value::as_str),
+            Some(expected_reason),
+            "case {case:?}: expected the member-level classification, got {answered:?}"
         );
     }
 }

@@ -43,6 +43,8 @@
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
+use crate::ops::get_browser_session::GetBrowserSession;
+use crate::ops::get_code_interpreter_session::GetCodeInterpreterSession;
 use crate::ops::invoke_code_interpreter::InvokeCodeInterpreter;
 use crate::ops::invoke_harness::InvokeHarness;
 use service_common::event_stream::EventStreamRoute;
@@ -90,6 +92,51 @@ const INVOKE_SEGMENT: &str = "invoke";
 /// deserializer reads.
 const HARNESSES_SEGMENT: &str = "harnesses";
 
+/// The first segment of `GetBrowserSession`'s modelled URI,
+/// `/browsers/{browserIdentifier}/sessions/get` (source: `smithy_query(query="operation",
+/// operation="GetBrowserSession")`), read by the same seam.
+const BROWSERS_SEGMENT: &str = "browsers";
+
+/// The two trailing segments both SESSION READS share:
+/// `/{family}/{identifier}/sessions/get` — `GetBrowserSession` and
+/// `GetCodeInterpreterSession` (source: `smithy_query(query="operation",
+/// operation="GetBrowserSession")` and the same for `GetCodeInterpreterSession`).
+const SESSIONS_SEGMENT: &str = "sessions";
+/// See [`SESSIONS_SEGMENT`].
+const GET_SEGMENT: &str = "get";
+
+/// Which of the two SESSION READS a request addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionRead {
+    Browser,
+    CodeInterpreter,
+}
+
+/// Which of the two session reads `path` addresses, by the URI its model binds, or `None`
+/// for a path that addresses neither.
+///
+/// Read off the request LINE alone, deliberately. The session each read reports is named by
+/// a `@required` `@httpQuery` member, and the framework's REST route matcher drops a route
+/// whose required query bindings the request does not carry — the disambiguation an
+/// overloaded (S3-class) route needs. This service overloads no route: no two operations of
+/// its model bind one method and URI, so a read that names no session still addresses
+/// exactly this operation. Naming it from the method and the URI is what lets the request
+/// walk refuse the absent member as the modelled `ValidationException` it is, instead of
+/// leaving the request bound to no operation — and so to no service — at all.
+fn addressed_session_read(path: &str) -> Option<SessionRead> {
+    let reads_a_session = service_common::nth_path_segment(path, 2) == Some(SESSIONS_SEGMENT)
+        && service_common::nth_path_segment(path, 3) == Some(GET_SEGMENT)
+        && service_common::nth_path_segment(path, 4).is_none();
+    if !reads_a_session {
+        return None;
+    }
+    match service_common::nth_path_segment(path, 0)? {
+        BROWSERS_SEGMENT => Some(SessionRead::Browser),
+        CODE_INTERPRETERS_SEGMENT => Some(SessionRead::CodeInterpreter),
+        _ => None,
+    }
+}
+
 /// The `com-amazonaws-bedrockagentcore-amazonbedrockagentcore` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -107,6 +154,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     invoke_code_interpreter: EventStreamRoute<InvokeCodeInterpreter<Eng>>,
     invoke_harness: EventStreamRoute<InvokeHarness<Eng>>,
+    /// The two session reads, held here as well as in the entry's table because the route
+    /// matcher cannot name them for a request that carries no `sessionId`
+    /// ([`addressed_session_read`]).
+    get_browser_session: GetBrowserSession<Eng>,
+    get_code_interpreter_session: GetCodeInterpreterSession<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -119,7 +171,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             invoke_code_interpreter: EventStreamRoute(InvokeCodeInterpreter::new(Arc::clone(
                 &engine,
             ))),
-            invoke_harness: EventStreamRoute(InvokeHarness::new(engine)),
+            invoke_harness: EventStreamRoute(InvokeHarness::new(Arc::clone(&engine))),
+            get_browser_session: GetBrowserSession::new(Arc::clone(&engine)),
+            get_code_interpreter_session: GetCodeInterpreterSession::new(engine),
         }
     }
 }
@@ -155,6 +209,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // one rule `service-common` states for every service under a shared signing name.
         // The two models bind no identical method + URI pattern, so exactly one of them
         // claims every AgentCore request.
+        //
+        // Beside that rule stands the ONE route the framework's matcher cannot name from a
+        // request alone: a session read whose `@required` `@httpQuery` `sessionId` the
+        // request does not carry ([`addressed_session_read`]). Its method and URI are this
+        // service's, so this service claims it and refuses the absent member, rather than
+        // letting a request this model does bind be answered as an unknown service.
+        if service_common::routes_to_any(
+            parts,
+            &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
+        ) && parts.method == http::Method::GET
+            && addressed_session_read(parts.uri.path()).is_some()
+        {
+            return true;
+        }
         service_common::claims_modeled_route(
             parts,
             &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
@@ -179,6 +247,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // generated table and keeps answering the framework's "modeled but not served"
         // response rather than being half-served here.
         if req.method() != http::Method::POST.as_str() {
+            // The two session reads, which the route matcher cannot name for a request
+            // carrying no `sessionId`: named here from the method and the URI, so the
+            // request walk refuses the absent `@required` member as the modelled
+            // `ValidationException` it is.
+            if req.method() == http::Method::GET.as_str() {
+                return match addressed_session_read(service_common::request_path(req.uri())) {
+                    Some(SessionRead::Browser) => {
+                        Some(&self.get_browser_session as &dyn ErasedOperation)
+                    }
+                    Some(SessionRead::CodeInterpreter) => {
+                        Some(&self.get_code_interpreter_session as &dyn ErasedOperation)
+                    }
+                    None => None,
+                };
+            }
             return None;
         }
         let path = service_common::request_path(req.uri());

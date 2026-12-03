@@ -11,11 +11,12 @@
 //! reports follows from the start instant alone, so a job reaches the same status at the
 //! same moment whether or not anybody reads it.
 //!
-//! No judge model runs in this emulator — the on-demand `Evaluate` surface says the same
-//! of itself — so a job carries no rating: `evaluationResults`, `insightResults`,
-//! `failureAnalysisResult`, `userIntentResult` and `executionSummaryResult` are left out
-//! rather than filled with numbers nothing computed, and `errorDetails` is left out
-//! because nothing failed.
+//! No judge model runs in this emulator, so a job carries no rating:
+//! `evaluationResults`, `insightResults`, `failureAnalysisResult`, `userIntentResult` and
+//! `executionSummaryResult` are left out rather than filled with numbers nothing computed,
+//! and `errorDetails` is left out because nothing failed. (The on-demand `Evaluate` surface
+//! answers one result per unit the REQUEST carries, which it measures over that request's
+//! own span data; a batch job scores a dataset this emulator holds no evaluation of.)
 //!
 //! ## Shape of an operation
 //!

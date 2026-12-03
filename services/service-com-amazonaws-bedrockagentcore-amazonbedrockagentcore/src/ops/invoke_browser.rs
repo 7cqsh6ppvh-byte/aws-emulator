@@ -158,12 +158,12 @@ impl From<InvokeBrowserErrorModeled> for InvokeBrowserError {
 /// This operation's own modelled 400 `ValidationException`, for a session an action can no
 /// longer be performed on.
 ///
-/// The body carries `message` alone ([`ValidationRefusal::resource_state`]): the request's
+/// The body carries `message` alone ([`ValidationRefusal::unclassified`]): the request's
 /// members are all well formed — the session they address has stopped — so there is no
 /// member for `reason` to classify or for `fieldList` to name. The sibling tools plane
-/// reports the identical condition the same way.
+/// reports a refusal no request member is at fault for the same way.
 fn session_not_active(message: impl Into<String>) -> InvokeBrowserErrorModeled {
-    InvokeBrowserErrorModeled::ValidationException(ValidationRefusal::resource_state(message))
+    InvokeBrowserErrorModeled::ValidationException(ValidationRefusal::unclassified(message))
 }
 
 /// The modelled 404 for a resource this emulator does not hold.

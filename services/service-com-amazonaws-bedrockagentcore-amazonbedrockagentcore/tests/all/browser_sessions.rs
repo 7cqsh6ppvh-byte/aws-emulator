@@ -220,6 +220,34 @@ fn s3_location(bucket: &str, prefix: &str) -> Value {
     json!({"s3": {"bucket": bucket, "prefix": prefix}})
 }
 
+/// The viewport a session started with `request` RUNS with, which is the one every read of
+/// it reports: the size the request asked for, or — where it asked for none — whatever the
+/// service's own default is, which AWS does not publish ("if not specified, Amazon Bedrock
+/// AgentCore uses a default viewport size"), so for such a session the ROW asserts the
+/// properties of the rule instead of a size: both dimensions reported, inside `ViewPort`'s
+/// modelled ranges, and — in `a_screenshot_is_a_png_of_the_sessions_own_viewport` — equal to
+/// the dimensions the session's own screen renders at.
+fn assert_view_port_the_session_runs_with(case: &str, read: &Value, request: &Value) {
+    let reported = member(read, "viewPort");
+    if let Some(asked) = request.get("viewPort") {
+        assert_eq!(
+            reported, asked,
+            "case {case:?}: expected the viewport the request asked for, got {read:?}"
+        );
+        return;
+    }
+    // `ViewPortWidth` is range 320..3840 and `ViewPortHeight` 240..2160 (source:
+    // smithy_query query="shape" shape="ViewPort").
+    let width = reported.get("width").and_then(Value::as_i64);
+    let height = reported.get("height").and_then(Value::as_i64);
+    assert!(
+        width.is_some_and(|width| (320..=3_840).contains(&width))
+            && height.is_some_and(|height| (240..=2_160).contains(&height)),
+        "case {case:?}: a session started with no viewport still runs with one, inside the \
+         published ranges, got {reported:?}"
+    );
+}
+
 /// Every configuration member a start accepts is reported back by a read, for rows that
 /// differ along which members were supplied, their sizes and the published bounds of the
 /// values they carry.
@@ -402,10 +430,12 @@ async fn a_started_session_round_trips_through_get_browser_session() {
             Some(expected_timeout),
             "case {case:?}: expected the stored time-to-live {expected_timeout}, got {read:?}"
         );
+        // The session runs with the viewport the request asked for, and with one of the
+        // service's own when it asked for none: a read always reports one.
+        assert_view_port_the_session_runs_with(case, &read, &request);
         // Every remaining configuration member is reported exactly as it was asked for,
         // and a member the request omitted is reported by no value at all.
         for configuration in [
-            "viewPort",
             "extensions",
             "enterprisePolicies",
             "profileConfiguration",
@@ -561,11 +591,7 @@ async fn a_replayed_client_token_answers_with_the_session_it_already_started() {
             member(&started, "createdAt"),
             "case {case:?}: expected the creation instant of the first start, got {read:?}"
         );
-        assert_eq!(
-            member(&read, "viewPort"),
-            first_body.get("viewPort").unwrap_or(&Value::Null),
-            "case {case:?}: expected the viewport the FIRST start asked for, got {read:?}"
-        );
+        assert_view_port_the_session_runs_with(case, &read, &first_body);
     }
 
     // Two starts with no token at all are two sessions.
@@ -1010,6 +1036,20 @@ async fn a_screenshot_is_a_png_of_the_sessions_own_viewport() {
             (got_width, got_height),
             (width, height),
             "case {case:?}: expected a {width}x{height} image, got {got_width}x{got_height}"
+        );
+        // The screen a screenshot renders IS the viewport the read reports, so the two
+        // cannot drift apart — which is what makes the row that names no viewport a check
+        // of the rule and not of a constant.
+        let (_, read) = get_session(&router, SYSTEM_BROWSER, &session_id).await;
+        let reported = member(&read, "viewPort");
+        assert_eq!(
+            (
+                reported.get("width").and_then(Value::as_u64),
+                reported.get("height").and_then(Value::as_u64)
+            ),
+            (Some(u64::from(got_width)), Some(u64::from(got_height))),
+            "case {case:?}: the viewport the read reports must be the screen the session \
+             renders, got {reported:?} against {got_width}x{got_height}"
         );
         // Nothing has been navigated and no pointer action has been performed, so the
         // screen is the blank viewport and nothing is painted onto it.

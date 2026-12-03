@@ -9,11 +9,12 @@
 //! smithy-model/com-amazonaws-bedrockagentcore-amazonbedrockagentcore.json")`). `reason`
 //! classifies which request MEMBER failed its constraints and `fieldList` names those
 //! members, so a refusal no request member is at fault for — the session the call
-//! addresses is in a state that no longer permits it — has nothing to put in either and
-//! carries `message` alone, while a refusal a member IS at fault for carries the
-//! classification with it. The derived struct's `reason` is not an `Option`, so the
-//! derived serializer always writes it; this enum is what lets one operation answer both
-//! bodies with the same modelled shape id, status and error code.
+//! addresses is in a state that no longer permits it, or the invoked tool was given
+//! arguments its own rules do not admit — has nothing to put in either and carries
+//! `message` alone, while a refusal a member IS at fault for carries the classification
+//! with it. The derived struct's `reason` is not an `Option`, so the derived serializer
+//! always writes it; this enum is what lets one operation answer both bodies with the same
+//! modelled shape id, status and error code.
 //!
 //! Hand-authored and in its own module rather than in `types/shared_types.rs`: it is not
 //! rendered from the model, and a generated types file is rewritten by the next model
@@ -49,23 +50,28 @@ pub enum ValidationRefusal {
     /// A refusal a request member is at fault for: the modelled shape, member for
     /// member, with `reason` classifying the member-level failure.
     Field(ValidationException),
-    /// A refusal over the state of the resource the request addresses: `message` alone,
-    /// since no member is at fault for it.
-    ResourceState(String),
+    /// A refusal NO modelled request member is at fault for — the state of the resource
+    /// the request addresses, or the arguments the invoked tool was given — carrying
+    /// `message` alone, since there is nothing for `reason` to classify or for `fieldList`
+    /// to name.
+    Unclassified(String),
 }
 
 impl ValidationRefusal {
-    /// A refusal over the state of the resource the request addresses, carrying
-    /// `message` alone.
-    pub fn resource_state(message: impl Into<String>) -> Self {
-        Self::ResourceState(message.into())
+    /// A refusal NO modelled request member is at fault for, carrying `message` alone: the
+    /// state of the resource the request addresses, or the arguments the invoked tool was
+    /// given. Both are decided after the request walk has already found every member of the
+    /// request well formed, so there is nothing for `reason` to classify or for `fieldList`
+    /// to name.
+    pub fn unclassified(message: impl Into<String>) -> Self {
+        Self::Unclassified(message.into())
     }
 
     /// The sentence the refusal carries, whichever body it is.
     pub fn message(&self) -> &str {
         match self {
             Self::Field(modelled) => modelled.message.as_str(),
-            Self::ResourceState(message) => message.as_str(),
+            Self::Unclassified(message) => message.as_str(),
         }
     }
 }
@@ -79,12 +85,12 @@ impl std::fmt::Display for ValidationRefusal {
 impl std::error::Error for ValidationRefusal {}
 
 /// A field refusal serializes through the derived serializer, so it carries every member
-/// the modelled shape declares; a state refusal writes `message` alone.
+/// the modelled shape declares; an unclassified one writes `message` alone.
 impl SerializableStruct for ValidationRefusal {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
         match self {
             Self::Field(modelled) => modelled.serialize_members(s),
-            Self::ResourceState(message) => {
+            Self::Unclassified(message) => {
                 s.write_string(&VALIDATION_EXCEPTION_MESSAGE, message.as_str())
             }
         }

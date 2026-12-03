@@ -13,14 +13,20 @@ Issue-Key: bedrock-agentcore|InvokeCodeInterpreter|4xx->2xx|$.message
 Issue-Key: bedrock-agentcore|InvokeCodeInterpreter|4xx->2xx|$headers.content-type
 Issue-Key: bedrock-agentcore|InvokeCodeInterpreter|4xx->2xx|$headers.x-amzn-errortype
 Issue-Key: bedrock-agentcore|InvokeCodeInterpreter|4xx->2xx|status
-Issue-Key: bedrock-agentcore|Evaluate|2xx->2xx|$.evaluationResults[*].errorCode
-Issue-Key: bedrock-agentcore|Evaluate|2xx->2xx|$.evaluationResults[*].explanation
-Issue-Key: bedrock-agentcore|Evaluate|2xx->2xx|$.evaluationResults[*].label
-Issue-Key: bedrock-agentcore|Evaluate|2xx->2xx|$.evaluationResults[*].tokenUsage
-Issue-Key: bedrock-agentcore|Evaluate|2xx->2xx|$.evaluationResults[*].value
 Issue-Key: bedrock-agentcore|Evaluate|2xx->2xx|$.evaluationResults[*].errorMessage
 Issue-Key: bedrock-agentcore|Evaluate|2xx->2xx|$.evaluationResults[*]
 Issue-Commit: d1bf6e73c350197b177d1f9613fd03fd8fa1db6f
+
+> _RESOLUTION. Causes 2, 3, 5 and 6 are fixed, and so is cause 1's rule (a session always runs
+> with a viewport and the read reports it) and cause 4's root cause (a span carries its log event
+> when it records what happened inside it, in its attributes or in the log records attached to
+> it, so a complete trace is no longer reported as missing one). Two residues are NOT fixed and
+> are re-filed under `issues/things-that-do-not-work/20261127T220709Z-bedrock-agentcore-evaluate-rating-and-the-default-browser-viewport-remain.md`
+> with the replay keys that still diverge, so they are not recorded as working: the RATING members
+> of cause 4 (`label`, `value`, `explanation`, `tokenUsage` and the `errorCode` reported in their
+> place), which need a judge model this emulator has no runtime for, and the DIMENSIONS of cause
+> 1's default viewport, which AWS does not publish and the recording withholds. The keys for both
+> moved to that report._
 
 # bedrock-agentcore response bodies diverge: Evaluate results, browser-session viewPort and code-interpreter tool arguments
 

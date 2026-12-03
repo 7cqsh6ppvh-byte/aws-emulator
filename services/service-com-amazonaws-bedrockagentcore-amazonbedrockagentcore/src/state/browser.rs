@@ -96,6 +96,25 @@ pub fn effective_session_timeout_seconds(requested: i32) -> i32 {
     }
 }
 
+/// The viewport a browser session RUNS with when its start asked for none.
+///
+/// AWS documents that "if not specified, Amazon Bedrock AgentCore uses a default viewport
+/// size": a session always runs with a viewport, so one started without a requested size
+/// runs with the service's own, and that is the size every read of the session reports.
+/// The size is this emulator's ([`super::DEFAULT_SURFACE_WIDTH`], inside `ViewPort`'s
+/// modelled ranges), because AWS publishes no dimensions for its default; what follows the
+/// rule is that the session HAS one, and that the surface its actions are performed
+/// against is the same viewport the read reports.
+pub fn effective_view_port(requested: Option<&ViewPort>) -> ViewPort {
+    match requested {
+        Some(asked) => asked.clone(),
+        None => ViewPort {
+            width: i32::try_from(super::DEFAULT_SURFACE_WIDTH).unwrap_or(i32::MAX),
+            height: i32::try_from(super::DEFAULT_SURFACE_HEIGHT).unwrap_or(i32::MAX),
+        },
+    }
+}
+
 /// The path every stream of one browser session is addressed under, beneath the endpoint
 /// host the session's streams are reported on: the service lays a session's streams out
 /// per browser and session, with one trailing segment per stream
@@ -196,10 +215,11 @@ pub struct BrowserSessionRecord {
     /// ([`effective_session_timeout_seconds`]). This is the value the read reports and
     /// the span the status is read against, so the two cannot disagree.
     pub session_timeout_seconds: i32,
-    /// The viewport the start asked for, or `None` when it asked for none: AWS
-    /// publishes no default viewport size, so this emulator reports no dimensions
-    /// rather than dimensions of its own choosing.
-    pub view_port: Option<ViewPort>,
+    /// The viewport this session RUNS with: the one the start asked for, or the service's
+    /// own default when it asked for none ([`effective_view_port`]). It is the value the
+    /// read reports and the surface the session's actions are performed against, so the
+    /// two cannot disagree.
+    pub view_port: ViewPort,
     pub extensions: Option<Vec<BrowserExtension>>,
     pub enterprise_policies: Option<Vec<BrowserEnterprisePolicy>>,
     pub profile_configuration: Option<BrowserProfileConfiguration>,
@@ -258,7 +278,7 @@ impl BrowserSessionRecord {
             session_timeout_seconds: effective_session_timeout_seconds(
                 input.session_timeout_seconds,
             ),
-            view_port: input.view_port.clone(),
+            view_port: effective_view_port(input.view_port.as_ref()),
             extensions: input.extensions.clone(),
             enterprise_policies: input.enterprise_policies.clone(),
             profile_configuration: input.profile_configuration.clone(),
