@@ -704,6 +704,18 @@ pub const AWS_OWNED_KMS_KEY: &str = "AWS_OWNED_KMS_KEY";
 /// Tue, Wed, Thu, Fri, Sat, Sun".
 pub const MAINTENANCE_DAYS: &[&str] = &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+/// The fewest minutes a `preferredMaintenanceWindow` may cover.
+///
+/// Source: `CreateClusterInput$preferredMaintenanceWindow` doc, identical on
+/// `UpdateClusterInput$preferredMaintenanceWindow` — "Constraints: Minimum 30-minute
+/// window."
+pub const MAINTENANCE_WINDOW_MIN_MINUTES: u32 = 30;
+
+/// How many minutes the weekly cycle a `ddd:hh24:mi-ddd:hh24:mi` window names covers:
+/// the window carries a day of the week and no date, so its two ends lie inside one
+/// week and an end earlier in the week than the start belongs to the week after.
+const MINUTES_PER_WEEK: u32 = MAINTENANCE_DAYS.len() as u32 * 24 * 60;
+
 /// The inclusive bounds `shardCapacity` lies within; inside them it must be a power
 /// of two.
 ///
@@ -1503,31 +1515,43 @@ fn is_digits(value: &str, len: usize) -> bool {
 }
 
 /// Refuse a `preferredMaintenanceWindow` outside the documented
-/// `ddd:hh24:mi-ddd:hh24:mi` form, and answer the form the service STORES: the
+/// `ddd:hh24:mi-ddd:hh24:mi` form or covering less than
+/// [`MAINTENANCE_WINDOW_MIN_MINUTES`], and answer the form the service STORES: the
 /// day-of-week abbreviation is matched without regard to case and normalised to the
 /// one capitalisation the service reports it in.
 ///
 /// Source: `CreateClusterInput$preferredMaintenanceWindow` doc — "Format:
-/// ddd:hh24:mi-ddd:hh24:mi … Valid days: Mon, Tue, Wed, Thu, Fri, Sat, Sun". The doc
-/// names the days in one capitalisation but the member carries no `@pattern`, so the
-/// day is a case-insensitive abbreviation on the way in and is echoed in the
-/// documented spelling on the way out.
+/// ddd:hh24:mi-ddd:hh24:mi … Valid days: Mon, Tue, Wed, Thu, Fri, Sat, Sun …
+/// Constraints: Minimum 30-minute window." The doc names the days in one
+/// capitalisation but the member carries no `@pattern`, so the day is a
+/// case-insensitive abbreviation on the way in and is echoed in the documented
+/// spelling on the way out; the span between the two ends is held to the documented
+/// minimum, which is the same rule [`default_maintenance_window`] derives a window
+/// under.
 pub fn validate_maintenance_window(
     member: &str,
     value: &str,
 ) -> Result<String, ValidationException> {
-    if let Some(normalized) = normalized_maintenance_window(value) {
-        Ok(normalized)
-    } else {
-        Err(invalid_input(
+    let Some(window) = parsed_maintenance_window(value) else {
+        return Err(invalid_input(
             value,
             &format!(
                 "{} must be of the form ddd:hh24:mi-ddd:hh24:mi, with ddd one of {days}.",
                 member_label(member),
                 days = MAINTENANCE_DAYS.join(", ")
             ),
-        ))
+        ));
+    };
+    if window.span_minutes < MAINTENANCE_WINDOW_MIN_MINUTES {
+        return Err(invalid_input(
+            value,
+            &format!(
+                "{} must be a minimum {MAINTENANCE_WINDOW_MIN_MINUTES}-minute window.",
+                member_label(member)
+            ),
+        ));
     }
+    Ok(window.normalized)
 }
 
 /// Refuse a `preferredBackupWindow` outside the documented `hh24:mi-hh24:mi` form.
@@ -1552,35 +1576,58 @@ pub fn validate_backup_window(member: &str, value: &str) -> Result<(), Validatio
     }
 }
 
-/// The `ddd:hh24:mi-ddd:hh24:mi` window `value` names with each day abbreviation in
-/// the spelling [`MAINTENANCE_DAYS`] holds, or `None` when it is not of that form.
-fn normalized_maintenance_window(value: &str) -> Option<String> {
+/// One well-formed `ddd:hh24:mi-ddd:hh24:mi` window: the form the service stores it
+/// in, and how long it lasts.
+struct MaintenanceWindow {
+    /// The window with each day abbreviation in the spelling [`MAINTENANCE_DAYS`]
+    /// holds, which is the form the service echoes.
+    normalized: String,
+    /// The minutes from its start to its end, measured forward on the weekly cycle,
+    /// so an end at or before the start lasts into the following week; two equal ends
+    /// name no span at all.
+    span_minutes: u32,
+}
+
+/// The window `value` names, or `None` when it is not of the documented form.
+fn parsed_maintenance_window(value: &str) -> Option<MaintenanceWindow> {
     let (start, end) = value.split_once('-')?;
-    Some(format!(
-        "{}-{}",
-        normalized_day_time(start)?,
-        normalized_day_time(end)?
-    ))
+    let (start_text, start_minute) = parsed_day_time(start)?;
+    let (end_text, end_minute) = parsed_day_time(end)?;
+    Some(MaintenanceWindow {
+        normalized: format!("{start_text}-{end_text}"),
+        span_minutes: (end_minute + MINUTES_PER_WEEK - start_minute) % MINUTES_PER_WEEK,
+    })
 }
 
 /// `ddd:hh24:mi` — a valid day name, whatever case it was written in, followed by a
-/// wall-clock time; answered with the day in its documented spelling.
-fn normalized_day_time(value: &str) -> Option<String> {
+/// wall-clock time; answered with the day in its documented spelling and with the
+/// instant it names as minutes from the start of the week.
+fn parsed_day_time(value: &str) -> Option<(String, u32)> {
     let (day, time) = value.split_once(':')?;
-    let day = MAINTENANCE_DAYS
+    let day_index = MAINTENANCE_DAYS
         .iter()
-        .find(|known| known.eq_ignore_ascii_case(day))?;
-    is_time_of_day(time).then(|| format!("{day}:{time}"))
+        .position(|known| known.eq_ignore_ascii_case(day))?;
+    let (hour, minute) = parsed_time_of_day(time)?;
+    Some((
+        format!("{}:{time}", MAINTENANCE_DAYS[day_index]),
+        day_index as u32 * 24 * 60 + hour * 60 + minute,
+    ))
 }
 
 /// `hh24:mi` — two digits of hour below 24 and two of minute below 60.
 fn is_time_of_day(value: &str) -> bool {
-    let Some((hour, minute)) = value.split_once(':') else {
-        return false;
-    };
-    let hour_ok = hour.len() == 2 && matches!(hour.parse::<u32>(), Ok(h) if h < 24);
-    let minute_ok = minute.len() == 2 && matches!(minute.parse::<u32>(), Ok(m) if m < 60);
-    hour_ok && minute_ok
+    parsed_time_of_day(value).is_some()
+}
+
+/// The hour and minute a `hh24:mi` time of day names, or `None` when it is not one.
+fn parsed_time_of_day(value: &str) -> Option<(u32, u32)> {
+    let (hour, minute) = value.split_once(':')?;
+    if !(is_digits(hour, 2) && is_digits(minute, 2)) {
+        return None;
+    }
+    let hour = hour.parse::<u32>().ok().filter(|hour| *hour < 24)?;
+    let minute = minute.parse::<u32>().ok().filter(|minute| *minute < 60)?;
+    Some((hour, minute))
 }
 
 /// The `preferredMaintenanceWindow` a cluster created without one reports.
