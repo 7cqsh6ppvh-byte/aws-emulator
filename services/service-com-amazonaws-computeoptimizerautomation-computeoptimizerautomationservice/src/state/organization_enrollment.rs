@@ -747,6 +747,51 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
             },
         )
     }
+
+    /// Does an organization enrollment configuration APPLY to `account_id`?
+    ///
+    /// True for an account that carries one itself (`Applied`) and for one that
+    /// takes it from its OU or the organization root (`Inherited`) — "an
+    /// organization enrollment configuration on your account, or inherited from
+    /// a parent OU or the organization root"
+    /// (`smithy_query(query="doc",shape="GetEnrollmentConfigurationResponse",member="organizationEnrollmentConfigurationStatus")`)
+    /// — which is the predicate every reader of a node or an account already
+    /// reports that state through
+    /// ([`EffectiveRuleMode::enabled_by_configuration`]), so no operation can
+    /// disagree with those readers about which accounts a configuration
+    /// governs.
+    pub fn configuration_applies_to_account(
+        &self,
+        hierarchy: &OrganizationHierarchy,
+        account_id: &str,
+    ) -> bool {
+        self.effective_rule_mode_for_account(hierarchy, account_id)
+            .enabled_by_configuration()
+    }
+
+    /// The first account among `account_ids` that an organization enrollment
+    /// configuration applies to, or `None` when none of them does.
+    ///
+    /// The membership operations are documented with the same rejection —
+    /// "Requests that include an account to which an organization enrollment
+    /// configuration applies are rejected"
+    /// (`smithy_query(query="doc",shape="AssociateAccounts")` and the same
+    /// sentence on `DisassociateAccounts`) — because such a configuration
+    /// "take[s] precedence over settings made by `AssociateAccounts` and
+    /// `DisassociateAccounts`", so the per-account setting they write would
+    /// change nothing any reader resolves. The refusal is of the WHOLE request,
+    /// so the earliest such account in the order the request names them is the
+    /// one it is worded with, and nothing is stored for any of them.
+    pub fn account_a_configuration_applies_to(
+        &self,
+        hierarchy: &OrganizationHierarchy,
+        account_ids: &[String],
+    ) -> Option<String> {
+        account_ids
+            .iter()
+            .find(|account_id| self.configuration_applies_to_account(hierarchy, account_id))
+            .cloned()
+    }
 }
 
 /// The effective mode of a target nothing has set one for: None allowed, from no
@@ -786,5 +831,21 @@ pub fn organization_configuration_limit_exceeded_message() -> String {
     format!(
         "The request would exceed the limit of {MAX_ORGANIZATION_ENROLLMENT_CONFIGURATIONS} \
          organization enrollment configurations"
+    )
+}
+
+/// The `InvalidParameterValueException` message for a membership request
+/// (`AssociateAccounts`, `DisassociateAccounts`) that names an account an
+/// organization enrollment configuration applies to.
+///
+/// States the rule the request broke — "Requests that include an account to
+/// which an organization enrollment configuration applies are rejected"
+/// (`smithy_query(query="doc",shape="AssociateAccounts")`) — and names the
+/// account the request has to drop from `accountIds`, which is the one value the
+/// caller has to change.
+pub fn configured_account_message(account_id: &str) -> String {
+    format!(
+        "accountIds includes account {account_id}, which an organization enrollment \
+         configuration applies to."
     )
 }

@@ -9,6 +9,11 @@
 //! feature, the association enables it (`Active`). Answers with the accounts the
 //! STORE reports as associated, never with the request's own list.
 //!
+//! A request that names an account an organization enrollment configuration
+//! applies to is REFUSED and stores nothing: such a configuration supplies that
+//! account's organization rule mode ahead of anything this operation writes, so
+//! the association could not take effect.
+//!
 //! The store is keyed by the account ids the request supplies, so the number of
 //! accounts it holds is capped at [`crate::state::MAX_ENROLLED_ACCOUNTS`]: an
 //! association that would bring in more new accounts than there is room for is
@@ -59,8 +64,12 @@
 //! rule mode is automatically set to "Any allowed," which permits the management account to
 //! create Automation rules that automatically apply actions to that account. If the member
 //! account has not previously enabled the Automation feature, the association process
-//! automatically enables it. Only the management account or a delegated administrator can
-//! perform this action.
+//! automatically enables it.
+//!
+//! Requests that include an account to which an organization enrollment configuration
+//! applies are rejected.
+//!
+//! Only the management account or a delegated administrator can perform this action.
 //!
 //! ## Input
 //!
@@ -204,6 +213,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request first names them (`crate::state::distinct_account_ids`).
         let requested = crate::state::distinct_account_ids(&input.account_ids);
 
+        // The organization this request is judged against: the root, the OUs
+        // under it and the node each member account sits under are records the
+        // Organizations control plane owns, read from that store rather than
+        // assumed here (`crate::state::OrganizationHierarchy`), because a
+        // configuration an account INHERITS applies to it through that
+        // hierarchy.
+        let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
+
         // The request as THIS handler reads it, which is what its client token
         // ties (`crate::state::request_fingerprint`): the accounts it names, so
         // a retry that spells the same accounts with a repeated id is replayed
@@ -221,9 +238,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The service-wide enrollment gate, AHEAD of the token ledger and of the
         // store: an account that is not opted in may not associate anything, and
         // a refused call must not consume its client token either. It reads the
-        // CALLER's enrollment — the accounts the request names are judged by
-        // nothing here, since an association is what enables them. See
-        // `crate::state::…::opt_in_required`.
+        // CALLER's enrollment — the accounts the request names are judged by the
+        // configuration rule below, not by this gate, since an association is
+        // what enables them. See `crate::state::…::opt_in_required`.
         //
         // `NotManagementAccountException` is the refusal for a caller that is
         // neither the management account nor a delegated administrator. This
@@ -232,6 +249,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal.
         if let Some(refusal) = guard.opt_in_required() {
             return Err(AssociateAccountsErrorModeled::OptInRequiredException(refusal).into());
+        }
+
+        // "Requests that include an account to which an organization enrollment
+        // configuration applies are rejected." Such a configuration — on the
+        // account itself or inherited from its OU or the organization root —
+        // supplies that account's organization rule mode ahead of the setting
+        // this operation writes (it "take[s] precedence over settings made by
+        // `AssociateAccounts` and `DisassociateAccounts`"), so the association
+        // would change nothing any reader resolves. Refused as a whole, AHEAD
+        // of the token ledger and of the store, so nothing is stored for any
+        // account the request names and no client token is consumed.
+        if let Some(account_id) = guard.account_a_configuration_applies_to(&hierarchy, &requested) {
+            return Err(AssociateAccountsErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(crate::state::configured_account_message(&account_id)),
+                },
+            )
+            .into());
         }
 
         match guard.classify_token(client_token, Self::NAME, &request_fingerprint) {
@@ -307,8 +342,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             account_ids: Some(account_ids),
             // `errors` is "Any errors that occurred during the association
             // process" — one entry per account the service could not associate.
-            // This emulator holds no organization-membership directory to
-            // disagree with the request, and every id reaching here matched
+            // The one documented reason an account cannot be associated refuses
+            // the WHOLE request above, and every id reaching here matched
             // `AccountId`, so nothing fails per account and the list is empty.
             errors: Some(Vec::new()),
         })
