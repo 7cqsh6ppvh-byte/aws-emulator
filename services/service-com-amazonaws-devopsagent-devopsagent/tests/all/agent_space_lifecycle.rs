@@ -799,17 +799,17 @@ async fn deleted_agent_space_and_its_tasks_are_gone() {
             "case {case:?}: the surviving space vanished: {listed:?}"
         );
 
-        // A second delete of the same id reports the resource as absent — the
-        // modelled 404 — rather than failing with a server error.
+        // A second delete of the same id reports the outcome the caller asked for —
+        // the space is not there — in the same empty 204 success: the operation is
+        // documented as idempotent.
         let (status, body) = call(&router, "DELETE", &format!("/v1/agentspaces/{doomed}"), None).await;
         assert_eq!(
-            status, 404,
+            status, 204,
             "case {case:?}: repeat delete got {status}: {body}"
         );
-        assert_eq!(
-            error_code(&body),
-            "ResourceNotFoundException",
-            "case {case:?}: repeat delete produced {body}"
+        assert!(
+            body.is_null() || body == json!({}),
+            "case {case:?}: the repeat delete answered a body: {body}"
         );
 
         let (status, _) = call(&router, "DELETE", &format!("/v1/agentspaces/{keep}"), None).await;

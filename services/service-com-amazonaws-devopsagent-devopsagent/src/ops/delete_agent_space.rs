@@ -144,18 +144,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it owns with it: each is reachable only through its parent space, so nothing
         // can outlive it.
         let mut store = state.lock();
+        // What this delete reports is that the space is GONE: the model documents the
+        // operation as idempotent, answering 204 No Content on success, and its output
+        // carries no member — so an identifier that names no space already holds the
+        // outcome the caller asked for and is answered with that same empty success
+        // rather than as a missing resource. There is nothing to remove, and no
+        // idempotency-token entry to reclaim.
+        //
+        // No identifier therefore reaches a `ResourceNotFoundException` here, which is
+        // why none is constructed: the model still declares it for this operation, and
+        // whether an identifier RESOLVES to a space stays observable on the reads that
+        // report one (`GetAgentSpace`, `ListAgentSpaces`), which is where a mis-keyed
+        // or never-minted id shows itself.
         let Some(removed) = store.agent_spaces.remove(&input.agent_space_id) else {
-            // The model declares `ResourceNotFoundException` for this operation, so an
-            // id that names no agent space is answered with that 404 — `@idempotent`
-            // means a repeat causes no second deletion, not that a missing resource is
-            // reported as a success. The AgentSpace is this operation's target
-            // resource, so the refusal carries that resource's wording.
-            return Err(DeleteAgentSpaceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::agent_space_not_found_message(&input.agent_space_id),
-                },
-            )
-            .into());
+            return Ok(DeleteAgentSpaceOutput {});
         };
 
         // The idempotency-token entries that named the space, or any task, Trigger,

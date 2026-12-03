@@ -1445,8 +1445,8 @@ impl AssetRecord {
     }
 
     /// Whether this asset holds exactly ONE file, so no further file can be
-    /// created in it and a write under a path it holds no file at replaces the
-    /// file it has.
+    /// created in it, and a write or a delete under a path it holds no file at
+    /// lands on the file it has.
     ///
     /// Two things settle it, and both must hold: the content the create carried IS
     /// one file ([`Self::content_is_one_file`]), and the asset's TYPE is one whose

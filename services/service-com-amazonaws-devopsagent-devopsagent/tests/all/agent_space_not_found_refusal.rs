@@ -5,13 +5,17 @@
 //!
 //! The rule under test: a not-found refusal is worded after the resource the
 //! operation actually resolved. An operation whose target resource IS the
-//! AgentSpace (`GetAgentSpace`, `DeleteAgentSpace`, both on
-//! `/v1/agentspaces/{agentSpaceId}`) refuses with HTTP 404
-//! `ResourceNotFoundException` whose message names that resource, the member its
-//! identifier arrived on and the requested value — unquoted, with a terminal
-//! period and no account clause. An Operator App operation resolves a resource
-//! INSIDE the space, and its missing-parent refusal names the identifier and the
-//! account the lookup ran in, each double-quoted.
+//! AgentSpace (`GetAgentSpace`, on `/v1/agentspaces/{agentSpaceId}`) refuses with
+//! HTTP 404 `ResourceNotFoundException` whose message names that resource, the
+//! member its identifier arrived on and the requested value — unquoted, with a
+//! terminal period and no account clause. An Operator App operation resolves a
+//! resource INSIDE the space, and its missing-parent refusal names the identifier
+//! and the account the lookup ran in, each double-quoted.
+//!
+//! `DeleteAgentSpace` is NOT one of these lookups: the model documents it as
+//! idempotent, answering 204 No Content, so it reports the absence of a space as
+//! the success the caller asked for rather than as a missing resource. Its own
+//! rule is pinned by `agent_space_and_asset_file_deletion`.
 //!
 //! The table spans every implemented operation that resolves an `agentSpaceId`,
 //! each paired with the wording of the resource it resolves, crossed with
@@ -131,14 +135,16 @@ fn role_arn(name: &str) -> String {
 
 /// Every implemented control-plane operation that resolves an `agentSpaceId`:
 /// method, URI and success status from
-/// `smithy_query(query="operation", operation="GetAgentSpace,DeleteAgentSpace,EnableOperatorApp,GetOperatorApp")`,
+/// `smithy_query(query="operation", operation="GetAgentSpace,EnableOperatorApp,GetOperatorApp")`,
 /// each of which carries `endpoint hostPrefix "cp."` and an `agentSpaceId`
-/// `@httpLabel` targeting `AgentSpaceId`. `GetAgentSpace` and `DeleteAgentSpace`
-/// address the AgentSpace itself; the two Operator App operations address the
-/// Operator App of that space. The remaining control-plane operations taking one
-/// (`UpdateAgentSpace`, `DisableOperatorApp`, `UpdateOperatorAppIdpConfig`) are
-/// still unimplemented stubs, and the data-plane backlog operations take the
-/// separate `AgentSpaceIdentifier` shape.
+/// `@httpLabel` targeting `AgentSpaceId`. `GetAgentSpace` addresses the AgentSpace
+/// itself; the two Operator App operations address the Operator App of that space.
+/// `DeleteAgentSpace` takes the same label and is deliberately absent: it resolves
+/// nothing, because an absent space is the outcome its idempotent 204 reports. The
+/// remaining control-plane operations taking one (`UpdateAgentSpace`,
+/// `DisableOperatorApp`, `UpdateOperatorAppIdpConfig`) are still unimplemented
+/// stubs, and the data-plane backlog operations take the separate
+/// `AgentSpaceIdentifier` shape.
 fn control_plane_calls() -> Vec<ControlPlaneCall> {
     vec![
         ControlPlaneCall {
@@ -167,14 +173,6 @@ fn control_plane_calls() -> Vec<ControlPlaneCall> {
             })),
             served_status: 200,
             resolves: Resolves::AResourceInTheAgentSpace,
-        },
-        ControlPlaneCall {
-            operation: "DeleteAgentSpace",
-            method: "DELETE",
-            uri: "/v1/agentspaces/{agentSpaceId}",
-            body: None,
-            served_status: 204,
-            resolves: Resolves::TheAgentSpace,
         },
     ]
 }
@@ -310,14 +308,14 @@ async fn an_agent_space_that_exists_is_served_and_refused_once_it_is_deleted() {
             operation.operation
         );
 
-        // Remove it (a no-op for the row that already deleted it) and read the same
-        // call back: the identifier is the one this service minted, so the refusal
-        // carries a value no literal in this test supplied.
+        // Remove it and read the same call back: the identifier is the one this
+        // service minted, so the refusal carries a value no literal in this test
+        // supplied.
         let (deleted, body) =
             call(&router, "DELETE", &format!("/v1/agentspaces/{agent_space_id}"), None).await;
-        assert!(
-            deleted == 204 || deleted == 404,
-            "case {:?}: expected the space to be gone after a delete, got {deleted} ({body})",
+        assert_eq!(
+            deleted, 204,
+            "case {:?}: expected 204 from DeleteAgentSpace, got {deleted} ({body})",
             operation.operation
         );
 

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteAssetFile
-//! IMPLEMENTED: removes one file from an asset's content in [`crate::state`], and
-//! with it the asset whose content IS that file.
+//! IMPLEMENTED: removes from an asset's content in [`crate::state`] the file the
+//! request's path lands on — the file at that path, or, for an asset that holds
+//! exactly one file, the file it holds — and the asset when that file was the whole
+//! of its content.
 //!
 //! ## Shape of an operation
 //!
@@ -188,35 +190,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A delete removes a file the asset holds, so a path it holds no file at names
-        // nothing to delete: the request names no file OF the asset, which is what the
-        // delete refuses it as — `@idempotent` means a repeat causes no second
-        // deletion, not that a missing file is reported as a success.
-        if !asset.files.contains_key(&input.path) {
+        // WHICH stored file this delete lands on — resolved the same way
+        // `UpdateAssetFile` resolves the same greedy label on the same shape. An asset
+        // that holds a SET of files is written and deleted file by file, so a path it
+        // holds none at names nothing to delete: the request names no file OF the
+        // asset, which is what the delete refuses it as (`@idempotent` means a repeat
+        // causes no second deletion, not that a missing file is reported as a success).
+        // An asset that holds exactly ONE file IS that file ([`crate::state::AssetRecord::holds_one_file`]),
+        // so the file plane of such an asset addresses the file it holds: a write under
+        // another path replaces it rather than adding a second one, and a delete under
+        // another path removes it — there is no other file in the asset for a path to
+        // name, so no caller is given a different file than the one they asked about.
+        let removed = if asset.files.contains_key(&input.path) {
+            input.path.clone()
+        } else if asset.holds_one_file() {
+            asset.files.keys().next().cloned().ok_or_else(|| {
+                DeleteAssetFileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::asset_file_not_found_message(&input.path),
+                })
+            })?
+        } else {
             let message = crate::state::asset_file_path_absent_message(&input.path);
             return Err(DeleteAssetFileErrorModeled::ValidationException(
                 ValidationException {
                     message: message.clone(),
                     field_list: Some(vec![ValidationExceptionField {
-                        path: "/path".to_string(),
+                        path: "path".to_string(),
                         message,
                     }]),
                 },
             )
             .into());
-        }
+        };
 
         // A revision of an asset is a snapshot of its content, so removing a file moves
         // the asset to its next revision and freezes the content the previous one was
         // read with — the same way replacing a file's content does.
         asset.begin_next_version(now);
-        asset.files.remove(&input.path);
+        asset.files.remove(&removed);
         asset.mark_edited_by(editor, now);
 
-        // An asset that holds exactly ONE file IS that file: "Provide a single file, a
-        // zip bundle, or a sourceUrl to import from", so deleting the file such an
-        // asset holds leaves no asset behind, and the asset goes with it. An asset
-        // that holds a SET of files keeps the rest of them.
+        // An asset whose content was that one file has no content left, so no asset is
+        // left behind either and it goes with the file. An asset that holds a SET of
+        // files keeps the rest of them.
         let asset_is_gone = asset.content_is_one_file && asset.files.is_empty();
         if asset_is_gone {
             space.assets.remove(&input.asset_id);
@@ -225,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The idempotency-token entries that named the deleted file, or the asset it
         // took with it, can never replay anything now: reclaim them rather than
         // leaving them to wait out their TTL.
-        let mut gone: Vec<String> = vec![input.path.clone()];
+        let mut gone: Vec<String> = vec![removed];
         if asset_is_gone {
             gone.push(input.asset_id.clone());
         }

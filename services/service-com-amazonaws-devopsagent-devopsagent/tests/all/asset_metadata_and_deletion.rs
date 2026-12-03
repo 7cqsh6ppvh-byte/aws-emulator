@@ -929,8 +929,11 @@ const HELD_FILE_PATH: &str = "dir/held.md";
 /// value the greedy `{path+}` label admits that cannot name a file of the asset —
 /// one starting at a root, or one walking out of it through a parent segment — is
 /// refused as an invalid `path` reporting that member, a path of an admissible form
-/// the asset holds no file at reports no such file, and neither refusal moves the
-/// asset to another revision or touches the file it holds.
+/// an asset holding a SET of files holds no file at reports no such file, and
+/// neither refusal moves the asset to another revision or touches the files it
+/// holds. What a delete removes from an asset whose content IS one file, whichever
+/// path within the asset it names, is pinned by
+/// `agent_space_and_asset_file_deletion`.
 #[tokio::test]
 async fn deleting_a_file_refuses_every_path_that_names_no_file_of_the_asset() {
     let router = new_router();
@@ -997,10 +1000,11 @@ async fn deleting_a_file_refuses_every_path_that_names_no_file_of_the_asset() {
     // A path of an admissible form that the asset holds no file at names nothing to
     // delete, so the delete refuses the request as invalid — the same refusal class
     // as a path that could name no file of any asset, worded with the fact it
-    // states. The rows differ along the form of the absent path: a sibling of the
-    // held file, a file at the asset's root, a deeper path, one built from the rest
-    // of the characters the pattern admits, the held path under another directory,
-    // and the held path at the length bound.
+    // states. Each row's asset holds a SET of files, which is what addresses a file
+    // of it by its own path. The rows differ along the form of the absent path: a
+    // sibling of the held file, a file at the asset's root, a deeper path, one built
+    // from the rest of the characters the pattern admits, the held path under another
+    // directory, and the held path at the length bound.
     let longest = format!("{}.md", "z".repeat(MAX_ASSET_FILE_PATH_LEN - 3));
     let absent: Vec<(&str, &str)> = vec![
         ("a sibling of the held file", "dir/absent.md"),
@@ -1015,7 +1019,7 @@ async fn deleting_a_file_refuses_every_path_that_names_no_file_of_the_asset() {
     ];
 
     for (case, path) in &absent {
-        let asset = create_one_file_asset(&router, &space, case).await;
+        let asset = create_bundle_asset(&router, &space, case).await;
         let (status, refused) = call(
             &router,
             "DELETE",
@@ -1043,9 +1047,34 @@ async fn deleting_a_file_refuses_every_path_that_names_no_file_of_the_asset() {
         assert_asset_untouched(&router, &space, &asset, case).await;
     }
 
+    // The same path on an asset whose content IS one file is the other side of the
+    // rule, and the contrast is what the rows above are about: such an asset holds
+    // exactly one file WITHIN it, so a path within it resolves to that file, the
+    // delete serves it, and the asset goes with the content. Pinned in full by
+    // `agent_space_and_asset_file_deletion`; kept here so the rows above cannot be
+    // read as a refusal that holds whatever the asset's content is.
+    let (case, path) = absent[0];
+    let one_file = create_one_file_asset(&router, &space, case).await;
+    let (status, served) = call(
+        &router,
+        "DELETE",
+        &asset_file_uri(&space, &one_file, path),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: deleting {path:?} on an asset of one file answered {status}: {served}"
+    );
+    let (status, gone) = call(&router, "GET", &asset_uri(&space, &one_file), None).await;
+    assert_eq!(
+        status, 404,
+        "case {case:?}: the asset of one file is still readable: {status} {gone}"
+    );
+
     // The path the asset really holds is served, so what the rows above refuse is
     // the path they name and not the delete itself.
-    let asset = create_one_file_asset(&router, &space, "the held path").await;
+    let asset = create_bundle_asset(&router, &space, "the held path").await;
     let (status, deleted) = call(
         &router,
         "DELETE",
@@ -1070,6 +1099,40 @@ async fn create_one_file_asset(router: &MultiServiceRouter, space: &str, case: &
             "assetType": "artifact",
             "metadata": {"title": case},
             "content": {"file": {"path": HELD_FILE_PATH, "body": {"text": "held"}}},
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected 201 from CreateAsset, got {status}: {created}"
+    );
+    created["asset"]["assetId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no assetId in {created}"))
+        .to_string()
+}
+
+/// Create an asset whose content is a BUNDLE holding [`HELD_FILE_PATH`] beside one
+/// more file, and return its id.
+///
+/// Such an asset holds a SET of files, so each of them is addressed by its own
+/// path — which is what makes a path it holds no file at name nothing to delete.
+async fn create_bundle_asset(router: &MultiServiceRouter, space: &str, case: &str) -> String {
+    let (status, created) = call(
+        router,
+        "POST",
+        &create_asset_uri(space),
+        Some(json!({
+            "assetType": "skill",
+            "metadata": {"name": case},
+            "content": {
+                "zip": {
+                    "zipFile": aws_smithy_types::base64::encode(zip_bundle(&[
+                        (HELD_FILE_PATH, b"held"),
+                        ("dir/beside.md", b"beside"),
+                    ]))
+                }
+            },
         })),
     )
     .await;
