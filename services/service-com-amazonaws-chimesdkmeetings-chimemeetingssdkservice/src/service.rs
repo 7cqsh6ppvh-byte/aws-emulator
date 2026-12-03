@@ -125,6 +125,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // routing failure for an address this service itself handed out. The claim is narrowed
         // to this service's own published addresses, and to a meeting this store holds or a
         // WebSocket handshake, so no other service's traffic is taken.
+        //
+        // CLAIMING IS ROUTING, NOT ADMISSION: a claimed media request is ANSWERED only after
+        // its caller's credential has been checked. A media session authenticates with the
+        // attendee's `JoinToken` — the credential `CreateAttendee` minted for that attendee of
+        // that meeting, which is what a client of a published media address holds in place of
+        // an AWS signature — and `media_plane::answered` verifies the token the handshake
+        // presents against the attendee records of the meeting the address names
+        // (`media_plane::authenticates_an_attendee`), refusing a handshake that presents none,
+        // one that is not a token of THAT meeting's attendees, or one whose attendee
+        // `DeleteAttendee` has removed, with 403 and nothing of the meeting's state. So no
+        // anonymous caller is served here; the claim only decides which service answers.
         if media_plane::claims_parts(&*self.engine, parts) {
             return true;
         }
@@ -147,7 +158,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // A meeting's MEDIA session is no modelled operation of this service by construction
         // — no modelled route is bound at a `MediaPlacement` address — so it is served the way
         // an emulated data plane is: claimed by `can_handle` and served here, by the one rule
-        // ([`media_plane::claims_request`]), so the claim and the serving cannot disagree.
+        // ([`media_plane::claims_request`]), so the claim and the serving cannot disagree. What
+        // it then ANSWERS is gated on the attendee's `JoinToken`, as the note in `can_handle`
+        // above states: an unauthenticated handshake is refused, never served.
         if self.media_plane.claims(req) {
             return Some(&self.media_plane as _);
         }
@@ -156,17 +169,32 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // The centralized walk calls this on a framework-level refusal (an absent required
+        // member, or a value outside a declared bound) to let this service state it the way
+        // AWS states it.
+        //
+        // This service is on restJson1, where AWS answers a constraint refusal as
+        // `400 ValidationException` with the envelope the framework already renders, except
+        // for the renderings that are AWS's rather than the framework's — above all the one
+        // this fix is about: a `@pattern` requirement quotes the expression a value has to
+        // satisfy WITHOUT the whole-value `^` / `$` pair the model writes around it. Smithy's
+        // `@pattern` is an unanchored FIND, so that pair is how a model demands a whole-string
+        // match rather than part of the character grammar a caller must satisfy, and a client
+        // that lifts the expression out of the message and re-validates locally has to get
+        // the one the service advertises. The CHECK still runs the model's pattern as written;
+        // only the rendering drops the pair.
+        //
+        // It is a RENDERING rule and not a member rule, so it holds for every
+        // `@pattern`-constrained member of every operation of this service: the `GuidString`
+        // ids in a URI label, `ClientRequestToken`, a tag key or value, a resource ARN.
+        // Everything else — the code, the status, the envelope, the clause count, the member
+        // paths, the echoed value and the requirement wording of every other constraint class
+        // — stays the framework's, and `Refusal::Unauthenticated` keeps the framework's 403.
+        //
+        // The whole body is `service_common`'s one implementation of that AWS dialect rather
+        // than a copy here, so this service cannot drift from the rest of the emulator over
+        // how an expression, or a clause about a collection, is quoted.
+        ::service_common::validation_message::aws_validation_refusal(refusal)
     }
 
     fn override_routing_error(
