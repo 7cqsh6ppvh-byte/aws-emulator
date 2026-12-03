@@ -24,6 +24,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::{NOT_FOUND_CODE, NOT_FOUND_STATUS, RESOURCE_NOT_FOUND_MESSAGE};
+// The members the READ path reports and the write and the list item do not declare: the
+// two ad buffet modes, named once by the suite that pins which shape declares which
+// member.
+use crate::playback_configuration_logging::READ_ONLY_MEMBERS;
 use service_com_amazonaws_mediatailor_mediatailor::state::DEFAULT_AD_BUFFET_MODE;
 
 /// The region this suite signs for, so the ARNs and endpoint hosts it asserts
@@ -292,11 +296,6 @@ fn table() -> Vec<(&'static str, Value)> {
 /// documented defaults.
 const NOT_ECHOED_VERBATIM: [&str; 3] = ["Name", "InsertionMode", "DashConfiguration"];
 
-/// The members the READ path reports and the write and the list item do not declare:
-/// the two ad buffet modes, which MediaTailor reports on every read of a
-/// configuration.
-const READ_ONLY_MEMBERS: [&str; 2] = ["LiveAdBuffetMode", "VodAdBuffetMode"];
-
 /// The read body with the two read-path members taken off, so the rest can be compared
 /// with what the write answered — after asserting each is the mode the configuration
 /// holds: the one the request named, or the service default for a request that named
@@ -531,6 +530,277 @@ async fn a_read_reports_the_ad_buffet_modes_the_configuration_holds() {
             "case {case:?}: expected a second read to report the same record, got {:?}",
             again.body
         );
+    }
+}
+
+/// The members a read reports that the write ALSO declares, so a caller can carry
+/// them from one into the other: the subset of `PutPlaybackConfigurationRequest`'s
+/// members whose value is a plain string
+/// (`smithy_query(query="operation",operation="PutPlaybackConfiguration",\
+/// model_path="services/service-com-amazonaws-mediatailor-mediatailor/smithy-model/\
+/// local-additions.json")`, this service's model copy being where the two modes are
+/// declared). Listed sorted; the two modes are in it because the write accepts them.
+const WRITABLE_STRING_MEMBERS: [&str; 6] = [
+    "AdDecisionServerUrl",
+    "LiveAdBuffetMode",
+    "SlateAdUrl",
+    "TranscodeProfileName",
+    "VideoContentSourceUrl",
+    "VodAdBuffetMode",
+];
+
+#[tokio::test]
+async fn a_read_modify_write_keeps_the_modes_the_read_reported() {
+    // RULE: a playback configuration holds an ad buffet mode for live and one for VOD
+    // content, and both are members of the write as well as of the read — so a caller
+    // that reads a configuration, changes one member and writes the body back keeps
+    // the two modes the read reported, rather than dropping them.
+    //
+    // The rows differ along which side the first write names and the value it names,
+    // so no row's modes can be answered from a constant; the tokens are caller values,
+    // the member's model copy giving `AdBuffetMode` no value set.
+    let emulator = Emulator::new();
+    let rows: [(&str, &str, Option<&str>, Option<&str>); 4] = [
+        ("neither side named", "round-trip-neither", None, None),
+        ("the live side only", "round-trip-live", Some("INSERT_NONE"), None),
+        ("the vod side only", "round-trip-vod", None, Some("INSERT_NONE")),
+        (
+            "the two sides named differently",
+            "round-trip-both",
+            Some("INSERT_NONE"),
+            Some("INSERT_ALL"),
+        ),
+    ];
+
+    for (case, name, live, vod) in rows {
+        let mut request = json!({
+            "Name": name,
+            "AdDecisionServerUrl": "https://ads.example.com/vast",
+            "TranscodeProfileName": "profile-1",
+        });
+        if let Some(live) = live {
+            request["LiveAdBuffetMode"] = json!(live);
+        }
+        if let Some(vod) = vod {
+            request["VodAdBuffetMode"] = json!(vod);
+        }
+        let put = emulator.put(&request).await;
+        assert_eq!(
+            put.status, 200,
+            "case {case:?}: expected the write to succeed, got {} {:?}",
+            put.status, put.body
+        );
+
+        let read = emulator.get(name).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: expected the read to succeed, got {} {:?}",
+            read.status, read.body
+        );
+        let reported_modes: Vec<Value> = READ_ONLY_MEMBERS
+            .iter()
+            .map(|member| read.get(&format!("/{member}")).clone())
+            .collect();
+        for (member, reported) in READ_ONLY_MEMBERS.iter().zip(&reported_modes) {
+            assert!(
+                reported.is_string(),
+                "case {case:?}: expected the read to report {member} as a mode, got \
+                 {reported:?}"
+            );
+        }
+
+        // The write a caller builds out of what it just read: every member the read
+        // reported that the write declares, with ONE of them changed. Nothing here
+        // names the two modes itself — they come back only if the read reported them
+        // and the write accepts them.
+        let mut rewrite = json!({ "Name": name });
+        for member in WRITABLE_STRING_MEMBERS {
+            let reported = read.get(&format!("/{member}"));
+            if !reported.is_null() {
+                rewrite[member] = reported.clone();
+            }
+        }
+        let modified_slate = format!("https://cdn.example.com/{name}.mp4");
+        rewrite["SlateAdUrl"] = json!(&modified_slate);
+        let rewritten = emulator.put(&rewrite).await;
+        assert_eq!(
+            rewritten.status, 200,
+            "case {case:?}: expected the read-modify-write to succeed, got {} {:?}",
+            rewritten.status, rewritten.body
+        );
+
+        let after = emulator.get(name).await;
+        for (member, before) in READ_ONLY_MEMBERS.iter().zip(&reported_modes) {
+            assert_eq!(
+                after.get(&format!("/{member}")),
+                before,
+                "case {case:?}: expected the round-trip to keep {member} {before:?}, got {:?}",
+                after.get(&format!("/{member}"))
+            );
+        }
+        assert_eq!(
+            after.string("/SlateAdUrl"),
+            modified_slate,
+            "case {case:?}: expected the modified member to be stored, got {:?}",
+            after.get("/SlateAdUrl")
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_modes_outlive_writes_to_the_rest_of_the_configuration() {
+    // RULE: the two ad buffet modes are part of the stored configuration, so a write
+    // that defines ANOTHER part of it — the log settings the logging operation owns,
+    // the tag set the tagging operations own — leaves each side's mode as the write
+    // that stored the configuration left it.
+    //
+    // The rows differ along which side the write names, so the modes a read reports
+    // after the other writes cannot come from one stored value or from a constant.
+    let emulator = Emulator::new();
+    let rows: [(&str, &str, Option<&str>, Option<&str>); 3] = [
+        ("neither side named", "outlives-neither", None, None),
+        (
+            "the vod side only",
+            "outlives-vod",
+            None,
+            Some("INSERT_NONE"),
+        ),
+        (
+            "the two sides named differently",
+            "outlives-both",
+            Some("INSERT_NONE"),
+            Some("INSERT_ALL"),
+        ),
+    ];
+
+    for (case, name, live, vod) in rows {
+        let mut request = json!({ "Name": name });
+        if let Some(live) = live {
+            request["LiveAdBuffetMode"] = json!(live);
+        }
+        if let Some(vod) = vod {
+            request["VodAdBuffetMode"] = json!(vod);
+        }
+        let put = emulator.put(&request).await;
+        assert_eq!(
+            put.status, 200,
+            "case {case:?}: expected the write to succeed, got {} {:?}",
+            put.status, put.body
+        );
+        let arn = put.string("/PlaybackConfigurationArn");
+
+        let configured = crate::playback_configuration_logging::configure_logs(
+            &emulator,
+            name,
+            &json!({ "PercentEnabled": 25 }),
+        )
+        .await;
+        assert_eq!(
+            configured.status, 200,
+            "case {case:?}: expected the log settings to be written, got {} {:?}",
+            configured.status, configured.body
+        );
+        let tagged = emulator.tag(&arn, json!({ "Env": "prod" })).await;
+        assert_eq!(
+            tagged.status, 204,
+            "case {case:?}: expected the tag write to answer 204, got {} {:?}",
+            tagged.status, tagged.body
+        );
+
+        let read = emulator.get(name).await;
+        for (member, named) in [("LiveAdBuffetMode", live), ("VodAdBuffetMode", vod)] {
+            let expected = named.unwrap_or(DEFAULT_AD_BUFFET_MODE);
+            assert_eq!(
+                read.get(&format!("/{member}")),
+                &json!(expected),
+                "case {case:?}: expected the read to still report {member} {expected:?}, got \
+                 {:?}",
+                read.get(&format!("/{member}"))
+            );
+        }
+        // And the two writes that ran did take effect, so the modes survived writes
+        // that really did change the configuration.
+        assert_eq!(
+            read.get("/LogConfiguration/PercentEnabled"),
+            &json!(25),
+            "case {case:?}: expected the log settings to be reported, got {:?}",
+            read.get("/LogConfiguration")
+        );
+        assert_eq!(
+            read.get("/tags"),
+            &json!({ "Env": "prod" }),
+            "case {case:?}: expected the tag to be reported, got {:?}",
+            read.get("/tags")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_replacing_write_reports_the_mode_that_write_named() {
+    // RULE: a write defines the WHOLE configuration, so each side's mode is the one
+    // that write named and the service default where it named none — a read of a
+    // replaced configuration never carries a mode forward from the configuration the
+    // write replaced.
+    //
+    // The rows differ along which sides each of the two writes names, so a mode
+    // carried over, or answered from a constant, fails one of them.
+    let emulator = Emulator::new();
+    type Modes = (Option<&'static str>, Option<&'static str>);
+    let rows: [(&str, &str, Modes, Modes); 4] = [
+        (
+            "both sides named, then neither",
+            "replaced-to-default",
+            (Some("INSERT_NONE"), Some("INSERT_NONE")),
+            (None, None),
+        ),
+        (
+            "neither side named, then both",
+            "replaced-from-default",
+            (None, None),
+            (Some("INSERT_NONE"), Some("INSERT_NONE")),
+        ),
+        (
+            "both sides named, then the vod side only",
+            "replaced-one-side",
+            (Some("INSERT_NONE"), Some("INSERT_NONE")),
+            (None, Some("INSERT_ALL")),
+        ),
+        (
+            "the sides swapped",
+            "replaced-swapped",
+            (Some("INSERT_NONE"), Some("INSERT_ALL")),
+            (Some("INSERT_ALL"), Some("INSERT_NONE")),
+        ),
+    ];
+
+    for (case, name, first, second) in rows {
+        for (write, (live, vod)) in [("first", first), ("second", second)] {
+            let mut request = json!({ "Name": name });
+            if let Some(live) = live {
+                request["LiveAdBuffetMode"] = json!(live);
+            }
+            if let Some(vod) = vod {
+                request["VodAdBuffetMode"] = json!(vod);
+            }
+            let put = emulator.put(&request).await;
+            assert_eq!(
+                put.status, 200,
+                "case {case:?}: expected the {write} write to succeed, got {} {:?}",
+                put.status, put.body
+            );
+        }
+
+        let read = emulator.get(name).await;
+        for (member, named) in [("LiveAdBuffetMode", second.0), ("VodAdBuffetMode", second.1)] {
+            let expected = named.unwrap_or(DEFAULT_AD_BUFFET_MODE);
+            assert_eq!(
+                read.get(&format!("/{member}")),
+                &json!(expected),
+                "case {case:?}: expected the read to report {member} {expected:?} — what the \
+                 replacing write named, got {:?}",
+                read.get(&format!("/{member}"))
+            );
+        }
     }
 }
 
