@@ -266,6 +266,22 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // Each `AWS::Lex::*` provider maps the Amazon Lex V2 model-building plane's own
+        // `ConflictException` onto the plugin's ALREADY-EXISTS class: that service answers it for
+        // a name another resource of the same scope is already using — a bot's name has to be
+        // unique in the account, an alias's in its bot — and a client reading the class sees a
+        // name to change rather than a conflict that clears on its own. Recorded behaviour, read
+        // from the reason of the failed resource of a stack declaring a bot under a name the
+        // account already holds (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__lexv2-models.cfn-lex-bot-duplicate-name-rejected-leaving-the-original`,
+        // whose failure is reported with the error code `AlreadyExists`), and decided — as
+        // everywhere here — by the CODE that service answered rather than by its message. The
+        // three types are one provider family over one service's exception, so the mapping is
+        // stated for all of them, and that service's other refusals keep the class their own
+        // codes fall in.
+        if matches!(self, Self::LexBot(_)) && code == lex_bots::LEX_CONFLICT {
+            return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
+        }
         // The `AWS::BedrockAgentCore::GatewayRateLimit` provider maps the Amazon Bedrock
         // AgentCore control plane's own validation refusal onto the plugin's ALREADY-EXISTS
         // class: a rate limit of the gateway already scoped by the dimension keys the

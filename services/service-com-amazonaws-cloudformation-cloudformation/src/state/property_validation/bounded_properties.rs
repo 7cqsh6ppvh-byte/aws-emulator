@@ -74,6 +74,56 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         min_length: Some(1),
         max_length: Some(128),
     },
+    // The Amazon Lex V2 model-building plane publishes the length bounds of an `AWS::Lex::Bot`'s
+    // string properties on the members they are passed to — `CreateBot$botName` ("the name of
+    // the bot", `@length 1..100`), `CreateBot$description` ("a description of the bot",
+    // `@length 0..2000`) and `CreateBot$roleArn` ("the ARN of an IAM role that has permission to
+    // access the bot", `@length 32..2048`)
+    // (`smithy_query(query="operation", operation="CreateBot")` of the
+    // `com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2` model) — which this type's schema
+    // states as those properties' `minLength`/`maxLength`.
+    BoundedProperty {
+        resource_type: crate::state::provisioner::lex_bots::LEX_BOT,
+        property: &["Name"],
+        min_length: Some(1),
+        max_length: Some(100),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioner::lex_bots::LEX_BOT,
+        property: &["Description"],
+        min_length: Some(0),
+        max_length: Some(2000),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioner::lex_bots::LEX_BOT,
+        property: &["RoleArn"],
+        min_length: Some(32),
+        max_length: Some(2048),
+    },
+    // The same bounds for the two types declared AROUND a bot, read off the members each of
+    // their declarations is carried onto: a VERSION's `Description` is
+    // `CreateBotVersion$description` and an ALIAS's `BotAliasName` and `Description` are
+    // `CreateBotAlias$botAliasName` and `CreateBotAlias$description`
+    // (`smithy_query(query="operation", operation="CreateBotVersion,CreateBotAlias")` of that
+    // same model), each publishing the bounds the bot's own members do.
+    BoundedProperty {
+        resource_type: crate::state::provisioner::lex_bots::LEX_BOT_VERSION,
+        property: &["Description"],
+        min_length: Some(0),
+        max_length: Some(2000),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioner::lex_bots::LEX_BOT_ALIAS,
+        property: &["BotAliasName"],
+        min_length: Some(1),
+        max_length: Some(100),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioner::lex_bots::LEX_BOT_ALIAS,
+        property: &["Description"],
+        min_length: Some(0),
+        max_length: Some(2000),
+    },
 ];
 
 /// `Some(failure)` for a resource carrying a property value outside the length bounds its type's

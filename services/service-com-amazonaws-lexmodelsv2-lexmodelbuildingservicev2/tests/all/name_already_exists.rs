@@ -8,11 +8,17 @@
 //! here. The harness and the bot/locale/slot-type setup are the other suites', reused
 //! rather than copied.
 //!
-//! The rule under test, asserted over a TABLE of inputs rather than one case: when the
-//! name a request asks for is already in use where that name has to be unique, the
-//! refusal's message names the kind of resource and the requested name and nothing
-//! else — the scope the name is unique in (the account, the bot version, the locale) is
-//! not part of the text, so the message is the same whatever the scope.
+//! The rule under test, asserted over a TABLE of inputs rather than one case: this service
+//! words a "that name is already in use" refusal per CALL and per kind of resource, and the
+//! wording is FIXED for that call — the scope the name is unique in (the account, the bot
+//! version, the locale) is never part of the text, so the message is the same whatever the
+//! scope, and a value of the refused request appears in it only where that call's own
+//! sentence has a place for one.
+//!
+//! The resources defined INSIDE a bot name the kind of resource and the requested name
+//! ([`name_taken_message`]), while `CreateBot` answers one whole sentence that interpolates
+//! NOTHING at all ([`BOT_NAME_TAKEN`]) — so a client matching on a taken bot name sees the
+//! same constant text for every name it could have asked for.
 //!
 //! Rows differ in the shape and length of the requested name (both published bounds of
 //! the modelled `Name` shape, the separators its pattern allows, digits only), in the
@@ -29,8 +35,16 @@ use crate::slot_type::{
 /// How the service names a slot type in a message about its name.
 const SLOT_TYPE: &str = "Slot Type";
 
-/// How the service names a bot in a message about its name.
+/// How the service names a bot in a message about its name, which is the wording a RENAME
+/// onto a taken name carries.
 const BOT: &str = "Bot";
+
+/// The whole sentence `CreateBot` is refused with when the account already holds a bot under
+/// the requested name, written out here rather than read off the crate so that the test pins
+/// the wording independently of the code under test: fixed text, with NO substitution — the
+/// requested name appears nowhere in it.
+const BOT_NAME_TAKEN: &str = "Couldn't create the bot. A bot with the same name already \
+                              exists. Use a different name and try your request again.";
 
 /// The message a name-already-in-use refusal carries, written out here rather than read
 /// off the crate so that the test pins the wording independently of the code under
@@ -181,9 +195,9 @@ async fn the_slot_type_name_taken_message_does_not_depend_on_the_scope() {
 }
 
 #[tokio::test]
-async fn a_taken_bot_name_is_refused_with_the_name_taken_message() {
+async fn a_taken_bot_name_is_refused_with_the_creates_own_fixed_sentence() {
     // The same rule over the other resource whose name has to be unique: rows differ in
-    // the shape and length of the bot name.
+    // the shape and length of the bot name, and the sentence may not vary with any of them.
     let names: [String; 4] = [
         "TakenName".to_string(),
         "B".to_string(),
@@ -216,12 +230,18 @@ async fn a_taken_bot_name_is_refused_with_the_name_taken_message() {
         );
         assert_eq!(
             message(&response),
-            name_taken_message(BOT, name),
-            "name {name:?}: expected the name-taken message, got {:?}",
+            BOT_NAME_TAKEN,
+            "name {name:?}: expected the create's own fixed sentence, got {:?}",
+            message(&response)
+        );
+        assert!(
+            !message(&response).contains(name.as_str()),
+            "name {name:?}: the create's sentence must carry no value of the request, got {:?}",
             message(&response)
         );
 
-        // ...and so is a rename onto it, with the same text.
+        // ...and so is a rename onto it, which is the OTHER call and carries that call's own
+        // wording: the kind of resource and the requested name.
         let (status, response) = call(
             &router,
             "PUT",
@@ -236,7 +256,7 @@ async fn a_taken_bot_name_is_refused_with_the_name_taken_message() {
         assert_eq!(
             message(&response),
             name_taken_message(BOT, name),
-            "name {name:?}: a rename must carry the same name-taken message, got {:?}",
+            "name {name:?}: a rename must carry that call's own name-taken message, got {:?}",
             message(&response)
         );
     }

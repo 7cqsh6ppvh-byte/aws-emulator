@@ -154,6 +154,14 @@ const LEX_NOT_FOUND: &str = "ResourceNotFoundException";
 /// See [`LEX_NOT_FOUND`].
 const LEX_PRECONDITION_FAILED: &str = "PreconditionFailedException";
 
+/// The error code Amazon Lex V2 answers when the NAME a create asks for is already in use
+/// (`ConflictException`, the modelled 409 of `CreateBot` and of its siblings: that service
+/// requires a bot's name to be unique in the account and an alias's in its bot).
+///
+/// Read by [`crate::state::provisioner::Provisioner::handler_error_class`]: the providers of
+/// these types map that exception onto the plugin's ALREADY-EXISTS class.
+pub(in crate::state) const LEX_CONFLICT: &str = "ConflictException";
+
 /// The operations these arms call, as that service's own model names them.
 const CREATE_BOT: &str = "CreateBot";
 const DELETE_BOT: &str = "DeleteBot";
