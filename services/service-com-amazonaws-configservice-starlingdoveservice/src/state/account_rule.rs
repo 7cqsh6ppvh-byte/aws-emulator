@@ -330,6 +330,10 @@ impl ConfigRuleEntry {
         };
         let change = self.record_verdict(result);
         self.evaluation.settle(now);
+        // The pass this rule was owed has now placed the account, so the rule owes no
+        // further one; a rule whose verdict answered nothing above never reaches here and
+        // keeps owing its pass, which the next pass performs once the read answers.
+        self.evaluation.note_pass_performed();
         change
     }
 }

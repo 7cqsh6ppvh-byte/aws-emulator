@@ -206,6 +206,18 @@ pub struct RuleEvaluationEntry {
     /// When set, the instant at which the evaluation pass this rule is owed
     /// completes. Materialised by [`Self::settle`].
     pub completes_at: Option<SystemTime>,
+    /// Whether the evaluation pass this rule was invoked for still has to be PERFORMED:
+    /// set when Config invokes one ([`Self::invoke_for_recorded_item`]) and cleared only
+    /// once a pass has evaluated the rule ([`Self::note_pass_performed`]).
+    ///
+    /// The pass is owed until something performs it, never merely until the span it
+    /// completes after has elapsed: that span says WHEN the pass may evaluate the rule
+    /// ([`Self::in_progress`]), so a pass that reached the rule before that instant
+    /// evaluated nothing and the rule still owes one. The clock passing the instant
+    /// records no verdict, which is why it cannot be what discharges the pass — a rule
+    /// whose pass the clock had discharged would report no verdict for ever, leaving a
+    /// client polling its compliance for an answer that cannot arrive.
+    pub pass_owed: bool,
     /// Whether a pass has ever completed for this rule
     /// (`ConfigRuleEvaluationStatus$FirstEvaluationStarted`: "Config has evaluated
     /// your Amazon Web Services resources against the rule at least once").
@@ -334,6 +346,15 @@ impl RuleEvaluationEntry {
         self.invoked_at = Some(at);
         self.completes_at = Some(at + RULE_EVALUATION_SETTLE_AFTER);
         self.on_demand = false;
+        // The pass is owed from here until one has evaluated the rule; see
+        // [`Self::pass_owed`].
+        self.pass_owed = true;
+    }
+
+    /// Note that an evaluation pass has EVALUATED the rule this history belongs to, so
+    /// Config owes it no further pass of its own. See [`Self::pass_owed`].
+    pub fn note_pass_performed(&mut self) {
+        self.pass_owed = false;
     }
 
     /// Record that Config owes this rule an evaluation pass, invoked at `at`, because

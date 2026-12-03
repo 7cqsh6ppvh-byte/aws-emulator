@@ -499,7 +499,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// owes, and pushing it out on every call that notes one would let a caller that keeps
     /// calling hold recording off for as long as it kept calling.
     pub fn owe_recording_pass(&mut self, now: SystemTime) {
-        let owed = self.recording_recorder().is_some() || self.owes_rule_evaluation(now);
+        let owed = self.recording_recorder().is_some() || self.owes_rule_evaluation();
         if !owed {
             self.recording_pass_due = None;
             return;
@@ -510,19 +510,21 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     }
 
     /// Whether any rule of this account is still owed an evaluation pass — one a write or
-    /// an on-demand call invoked that has not fallen due yet — or still owes the
-    /// invocation of the evaluator that delivers its verdicts
-    /// ([`super::custom_lambda_rule`]).
+    /// an on-demand call invoked that no pass has PERFORMED yet
+    /// ([`super::RuleEvaluationEntry::pass_owed`]) — or still owes the invocation of the
+    /// evaluator that delivers its verdicts ([`super::custom_lambda_rule`]).
     ///
-    /// A pass that is PAST its due instant is one the next pass runs, and that pass is
-    /// already due; a rule this emulator has no implementation for records nothing when it
-    /// runs, so nothing is owed for it after that. That is what ends the pump: an account
-    /// whose recorders are stopped and whose rules have all had their pass owes no further
-    /// work.
-    fn owes_rule_evaluation(&self, now: SystemTime) -> bool {
+    /// Owed until a pass has evaluated the rule, not merely while the pass is still in
+    /// flight: a pass evaluates a rule once the span it completes after has elapsed
+    /// ([`super::RuleEvaluationEntry::in_progress`]), so a pass that ran before that
+    /// instant leaves the rule owing one and the clock passing the instant evaluates
+    /// nothing. A rule this emulator has no implementation for records nothing when a pass
+    /// reaches it, and owes none after that — that is what ends the pump: an account whose
+    /// recorders are stopped and whose rules have all had their pass owes no further work.
+    fn owes_rule_evaluation(&self) -> bool {
         self.config_rules.values().any(|rule| {
             rule.state == CONFIG_RULE_STATE_ACTIVE
-                && (rule.evaluation.in_progress(now) || rule.owes_evaluator_invocation())
+                && (rule.evaluation.pass_owed || rule.owes_evaluator_invocation())
         })
     }
 
@@ -798,6 +800,13 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// implementation ([`MANAGED_RULES`], [`super::account_rule::ACCOUNT_MANAGED_RULES`]);
     /// anything else records nothing, so a rule whose logic is not here keeps reporting
     /// `INSUFFICIENT_DATA` rather than a synthesised verdict.
+    ///
+    /// A rule this pass did NOT evaluate — one whose pass has not fallen due yet, one
+    /// whose part of the account's configuration could not be observed, and one left over
+    /// past the pass's own budget — keeps owing its pass
+    /// ([`super::RuleEvaluationEntry::pass_owed`]), so a further pass is owed and
+    /// evaluates it. Everything else the pass REACHED has had its pass, the rules this
+    /// emulator records nothing for included.
     pub fn evaluate_rules(
         &mut self,
         account: Option<&super::ObservedAccount>,
@@ -840,12 +849,17 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             let Some(managed) = managed_rule_of(&rule.source) else {
                 // A rule whose subject is the ACCOUNT is placed from the account's own
                 // configuration instead, which this pass has only where that
-                // configuration could be read (`super::account_rule`).
+                // configuration could be read (`super::account_rule`). A rule left
+                // unevaluated there keeps owing its pass.
                 if super::account_managed_rule_of(&rule.source).is_some() {
                     if let Some(account) = account {
                         changes.extend(rule.evaluate_against_account(account, now));
                     }
+                    continue;
                 }
+                // A rule this emulator has no implementation for records nothing, and the
+                // pass that reached it is the pass it was owed.
+                rule.evaluation.note_pass_performed();
                 continue;
             };
             // The instant Config invoked the pass this rule is owed, which the result
@@ -886,6 +900,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             }
             // The pass this rule was owed has now evaluated the resources in its scope.
             rule.evaluation.settle(now);
+            rule.evaluation.note_pass_performed();
         }
         changes
     }
@@ -2111,6 +2126,124 @@ mod tests {
                 covers, expected,
                 "case {case:?}: expected the scope to cover the recorded bucket: \
                  {expected}, got {covers}"
+            );
+        }
+    }
+
+    /// The account-wide rule the rows below write, and the instant Config invoked its
+    /// pass at: a fixed instant, so what each row asks is decided by the span it moves
+    /// the clock on by and by nothing else.
+    const ACCOUNT_RULE: &str = "account-guardrail";
+
+    /// An `ACTIVE` account-wide managed rule Config invoked an evaluation pass for at
+    /// `at`, holding no verdict yet.
+    fn account_wide_rule(at: SystemTime) -> crate::state::ConfigRuleEntry {
+        crate::state::ConfigRuleEntry {
+            name: ACCOUNT_RULE.to_string(),
+            arn: format!("arn:aws:config:us-east-1:000000000000:config-rule/{ACCOUNT_RULE}"),
+            id: ACCOUNT_RULE.to_string(),
+            description: None,
+            scope: None,
+            source: Source {
+                owner: OWNER_AWS.to_string(),
+                source_identifier: Some("IAM_PASSWORD_POLICY".to_string()),
+                source_details: None,
+                custom_policy_details: None,
+            },
+            input_parameters: None,
+            maximum_execution_frequency: None,
+            state: CONFIG_RULE_STATE_ACTIVE.to_string(),
+            evaluation_modes: crate::state::default_evaluation_modes(),
+            rule_evaluation_visibility: None,
+            created_by: None,
+            created_at: at,
+            tags: crate::state::TagSet::new(),
+            evaluation_results: BTreeMap::new(),
+            evaluation: crate::state::RuleEvaluationEntry::invoked_at(at),
+        }
+    }
+
+    /// The account as the service that owns that part of its configuration reported it:
+    /// an account that has set no password policy, which is a configuration an
+    /// account-wide rule is evaluated against.
+    fn observed_account_without_a_password_policy() -> crate::state::ObservedAccount {
+        crate::state::ObservedAccount {
+            iam: Some(crate::state::ObservedIamAccount {
+                password_policy: None,
+            }),
+            trails: None,
+        }
+    }
+
+    /// The pass a rule's write invoked stays OWED until a pass has EVALUATED that rule:
+    /// a pass reaching the rule before the instant it may be evaluated at records no
+    /// verdict, and the clock moving past that instant records none either — so what
+    /// discharges the pass is the evaluation and nothing else. Once a pass has evaluated
+    /// the rule, no further pass is owed for it.
+    ///
+    /// The rows differ along how far the clock has moved past the invocation when the
+    /// pass reaches the rule: at the invocation itself, a millisecond before the pass may
+    /// evaluate it, exactly when it may, and well past it.
+    #[test]
+    fn an_invoked_evaluation_pass_stays_owed_until_a_pass_has_evaluated_the_rule() {
+        let invoked_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let settles_after = crate::state::RULE_EVALUATION_SETTLE_AFTER;
+        let cases: [(&str, Duration); 4] = [
+            ("the pass reaches the rule at the invocation", Duration::ZERO),
+            (
+                "one millisecond before the rule may be evaluated",
+                settles_after - Duration::from_millis(1),
+            ),
+            ("exactly when the rule may be evaluated", settles_after),
+            ("a minute past it", Duration::from_secs(60)),
+        ];
+
+        for (case, elapsed) in cases {
+            // A pass evaluates a rule once the span its invocation completes after has
+            // elapsed, which is what each row's span decides.
+            let evaluated = elapsed >= settles_after;
+            let mut store = ComAmazonawsConfigserviceStarlingdoveserviceState::default();
+            store
+                .config_rules
+                .insert(ACCOUNT_RULE.to_string(), account_wide_rule(invoked_at));
+
+            // The pass this row runs, over the account's own configuration.
+            let pass_at = invoked_at + elapsed;
+            let account = observed_account_without_a_password_policy();
+            let changes = store.evaluate_rules(Some(&account), pass_at);
+            let published: Vec<String> = changes
+                .iter()
+                .map(|change| change.new_result.compliance_type.clone())
+                .collect();
+            let placed: Vec<String> = store.config_rules[ACCOUNT_RULE]
+                .evaluation_results
+                .values()
+                .map(|result| result.compliance_type.clone())
+                .collect();
+            let expected: Vec<String> = if evaluated {
+                vec![COMPLIANCE_TYPE_NON_COMPLIANT.to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                (&placed, &published),
+                (&expected, &expected),
+                "case {case:?}: expected the pass to record and report {expected:?}, got \
+                 {placed:?} recorded and {published:?} reported"
+            );
+
+            // Whether a FURTHER pass is owed, asked the way the pump asks it: at an
+            // instant well past the one the rule's own pass completes at, which is where
+            // a pass that reached the rule too early must still leave one owed.
+            let asked_at = pass_at + Duration::from_secs(1);
+            store.recording_pass_due = None;
+            store.owe_recording_pass(asked_at);
+            assert_eq!(
+                store.recording_pass_due,
+                (!evaluated).then_some(asked_at + RECORDING_PASS_DUE_AFTER),
+                "case {case:?}: expected a further pass to be owed: {}, got {:?}",
+                !evaluated,
+                store.recording_pass_due
             );
         }
     }
